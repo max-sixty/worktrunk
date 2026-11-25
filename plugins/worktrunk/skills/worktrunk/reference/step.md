@@ -475,7 +475,21 @@ node_modules/
 target/
 ```
 
-After `.worktreeinclude` selects entries, you can add more gitignore-style excludes in user config, per-project user overrides, or project config:
+To select files without `.worktreeinclude`, set `include` in user config, per-project user overrides, or project config. It takes the same patterns and is used in place of `.worktreeinclude`; files must still be gitignored. Claude Code also reads `.worktreeinclude` and copies matches in full, so large caches that worktrunk should reflink can go in `include` without Claude Code copying them too:
+
+```toml
+# .config/wt.toml
+[step.copy-ignored]
+include = [".env", "node_modules/", "target/"]
+```
+
+The most specific `include` wins (`--config-set` over per-project user overrides, over user config, over project config), and `include = []` selects nothing. To narrow it for a single run:
+
+```console
+$ wt step copy-ignored --config-set 'step.copy-ignored.include=["target/"]'
+```
+
+After `include` or `.worktreeinclude` selects entries, you can add more gitignore-style excludes in user config, per-project user overrides, or project config:
 
 ```toml
 # ~/.config/worktrunk/config.toml
@@ -483,13 +497,13 @@ After `.worktreeinclude` selects entries, you can add more gitignore-style exclu
 exclude = [".cache/", ".turbo/"]
 ```
 
-To copy nothing unless `.worktreeinclude` exists — matching Claude Code desktop, where the file is required — pass `--require-include`:
+To copy nothing unless `include` is set or `.worktreeinclude` exists — matching Claude Code desktop, where the file is required — pass `--require-include`:
 
 ```console
 $ wt step copy-ignored --require-include
 ```
 
-Without `.worktreeinclude`, the command is a no-op (it reports that nothing was copied and why). With the file present, only matching files copy as above. To apply this across every repository, put the flag in a user-config hook: `post-start = "wt step copy-ignored --require-include"`.
+Without either, the command is a no-op (it reports that nothing was copied and why). With one present, only matching files copy as above. To apply this across every repository, put the flag in a user-config hook: `post-start = "wt step copy-ignored --require-include"`.
 
 ### Common patterns
 
@@ -583,7 +597,7 @@ Options:
           Overwrite existing files in destination
 
       --require-include
-          Require .worktreeinclude to copy anything
+          Require .worktreeinclude or step.copy-ignored.include to copy anything
 
   -h, --help
           Print help (see a summary with '-h')

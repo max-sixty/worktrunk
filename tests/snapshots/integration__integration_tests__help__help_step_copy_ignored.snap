@@ -31,7 +31,7 @@ info:
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -39,6 +39,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
 ---
@@ -69,7 +70,7 @@ Usage: [1m[36mwt step copy-ignored[0m [36m[OPTIONS][0m
           Overwrite existing files in destination
 
       [1m[36m--require-include[0m
-          Require .worktreeinclude to copy anything
+          Require .worktreeinclude or step.copy-ignored.include to copy anything
 
   [1m[36m-h[0m, [1m[36m--help[0m
           Print help (see a summary with '-h')
@@ -127,17 +128,27 @@ To limit what gets copied further, create [2m.worktreeinclude[0m with gitignor
 [107m [0m [2mnode_modules/[0m
 [107m [0m [2mtarget/[0m
 
-After [2m.worktreeinclude[0m selects entries, you can add more gitignore-style excludes in user config, per-project user overrides, or project config:
+To select files without [2m.worktreeinclude[0m, set [2minclude[0m in user config, per-project user overrides, or project config. It takes the same patterns and is used in place of [2m.worktreeinclude[0m; files must still be gitignored. Claude Code also reads [2m.worktreeinclude[0m and copies matches in full, so large caches that worktrunk should reflink can go in [2minclude[0m without Claude Code copying them too:
+
+[107m [0m [2m# .config/wt.toml[0m
+[107m [0m [2m[36m[step.copy-ignored][0m
+[107m [0m [2minclude = [[0m[2m[32m".env"[0m[2m, [0m[2m[32m"node_modules/"[0m[2m, [0m[2m[32m"target/"[0m[2m][0m
+
+The most specific [2minclude[0m wins ([2m--config-set[0m over per-project user overrides, over user config, over project config), and [2minclude = [][0m selects nothing. To narrow it for a single run:
+
+[107m [0m [2m[0m[2m[34mwt[0m[2m step copy-ignored [0m[2m[36m--config-set[0m[2m [0m[2m[32m'step.copy-ignored.include=["target/"]'[0m
+
+After [2minclude[0m or [2m.worktreeinclude[0m selects entries, you can add more gitignore-style excludes in user config, per-project user overrides, or project config:
 
 [107m [0m [2m# ~/.config/worktrunk/config.toml[0m
 [107m [0m [2m[36m[step.copy-ignored][0m
 [107m [0m [2mexclude = [[0m[2m[32m".cache/"[0m[2m, [0m[2m[32m".turbo/"[0m[2m][0m
 
-To copy nothing unless [2m.worktreeinclude[0m exists — matching Claude Code desktop, where the file is required — pass [2m--require-include[0m:
+To copy nothing unless [2minclude[0m is set or [2m.worktreeinclude[0m exists — matching Claude Code desktop, where the file is required — pass [2m--require-include[0m:
 
 [107m [0m [2m[0m[2m[34mwt[0m[2m step copy-ignored [0m[2m[36m--require-include[0m
 
-Without [2m.worktreeinclude[0m, the command is a no-op (it reports that nothing was copied and why). With the file present, only matching files copy as above. To apply this across every repository, put the flag in a user-config hook: [2mpost-start = "wt step copy-ignored --require-include"[0m.
+Without either, the command is a no-op (it reports that nothing was copied and why). With one present, only matching files copy as above. To apply this across every repository, put the flag in a user-config hook: [2mpost-start = "wt step copy-ignored --require-include"[0m.
 
 [1m[32mCommon patterns[0m
 

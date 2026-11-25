@@ -212,10 +212,11 @@
 # ### Step
 #
 # [step.copy-ignored]
+# # include = [".env", "target/"]   # Patterns used in place of .worktreeinclude
 # exclude = []           # Additional excludes (e.g., [".cache/", ".turbo/"])
 # reflink-only = false   # Skip copying when copy-on-write reflinks are not supported
 #
-# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.
+# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `include` and `reflink-only`, user config overrides project config. When set, `include` is used in place of `.worktreeinclude`.
 #
 # ### User aliases
 #

@@ -1,4 +1,5 @@
-//! `wt step copy-ignored` — copy gitignored files matching `.worktreeinclude`.
+//! `wt step copy-ignored` — copy gitignored files matching
+//! `step.copy-ignored.include` or `.worktreeinclude`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,9 @@ use worktrunk::styling::{
 
 use crate::output::print_json;
 
-use super::shared::{list_and_filter_ignored_entries, resolve_copy_ignored_config};
+use super::shared::{
+    list_and_filter_ignored_entries, load_include_lines, resolve_copy_ignored_config,
+};
 
 /// Add the four counts a result payload reports, all zero, to an exit that
 /// copied nothing.
@@ -43,10 +46,11 @@ fn insert_empty_counts(payload: &mut serde_json::Value) {
 /// Handle `wt step copy-ignored` command
 ///
 /// Copies gitignored files from a source worktree to a destination worktree.
-/// If a `.worktreeinclude` file exists, only files matching both `.worktreeinclude`
-/// and gitignore patterns are copied. Without `.worktreeinclude`, all gitignored
-/// files are copied. Uses COW (reflink) when available for efficient copying of
-/// large directories like `target/`.
+/// When `step.copy-ignored.include` is set, or else a `.worktreeinclude` file
+/// exists, only files matching both those include patterns and gitignore
+/// patterns are copied. With neither, all gitignored files are copied. Uses COW
+/// (reflink) when available for efficient copying of large directories like
+/// `target/`.
 pub fn step_copy_ignored(
     from: Option<&str>,
     to: Option<&str>,
@@ -115,11 +119,13 @@ pub fn step_copy_ignored(
         .map(|wt| wt.path.clone())
         .collect();
 
-    // `--require-include` gate: when passed, copy nothing unless a
-    // `.worktreeinclude` file exists in the source worktree. Checked before
-    // discovery so the `git ls-files --ignored` traversal is skipped entirely
-    // when nothing copies.
-    if require_include && !source_path.join(".worktreeinclude").exists() {
+    let include_lines = load_include_lines(&source_path, copy_ignored_config.include.as_deref())?;
+
+    // `--require-include` gate: when passed, copy nothing unless
+    // `step.copy-ignored.include` is set or a `.worktreeinclude` file exists in
+    // the source worktree. Checked before discovery so the `git ls-files
+    // --ignored` traversal is skipped entirely when nothing copies.
+    if require_include && include_lines.is_none() {
         if json_mode {
             let mut payload = serde_json::json!({
                 "outcome": if dry_run { "planned" } else { "copied" },
@@ -143,7 +149,7 @@ pub fn step_copy_ignored(
             eprintln!(
                 "{}",
                 hint_message(cformat!(
-                    "Add a <underline>.worktreeinclude</> to select files, or drop <underline>--require-include</> to copy everything"
+                    "Add a <underline>.worktreeinclude</> or set <underline>step.copy-ignored.include</> to select files, or drop <underline>--require-include</> to copy everything"
                 ))
             );
         }
@@ -197,6 +203,7 @@ pub fn step_copy_ignored(
 
     let entries_to_copy = list_and_filter_ignored_entries(
         &source_path,
+        include_lines.as_deref(),
         &source_context,
         &worktree_paths,
         &copy_ignored_config.exclude,
@@ -217,6 +224,16 @@ pub fn step_copy_ignored(
             return print_json(&payload);
         } else {
             eprintln!("{}", info_message("No matching files to copy"));
+            // A typo in a configured pattern selects nothing, and this is the
+            // only place it shows.
+            if copy_ignored_config.include.is_some() {
+                eprintln!(
+                    "{}",
+                    hint_message(cformat!(
+                        "<underline>step.copy-ignored.include</> selects files in place of <underline>.worktreeinclude</>; to view it, run <underline>wt config show</>"
+                    ))
+                );
+            }
         }
         return Ok(());
     }

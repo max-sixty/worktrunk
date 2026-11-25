@@ -12,7 +12,7 @@ use worktrunk::path::format_path_for_display;
 use worktrunk::progress::Progress;
 use worktrunk::styling::{eprintln, hint_message, info_message, success_message, warning_message};
 
-use super::shared::list_and_filter_ignored_entries;
+use super::shared::{list_and_filter_ignored_entries, load_include_lines};
 
 /// Move a file or directory, falling back to copy+delete on cross-device errors.
 fn move_entry(src: &Path, dest: &Path, is_dir: bool) -> anyhow::Result<()> {
@@ -386,11 +386,20 @@ pub fn handle_promote(branch: Option<&str>) -> anyhow::Result<PromoteResult> {
     // Discover gitignored entries BEFORE branch exchange — .gitignore rules belong
     // to the current branch and will change after `git switch`.
     let worktree_paths: Vec<PathBuf> = worktrees.iter().map(|wt| wt.path.clone()).collect();
+    // Promote moves each worktree's own `.worktreeinclude` selection;
+    // `[step.copy-ignored]` config (`include`, `exclude`) tunes copying and
+    // doesn't change what a branch exchange carries.
     let no_excludes: &[String] = &[];
-    let main_entries =
-        list_and_filter_ignored_entries(main_path, &main_branch, &worktree_paths, no_excludes)?;
+    let main_entries = list_and_filter_ignored_entries(
+        main_path,
+        load_include_lines(main_path, None)?.as_deref(),
+        &main_branch,
+        &worktree_paths,
+        no_excludes,
+    )?;
     let target_entries = list_and_filter_ignored_entries(
         &target_path,
+        load_include_lines(&target_path, None)?.as_deref(),
         &target_branch,
         &worktree_paths,
         no_excludes,

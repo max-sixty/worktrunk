@@ -125,6 +125,7 @@ template = "{{ vars.ticket }}"
 command = "llm -m test"
 
 [step.copy-ignored]
+include = ["target/"]
 exclude = [".cache/"]
 reflink-only = true
 
@@ -156,6 +157,7 @@ platform = "github"
 template-append = "Use conventional commits"
 
 [step.copy-ignored]
+include = ["target/"]
 exclude = [".cache/"]
 reflink-only = true
 
