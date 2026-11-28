@@ -968,13 +968,7 @@ template = "{{ vars.ticket }}"
 
 ## JSON output
 
-`--format=json` emits schema 2 by default: the envelope format below. Set
-`[list] json-schema = 1` to retain the original bare-array format.
-
-### Schema 2
-
-One envelope object. Items carry independent facts; rendered strings
-(including the collapsed Status value) live under `display`:
+`--format=json` emits one envelope object. Items carry independent facts; rendered strings (including the collapsed Status value) live under `display`:
 
 ```json
 {
@@ -982,24 +976,33 @@ One envelope object. Items carry independent facts; rendered strings
   "repo": {
     "default_branch": "main",
     "forge": {"url": "https://github.com/org/repo", "provider": "github",
-              "host": "github.com", "owner": "org", "name": "repo", "remote": "origin"}
+              "host": "github.com", "owner": "org", "name": "repo",
+              "remote": "origin"}
   },
   "collected": {"ci": false, "summary": false},
   "items": [
     {
       "branch": "feature",
-      "head": {"sha": "05a4a45d…", "short_sha": "05a4a45", "subject": "Add login page",
+      "head": {"sha": "05a4a45d…", "short_sha": "05a4a45",
+               "subject": "Add login page",
                "committed_at": "2025-01-01T08:00:00Z"},
-      "worktree": {"path": "/home/user/repo.feature", "modified_at": "2025-01-01T09:30:00Z",
-                   "main": false, "current": true, "previous": false, "detached": false,
-                   "branch_mismatch": false, "duplicate_branch": false,
-                   "changes": {"staged": false, "modified": true, "untracked": false,
-                               "renamed": false, "deleted": false, "conflicted": false,
+      "worktree": {"path": "/home/user/repo.feature",
+                   "modified_at": "2025-01-01T09:30:00Z",
+                   "main": false, "current": true, "previous": false,
+                   "detached": false, "branch_mismatch": false,
+                   "duplicate_branch": false,
+                   "changes": {"staged": false, "modified": true,
+                               "untracked": false, "renamed": false,
+                               "deleted": false, "conflicted": false,
                                "diff": {"added": 10, "deleted": 2}}},
-      "default_branch": {"ahead": 3, "behind": 1, "diff": {"added": 50, "deleted": 20},
-                         "orphan": false, "integration": null, "merge_conflicts": false},
-      "upstream": {"remote": "origin", "branch": "feature", "ahead": 0, "behind": 2},
-      "display": {"state": "diverged", "symbols": "!↕", "statusline": "feature …"}
+      "default_branch": {"ahead": 3, "behind": 1,
+                         "diff": {"added": 50, "deleted": 20},
+                         "orphan": false, "integration": null,
+                         "merge_conflicts": false},
+      "upstream": {"remote": "origin", "branch": "feature",
+                   "ahead": 0, "behind": 2},
+      "display": {"state": "diverged", "symbols": "!↕",
+                  "statusline": "feature …"}
     }
   ]
 }
@@ -1045,9 +1048,8 @@ $ wt list --format=json | jq '.items[] | select(.upstream.ahead > 0) | {branch, 
 $ wt list --format=json --full | jq '.items[] | select(.checks.stale) | .branch'
 ```
 
-Field reference: https://worktrunk.dev/list/#json-output — JSON Schema: https://worktrunk.dev/schema/list-v2.json
+A JSON Schema for the envelope is published at [worktrunk.dev/schema/list-v2.json](https://worktrunk.dev/schema/list-v2.json).
 
-<!-- site-only -->
 Envelope fields:
 
 | Field | Type | Description |
@@ -1227,41 +1229,8 @@ Presentation only — every value here renders facts that appear elsewhere in th
 
 `pr.review` is one of `"changes_requested"`, `"pending"`, `"draft"`, `"approved"`, absent when the forge reports no review signal. [CI status](#ci-status) shows how each renders. The vocabulary matches Claude Code's statusline `pr.review_state` field.
 
-### Schema 1
+`[list] json-schema = 1` selects the retired schema-1 format, a bare array of rows; https://github.com/max-sixty/worktrunk/blob/v0.83.0/docs/src/content/docs/list.md#schema-1 maps its fields to schema 2.
 
-The original bare-array format — one object per row, no envelope — selected by
-`[list] json-schema = 1`. Its fields all have a schema-2 home:
-
-| Schema 1 | Schema 2 |
-|----------|----------|
-| `branch` | `branch` |
-| `path` | `worktree.path` |
-| `kind` | the row's shape — a `worktree` object means `"worktree"`, no `worktree` object means `"branch"` |
-| `commit.sha`, `.short_sha`, `.message` | `head.sha`, `.short_sha`, `.subject` |
-| `commit.timestamp` (Unix) | `head.committed_at` (RFC 3339 UTC) |
-| `working_tree.staged`, `.modified`, `.untracked`, `.renamed`, `.deleted`, `.diff` | `worktree.changes.*` |
-| `operation_state` `"conflicts"` | `worktree.changes.conflicted` |
-| `operation_state` `"rebase"`, `"merge"`, … | `worktree.operation` |
-| `main_state` | `display.state` |
-| `integration_reason` | `default_branch.integration.reason` (snake_case, and it reports `"same_commit"` rather than folding it into `main_state`) |
-| `main.ahead`, `.behind`, `.diff` | `default_branch.ahead`, `.behind`, `.diff` |
-| `remote.name`, `.branch`, `.ahead`, `.behind` | `upstream.remote`, `.branch`, `.ahead`, `.behind` |
-| `worktree.state` | `worktree.locked`, `.prunable`, `.duplicate_branch`, `.branch_mismatch` — independent, so they co-occur |
-| `worktree.reason` | `worktree.locked.reason`, `worktree.prunable.reason` |
-| `worktree.detached` | `worktree.detached` |
-| `is_main`, `is_current`, `is_previous` | `worktree.main`, `.current`, `.previous` |
-| `ci.status` | `checks.status`, plus the shapes described under [checks object](#checks-object) |
-| `ci.source`, `ci.stale` | `checks.source`, `checks.stale` |
-| `ci.number`, `ci.url`, `ci.review_state` | `pr.number`, `pr.url`, `pr.review` |
-| `ci.repo`, `ci.repo_url` | `pr.repo`, `pr.repo.url` |
-| `repo`, `repo_url` | the envelope's `repo.forge`, `repo.forge.url` |
-| `url`, `url_active` | `dev_server.url`, `dev_server.listening` |
-| `summary`, `vars`, `marker` | `summary`, `vars`, `marker` |
-| `statusline`, `symbols`, `columns` | `display.statusline`, `display.symbols`, `display.columns` |
-
-The envelope's `repo.default_branch` and `collected` have no schema-1 equivalent, and schema 2 separates "nothing to report" from "not determined" — see [How "no value" reads](#schema-2).
-
-<!-- /site-only -->
 Missing a field that would be generally useful? Open an issue at https://github.com/max-sixty/worktrunk.
 
 ## See also
@@ -2229,7 +2198,7 @@ All standard filters work (`sanitize`, `hash_port`, `codename`, …). A row
 where the template renders empty (e.g. a branch without the key) shows an
 empty cell; a column that is empty for every row is dropped from the table.
 `wt list --format json` includes the rendered values under
-`items[].display.columns` in schema 2, or under `columns` in schema 1.
+`items[].display.columns`.
 
 A `Jira` column reading a key kept in git config, and a `Summary` column
 showing just the first line of the git-native branch description:

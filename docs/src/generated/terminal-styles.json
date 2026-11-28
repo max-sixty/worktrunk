@@ -1084,11 +1084,11 @@
           "classes": [
             "wt-terminal-dim"
           ],
-          "text": "Showing 4 worktrees, 2 with changes, 2 ahead, hidden: Path  (^ main worktree  ⇡ ahead of remote)"
+          "text": "Showing 4 worktrees, 2 with changes, 2 ahead, hidden: Path  (^ primary worktree)"
         }
       ]
     ],
-    "plain": "  Branch       Status       @±        ^↕        ^…±     Remote⇅  Commit    Age  Message\n@ main             ^⇡                                    ⇡1      33323bc    1d  Initial commit\n+ feature-api      ↑ 🤖              ↑1        +1                70343f0    1d  Add REST API endpo…\n+ review-ui      ? ↑ 💬    +1        ↑1        +1                a585d6e    1d  Add dashboard comp…\n+ wip-docs       ? –       +1                                    33323bc    1d  Initial commit\n\n○ Showing 4 worktrees, 2 with changes, 2 ahead, hidden: Path  (^ main worktree  ⇡ ahead of remote)"
+    "plain": "  Branch       Status       @±        ^↕        ^…±     Remote⇅  Commit    Age  Message\n@ main             ^⇡                                    ⇡1      33323bc    1d  Initial commit\n+ feature-api      ↑ 🤖              ↑1        +1                70343f0    1d  Add REST API endpo…\n+ review-ui      ? ↑ 💬    +1        ↑1        +1                a585d6e    1d  Add dashboard comp…\n+ wip-docs       ? –       +1                                    33323bc    1d  Initial commit\n\n○ Showing 4 worktrees, 2 with changes, 2 ahead, hidden: Path  (^ primary worktree)"
   },
   {
     "lines": [

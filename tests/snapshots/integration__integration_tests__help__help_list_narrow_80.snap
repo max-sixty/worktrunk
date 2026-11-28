@@ -98,15 +98,10 @@ Usage: [1m[36mwt list[0m [36m[OPTIONS][0m
 Shows uncommitted changes, divergence from the default branch and remote, and 
 optional CI status and LLM summaries.
 
-The table renders progressively: branch names, paths, and commit hashes appear 
-immediately, then status, divergence, and other columns fill in as background 
-git operations complete.
-
 [1m[32mFull mode[0m
 
-[2m--full[0m adds the two columns that reach off-machine: CI status (forge pipeline 
-pass/fail, over the network) and LLM-generated summaries of each branch's 
-changes.
+[2m--full[0m adds the CI status column, fetched from the forge over the network, and 
+LLM-generated summaries of each branch's changes.
 
 [1m[32mExamples[0m
 
@@ -121,18 +116,7 @@ List all worktrees:
 [107m [0m [0m
 [107m [0m [2m○ Showing 4 worktrees, 1 with changes, 2 ahead, hidden: Path  (↕ diverged fro[22m[2m…[0m
 
-Include CI status and LLM summaries:
-
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--full[0m
-[107m [0m [2m  [0m[2m[34mBranch[0m[2m       Status       @±        ^↕        ^…±     Summary              [22m[2m…[0m
-[107m [0m [2m[0m[2m[34m@[0m[2m feature-api  +   ↕⇡     +54   [0m[2m[36m-5[0m[2m   ↑4  ↓1  +234  [0m[2m[36m-24[0m[2m  Refactor API to REST [22m[2m…[0m
-[107m [0m [2m[0m[2m[34m^[0m[2m main             ^⇅                                                        [22m[2m…[0m
-[107m [0m [2m[0m[2m[34m+[0m[2m fix-auth         ↕[0m[2m[36m|[0m[2m                [0m[2m[34m↑2[0m[2m  ↓1   +25  [0m[2m[36m-11[0m[2m  Harden auth with cons[22m[2m…[0m
-[107m [0m [2m[0m[2m[34m+[0m[2m fix-typos        _[0m[2m[36m|[0m[2m                                                        [22m[2m…[0m
-[107m [0m [0m
-[107m [0m [2m[0m[2m[34m○[0m[2m Showing 4 worktrees, 1 with changes, 2 ahead, hidden: Path, Commit, Age, Me[22m[2m…[0m
-
-Include branches that don't have worktrees:
+Include CI status, LLM summaries, and branches without worktrees:
 
 [107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--branches[0m[2m [0m[2m[36m--full[0m
 [107m [0m [2m  [0m[2m[34mBranch[0m[2m       Status       @±        ^↕        ^…±     Summary              [22m[2m…[0m
@@ -159,10 +143,9 @@ Output as JSON for scripting:
  @±       Uncommitted changes, including untracked files: +added -deleted lines 
  ^↕       Commits ahead/behind default branch                                   
  ^…±      Line diffs since the merge-base (three-dot) with the default branch   
- Summary  LLM-generated branch summary; requires [2m--full[0m, [2msummary = true[0m, and    
-          [2mcommit.generation[0m                                                     
+ Summary  LLM-generated branch summary (see LLM summaries)                      
  Remote⇅  Commits ahead/behind tracking branch                                  
- CI       PR/MR number colored by pipeline status; [2m--full[0m only                  
+ CI       PR/MR number colored by pipeline status; shown with [2m--full[0m            
  Path     Worktree directory                                                    
  URL      Dev server URL from project config; dimmed if port is not listening   
  (custom) User-defined custom columns from [2m[list.custom-columns][0m user config    
@@ -183,8 +166,8 @@ The table sizes itself to the terminal. When the columns don't all fit, the
 least important go first — roughly right to left, since the order above runs 
 from identity to nice-to-have — and the summary footer names them ([2mhidden: 
 [2mCommit, Age, Message[0m). A wider terminal brings them back. To pin a set rather 
-than leave it to the width, name the columns in [2m[list] columns[0m; [2m--format=json[0m 
-carries every field at any width.
+than leave it to the width, name the columns in [2m[list] columns[0m; a column named 
+there shows even without [2m--full[0m. [2m--format=json[0m carries every field at any width.
 
 [32mGutter[0m
 
@@ -199,40 +182,94 @@ least:
  [2m/[0m      Local branch without a worktree ([2m--branches[0m)                 
  [2m|[0m      Remote branch, not present locally until fetched ([2m--remotes[0m) 
 
+[32mStatus symbols[0m
+
+The Status column packs five subcolumns, left to right. Working-tree flags 
+combine ([2m+!?[0m); each other subcolumn shows only its highest-priority symbol, top 
+row first, and is blank when nothing applies. JSON output carries each as 
+independent fields.
+
+When space permits, the footer rotates through visible status explanations.
+
+[1mWorking tree[0m
+
+ Symbol          Meaning          
+ ────── ───────────────────────── 
+ [36m+[0m      Staged files              
+ [36m![0m      Modified files (unstaged) 
+ [36m?[0m      Untracked files           
+
+[1mWorktree[0m
+
+ Symbol                                 Meaning                                 
+ ────── ─────────────────────────────────────────────────────────────────────── 
+ [31m✘[0m      Merge conflicts                                                         
+ [33m↻[0m      Rebase, merge, cherry-pick, revert, or bisect in progress               
+ [33m⊟[0m      Prunable (worktree directory or its [2m.git[0m gone)                          
+ [33m⊞[0m      Locked                                                                  
+ [2m⊘[0m      Detached HEAD                                                           
+ [2m⚐[0m      Off the path its branch implies, or the branch is checked out in        
+        another worktree too                                                    
+ [2m/[0m      Branch without a worktree                                               
+
+[1mDefault branch[0m
+
+ Symbol                              Meaning                              
+ ────── ───────────────────────────────────────────────────────────────── 
+ [2m^[0m      Primary worktree                                                  
+ [2m∅[0m      No common ancestor                                                
+ [2m_[0m      Same commit, clean — safe to delete, row dimmed                   
+ [2m⊂[0m      Content integrated via other history — safe to delete, row dimmed 
+ [33m✗[0m      Merging would conflict, counting tracked uncommitted changes      
+ [2m–[0m      Same commit, with uncommitted changes                             
+ [2m↕[0m      Ahead and behind                                                  
+ [2m↑[0m      Ahead                                                             
+ [2m↓[0m      Behind                                                            
+
+[1mRemote[0m
+
+ Symbol     Meaning      
+ ────── ──────────────── 
+ [2m|[0m      In sync          
+ [2m⇡[0m      Ahead            
+ [2m⇣[0m      Behind           
+ [2m⇅[0m      Ahead and behind 
+
+The last subcolumn holds the branch's marker, set with [2mwt config state marker 
+[2mset[0m, usually an emoji. While the table loads, [2m·[0m stands in for a value not yet 
+collected, or one that timed out.
+
 [32mCI status[0m
 
 The CI column shows the branch's open PR/MR — [2m#3035[0m on GitHub, Gitea, and Azure 
 DevOps, [2m!3035[0m on GitLab — colored by pipeline status, or a bare [2m#[0m when no number
  is available (e.g. branch workflows without a PR/MR). Green, blue, red, yellow,
- and gray show the pipeline state; magenta and cyan show the review state. 
-checks object and review states give the JSON form of each value:
+ and gray show the pipeline state; magenta and cyan show the review state:
 
- Indicator        Value                             Meaning                     
- ───────── ──────────────────── ─────────────────────────────────────────────── 
- [32m#[0m green   [2m"passed"[0m             All checks passed                               
- [34m#[0m blue    [2m"running"[0m            Checks in progress                              
- [31m#[0m red     [2m"failed"[0m             One or more checks failed                       
- [33m#[0m yellow  [2m"conflicts"[0m          Merge conflicts with the target branch          
- [90m#[0m gray    [2m"no-ci"[0m              No PR/MR, or no checks configured               
- [33m⚠[0m yellow  [2m"error"[0m              CI status could not be fetched (expired login,  
-                                rate limit, network, etc.)                      
- [35m#[0m magenta [2m"changes_requested"[0m  A reviewer requested changes                    
- [36m#[0m cyan    [2m"pending"[0m            A review is required (e.g. branch protection)   
-                                but not yet given                               
- (blank)   [2mpr[0m and [2mchecks[0m absent Branch never pushed, forge CLI not logged in to 
-                                the host, or no PR/MR and no branch workflow    
+ Indicator                               Meaning                                
+ ───────── ──────────────────────────────────────────────────────────────────── 
+ [32m#[0m green   All checks passed                                                    
+ [34m#[0m blue    Checks in progress                                                   
+ [31m#[0m red     One or more checks failed                                            
+ [33m#[0m yellow  Merge conflicts with the target branch                               
+ [90m#[0m gray    No PR/MR, or no checks configured                                    
+ [33m⚠[0m yellow  CI status could not be fetched (expired login, rate limit, network,  
+           etc.)                                                                
+ [35m#[0m magenta A reviewer requested changes                                         
+ [36m#[0m cyan    A review is required (e.g. branch protection) but not yet given      
+ (blank)   Branch never pushed, forge CLI not logged in to the host, or no      
+           PR/MR and no branch workflow                                         
 
-The two remaining review states have no indicator of their own: [2m"draft"[0m only 
-dims the cell and [2m"approved"[0m leaves the color unchanged.
+A draft PR/MR only dims the cell, and an approved one leaves the color 
+unchanged.
 
 Changes requested (magenta) outranks running checks, while a required review 
-(cyan) only recolors an otherwise green or gray branch. GitLab reports only the 
-[2m"pending"[0m and [2m"draft"[0m review states.
+(cyan) only recolors an otherwise green or gray branch. GitLab reports only 
+required reviews and drafts.
 
 CI cells are clickable links to the PR or pipeline page, and appear dimmed for a
- draft PR/MR ([2m"draft"[0m) or when unpushed local changes make the status stale 
-([2mchecks.stale[0m). Results are cached for 30-60 seconds; use [2mwt config state cache[0m 
-to view or clear.
+ draft PR/MR or when unpushed local changes make the status stale. Results are 
+cached for 30-60 seconds; use [2mwt config state cache[0m to view or clear.
 
 [32mLLM summaries[0m
 
@@ -251,147 +288,48 @@ Git config:
 [107m [0m [2m[36m[list.custom-columns.Ticket][0m
 [107m [0m [2mtemplate = [0m[2m[32m"{{ vars.ticket }}"[0m
 
-The custom columns config covers templates, widths, and drop priority.
-
-[1m[32mStatus symbols[0m
-
-The Status column packs several subcolumns, left to right, each mapping to a 
-schema-2 field in [2m--format=json[0m (schema 1 spells several of them differently — 
-see Schema 1). Working-tree flags are independent and co-occur — any combination
- shows at once. The other subcolumns are mutually exclusive: each shows a single
- symbol, the highest-priority state in top-to-bottom table order, and is blank 
-when nothing applies.
-
-When space permits, the footer rotates through visible status explanations.
-
-[32mWorking tree[0m
-
-Independent flags from [2mgit status[0m; several can show at once (e.g. [2m+!?[0m). Each 
-maps to a boolean in the changes object:
-
- Symbol worktree.changes          Meaning          
- ────── ──────────────── ───────────────────────── 
- [36m+[0m      [2mstaged[0m           Staged files              
- [36m![0m      [2mmodified[0m         Modified files (unstaged) 
- [36m?[0m      [2muntracked[0m        Untracked files           
-
-[2mworktree.changes[0m also reports [2mrenamed[0m and [2mdeleted[0m, which have no dedicated 
-symbol in the column.
-
-[32mWorktree[0m
-
-An in-progress git operation, a worktree-location attribute, or a branch with no
- worktree. One symbol shows, highest priority first ([2m✘ > ↻ > ⊟ > ⊞ > ⊘ > ⚐ > /[0m):
-
- Symbol           JSON                               Meaning                    
- ────── ───────────────────────── ───────────────────────────────────────────── 
- [31m✘[0m      [2mworktree.changes.conflict[0m Merge conflicts                               
-        [2med[0m                                                                      
- [33m↻[0m      [2mworktree.operation[0m        A git operation is in progress; [2mgit status[0m    
-        [2m"rebase"[0m, [2m"merge"[0m,        names it                                      
-        [2m"cherry_pick"[0m, [2m"revert"[0m,                                                
-        [2m"bisect"[0m                                                                
- [33m⊟[0m      [2mworktree.prunable[0m         Prunable (worktree directory or its [2m.git[0m      
-                                  gone)                                         
- [33m⊞[0m      [2mworktree.locked[0m           Locked worktree                               
- [2m⊘[0m      [2mworktree.detached[0m         Detached HEAD                                 
- [2m⚐[0m      [2mworktree.duplicate_branch[0m Branch checked out in more than one worktree  
- [2m⚐[0m      [2mworktree.branch_mismatch[0m  Worktree isn't at the path its branch implies 
- [2m/[0m      no [2mworktree[0m object        Branch without a worktree                     
-
-[32mDefault branch[0m
-
-The single highest-priority state describing the branch's relation to the 
-default branch; blank when none applies (a normal up-to-date branch). Each 
-symbol is one [2mdisplay.state[0m value:
-
- Symb display.sta                            Meaning                            
-  ol      te                                                                    
- ──── ─────────── ───────────────────────────────────────────────────────────── 
- [2m^[0m    [2m"is_main"[0m   The primary worktree (the repo's home worktree)               
- [2m∅[0m    [2m"orphan"[0m    No common ancestor with the default branch                    
- [2m_[0m    [2m"empty"[0m     Same commit as the default branch, working tree clean — safe  
-                  to remove; row dimmed                                         
- [2m⊂[0m    [2m"integrated[0m Content integrated into the default branch or merge target    
-      [2m"[0m           via different history; the matching check is in               
-                  [2mdefault_branch.integration.reason[0m; row dimmed                 
- [33m✗[0m    [2m"would_conf[0m Merging into the default branch would conflict (simulated     
-      [2mlict"[0m       with [2mgit merge-tree[0m) and the branch isn't already integrated; 
-                  with [2m--full[0m, the check includes tracked uncommitted changes   
- [2m–[0m    [2m"same_commi[0m Same commit as the default branch, but with uncommitted       
-      [2mt"[0m          changes                                                       
- [2m↕[0m    [2m"diverged"[0m  Both ahead of and behind the default branch                   
- [2m↑[0m    [2m"ahead"[0m     Has commits the default branch doesn't                        
- [2m↓[0m    [2m"behind"[0m    Missing commits the default branch has                        
-
-Rows are dimmed when safe to delete — [2m_[0m ([2m"empty"[0m) or [2m⊂[0m ([2m"integrated"[0m).
-
-[32mRemote[0m
-
-Relation to the tracking branch, derived from the [2mupstream.ahead[0m / 
-[2mupstream.behind[0m counts; blank when there is no upstream:
-
- Symbol       upstream              Meaning        
- ────── ───────────────────── ──────────────────── 
- [2m|[0m      [2mahead[0m 0, [2mbehind[0m 0     In sync with remote  
- [2m⇡[0m      [2mahead[0m > 0             Ahead of remote      
- [2m⇣[0m      [2mbehind[0m > 0            Behind remote        
- [2m⇅[0m      [2mahead[0m > 0, [2mbehind[0m > 0 Diverged from remote 
-
-[32mMarker[0m
-
-The last subcolumn shows the branch's marker, set with
-[2mwt config state marker set[0m — usually an
-emoji saying what the branch is for. It reads back as the item's [2mmarker[0m
-field.
-
-[32mPlaceholder symbols[0m
-
-These appear across all columns while the table is loading:
-
- Symbol                 Meaning                  
- ────── ──────────────────────────────────────── 
- [2m·[0m      Data is loading, or collection timed out 
+[2mwt config --help[0m covers their templates, widths, and drop priority under Custom 
+columns.
 
 [2m────────────────────────────────────────────────────────────────────────────────[0m
 
 [1m[32mJSON output[0m
 
-[2m--format=json[0m emits schema 2 by default: the envelope format below. Set
-[2m[list] json-schema = 1[0m to retain the original bare-array format.
-
-[32mSchema 2[0m
-
-One envelope object. Items carry independent facts; rendered strings
-(including the collapsed Status value) live under [2mdisplay[0m:
+[2m--format=json[0m emits one envelope object. Items carry independent facts; rendered
+ strings (including the collapsed Status value) live under [2mdisplay[0m:
 
 [107m [0m [2m{[0m
 [107m [0m [2m  "schema": 2,[0m
 [107m [0m [2m  "repo": {[0m
 [107m [0m [2m    "default_branch": "main",[0m
 [107m [0m [2m    "forge": {"url": "https://github.com/org/repo", "provider": "github",[0m
-[107m [0m [2m "host": "github.com", "owner": "org", "name": "repo", "remote": "origin"}[0m
+[107m [0m [2m              "host": "github.com", "owner": "org", "name": "repo",[0m
+[107m [0m [2m              "remote": "origin"}[0m
 [107m [0m [2m  },[0m
 [107m [0m [2m  "collected": {"ci": false, "summary": false},[0m
 [107m [0m [2m  "items": [[0m
 [107m [0m [2m    {[0m
 [107m [0m [2m      "branch": "feature",[0m
-[107m [0m [2m "head": {"sha": "05a4a45d…", "short_sha": "05a4a45", "subject": "Add login
-[107m [0m page",[0m
+[107m [0m [2m      "head": {"sha": "05a4a45d…", "short_sha": "05a4a45",[0m
+[107m [0m [2m               "subject": "Add login page",[0m
 [107m [0m [2m               "committed_at": "2025-01-01T08:00:00Z"},[0m
-[107m [0m [2m "worktree": {"path": "/home/user/repo.feature", "modified_at":
-[107m [0m "2025-01-01T09:30:00Z",[0m
-[107m [0m [2m "main": false, "current": true, "previous": false, "detached": false,[0m
-[107m [0m [2m                   "branch_mismatch": false, "duplicate_branch": false,[0m
-[107m [0m [2m "changes": {"staged": false, "modified": true, "untracked": false,[0m
-[107m [0m [2m "renamed": false, "deleted": false, "conflicted": false,[0m
+[107m [0m [2m      "worktree": {"path": "/home/user/repo.feature",[0m
+[107m [0m [2m                   "modified_at": "2025-01-01T09:30:00Z",[0m
+[107m [0m [2m                   "main": false, "current": true, "previous": false,[0m
+[107m [0m [2m                   "detached": false, "branch_mismatch": false,[0m
+[107m [0m [2m                   "duplicate_branch": false,[0m
+[107m [0m [2m                   "changes": {"staged": false, "modified": true,[0m
+[107m [0m [2m                               "untracked": false, "renamed": false,[0m
+[107m [0m [2m                               "deleted": false, "conflicted": false,[0m
 [107m [0m [2m                               "diff": {"added": 10, "deleted": 2}}},[0m
-[107m [0m [2m "default_branch": {"ahead": 3, "behind": 1, "diff": {"added": 50, "deleted":
-[107m [0m 20},[0m
-[107m [0m [2m "orphan": false, "integration": null, "merge_conflicts": false},[0m
-[107m [0m [2m "upstream": {"remote": "origin", "branch": "feature", "ahead": 0, "behind":
-[107m [0m 2},[0m
-[107m [0m [2m "display": {"state": "diverged", "symbols": "!↕", "statusline": "feature …"}[0m
+[107m [0m [2m      "default_branch": {"ahead": 3, "behind": 1,[0m
+[107m [0m [2m                         "diff": {"added": 50, "deleted": 20},[0m
+[107m [0m [2m                         "orphan": false, "integration": null,[0m
+[107m [0m [2m                         "merge_conflicts": false},[0m
+[107m [0m [2m      "upstream": {"remote": "origin", "branch": "feature",[0m
+[107m [0m [2m                   "ahead": 0, "behind": 2},[0m
+[107m [0m [2m      "display": {"state": "diverged", "symbols": "!↕",[0m
+[107m [0m [2m                  "statusline": "feature …"}[0m
 [107m [0m [2m    }[0m
 [107m [0m [2m  ][0m
 [107m [0m [2m}[0m
@@ -407,6 +345,40 @@ How "no value" reads:
 
 jq treats absent and [2mnull[0m identically in path expressions, so filters need
 no null checks; [2mhas()[0m distinguishes the two when it matters.
+
+Examples:
+
+[107m [0m [2m# Current worktree path (for scripts)[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[36m-r[0m[2m [0m[2m[32m'.items[] | select(.worktree.current) | [0m
+[107m [0m [2m[32m.worktree.path'[0m
+[107m [0m [0m
+[107m [0m [2m# Branches with uncommitted changes[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree.changes.modified)'[0m
+[107m [0m [0m
+[107m [0m [2m# Worktrees with merge conflicts[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree.changes.conflicted)'[0m
+[107m [0m [0m
+[107m [0m [2m# Branches ahead of main (needs merging)[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.default_branch.ahead > 0) | [0m
+[107m [0m [2m[32m.branch'[0m
+[107m [0m [0m
+[107m [0m [2m# Integrated branches (safe to remove)[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.display.state == "integrated" [0m
+[107m [0m [2m[32mor .display.state == "empty") | .branch'[0m
+[107m [0m [0m
+[107m [0m [2m# Branches without worktrees[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--branches[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree == null) | [0m
+[107m [0m [2m[32m.branch'[0m
+[107m [0m [0m
+[107m [0m [2m# Worktrees ahead of upstream (needs pushing)[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.upstream.ahead > 0) | {branch, [0m
+[107m [0m [2m[32mahead: .upstream.ahead}'[0m
+[107m [0m [0m
+[107m [0m [2m# Stale CI (local changes not reflected in CI)[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--full[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.checks.stale) | .branch'[0m
+
+A JSON Schema for the envelope is published at 
+worktrunk.dev/schema/list-v2.json.
 
 Envelope fields:
 
@@ -599,11 +571,20 @@ the upstream target).
 
 [32mstate values[0m
 
-The single highest-priority state describing the branch's relation to the 
-default branch; absent when none applies (a normal up-to-date branch). Each 
-value is one Default-branch symbol — see Default branch for the symbol and the 
-full meaning of each value ([2m"is_main"[0m, [2m"orphan"[0m, [2m"empty"[0m, [2m"integrated"[0m, 
-[2m"would_conflict"[0m, [2m"same_commit"[0m, [2m"diverged"[0m, [2m"ahead"[0m, [2m"behind"[0m).
+[2mdisplay.state[0m is the Default branch symbol, as a string:
+
+      Value                                  Symbol                             
+ ──────────────── ───────────────────────────────────────────────────────────── 
+ [2m"is_main"[0m        [2m^[0m                                                             
+ [2m"orphan"[0m         [2m∅[0m                                                             
+ [2m"empty"[0m          [2m_[0m                                                             
+ [2m"integrated"[0m     [2m⊂[0m (which check matched is in                                  
+                  [2mdefault_branch.integration.reason[0m)                            
+ [2m"would_conflict"[0m [33m✗[0m                                                             
+ [2m"same_commit"[0m    [2m–[0m                                                             
+ [2m"diverged"[0m       [2m↕[0m                                                             
+ [2m"ahead"[0m          [2m↑[0m                                                             
+ [2m"behind"[0m         [2m↓[0m                                                             
 
 [32mintegration reasons[0m
 
@@ -631,86 +612,10 @@ cheapest-first and the first match wins. See Default branch for symbols.
 when the forge reports no review signal. CI status shows how each renders. The 
 vocabulary matches Claude Code's statusline [2mpr.review_state[0m field.
 
-[107m [0m [2m# Current worktree path (for scripts)[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[36m-r[0m[2m [0m[2m[32m'.items[] | select(.worktree.current) | [0m
-[107m [0m [2m[32m.worktree.path'[0m
-[107m [0m [0m
-[107m [0m [2m# Branches with uncommitted changes[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree.changes.modified)'[0m
-[107m [0m [0m
-[107m [0m [2m# Worktrees with merge conflicts[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree.changes.conflicted)'[0m
-[107m [0m [0m
-[107m [0m [2m# Branches ahead of main (needs merging)[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.default_branch.ahead > 0) | [0m
-[107m [0m [2m[32m.branch'[0m
-[107m [0m [0m
-[107m [0m [2m# Integrated branches (safe to remove)[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.display.state == "integrated" [0m
-[107m [0m [2m[32mor .display.state == "empty") | .branch'[0m
-[107m [0m [0m
-[107m [0m [2m# Branches without worktrees[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--branches[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree == null) | [0m
-[107m [0m [2m[32m.branch'[0m
-[107m [0m [0m
-[107m [0m [2m# Worktrees ahead of upstream (needs pushing)[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.upstream.ahead > 0) | {branch, [0m
-[107m [0m [2m[32mahead: .upstream.ahead}'[0m
-[107m [0m [0m
-[107m [0m [2m# Stale CI (local changes not reflected in CI)[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--full[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.checks.stale) | .branch'[0m
-
-A JSON Schema for the envelope is published at
-worktrunk.dev/schema/list-v2.json.
-
-[32mSchema 1[0m
-
-The original bare-array format — one object per row, no envelope — selected by
-[2m[list] json-schema = 1[0m. Its fields all have a schema-2 home:
-
-                 Schema 1                               Schema 2                
- ──────────────────────────────────────── ───────────────────────────────────── 
- [2mbranch[0m                                   [2mbranch[0m                                
- [2mpath[0m                                     [2mworktree.path[0m                         
- [2mkind[0m                                     the row's shape — a [2mworktree[0m object   
-                                          means [2m"worktree"[0m, no [2mworktree[0m object  
-                                          means [2m"branch"[0m                        
- [2mcommit.sha[0m, [2m.short_sha[0m, [2m.message[0m         [2mhead.sha[0m, [2m.short_sha[0m, [2m.subject[0m        
- [2mcommit.timestamp[0m (Unix)                  [2mhead.committed_at[0m (RFC 3339 UTC)      
- [2mworking_tree.staged[0m, [2m.modified[0m,          [2mworktree.changes.*[0m                    
- [2m.untracked[0m, [2m.renamed[0m, [2m.deleted[0m, [2m.diff[0m                                          
- [2moperation_state[0m [2m"conflicts"[0m              [2mworktree.changes.conflicted[0m           
- [2moperation_state[0m [2m"rebase"[0m, [2m"merge"[0m, …     [2mworktree.operation[0m                    
- [2mmain_state[0m                               [2mdisplay.state[0m                         
- [2mintegration_reason[0m                       [2mdefault_branch.integration.reason[0m     
-                                          (snake_case, and it reports           
-                                          [2m"same_commit"[0m rather than folding it  
-                                          into [2mmain_state[0m)                      
- [2mmain.ahead[0m, [2m.behind[0m, [2m.diff[0m               [2mdefault_branch.ahead[0m, [2m.behind[0m, [2m.diff[0m  
- [2mremote.name[0m, [2m.branch[0m, [2m.ahead[0m, [2m.behind[0m    [2mupstream.remote[0m, [2m.branch[0m, [2m.ahead[0m,     
-                                          [2m.behind[0m                               
- [2mworktree.state[0m                           [2mworktree.locked[0m, [2m.prunable[0m,           
-                                          [2m.duplicate_branch[0m, [2m.branch_mismatch[0m — 
-                                          independent, so they co-occur         
- [2mworktree.reason[0m                          [2mworktree.locked.reason[0m,               
-                                          [2mworktree.prunable.reason[0m              
- [2mworktree.detached[0m                        [2mworktree.detached[0m                     
- [2mis_main[0m, [2mis_current[0m, [2mis_previous[0m         [2mworktree.main[0m, [2m.current[0m, [2m.previous[0m    
- [2mci.status[0m                                [2mchecks.status[0m, plus the shapes        
-                                          described under checks object         
- [2mci.source[0m, [2mci.stale[0m                      [2mchecks.source[0m, [2mchecks.stale[0m           
- [2mci.number[0m, [2mci.url[0m, [2mci.review_state[0m       [2mpr.number[0m, [2mpr.url[0m, [2mpr.review[0m          
- [2mci.repo[0m, [2mci.repo_url[0m                     [2mpr.repo[0m, [2mpr.repo.url[0m                  
- [2mrepo[0m, [2mrepo_url[0m                           the envelope's [2mrepo.forge[0m,            
-                                          [2mrepo.forge.url[0m                        
- [2murl[0m, [2murl_active[0m                          [2mdev_server.url[0m, [2mdev_server.listening[0m  
- [2msummary[0m, [2mvars[0m, [2mmarker[0m                    [2msummary[0m, [2mvars[0m, [2mmarker[0m                 
- [2mstatusline[0m, [2msymbols[0m, [2mcolumns[0m             [2mdisplay.statusline[0m, [2mdisplay.symbols[0m,  
-                                          [2mdisplay.columns[0m                       
-
-The envelope's [2mrepo.default_branch[0m and [2mcollected[0m have no schema-1 equivalent, 
-and schema 2 separates "nothing to report" from "not determined" — see How "no 
-value" reads.
+[2m[list] json-schema = 1[0m selects the retired schema-1 format, a bare array of 
+rows; 
+https://github.com/max-sixty/worktrunk/blob/v0.83.0/docs/src/content/docs/list.md#schema-1
+ maps its fields to schema 2.
 
 Missing a field that would be generally useful? Open an issue at 
 https://github.com/max-sixty/worktrunk.
