@@ -504,7 +504,7 @@ The line carries the same cells as the worktree's row in `wt list`. A stale CI s
 ### Output formats
 
 - `table` (default): `branch  status  @±  ^↕  ^…±  Remote⇅  CI  URL`
-- `json`: the current [`wt list --format=json`](https://worktrunk.dev/list/#json-output) schema, as a one-item envelope
+- `json`: the [`wt list --format=json`](https://worktrunk.dev/list/#json-output) output for this one item
 - `claude-code`: the `table` cells, preceded by `dir` and followed by `model  context  pace`
 
 A cell with nothing to show is left out, so most lines are shorter than that. A line that overruns the terminal drops whole cells, least important first.
