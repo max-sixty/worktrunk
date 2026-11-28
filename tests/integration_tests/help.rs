@@ -298,20 +298,23 @@ fn test_help_list_narrow_terminal() {
     });
 }
 
-/// In narrow short help, clap lays out the options at the terminal width:
-/// descriptions move under their options with no whitespace-only rows and no
-/// line past the edge. The title line is clap's `{name} - {about}`, which clap
-/// doesn't fit to the width, so it is skipped.
+/// In narrow short help, every line fits: clap lays out the options at the
+/// terminal width (descriptions move under their options, with no
+/// whitespace-only rows), and the help path wraps the `{name} - {about}` title
+/// and the usage line, which clap prints whole.
 #[rstest]
-fn test_short_help_narrow(#[values(38, 40)] columns: usize) {
+fn test_short_help_narrow(
+    #[values(38, 40)] columns: usize,
+    #[values("list", "switch", "remove")] command: &str,
+) {
     let mut cmd = wt_command();
     cmd.env("COLUMNS", columns.to_string());
-    cmd.args(["list", "-h"]);
+    cmd.args([command, "-h"]);
     let output = cmd.output().expect("failed to run command");
     let stdout = String::from_utf8_lossy(&output.stdout)
         .ansi_strip()
         .into_owned();
-    for line in stdout.lines().skip(1) {
+    for line in stdout.lines() {
         assert!(
             line.is_empty() || !line.trim().is_empty(),
             "whitespace-only row at {columns} columns:\n{stdout}"
@@ -320,13 +323,16 @@ fn test_short_help_narrow(#[values(38, 40)] columns: usize) {
             line.chars().count() <= columns,
             "line past {columns} columns: {line:?}\n{stdout}"
         );
+        assert!(
+            line.is_empty() || !line.ends_with(' '),
+            "trailing space at {columns} columns: {line:?}"
+        );
     }
 }
 
-/// The `wt hook` functions table keeps each column at least as wide as its
-/// longest word where the width allows, and breaks only the identifiers too
-/// long for a fair share of it, after `_`. The short `Example` and
-/// `Description` headers stay whole.
+/// The `wt hook` functions table takes the widths that give it the fewest
+/// lines, breaking only identifiers too long for an even share of the width,
+/// after `_` or `(`. Headers and ordinary words stay whole.
 #[rstest]
 fn test_help_hook_functions_table(#[values(60, 80)] columns: usize) {
     let mut cmd = wt_command();

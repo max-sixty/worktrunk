@@ -110,12 +110,12 @@ Approved commands are saved to [2m~/.config/worktrunk/approvals.toml[0m. Re-ap
 [2mwt config approvals list[0m reads the state without prompting or writing it, so an orchestrator can find out whether a non-interactive run will stop for approval before scheduling one. [2m--format=json[0m emits:
 
 [107m [0m [2m{[0m
-[107m [0m [2m  "state": [0m[2m[32m"approval_required"[0m[2m,[0m
-[107m [0m [2m  "commands": [[0m
-[107m [0m [2m    {"phase": [0m[2m[32m"post-start"[0m[2m, "name": [0m[2m[32m"dev"[0m[2m, "template": [0m[2m[32m"npm run dev"[0m[2m, "approved": [0m[2m[33mfalse[0m[2m},[0m
-[107m [0m [2m    {"phase": [0m[2m[32m"pre-merge"[0m[2m, "template": [0m[2m[32m"cargo test"[0m[2m, "approved": [0m[2m[33mtrue[0m[2m}[0m
+[107m [0m [2m  [0m[2m"state"[0m[2m: [0m[2m[32m"approval_required"[0m[2m,[0m
+[107m [0m [2m  [0m[2m"commands"[0m[2m: [[0m
+[107m [0m [2m    {[0m[2m"phase"[0m[2m: [0m[2m[32m"post-start"[0m[2m, [0m[2m"name"[0m[2m: [0m[2m[32m"dev"[0m[2m, [0m[2m"template"[0m[2m: [0m[2m[32m"npm run dev"[0m[2m, [0m[2m"approved"[0m[2m: [0m[2m[33mfalse[0m[2m},[0m
+[107m [0m [2m    {[0m[2m"phase"[0m[2m: [0m[2m[32m"pre-merge"[0m[2m, [0m[2m"template"[0m[2m: [0m[2m[32m"cargo test"[0m[2m, [0m[2m"approved"[0m[2m: [0m[2m[33mtrue[0m[2m}[0m
 [107m [0m [2m  ],[0m
-[107m [0m [2m  "stale": [[0m[2m[32m"some removed command"[0m[2m][0m
+[107m [0m [2m  [0m[2m"stale"[0m[2m: [[0m[2m[32m"some removed command"[0m[2m][0m
 [107m [0m [2m}[0m
 
 [2mstate[0m is [2mno_commands[0m (the project declares none), [2mapproval_required[0m (at least one is unapproved), or [2mapproved[0m. [2mname[0m is absent for an unnamed command and for the commit-template fragment.

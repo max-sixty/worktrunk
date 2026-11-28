@@ -53,7 +53,7 @@ Usage: [1m[36mwt config state get[0m [36m[OPTIONS][0m
 [1m[32mOptions:[0m
       [1m[36m--format[0m[36m [0m[36m<FORMAT>[0m
           Output format
-          
+
           [default: table]
           [possible values: table, json]
 

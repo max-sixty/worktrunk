@@ -1,17 +1,27 @@
-//! Word wrapping and truncation for styled text.
+//! Word wrapping for styled text.
 //!
 //! Text arrives as styled segments ([`StyledString`]): a Markdown parser's
-//! inline events, a highlighter's tokens, or an ANSI string split by
-//! `ansi-str`. It leaves as one [`StyledLine`] per output line. Every segment
-//! renders with its own style and closes it, so a break never strands a style
-//! and no line has to re-open what the one before it left open.
+//! inline events, or an ANSI string split by [`spans_from_ansi`]. It leaves as
+//! one [`StyledLine`] per output line. Every segment renders with its own style
+//! and closes it, so a break never strands a style, and a hyperlink open at a
+//! break is closed at the line's end and opened again on the next line.
+//!
+//! Lines break where Unicode line breaking (UAX #14) allows, as in textwrap:
+//! after spaces, between ideographs, after a slash. Two kinds of opportunity
+//! are dropped, since breaking there misleads a reader who copies the text: a
+//! hyphen breaks only between two letters or digits and never inside a word
+//! that starts with one (a command-line flag such as `--no-progressive`), and
+//! nothing breaks inside a URL. A tab advances to the next 8-column stop and
+//! stays a tab.
 
-use anstyle::{AnsiColor, Color, Effects, RgbColor, Style};
+use anstyle::Style;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::line::{StyledLine, StyledString};
-use super::visual_width;
+
+/// Columns between tab stops, as terminals set them.
+const TAB_STOP: usize = 8;
 
 /// What to do with a word wider than its line.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -19,18 +29,209 @@ pub enum LongWords {
     /// Leave it whole, past the width, so a URL or path stays intact.
     Keep,
     /// Break it across lines, after punctuation where that uses at least half
-    /// the line. Table cells take this, since their columns must stay aligned.
+    /// the line, and never leaving a tail of one or two characters. Table cells
+    /// take this, since their columns must stay aligned.
     Break,
 }
 
-/// Wrap `content` at spaces to `width` columns.
-///
-/// The first line starts with `first` and every later line with `rest`. Both
-/// count toward the width, so `rest` sets the hanging indent. Spaces before
-/// the first word stay on the first line. A break drops the spaces it falls
-/// on, and no line ends in spaces. Runs of spaces between words on one line
-/// are kept, which keeps code aligned. Adjacent segments with the same style
-/// merge.
+/// The result of a layout: its lines, and how many breaks fell where a reader
+/// would rather they didn't.
+pub struct Wrapped {
+    pub lines: Vec<StyledLine>,
+    /// Words broken partway, which only [`LongWords::Break`] does.
+    pub broken_words: usize,
+    /// Breaks between two words of one styled segment, such as an inline code
+    /// span.
+    pub span_breaks: usize,
+}
+
+/// Text with its break opportunities found once, so it can be laid out at
+/// many widths.
+pub struct Prepared {
+    pieces: Vec<Piece>,
+}
+
+/// The text between two break opportunities: a word, then the whitespace a
+/// break there drops.
+#[derive(Default)]
+struct Piece {
+    word: Vec<Atom>,
+    space: Vec<Atom>,
+}
+
+/// A run of one segment's text. An escape (a hyperlink boundary) takes no
+/// columns.
+#[derive(Clone)]
+struct Atom {
+    text: String,
+    style: Option<Style>,
+    /// The index of the segment it came from.
+    segment: usize,
+}
+
+impl Atom {
+    fn is_escape(&self) -> bool {
+        self.text.starts_with('\x1b')
+    }
+}
+
+impl Prepared {
+    pub fn new(content: &[StyledString]) -> Self {
+        let mut plain = String::new();
+        let mut atoms: Vec<(usize, Atom)> = Vec::new();
+        for (segment, span) in content.iter().enumerate() {
+            atoms.push((
+                plain.len(),
+                Atom {
+                    text: span.text.clone(),
+                    style: span.style,
+                    segment,
+                },
+            ));
+            if !span.text.starts_with('\x1b') {
+                plain.push_str(&span.text);
+            }
+        }
+
+        // Cut the atoms at each break opportunity into pieces. An escape at an
+        // opportunity goes with the text after it.
+        let styled: Vec<(usize, usize)> = atoms
+            .iter()
+            .filter(|(_, atom)| atom.style.is_some() && !atom.is_escape())
+            .map(|(start, atom)| (*start, start + atom.text.len()))
+            .collect();
+        let breaks = break_opportunities(&plain, &styled);
+        let mut pieces: Vec<Vec<Atom>> = vec![Vec::new(); breaks.len().max(1)];
+        let mut piece = 0;
+        for (start, atom) in atoms {
+            if atom.is_escape() {
+                while piece + 1 < pieces.len() && breaks[piece] <= start {
+                    piece += 1;
+                }
+                pieces[piece].push(atom);
+                continue;
+            }
+            let mut offset = start;
+            let mut text = atom.text.as_str();
+            while !text.is_empty() {
+                while piece + 1 < pieces.len() && breaks[piece] <= offset {
+                    piece += 1;
+                }
+                let end = breaks[piece].saturating_sub(offset).min(text.len());
+                let end = if end == 0 { text.len() } else { end };
+                pieces[piece].push(Atom {
+                    text: text[..end].to_string(),
+                    ..atom.clone()
+                });
+                offset += end;
+                text = &text[end..];
+            }
+        }
+
+        let pieces = pieces.into_iter().map(split_trailing_space).collect();
+        Self { pieces }
+    }
+
+    /// The width of the widest word no wider than `limit`.
+    pub fn widest_word_within(&self, limit: usize) -> usize {
+        self.pieces
+            .iter()
+            .map(|p| width_of(&p.word, 0))
+            .filter(|&w| w <= limit)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Lay the text out at `width` columns. The first line starts with
+    /// `first` and every later line with `rest`; both count toward the
+    /// width, so `rest` sets the hanging indent. Whitespace before the first
+    /// word stays on the first line; a break drops the whitespace it falls
+    /// on, and no line ends in whitespace.
+    pub fn layout(
+        &self,
+        width: usize,
+        first: &StyledLine,
+        rest: &StyledLine,
+        long_words: LongWords,
+    ) -> Wrapped {
+        let rest_width = rest.width();
+        let mut lines = Vec::new();
+        let mut line = first.clone();
+        let mut column = first.width();
+        let mut has_word = false;
+        let mut pending: &[Atom] = &[];
+        let mut last_segment: Option<(usize, Option<Style>)> = None;
+        let mut broken_words = 0;
+        let mut span_breaks = 0;
+        // The opener of a hyperlink the text has opened and not yet closed.
+        let mut open: Option<String> = None;
+
+        for piece in &self.pieces {
+            let space_width = width_of(pending, column);
+            let word_width = width_of(&piece.word, column + space_width);
+            if has_word && !piece.word.is_empty() && column + space_width + word_width > width {
+                let next = piece.word.iter().find(|a| !a.is_escape());
+                if let (Some((segment, Some(_))), Some(next)) = (last_segment, next)
+                    && next.segment == segment
+                {
+                    span_breaks += 1;
+                }
+                next_line(&mut lines, &mut line, rest, &open);
+                column = rest_width;
+                has_word = false;
+            } else if has_word || lines.is_empty() {
+                for atom in pending {
+                    push_atom(&mut line, atom, &mut open);
+                }
+                column += space_width;
+            }
+            pending = &piece.space;
+            if piece.word.is_empty() {
+                continue;
+            }
+
+            let mut word = piece.word.clone();
+            while long_words == LongWords::Break && column + width_of(&word, column) > width {
+                let room = width.saturating_sub(column);
+                if room == 0 {
+                    if rest_width >= width {
+                        break;
+                    }
+                    next_line(&mut lines, &mut line, rest, &open);
+                    column = rest_width;
+                    continue;
+                }
+                let (head, tail) = split_word(&word, room, width.saturating_sub(rest_width));
+                for atom in &head {
+                    push_atom(&mut line, atom, &mut open);
+                }
+                broken_words += 1;
+                next_line(&mut lines, &mut line, rest, &open);
+                column = rest_width;
+                word = tail;
+            }
+            let word_width = width_of(&word, column);
+            for atom in &word {
+                push_atom(&mut line, atom, &mut open);
+            }
+            column += word_width;
+            has_word = true;
+            last_segment = word
+                .iter()
+                .rev()
+                .find(|a| !a.is_escape())
+                .map(|a| (a.segment, a.style));
+        }
+        lines.push(line);
+        Wrapped {
+            lines,
+            broken_words,
+            span_breaks,
+        }
+    }
+}
+
+/// Wrap `content` to `width` columns; see [`Prepared::layout`].
 pub fn wrap_spans(
     content: &[StyledString],
     width: usize,
@@ -38,134 +239,84 @@ pub fn wrap_spans(
     rest: &StyledLine,
     long_words: LongWords,
 ) -> Vec<StyledLine> {
-    let rest_width = rest.width();
-    let mut lines = Vec::new();
-    let mut line = first.clone();
-    let mut line_width = first.width();
-    let mut has_word = false;
-    let mut spaces: Vec<StyledString> = Vec::new();
-    let mut spaces_width = 0;
+    Prepared::new(content)
+        .layout(width, first, rest, long_words)
+        .lines
+}
 
-    for token in tokenize(content) {
-        if token.space {
-            if has_word || lines.is_empty() {
-                spaces_width += token.width;
-                spaces.extend(token.segments);
-            }
-            continue;
-        }
-        if has_word && line_width + spaces_width + token.width > width {
-            lines.push(std::mem::replace(&mut line, rest.clone()));
-            line_width = rest_width;
-            spaces.clear();
-            spaces_width = 0;
-        }
-        for segment in spaces.drain(..) {
-            push_merged(&mut line, segment);
-        }
-        line_width += spaces_width;
-        spaces_width = 0;
-
-        let mut word = token.segments;
-        let mut word_width = token.width;
-        while long_words == LongWords::Break && line_width + word_width > width {
-            let room = width.saturating_sub(line_width);
-            if room == 0 {
-                lines.push(std::mem::replace(&mut line, rest.clone()));
-                line_width = rest_width;
-                if rest_width >= width {
-                    break;
-                }
-                continue;
-            }
-            let (head, tail) = split_word(&word, room);
-            for segment in head {
-                push_merged(&mut line, segment);
-            }
-            lines.push(std::mem::replace(&mut line, rest.clone()));
-            line_width = rest_width;
-            word_width = tail.iter().map(StyledString::width).sum();
-            word = tail;
-        }
-        for segment in word {
-            push_merged(&mut line, segment);
-        }
-        line_width += word_width;
-        has_word = true;
+/// Wrap an ANSI-styled line to `width`, hanging its continuations at its
+/// indent, behind `mark` when given. `first` prefixes the first line and counts
+/// toward the width, as it does in every continuation. A line that fits comes
+/// back unchanged, escapes and all, after `first`.
+pub fn wrap_ansi_line(
+    styled: &str,
+    width: usize,
+    first: &StyledLine,
+    mark: Option<StyledString>,
+) -> Vec<String> {
+    let lines = wrap_hanging(&spans_from_ansi(styled), width, first, mark);
+    if lines.len() == 1 {
+        return vec![first.render() + styled];
     }
-    lines.push(line);
-    lines
+    lines.iter().map(StyledLine::render).collect()
 }
 
-/// The width of the widest word in `content`: the narrowest column it fits
-/// without a word breaking.
-pub fn widest_word(content: &[StyledString]) -> usize {
-    tokenize(content)
-        .into_iter()
-        .filter(|token| !token.space)
-        .map(|token| token.width)
-        .max()
-        .unwrap_or(0)
+/// Wrap `spans` to `width` after `first`, continuations hanging at the text's
+/// indent, behind `mark` when given. The indent is capped at half the width.
+pub fn wrap_hanging(
+    spans: &[StyledString],
+    width: usize,
+    first: &StyledLine,
+    mark: Option<StyledString>,
+) -> Vec<StyledLine> {
+    let mut rest = first.clone();
+    let indent = leading_spaces(spans).min(width.saturating_sub(first.width()) / 2);
+    rest.push_raw(" ".repeat(indent));
+    if let Some(mark) = mark {
+        rest.push(mark);
+    }
+    wrap_spans(spans, width, first, &rest, LongWords::Keep)
 }
 
-/// Wrap an ANSI-styled line at spaces to `width`, hanging continuations at the
-/// line's indent. A line that fits comes back unchanged, escapes and all.
+/// Wrap an ANSI-styled line to `width`, continuations hanging at its indent.
+/// A line that fits comes back unchanged.
 pub fn wrap_styled_text(styled: &str, width: usize) -> Vec<String> {
-    if width == 0 || visual_width(styled) <= width {
+    if width == 0 {
         return vec![styled.to_string()];
     }
-    let spans = spans_from_ansi(styled);
-    let mut rest = StyledLine::new();
-    rest.push_raw(" ".repeat(leading_spaces(&spans).min(width / 2)));
-    wrap_spans(&spans, width, &StyledLine::new(), &rest, LongWords::Keep)
-        .iter()
-        .map(StyledLine::render)
-        .collect()
+    wrap_ansi_line(styled, width, &StyledLine::new(), None)
 }
 
-/// Truncate `line` to `width` columns, its last column an `ellipsis`. The
-/// ellipsis takes that column even after spaces, so the chopped rows of a
-/// table end in a column of ellipses at the edge.
-pub fn chop_line(line: StyledLine, width: usize, ellipsis: StyledString) -> StyledLine {
-    if line.width() <= width {
-        return line;
+/// Split an ANSI-styled string into styled segments.
+///
+/// anstream reads the SGR styles. A hyperlink's OSC 8 opener and closer each
+/// become a segment of their own, which takes no columns.
+pub fn spans_from_ansi(styled: &str) -> Vec<StyledString> {
+    let mut parser = anstream::adapter::WinconBytes::new();
+    let mut spans = Vec::new();
+    let mut rest = styled;
+    loop {
+        let (text, link) = match osc8::Hyperlink::parse(rest) {
+            Ok(Some((_, range))) => (&rest[..range.start], Some(range)),
+            _ => (rest, None),
+        };
+        for (style, text) in parser.extract_next(text.as_bytes()) {
+            spans.push(StyledString {
+                text,
+                style: (!style.is_plain()).then_some(style),
+            });
+        }
+        let Some(range) = link else {
+            break;
+        };
+        spans.push(StyledString::raw(&rest[range.clone()]));
+        rest = &rest[range.end..];
     }
-    let (head, _) = split_at_width(&line.segments, width.saturating_sub(ellipsis.width()));
-    let mut chopped = StyledLine { segments: head };
-    chopped.push(ellipsis);
-    chopped
-}
-
-/// Replace tabs with spaces up to the next multiple of `tab_width` columns,
-/// so that a wrapped or gutter-quoted line keeps the indent a tab gave it.
-pub fn expand_tabs(line: StyledLine, tab_width: usize) -> StyledLine {
-    if !line.segments.iter().any(|s| s.text.contains('\t')) {
-        return line;
-    }
-    let mut column = 0;
-    let segments = line
-        .segments
-        .into_iter()
-        .map(|segment| {
-            let mut text = String::with_capacity(segment.text.len());
-            for grapheme in segment.text.graphemes(true) {
-                if grapheme == "\t" {
-                    let pad = tab_width - column % tab_width;
-                    text.push_str(&" ".repeat(pad));
-                    column += pad;
-                } else {
-                    text.push_str(grapheme);
-                    column += grapheme.width();
-                }
-            }
-            StyledString { text, ..segment }
-        })
-        .collect();
-    StyledLine { segments }
+    spans
 }
 
 /// The number of spaces `spans` start with.
-pub fn leading_spaces(spans: &[StyledString]) -> usize {
+fn leading_spaces(spans: &[StyledString]) -> usize {
     let mut count = 0;
     for span in spans {
         let text = span.text.trim_start_matches(' ');
@@ -177,174 +328,218 @@ pub fn leading_spaces(spans: &[StyledString]) -> usize {
     count
 }
 
-/// Split an ANSI-styled string into styled segments.
+/// Byte offsets where `plain` may break, ending with its length.
 ///
-/// `ansi-str` tracks the SGR state; an escape it doesn't interpret, such as an
-/// OSC 8 hyperlink, stays in the text of the segment that follows it.
-pub fn spans_from_ansi(styled: &str) -> Vec<StyledString> {
-    ansi_str::get_blocks(styled)
-        .map(|block| StyledString {
-            text: block.text().to_string(),
-            style: anstyle_from(block.style()),
+/// Inside a styled segment (`styled` holds their byte ranges), such as an
+/// inline code span naming a hook or a path, only whitespace breaks: a break
+/// after its hyphen or slash would misquote it.
+fn break_opportunities(plain: &str, styled: &[(usize, usize)]) -> Vec<usize> {
+    unicode_linebreak::linebreaks(plain)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            at == plain.len()
+                || (allowed_break(plain, at)
+                    && (plain[..at].ends_with(char::is_whitespace)
+                        || !styled.iter().any(|&(start, end)| start < at && at < end)))
         })
         .collect()
 }
 
-fn anstyle_from(style: &ansi_str::Style) -> Option<Style> {
-    let effects = [
-        (style.is_bold(), Effects::BOLD),
-        (style.is_faint(), Effects::DIMMED),
-        (style.is_italic(), Effects::ITALIC),
-        (style.is_underline(), Effects::UNDERLINE),
-        (
-            style.is_slow_blink() || style.is_rapid_blink(),
-            Effects::BLINK,
-        ),
-        (style.is_inverse(), Effects::INVERT),
-        (style.is_hide(), Effects::HIDDEN),
-        (style.is_crossedout(), Effects::STRIKETHROUGH),
-    ]
-    .into_iter()
-    .filter(|(on, _)| *on)
-    .fold(Effects::new(), |all, (_, effect)| all | effect);
-    let style = Style::new()
-        .fg_color(style.foreground().map(color_from))
-        .bg_color(style.background().map(color_from))
-        .effects(effects);
-    (!style.is_plain()).then_some(style)
+/// Whether a UAX #14 opportunity at `at` is one to take: not after a hyphen
+/// that doesn't join two letters or digits, nor inside a word that starts
+/// with a hyphen or contains a URL.
+fn allowed_break(plain: &str, at: usize) -> bool {
+    if plain[..at].ends_with(char::is_whitespace) {
+        return true;
+    }
+    let word_start = plain[..at].rfind(char::is_whitespace).map_or(0, |i| {
+        i + plain[i..].chars().next().map_or(1, char::len_utf8)
+    });
+    let word_end = plain[at..]
+        .find(char::is_whitespace)
+        .map_or(plain.len(), |i| at + i);
+    let word = &plain[word_start..word_end];
+    if word.contains("://") {
+        return false;
+    }
+    let mut before = plain[..at].chars().rev();
+    if before.next() == Some('-') {
+        let joins = before.next().is_some_and(char::is_alphanumeric)
+            && plain[at..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric);
+        return joins && !word.starts_with('-');
+    }
+    true
 }
 
-fn color_from(color: ansi_str::Color) -> Color {
-    use ansi_str::Color as C;
-    let ansi = match color {
-        C::Black => AnsiColor::Black,
-        C::Red => AnsiColor::Red,
-        C::Green => AnsiColor::Green,
-        C::Yellow => AnsiColor::Yellow,
-        C::Blue => AnsiColor::Blue,
-        C::Magenta | C::Purple => AnsiColor::Magenta,
-        C::Cyan => AnsiColor::Cyan,
-        C::White => AnsiColor::White,
-        C::BrightBlack => AnsiColor::BrightBlack,
-        C::BrightRed => AnsiColor::BrightRed,
-        C::BrightGreen => AnsiColor::BrightGreen,
-        C::BrightYellow => AnsiColor::BrightYellow,
-        C::BrightBlue => AnsiColor::BrightBlue,
-        C::BrightMagenta | C::BrightPurple => AnsiColor::BrightMagenta,
-        C::BrightCyan => AnsiColor::BrightCyan,
-        C::BrightWhite => AnsiColor::BrightWhite,
-        C::Fixed(n) => return Color::Ansi256(n.into()),
-        C::Rgb(r, g, b) => return Color::Rgb(RgbColor(r, g, b)),
-    };
-    Color::Ansi(ansi)
+/// Separate a piece's trailing whitespace from its word.
+fn split_trailing_space(atoms: Vec<Atom>) -> Piece {
+    let mut piece = Piece::default();
+    let mut atoms = atoms;
+    while let Some(mut atom) = atoms.pop() {
+        if atom.is_escape() {
+            piece.space.insert(0, atom);
+            continue;
+        }
+        let trimmed = atom.text.trim_end_matches([' ', '\t']).len();
+        if trimmed < atom.text.len() {
+            piece.space.insert(
+                0,
+                Atom {
+                    text: atom.text[trimmed..].to_string(),
+                    ..atom.clone()
+                },
+            );
+            atom.text.truncate(trimmed);
+        }
+        if !atom.text.is_empty() {
+            atoms.push(atom);
+            break;
+        }
+    }
+    // An escape among the trailing whitespace belongs with the word: a
+    // hyperlink's closer stays at the end of its text.
+    let escapes: Vec<Atom> = piece
+        .space
+        .iter()
+        .filter(|a| a.is_escape())
+        .cloned()
+        .collect();
+    piece.space.retain(|a| !a.is_escape());
+    piece.word = atoms;
+    piece.word.extend(escapes);
+    piece
 }
 
-/// A run of spaces or of non-spaces, which may cross segments.
-struct Token {
-    space: bool,
-    segments: Vec<StyledString>,
-    width: usize,
-}
-
-fn tokenize(content: &[StyledString]) -> Vec<Token> {
-    let mut tokens: Vec<Token> = Vec::new();
-    for segment in content {
-        let mut text = segment.text.as_str();
-        while let Some(c) = text.chars().next() {
-            let space = c == ' ';
-            let end = text
-                .find(|c: char| (c == ' ') != space)
-                .unwrap_or(text.len());
-            let piece = StyledString {
-                text: text[..end].to_string(),
-                style: segment.style,
+/// The columns `atoms` take starting at `column`, tabs advancing to the next
+/// stop.
+fn width_of(atoms: &[Atom], column: usize) -> usize {
+    let mut at = column;
+    for atom in atoms.iter().filter(|a| !a.is_escape()) {
+        for grapheme in atom.text.graphemes(true) {
+            at += if grapheme == "\t" {
+                TAB_STOP - at % TAB_STOP
+            } else {
+                grapheme.width()
             };
-            let width = piece.width();
-            match tokens.last_mut() {
-                Some(token) if token.space == space => {
-                    token.width += width;
-                    token.segments.push(piece);
-                }
-                _ => tokens.push(Token {
-                    space,
-                    segments: vec![piece],
-                    width,
-                }),
-            }
-            text = &text[end..];
         }
     }
-    tokens
+    at - column
 }
 
-fn push_merged(line: &mut StyledLine, segment: StyledString) {
+/// Start a new line, closing a hyperlink open at the old line's end and
+/// opening it again after the new line's prefix.
+fn next_line(
+    lines: &mut Vec<StyledLine>,
+    line: &mut StyledLine,
+    rest: &StyledLine,
+    open: &Option<String>,
+) {
+    if open.is_some() {
+        line.push(StyledString::raw(osc8::Hyperlink::END.to_string()));
+    }
+    lines.push(std::mem::replace(line, rest.clone()));
+    if let Some(opener) = open {
+        line.push(StyledString::raw(opener.clone()));
+    }
+}
+
+/// Append an atom, merging it into the last segment when they share a style,
+/// and track the hyperlink an escape opens or closes.
+fn push_atom(line: &mut StyledLine, atom: &Atom, open: &mut Option<String>) {
+    if atom.is_escape()
+        && let Ok(Some((link, _))) = osc8::Hyperlink::parse(&atom.text)
+    {
+        *open = (link != osc8::Hyperlink::END).then(|| atom.text.clone());
+    }
     match line.segments.last_mut() {
-        Some(last) if last.style == segment.style => last.text.push_str(&segment.text),
-        _ => line.segments.push(segment),
+        Some(last)
+            if last.style == atom.style && !atom.is_escape() && !last.text.starts_with('\x1b') =>
+        {
+            last.text.push_str(&atom.text)
+        }
+        _ => line.push(StyledString {
+            text: atom.text.clone(),
+            style: atom.style,
+        }),
     }
 }
 
-/// Split a word to fill `room` columns, after punctuation if a break there
-/// keeps at least half the room, and after at least one grapheme.
-fn split_word(word: &[StyledString], room: usize) -> (Vec<StyledString>, Vec<StyledString>) {
+/// Split a word to fill `room` columns, the next line holding `line`: after
+/// punctuation if a break there keeps at least half the room or leaves a tail
+/// that fits the next line, after at least one grapheme, and leaving at least
+/// three graphemes for the tail when the word has more than three.
+fn split_word(word: &[Atom], room: usize, line: usize) -> (Vec<Atom>, Vec<Atom>) {
+    let graphemes: Vec<(usize, &str)> = word
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !a.is_escape())
+        .flat_map(|(i, a)| a.text.graphemes(true).map(move |g| (i, g)))
+        .collect();
+    let total: usize = graphemes.iter().map(|(_, g)| g.width()).sum();
     let mut taken = 0;
+    let mut fit = 0;
     let mut punctuation = None;
-    for segment in word {
-        for grapheme in segment.text.graphemes(true) {
-            let width = grapheme.width();
-            if taken + width > room {
-                break;
-            }
-            taken += width;
-            if matches!(grapheme, "/" | "." | "_" | "-" | "," | ":" | "(") && taken * 2 >= room {
-                punctuation = Some(taken);
-            }
+    for (count, (_, grapheme)) in graphemes.iter().enumerate() {
+        let width = grapheme.width();
+        if taken + width > room {
+            break;
+        }
+        taken += width;
+        fit = count + 1;
+        // After punctuation, if the break keeps half the room, or leaves a
+        // tail that fits the next line whole.
+        if matches!(*grapheme, "/" | "." | "_" | "-" | "," | ":" | "(")
+            && (taken * 2 >= room || total - taken <= line)
+        {
+            punctuation = Some(fit);
         }
     }
-    split_at_width(word, punctuation.unwrap_or(room).max(1))
-}
+    let mut cut = punctuation.unwrap_or(fit).max(1);
+    if graphemes.len() > 3 && graphemes.len() - cut < 3 {
+        cut = (graphemes.len() - 3).max(1);
+    }
 
-/// Split segments at `width` columns, keeping a grapheme whole: one that would
-/// straddle the cut goes to the tail. The head takes at least one grapheme.
-fn split_at_width(
-    segments: &[StyledString],
-    width: usize,
-) -> (Vec<StyledString>, Vec<StyledString>) {
+    // Rebuild atoms on each side of the cut.
     let mut head = Vec::new();
-    let mut taken = 0;
-    for (i, segment) in segments.iter().enumerate() {
-        let mut cut = None;
-        for (offset, grapheme) in segment.text.grapheme_indices(true) {
-            let w = grapheme.width();
-            if taken + w > width && !(head.is_empty() && taken == 0 && offset == 0) {
-                cut = Some(offset);
-                break;
-            }
-            taken += w;
+    let mut tail = Vec::new();
+    let mut seen = 0;
+    for atom in word {
+        if atom.is_escape() {
+            if seen < cut { &mut head } else { &mut tail }.push(atom.clone());
+            continue;
         }
-        match cut {
-            None => head.push(segment.clone()),
-            Some(offset) => {
-                if offset > 0 {
-                    head.push(StyledString {
-                        text: segment.text[..offset].to_string(),
-                        style: segment.style,
-                    });
-                }
-                let mut tail = vec![StyledString {
-                    text: segment.text[offset..].to_string(),
-                    style: segment.style,
-                }];
-                tail.extend(segments[i + 1..].iter().cloned());
-                return (head, tail);
-            }
+        let count = atom.text.graphemes(true).count();
+        if seen + count <= cut {
+            head.push(atom.clone());
+        } else if seen >= cut {
+            tail.push(atom.clone());
+        } else {
+            let split = atom
+                .text
+                .grapheme_indices(true)
+                .nth(cut - seen)
+                .map_or(atom.text.len(), |(i, _)| i);
+            head.push(Atom {
+                text: atom.text[..split].to_string(),
+                ..atom.clone()
+            });
+            tail.push(Atom {
+                text: atom.text[split..].to_string(),
+                ..atom.clone()
+            });
         }
+        seen += count;
     }
-    (head, Vec::new())
+    (head, tail)
 }
 
 #[cfg(test)]
 mod tests {
+    use anstyle::{AnsiColor, Color};
+
     use super::*;
 
     fn plain(lines: &[StyledLine]) -> Vec<String> {
@@ -361,29 +556,66 @@ mod tests {
         line
     }
 
+    fn wrap(text: &str, width: usize, long_words: LongWords) -> Vec<String> {
+        let none = StyledLine::new();
+        plain(&wrap_spans(&raw(text), width, &none, &none, long_words))
+    }
+
     /// Breaks fall at spaces, which neither line keeps; a word never breaks.
     #[test]
     fn wraps_at_spaces_and_drops_the_break_space() {
-        let none = StyledLine::new();
-        let wrap = |text: &str, width| {
-            plain(&wrap_spans(
-                &raw(text),
-                width,
-                &none,
-                &none,
-                LongWords::Keep,
-            ))
-        };
-        assert_eq!(wrap("aaaa bbbbb cccc", 10), ["aaaa bbbbb", "cccc"]);
-        assert_eq!(wrap("aaaa bbbb cccc", 10), ["aaaa bbbb", "cccc"]);
-        assert_eq!(wrap("aaaa bbbb  cccc dddd", 10), ["aaaa bbbb", "cccc dddd"]);
-        assert_eq!(wrap("hello    world", 20), ["hello    world"]);
-        assert_eq!(wrap("superlongword", 5), ["superlongword"]);
+        let keep = LongWords::Keep;
+        assert_eq!(wrap("aaaa bbbbb cccc", 10, keep), ["aaaa bbbbb", "cccc"]);
+        assert_eq!(wrap("aaaa bbbb cccc", 10, keep), ["aaaa bbbb", "cccc"]);
         assert_eq!(
-            wrap("  indented text here", 12),
+            wrap("aaaa bbbb  cccc dddd", 10, keep),
+            ["aaaa bbbb", "cccc dddd"]
+        );
+        assert_eq!(wrap("hello    world", 20, keep), ["hello    world"]);
+        assert_eq!(wrap("superlongword", 5, keep), ["superlongword"]);
+        assert_eq!(
+            wrap("  indented text here", 12, keep),
             ["  indented", "text here"]
         );
-        assert_eq!(wrap("", 10), [""]);
+        assert_eq!(wrap("", 10, keep), [""]);
+    }
+
+    /// Breaks come from Unicode line breaking: between ideographs, after a
+    /// slash and after a hyphen joining two words, but not inside a flag or a
+    /// URL.
+    #[test]
+    fn breaks_where_unicode_allows() {
+        let keep = LongWords::Keep;
+        let japanese = "日本語の文章を正しく折り返すことができるか確認します。";
+        let lines = wrap(japanese, 22, keep);
+        assert!(lines.iter().all(|l| l.width() <= 22), "{lines:?}");
+        assert_eq!(lines.concat(), japanese);
+        assert_eq!(
+            wrap("an LLM-generated summary", 12, keep),
+            ["an LLM-", "generated", "summary"]
+        );
+        assert_eq!(
+            wrap("use --no-progressive now", 12, keep),
+            ["use", "--no-progressive", "now"]
+        );
+        assert_eq!(
+            wrap("see https://worktrunk.dev/config/ now", 20, keep),
+            ["see", "https://worktrunk.dev/config/", "now"]
+        );
+        assert_eq!(
+            wrap("per PR/MR status", 6, keep),
+            ["per", "PR/MR", "status"]
+        );
+        // Inside inline code, only whitespace breaks.
+        let code = vec![
+            StyledString::raw("Prefer "),
+            StyledString::styled("post-start", Style::new().dimmed()),
+        ];
+        let none = StyledLine::new();
+        assert_eq!(
+            plain(&wrap_spans(&code, 12, &none, &none, keep)),
+            ["Prefer", "post-start"]
+        );
     }
 
     /// The first and continuation prefixes count toward the width.
@@ -434,61 +666,85 @@ mod tests {
         );
     }
 
-    /// A long word breaks after punctuation when that keeps half the line.
+    /// A long word breaks after punctuation when that keeps half the line,
+    /// and never leaves a tail of one or two characters.
     #[test]
-    fn breaks_long_words_after_punctuation() {
-        let none = StyledLine::new();
-        let wrap = |text: &str, width| {
-            plain(&wrap_spans(
-                &raw(text),
-                width,
-                &none,
-                &none,
-                LongWords::Break,
-            ))
-        };
+    fn breaks_long_words() {
+        let brk = LongWords::Break;
         assert_eq!(
-            wrap("worktree.changes.conflicted", 21),
+            wrap("worktree.changes.conflicted", 21, brk),
             ["worktree.changes.", "conflicted"]
         );
-        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
-        assert_eq!(wrap("a-bcdefghij", 6), ["a-bcde", "fghij"]);
-        assert_eq!(wrap("Symbol JSON", 6), ["Symbol", "JSON"]);
+        assert_eq!(wrap("abcdefghij", 4, brk), ["abcd", "efg", "hij"]);
+        assert_eq!(wrap("destination", 10, brk), ["destinat", "ion"]);
+        assert_eq!(wrap("Symbol JSON", 6, brk), ["Symbol", "JSON"]);
+        assert_eq!(wrap("not-integrated,", 12, brk), ["not-", "integrated,"]);
     }
 
-    /// The widest word sets a column's minimum.
+    /// Breaks between two words of a styled segment are counted, so a table
+    /// can prefer widths that keep a code span whole.
     #[test]
-    fn widest_word_crosses_segments() {
+    fn counts_breaks_inside_a_styled_segment() {
+        let dim = Style::new().dimmed();
         let spans = vec![
-            StyledString::raw("see wt"),
-            StyledString::styled("config", Style::new().dimmed()),
-            StyledString::raw(" now"),
+            StyledString::raw("run "),
+            StyledString::styled("wt config state marker", dim),
         ];
-        assert_eq!(widest_word(&spans), 8);
+        let none = StyledLine::new();
+        let prepared = Prepared::new(&spans);
+        assert_eq!(
+            prepared
+                .layout(16, &none, &none, LongWords::Keep)
+                .span_breaks,
+            1
+        );
+        assert_eq!(
+            prepared
+                .layout(26, &none, &none, LongWords::Keep)
+                .span_breaks,
+            0
+        );
+        assert_eq!(prepared.widest_word_within(usize::MAX), 6);
+        assert_eq!(prepared.widest_word_within(5), 5);
+        // No line may end with `{{` or start with `}}`: a template is one word.
+        let template = Prepared::new(&[StyledString::styled("{{ target_worktree_path }}", dim)]);
+        assert_eq!(template.widest_word_within(usize::MAX), 26);
     }
 
-    /// A chopped line's last column is the ellipsis, wherever the cut falls.
+    /// A tab advances to the next 8-column stop and stays a tab.
     #[test]
-    fn chop_ends_at_the_edge() {
-        let line = prefix("hello world and more");
-        assert_eq!(
-            chop_line(line.clone(), 7, StyledString::raw("…")).plain_text(),
-            "hello …"
-        );
-        assert_eq!(
-            chop_line(line.clone(), 8, StyledString::raw("…")).plain_text(),
-            "hello w…"
-        );
-        assert_eq!(
-            chop_line(line, 30, StyledString::raw("…")).plain_text(),
-            "hello world and more"
-        );
+    fn tabs_advance_to_stops() {
+        let none = StyledLine::new();
+        let lines = wrap_spans(&raw("ab\tcdef ghij"), 12, &none, &none, LongWords::Keep);
+        assert_eq!(plain(&lines), ["ab\tcdef", "ghij"]);
     }
 
-    /// Tabs expand at display columns.
+    /// A hyperlink open at a break closes at that line's end and reopens on
+    /// the next; a trailing closer survives the ANSI split.
     #[test]
-    fn tabs_expand_to_tab_stops() {
-        assert_eq!(expand_tabs(prefix("\tab\tc"), 4).plain_text(), "    ab  c");
+    fn hyperlinks_close_at_each_break() {
+        let open = "\x1b]8;;https://example.com\x1b\\";
+        let close = "\x1b]8;;\x1b\\";
+        let input = format!("see {open}the linked words{close}");
+        let spans = spans_from_ansi(&input);
+        assert_eq!(spans.last().map(|s| s.text.as_str()), Some(close));
+        let lines: Vec<String> = wrap_spans(
+            &spans,
+            12,
+            &StyledLine::new(),
+            &StyledLine::new(),
+            LongWords::Keep,
+        )
+        .iter()
+        .map(StyledLine::render)
+        .collect();
+        assert_eq!(
+            lines,
+            [
+                format!("see {open}the{close}"),
+                format!("{open}linked words{close}")
+            ]
+        );
     }
 
     /// ANSI input wraps through the same spans; a line that fits is untouched.

@@ -333,31 +333,58 @@ pub fn format_toml(content: &str) -> String {
 }
 
 /// Highlight with synoptic's highlighter for the file `extension`. Unstyled
-/// text (keys, punctuation, whitespace) is dim. In JSON, a string followed by
-/// `:` is a key and stays dim like a TOML key.
+/// text (keys, punctuation, whitespace) is dim. In JSON, a string whose next
+/// non-whitespace character is `:`, on its line or a later one, is a key and
+/// stays dim like a TOML key.
 fn highlight_synoptic(content: &str, extension: &str) -> Vec<StyledLine> {
+    // Synoptic expands each tab in the tokens it returns to `tab_width`
+    // spaces. At a width of 1 its tokens match the source character for
+    // character, so their text is taken from the source, tabs kept.
     let mut highlighter =
-        from_extension(extension, 4).unwrap_or_else(|| panic!("synoptic supports {extension}"));
+        from_extension(extension, 1).unwrap_or_else(|| panic!("synoptic supports {extension}"));
     let dim = Style::new().dimmed();
     let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
     highlighter.run(&lines);
 
-    lines
+    let tokens: Vec<Vec<(String, Option<String>)>> = lines
         .iter()
         .enumerate()
         .map(|(y, line)| {
-            let tokens = highlighter.line(y, line);
+            let mut source = line.chars();
+            highlighter
+                .line(y, line)
+                .into_iter()
+                .map(|token| {
+                    let (text, kind) = match token {
+                        TokOpt::Some(text, kind) => (text, Some(kind)),
+                        TokOpt::None(text) => (text, None),
+                    };
+                    let text = source.by_ref().take(text.chars().count()).collect();
+                    (text, kind)
+                })
+                .collect()
+        })
+        .collect();
+
+    let followed_by_colon = |y: usize, i: usize| {
+        tokens[y][i + 1..]
+            .iter()
+            .chain(tokens[y + 1..].iter().flatten())
+            .map(|(text, _)| text.trim_start())
+            .find(|text| !text.is_empty())
+            .is_some_and(|text| text.starts_with(':'))
+    };
+
+    tokens
+        .iter()
+        .enumerate()
+        .map(|(y, line)| {
             let mut styled = StyledLine::new();
-            for (i, token) in tokens.iter().enumerate() {
-                let (text, style) = match token {
-                    TokOpt::Some(text, kind) => {
-                        let key = extension == "json"
-                            && kind == "string"
-                            && matches!(tokens.get(i + 1), Some(TokOpt::None(next)) if next.trim_start().starts_with(':'));
-                        (text, if key { None } else { token_style(kind) })
-                    }
-                    TokOpt::None(text) => (text, None),
-                };
+            for (i, (text, kind)) in line.iter().enumerate() {
+                let key = extension == "json"
+                    && kind.as_deref() == Some("string")
+                    && followed_by_colon(y, i);
+                let style = kind.as_deref().filter(|_| !key).and_then(token_style);
                 styled.push(StyledString::styled(text.as_str(), style.unwrap_or(dim)));
             }
             styled
@@ -512,6 +539,31 @@ mod tests {
             render(&highlight_code("json", r#"{"branch": "feature", "ahead": 3, "main": false, "pr": null}"#)),
             @r#"[2m{[0m[2m"branch"[0m[2m: [0m[2m[32m"feature"[0m[2m, [0m[2m"ahead"[0m[2m: [0m[2m[33m3[0m[2m, [0m[2m"main"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m"pr"[0m[2m: [0m[2m[33mnull[0m[2m}[0m"#
         );
+    }
+
+    /// A key stays dim when its colon is on the next line.
+    #[test]
+    fn test_json_key_with_colon_on_the_next_line() {
+        let lines = highlight_code("json", "{\"key\"\n  : \"value\"}");
+        let key = lines[0]
+            .segments
+            .iter()
+            .find(|s| s.text == "\"key\"")
+            .unwrap();
+        assert_eq!(key.style, Some(Style::new().dimmed()));
+        let value = lines[1]
+            .segments
+            .iter()
+            .find(|s| s.text == "\"value\"")
+            .unwrap();
+        assert_eq!(value.style, token_style("string"));
+    }
+
+    /// TOML keeps its tabs, which synoptic would expand.
+    #[test]
+    fn test_toml_keeps_tabs() {
+        let lines = highlight_code("toml", "key\t= \"a\tb\"");
+        assert_eq!(lines[0].plain_text(), "key\t= \"a\tb\"");
     }
 
     /// In a console block, only `$ ` lines are commands: the prompt goes and

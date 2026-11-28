@@ -55,7 +55,7 @@ Usage: [1m[36mwt list[0m [36m[OPTIONS][0m
 [1m[32mOptions:[0m
       [1m[36m--format[0m[36m [0m[36m<FORMAT>[0m
           Output format
-          
+
           [default: table]
           [possible values: table, json]
 
@@ -70,7 +70,7 @@ Usage: [1m[36mwt list[0m [36m[OPTIONS][0m
 
       [1m[36m--progressive[0m
           Show fast info immediately, update with slow info[0m
-          [0m
+
           Displays local data (branches, paths, status) first, then updates with remote data (CI, upstream) as it arrives. Use --no-progressive to force buffered rendering. Auto-enabled for TTY.[0m
 
   [1m[36m-h[0m, [1m[36m--help[0m
@@ -107,9 +107,9 @@ List all worktrees:
 [107m [0m [2m[34mwt[0m[2m list[0m
 [107m [0m [2m  Branch       Status       @±        ^↕        ^…±     Remote⇅  Commit    Age  Message[0m
 [107m [0m [2m@ feature-api  +   ↕⇡     +54   -5   ↑4  ↓1  +234  -24   ⇡3      6814f02   30m  Add API tests[0m
-[107m [0m [2m^ main             ^⇅                                    ⇡1  ⇣1  41ee083    4d  Merge fix-auth: ha…[0m
-[107m [0m [2m+ fix-auth         ↕|                ↑2  ↓1   +25  -11     |     b772e68    5h  Add secure token s…[0m
-[107m [0m [2m+ fix-typos        _|                                      |     41ee083    4d  Merge fix-auth: ha…[0m
+[107m [0m [2m^ main             ^⇅                                    ⇡1  ⇣1  41ee083    4d  Merge fix-auth: ha[2m…[0m
+[107m [0m [2m+ fix-auth         ↕|                ↑2  ↓1   +25  -11     |     b772e68    5h  Add secure token s[2m…[0m
+[107m [0m [2m+ fix-typos        _|                                      |     41ee083    4d  Merge fix-auth: ha[2m…[0m
 [107m [0m [2m[0m
 [107m [0m [2m○ Showing 4 worktrees, 1 with changes, 2 ahead, hidden: Path  (↕ diverged from default)[0m
 
@@ -132,7 +132,7 @@ Include branches that don't have worktrees:
 [107m [0m [2m^ main             ^⇅                                                                  ⇡1  ⇣1  #[0m
 [107m [0m [2m+ fix-auth         ↕|                ↑2  ↓1   +25  -11  Harden auth with constant-t…     |     #408[0m
 [107m [0m [2m+ fix-typos        _|                                                                    |     #410[0m
-[107m [0m [2m/ exp             /↕                 ↑2  ↓1  +137       Explore GraphQL schema and…[0m
+[107m [0m [2m/ exp             /↕                 ↑2  ↓1  +137       Explore GraphQL schema and[2m…[0m
 [107m [0m [2m/ wip             /↕                 ↑1  ↓1   +33       Start API documentation[0m
 [107m [0m [2m[0m
 [107m [0m [2m○ Showing 4 worktrees, 2 branches, 1 with changes, 4 ahead, hidden: Path, Commit, Age, Message[0m
@@ -299,28 +299,28 @@ These appear across all columns while the table is loading:
 One envelope object. Items carry independent facts; rendered strings (including the collapsed Status value) live under [2mdisplay[0m:
 
 [107m [0m [2m{[0m
-[107m [0m [2m  "schema": [0m[2m[33m2[0m[2m,[0m
-[107m [0m [2m  "repo": {[0m
-[107m [0m [2m    "default_branch": [0m[2m[32m"main"[0m[2m,[0m
-[107m [0m [2m    "forge": {"url": [0m[2m[32m"https://github.com/org/repo"[0m[2m, "provider": [0m[2m[32m"github"[0m[2m,[0m
-[107m [0m [2m              "host": [0m[2m[32m"github.com"[0m[2m, "owner": [0m[2m[32m"org"[0m[2m, "name": [0m[2m[32m"repo"[0m[2m, "remote": [0m[2m[32m"origin"[0m[2m}[0m
+[107m [0m [2m  [0m[2m"schema"[0m[2m: [0m[2m[33m2[0m[2m,[0m
+[107m [0m [2m  [0m[2m"repo"[0m[2m: {[0m
+[107m [0m [2m    [0m[2m"default_branch"[0m[2m: [0m[2m[32m"main"[0m[2m,[0m
+[107m [0m [2m    [0m[2m"forge"[0m[2m: {[0m[2m"url"[0m[2m: [0m[2m[32m"https://github.com/org/repo"[0m[2m, [0m[2m"provider"[0m[2m: [0m[2m[32m"github"[0m[2m,[0m
+[107m [0m [2m              [0m[2m"host"[0m[2m: [0m[2m[32m"github.com"[0m[2m, [0m[2m"owner"[0m[2m: [0m[2m[32m"org"[0m[2m, [0m[2m"name"[0m[2m: [0m[2m[32m"repo"[0m[2m, [0m[2m"remote"[0m[2m: [0m[2m[32m"origin"[0m[2m}[0m
 [107m [0m [2m  },[0m
-[107m [0m [2m  "collected": {"ci": [0m[2m[33mfalse[0m[2m, "summary": [0m[2m[33mfalse[0m[2m},[0m
-[107m [0m [2m  "items": [[0m
+[107m [0m [2m  [0m[2m"collected"[0m[2m: {[0m[2m"ci"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m"summary"[0m[2m: [0m[2m[33mfalse[0m[2m},[0m
+[107m [0m [2m  [0m[2m"items"[0m[2m: [[0m
 [107m [0m [2m    {[0m
-[107m [0m [2m      "branch": [0m[2m[32m"feature"[0m[2m,[0m
-[107m [0m [2m      "head": {"sha": [0m[2m[32m"05a4a45d…"[0m[2m, "short_sha": [0m[2m[32m"05a4a45"[0m[2m, "subject": [0m[2m[32m"Add login page"[0m[2m,[0m
-[107m [0m [2m               "committed_at": [0m[2m[32m"2025-01-01T08:00:00Z"[0m[2m},[0m
-[107m [0m [2m      "worktree": {"path": [0m[2m[32m"/home/user/repo.feature"[0m[2m, "modified_at": [0m[2m[32m"2025-01-01T09:30:00Z"[0m[2m,[0m
-[107m [0m [2m                   "main": [0m[2m[33mfalse[0m[2m, "current": [0m[2m[33mtrue[0m[2m, "previous": [0m[2m[33mfalse[0m[2m, "detached": [0m[2m[33mfalse[0m[2m,[0m
-[107m [0m [2m                   "branch_mismatch": [0m[2m[33mfalse[0m[2m, "duplicate_branch": [0m[2m[33mfalse[0m[2m,[0m
-[107m [0m [2m                   "changes": {"staged": [0m[2m[33mfalse[0m[2m, "modified": [0m[2m[33mtrue[0m[2m, "untracked": [0m[2m[33mfalse[0m[2m,[0m
-[107m [0m [2m                               "renamed": [0m[2m[33mfalse[0m[2m, "deleted": [0m[2m[33mfalse[0m[2m, "conflicted": [0m[2m[33mfalse[0m[2m,[0m
-[107m [0m [2m                               "diff": {"added": [0m[2m[33m10[0m[2m, "deleted": [0m[2m[33m2[0m[2m}}},[0m
-[107m [0m [2m      "default_branch": {"ahead": [0m[2m[33m3[0m[2m, "behind": [0m[2m[33m1[0m[2m, "diff": {"added": [0m[2m[33m50[0m[2m, "deleted": [0m[2m[33m20[0m[2m},[0m
-[107m [0m [2m                         "orphan": [0m[2m[33mfalse[0m[2m, "integration": [0m[2m[33mnull[0m[2m, "merge_conflicts": [0m[2m[33mfalse[0m[2m},[0m
-[107m [0m [2m      "upstream": {"remote": [0m[2m[32m"origin"[0m[2m, "branch": [0m[2m[32m"feature"[0m[2m, "ahead": [0m[2m[33m0[0m[2m, "behind": [0m[2m[33m2[0m[2m},[0m
-[107m [0m [2m      "display": {"state": [0m[2m[32m"diverged"[0m[2m, "symbols": [0m[2m[32m"!↕"[0m[2m, "statusline": [0m[2m[32m"feature …"[0m[2m}[0m
+[107m [0m [2m      [0m[2m"branch"[0m[2m: [0m[2m[32m"feature"[0m[2m,[0m
+[107m [0m [2m      [0m[2m"head"[0m[2m: {[0m[2m"sha"[0m[2m: [0m[2m[32m"05a4a45d…"[0m[2m, [0m[2m"short_sha"[0m[2m: [0m[2m[32m"05a4a45"[0m[2m, [0m[2m"subject"[0m[2m: [0m[2m[32m"Add login page"[0m[2m,[0m
+[107m [0m [2m               [0m[2m"committed_at"[0m[2m: [0m[2m[32m"2025-01-01T08:00:00Z"[0m[2m},[0m
+[107m [0m [2m      [0m[2m"worktree"[0m[2m: {[0m[2m"path"[0m[2m: [0m[2m[32m"/home/user/repo.feature"[0m[2m, [0m[2m"modified_at"[0m[2m: [0m[2m[32m"2025-01-01T09:30:00Z"[0m[2m,[0m
+[107m [0m [2m                   [0m[2m"main"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m"current"[0m[2m: [0m[2m[33mtrue[0m[2m, [0m[2m"previous"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m"detached"[0m[2m: [0m[2m[33mfalse[0m[2m,[0m
+[107m [0m [2m                   [0m[2m"branch_mismatch"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m"duplicate_branch"[0m[2m: [0m[2m[33mfalse[0m[2m,[0m
+[107m [0m [2m                   [0m[2m"changes"[0m[2m: {[0m[2m"staged"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m"modified"[0m[2m: [0m[2m[33mtrue[0m[2m, [0m[2m"untracked"[0m[2m: [0m[2m[33mfalse[0m[2m,[0m
+[107m [0m [2m                               [0m[2m"renamed"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m"deleted"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m"conflicted"[0m[2m: [0m[2m[33mfalse[0m[2m,[0m
+[107m [0m [2m                               [0m[2m"diff"[0m[2m: {[0m[2m"added"[0m[2m: [0m[2m[33m10[0m[2m, [0m[2m"deleted"[0m[2m: [0m[2m[33m2[0m[2m}}},[0m
+[107m [0m [2m      [0m[2m"default_branch"[0m[2m: {[0m[2m"ahead"[0m[2m: [0m[2m[33m3[0m[2m, [0m[2m"behind"[0m[2m: [0m[2m[33m1[0m[2m, [0m[2m"diff"[0m[2m: {[0m[2m"added"[0m[2m: [0m[2m[33m50[0m[2m, [0m[2m"deleted"[0m[2m: [0m[2m[33m20[0m[2m},[0m
+[107m [0m [2m                         [0m[2m"orphan"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m"integration"[0m[2m: [0m[2m[33mnull[0m[2m, [0m[2m"merge_conflicts"[0m[2m: [0m[2m[33mfalse[0m[2m},[0m
+[107m [0m [2m      [0m[2m"upstream"[0m[2m: {[0m[2m"remote"[0m[2m: [0m[2m[32m"origin"[0m[2m, [0m[2m"branch"[0m[2m: [0m[2m[32m"feature"[0m[2m, [0m[2m"ahead"[0m[2m: [0m[2m[33m0[0m[2m, [0m[2m"behind"[0m[2m: [0m[2m[33m2[0m[2m},[0m
+[107m [0m [2m      [0m[2m"display"[0m[2m: {[0m[2m"state"[0m[2m: [0m[2m[32m"diverged"[0m[2m, [0m[2m"symbols"[0m[2m: [0m[2m[32m"!↕"[0m[2m, [0m[2m"statusline"[0m[2m: [0m[2m[32m"feature …"[0m[2m}[0m
 [107m [0m [2m    }[0m
 [107m [0m [2m  ][0m
 [107m [0m [2m}[0m
@@ -501,25 +501,25 @@ The single highest-priority state describing the branch's relation to the defaul
 
 [107m [0m [2m# Current worktree path (for scripts)[0m
 [107m [0m [2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[36m-r[0m[2m [0m[2m[32m'.items[] | select(.worktree.current) | .worktree.path'[0m
-[107m [0m 
+[107m [0m [2m[0m
 [107m [0m [2m# Branches with uncommitted changes[0m
 [107m [0m [2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree.changes.modified)'[0m
-[107m [0m 
+[107m [0m [2m[0m
 [107m [0m [2m# Worktrees with merge conflicts[0m
 [107m [0m [2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree.changes.conflicted)'[0m
-[107m [0m 
+[107m [0m [2m[0m
 [107m [0m [2m# Branches ahead of main (needs merging)[0m
 [107m [0m [2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.default_branch.ahead > 0) | .branch'[0m
-[107m [0m 
+[107m [0m [2m[0m
 [107m [0m [2m# Integrated branches (safe to remove)[0m
 [107m [0m [2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.display.state == "integrated" or .display.state == "empty") | .branch'[0m
-[107m [0m 
+[107m [0m [2m[0m
 [107m [0m [2m# Branches without worktrees[0m
 [107m [0m [2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--branches[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree == null) | .branch'[0m
-[107m [0m 
+[107m [0m [2m[0m
 [107m [0m [2m# Worktrees ahead of upstream (needs pushing)[0m
 [107m [0m [2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.upstream.ahead > 0) | {branch, ahead: .upstream.ahead}'[0m
-[107m [0m 
+[107m [0m [2m[0m
 [107m [0m [2m# Stale CI (local changes not reflected in CI)[0m
 [107m [0m [2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--full[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.checks.stale) | .branch'[0m
 

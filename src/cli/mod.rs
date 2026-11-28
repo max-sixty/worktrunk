@@ -115,7 +115,13 @@ fn shell_value_name() -> &'static str {
 
 /// Build a clap Command for Cli with the shared help template applied recursively.
 pub(crate) fn build_command() -> Command {
-    apply_help_template_recursive(Cli::command(), DEFAULT_COMMAND_NAME)
+    build_command_with(|cmd, _| cmd)
+}
+
+/// Build the clap Command like [`build_command`], passing each command and its
+/// path (`wt step commit`) through `prepare` once the shared template is set.
+pub(crate) fn build_command_with(mut prepare: impl FnMut(Command, &str) -> Command) -> Command {
+    apply_help_template_recursive(Cli::command(), DEFAULT_COMMAND_NAME, &mut prepare)
 }
 
 /// Parent commands whose subcommands can be suggested for unrecognized top-level commands.
@@ -144,13 +150,17 @@ pub(crate) fn suggest_nested_subcommand(cmd: &Command, unknown: &str) -> Option<
     None
 }
 
-fn apply_help_template_recursive(mut cmd: Command, path: &str) -> Command {
-    cmd = cmd.help_template(HELP_TEMPLATE).display_name(path);
+fn apply_help_template_recursive(
+    mut cmd: Command,
+    path: &str,
+    prepare: &mut impl FnMut(Command, &str) -> Command,
+) -> Command {
+    cmd = prepare(cmd.help_template(HELP_TEMPLATE).display_name(path), path);
 
     for sub in cmd.get_subcommands_mut() {
         let sub_cmd = std::mem::take(sub);
         let sub_path = format!("{} {}", path, sub_cmd.get_name());
-        let sub_cmd = apply_help_template_recursive(sub_cmd, &sub_path);
+        let sub_cmd = apply_help_template_recursive(sub_cmd, &sub_path, prepare);
         *sub = sub_cmd;
     }
     cmd

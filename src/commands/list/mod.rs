@@ -151,7 +151,9 @@ use anstyle::Style;
 use model::{BranchScope, ItemKind, ListData, ListItem};
 use progressive::RenderTarget;
 use worktrunk::git::Repository;
-use worktrunk::styling::{INFO_SYMBOL, eprintln, visual_width, wrap_styled_text};
+use worktrunk::styling::{
+    INFO_SYMBOL, LongWords, StyledLine, StyledString, eprintln, visual_width, wrap_spans,
+};
 
 use crate::output::print_json;
 
@@ -428,14 +430,27 @@ pub(crate) fn format_summary_message(
         format!("Showing {summary}")
     };
 
-    let mut body = wrap_styled_text(
-        &body,
-        max_width.unwrap_or(usize::MAX).saturating_sub(INDENT.len()),
-    )
-    .join(&format!("\n{INDENT}"));
+    let mut first = StyledLine::new();
+    first.push_raw(format!("{INFO_SYMBOL} "));
+    let mut rest = StyledLine::new();
+    rest.push_raw(INDENT);
+    let lines = wrap_spans(
+        &[StyledString::styled(body.as_str(), dim)],
+        max_width.unwrap_or(usize::MAX),
+        &first,
+        &rest,
+        LongWords::Keep,
+    );
+    if lines.len() > 1 {
+        return lines
+            .iter()
+            .map(StyledLine::render)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
 
+    let mut body = body;
     if let Some(shown) = shown
-        && !body.contains('\n')
         && let Some(remaining) =
             max_width.and_then(|w| w.checked_sub(INDENT.len() + visual_width(&body)))
     {

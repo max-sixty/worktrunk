@@ -67,8 +67,8 @@ exit_code: 0
 
 ----- stderr -----
 
-[2m○[22m [2mShowing 5 worktrees, 1 with
-  changes, 3 ahead, hidden:
-  Status, @±, ^↕, ^…±,
-  Remote⇅, Path, Commit, Age,
-  Message[0m
+[2m○[22m [2mShowing 5 worktrees, 1 with[0m
+  [2mchanges, 3 ahead, hidden:[0m
+  [2mStatus, @±, ^↕, ^…±,[0m
+  [2mRemote⇅, Path, Commit, Age,[0m
+  [2mMessage[0m

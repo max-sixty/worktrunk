@@ -256,14 +256,20 @@ pub fn maybe_handle_help_with_pager(
         // Fall through if not a help request
     }
 
-    let width = worktrunk::styling::terminal_width();
-    let mut after_helps = Vec::new();
-    let mut cmd = help_command(width, &mut after_helps);
+    let mut cmd = crate::completion::inject_hook_subcommands(cli::build_command());
 
-    if let Err(err) = cmd.try_get_matches_from_mut(args_os) {
+    if let Err(err) = cmd.try_get_matches_from_mut(args_os.clone()) {
         match err.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-                let (reference, after_help) = split_help(&err, &after_helps);
+                // A help request: parse again against the tree marked for
+                // laying out help, which only a help request pays to build.
+                let width = worktrunk::styling::terminal_width();
+                let (mut marked_cmd, marked) = help_command(width);
+                let err = marked_cmd
+                    .try_get_matches_from_mut(args_os)
+                    .err()
+                    .unwrap_or(err);
+                let (reference, after_help) = lay_out_help(&err, &marked, width);
 
                 // Splice configured aliases into `wt --help` and
                 // `wt step --help` (and their `-h` / bare-subcommand
@@ -326,8 +332,20 @@ fn help_reference_inner(command_path: &[&str], width: Option<usize>) -> String {
     args.extend(command_path.iter().map(|s| s.to_string()));
     args.push("--help".to_string());
 
-    let mut after_helps = Vec::new();
-    let mut cmd = help_command(width, &mut after_helps);
+    // The authored after-help goes to the docs page on its own, so a marker
+    // stands in for it and the reference ends there. (Removing it outright
+    // would change the reference: clap lays out `--help` like `-h` for a
+    // command with no long text.)
+    let cmd = cli::build_command_with(|mut cmd, _| {
+        if cmd.get_after_help().is_some() {
+            cmd = cmd.after_help(MARKER);
+        }
+        if cmd.get_after_long_help().is_some() {
+            cmd = cmd.after_long_help(MARKER);
+        }
+        cmd
+    });
+    let mut cmd = crate::completion::inject_hook_subcommands(cmd).term_width(width.unwrap_or(0));
     match cmd.try_get_matches_from_mut(args) {
         Err(err)
             if matches!(
@@ -335,69 +353,192 @@ fn help_reference_inner(command_path: &[&str], width: Option<usize>) -> String {
                 ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
             ) =>
         {
-            split_help(&err, &after_helps).0.trim_end().to_string()
+            let rendered = err.render().ansi().to_string();
+            let reference = rendered.split(MARKER).next().unwrap_or_default();
+            reference.trim_end().to_string()
         }
         _ => String::new(),
     }
 }
 
-/// Marks where clap printed a command's authored after-help text. Clap
-/// prints whatever text a command's `after_help` holds without reading it,
-/// so a marker naming an index in [`help_command`]'s list survives intact.
-const AFTER_HELP_MARKER: &str = "\u{FFFC}wt-after-help:";
+/// What the help path lays out itself for one command: the title clap's
+/// template would print as `{name} - {about}`, and the authored Markdown in
+/// `after_help` / `after_long_help`. Texts are ANSI.
+struct MarkedCommand {
+    path: String,
+    about: Option<String>,
+    long_about: Option<String>,
+    after_help: Option<String>,
+    after_long_help: Option<String>,
+}
+
+/// Opens a marker naming a [`MarkedCommand`] and the text clap picked:
+/// `S`/`L` for the short or long title, `s`/`l` for the short or long
+/// after-help. Clap prints a command's before- and after-help text without
+/// reading it, so the marker survives intact.
+const MARKER: &str = "\u{FFFC}wt-help:";
+const MARKER_END: char = '\u{FFFC}';
+
+/// Ends the usage in [`MARKED_TEMPLATE`]. Template text prints as written.
+const USAGE_END: &str = "\u{FFFC}wt-usage\u{FFFC}";
+
+/// The help path's template: [`cli`]'s, with the title moved to the
+/// before-help marker and the usage's end marked.
+const MARKED_TEMPLATE: &str =
+    "{before-help}Usage: {usage}\u{FFFC}wt-usage\u{FFFC}\n\n{all-args}{after-help}";
 
 /// The command tree for a help request, with clap laying out its reference
 /// (usage, arguments, options, subcommands) at `width`, or at the source's own
 /// line breaks when `None`.
 ///
-/// The authored Markdown each command keeps in `after_help` and
-/// `after_long_help` is not clap's to lay out: it renders through the
-/// Markdown renderer, or goes to the docs site. Each is moved into
-/// `after_helps` and replaced by a marker naming it there, so clap still picks
-/// which of a command's two texts a request shows (`-h` or `--help`), and
-/// [`split_help`] finds the one it picked.
-fn help_command(width: Option<usize>, after_helps: &mut Vec<String>) -> clap::Command {
-    fn swap(mut cmd: clap::Command, after_helps: &mut Vec<String>) -> clap::Command {
-        let mut marker = |text: &clap::builder::StyledStr| {
-            after_helps.push(text.to_string());
-            format!("{AFTER_HELP_MARKER}{}", after_helps.len() - 1)
+/// Two parts aren't clap's to lay out. The authored Markdown each command
+/// keeps in `after_help` and `after_long_help` renders through the Markdown
+/// renderer. The `{name} - {about}` title is wrapped by clap without counting
+/// the name, so it runs past a narrow terminal. Each command's texts are kept
+/// in the returned list and replaced with markers naming them, so clap still
+/// picks what a request shows (`-h` or `--help`) and [`lay_out_help`] finds
+/// it. Only a help request builds this tree.
+fn help_command(width: Option<usize>) -> (clap::Command, Vec<MarkedCommand>) {
+    let mut marked = Vec::new();
+    let cmd = cli::build_command_with(|cmd, path| {
+        let index = marked.len();
+        let text = |text: Option<&clap::builder::StyledStr>| text.map(|t| t.ansi().to_string());
+        let command = MarkedCommand {
+            path: path.to_string(),
+            about: text(cmd.get_about()),
+            long_about: text(cmd.get_long_about()),
+            after_help: text(cmd.get_after_help()),
+            after_long_help: text(cmd.get_after_long_help()),
         };
-        if let Some(text) = cmd.get_after_help() {
-            let marked = marker(text);
-            cmd = cmd.after_help(marked);
+        let marker = |kind: char| format!("{MARKER}{index}{kind}{MARKER_END}");
+        let mut cmd = cmd.help_template(MARKED_TEMPLATE).before_help(marker('S'));
+        // Long help only differs in its title for a command with a long about,
+        // which already has long help, so the long marker adds none: clap lays
+        // out `--help` like `-h` for a command without it.
+        if command.long_about.is_some() {
+            cmd = cmd.before_long_help(marker('L'));
         }
-        if let Some(text) = cmd.get_after_long_help() {
-            let marked = marker(text);
-            cmd = cmd.after_long_help(marked);
+        if command.after_help.is_some() {
+            cmd = cmd.after_help(marker('s'));
         }
-        for sub in cmd.get_subcommands_mut() {
-            *sub = swap(std::mem::take(sub), after_helps);
+        if command.after_long_help.is_some() {
+            cmd = cmd.after_long_help(marker('l'));
         }
+        marked.push(command);
         cmd
-    }
-
-    let cmd = crate::completion::inject_hook_subcommands(cli::build_command())
-        .term_width(width.unwrap_or(0));
-    swap(cmd, after_helps)
+    });
+    let cmd = crate::completion::inject_hook_subcommands(cmd).term_width(width.unwrap_or(0));
+    (cmd, marked)
 }
 
-/// Split clap's rendered help at the after-help marker: the reference, as
-/// ANSI, and the authored Markdown the marker names, if clap printed one.
-fn split_help<'a>(err: &clap::Error, after_helps: &'a [String]) -> (String, Option<&'a str>) {
+/// Lay out clap's rendered help: the reference, as ANSI, with the title and
+/// usage wrapped to `width` and trailing whitespace trimmed from each line;
+/// and the authored Markdown the request shows, if any.
+///
+/// Clap leaves a space at the end of a line it breaks before inline code,
+/// which can put the line a column past the width; the trim removes it.
+fn lay_out_help<'a>(
+    err: &clap::Error,
+    marked: &'a [MarkedCommand],
+    width: Option<usize>,
+) -> (String, Option<&'a str>) {
     // .ansi() renders the StyledStr's styles as escapes; its Display renders
     // the text without them.
     let rendered = err.render().ansi().to_string();
-    let Some(at) = rendered.find(AFTER_HELP_MARKER) else {
-        return (rendered, None);
+    // Parse a marker at the start of `text`: its command and kind.
+    let parse = |text: &str| -> Option<(&'a MarkedCommand, char, usize)> {
+        let rest = text.strip_prefix(MARKER)?;
+        let end = rest.find(MARKER_END)?;
+        let (index, kind) = rest[..end].split_at(end.checked_sub(1)?);
+        let command = marked.get(index.parse::<usize>().ok()?)?;
+        Some((
+            command,
+            kind.chars().next()?,
+            MARKER.len() + end + MARKER_END.len_utf8(),
+        ))
     };
-    let index = rendered[at + AFTER_HELP_MARKER.len()..]
-        .split(|c: char| !c.is_ascii_digit())
-        .next()
-        .and_then(|digits| digits.parse::<usize>().ok());
-    (
-        rendered[..at].to_string(),
-        index.and_then(|i| after_helps.get(i)).map(String::as_str),
-    )
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut rest = rendered.as_str();
+    if let Some((command, kind, len)) = parse(rest) {
+        // Clap picks the title text as it would for `{about-with-newline}`
+        // (help_template.rs `write_about`): long help shows the long about,
+        // falling back to the about.
+        let about = match kind {
+            'L' => command.long_about.as_ref().or(command.about.as_ref()),
+            _ => command.about.as_ref(),
+        };
+        let title = format!("{} - {}", command.path, about.map_or("", String::as_str));
+        lines.extend(
+            title
+                .lines()
+                .flat_map(|line| fit_reference_line(line, width, 0)),
+        );
+        lines.push(String::new());
+        rest = rest[len..].trim_start_matches('\n');
+    }
+    if let Some(usage) = rest.strip_prefix("Usage: ")
+        && let Some((usage, after)) = usage.split_once(USAGE_END)
+    {
+        for (i, line) in usage.lines().enumerate() {
+            let line = if i == 0 {
+                format!("Usage: {line}")
+            } else {
+                line.to_string()
+            };
+            lines.extend(fit_reference_line(&line, width, "Usage: ".len()));
+        }
+        // The usage line's own line break; the blank line after it stays.
+        rest = after.strip_prefix('\n').unwrap_or(after);
+    }
+
+    let (reference, after_help) = match rest.find(MARKER) {
+        Some(at) => {
+            let after_help = parse(&rest[at..]).and_then(|(command, kind, _)| match kind {
+                'l' => command.after_long_help.as_deref(),
+                _ => command.after_help.as_deref(),
+            });
+            (&rest[..at], after_help)
+        }
+        None => (rest, None),
+    };
+    lines.extend(reference.split('\n').map(trim_line_end));
+    (lines.join("\n"), after_help)
+}
+
+/// Wrap one line of the reference to `width`, continuations indented by
+/// `hang`. A line that fits comes back unchanged.
+fn fit_reference_line(line: &str, width: Option<usize>, hang: usize) -> Vec<String> {
+    use worktrunk::styling::{LongWords, StyledLine, spans_from_ansi, wrap_spans};
+    let Some(width) = width else {
+        return vec![line.to_string()];
+    };
+    let mut rest = StyledLine::new();
+    rest.push_raw(" ".repeat(hang));
+    let wrapped = wrap_spans(
+        &spans_from_ansi(line),
+        width,
+        &StyledLine::new(),
+        &rest,
+        LongWords::Keep,
+    );
+    if wrapped.len() == 1 {
+        return vec![line.to_string()];
+    }
+    wrapped.iter().map(StyledLine::render).collect()
+}
+
+/// Trim trailing whitespace from an ANSI line, past any escapes after it.
+fn trim_line_end(line: &str) -> String {
+    use worktrunk::styling::{StyledLine, spans_from_ansi};
+    if !line.ansi_strip().ends_with(char::is_whitespace) {
+        return line.to_string();
+    }
+    let mut trimmed = StyledLine {
+        segments: spans_from_ansi(line),
+    };
+    trimmed.trim_end();
+    trimmed.render()
 }
 
 /// Extract the `about` (definition) and subtitle from a command's metadata.
@@ -927,6 +1068,56 @@ fn strip_demo_placeholders(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clap leaves a space where it breaks a line before inline code; the trim
+    /// removes it past the escapes that follow it.
+    #[test]
+    fn trim_line_end_strips_spaces_before_escapes() {
+        let dim = anstyle::Style::new().dimmed();
+        let bold = anstyle::Style::new().bold();
+        assert_eq!(trim_line_end(&format!("e.g. {dim} {dim:#}")), "e.g.");
+        let whole = format!("whole {bold}line{bold:#}");
+        assert_eq!(trim_line_end(&whole), whole);
+    }
+
+    /// Only a help request builds the marked tree: the one every invocation
+    /// parses keeps each after-help as written.
+    #[test]
+    fn ordinary_invocations_build_no_markers() {
+        fn check(cmd: &clap::Command) {
+            for text in [
+                cmd.get_after_help(),
+                cmd.get_after_long_help(),
+                cmd.get_before_help(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert!(!text.to_string().contains(MARKER), "{}", cmd.get_name());
+            }
+            cmd.get_subcommands().for_each(check);
+        }
+        check(&cli::build_command());
+    }
+
+    /// The title takes the long about for `--help` and wraps with its name.
+    #[test]
+    fn help_titles_wrap_with_their_name() {
+        let (mut cmd, marked) = help_command(Some(40));
+        let err = cmd
+            .try_get_matches_from_mut(["wt", "switch", "--help"])
+            .unwrap_err();
+        let (reference, body) = lay_out_help(&err, &marked, Some(40));
+        let plain = reference.ansi_strip();
+        let mut lines = plain.lines();
+        assert_eq!(
+            lines.next(),
+            Some("wt switch - Switch to a worktree; create")
+        );
+        assert_eq!(lines.next(), Some("if needed"));
+        assert!(plain.lines().all(|l| l.chars().count() <= 40), "{plain}");
+        assert!(body.is_some_and(|b| b.contains("## Examples")));
+    }
 
     /// A reference with no `Global Options:` heading is returned whole, and
     /// leaves `kept` alone so the first reference that does carry one still

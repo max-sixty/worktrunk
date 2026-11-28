@@ -54,12 +54,12 @@ Usage: [1m[36mwt step copy-ignored[0m [36m[OPTIONS][0m
 [1m[32mOptions:[0m
       [1m[36m--from[0m[36m [0m[36m<FROM>[0m
           Source worktree branch[0m
-          [0m
+
           Defaults to primary worktree.[0m
 
       [1m[36m--to[0m[36m [0m[36m<TO>[0m
           Destination worktree branch[0m
-          [0m
+
           Defaults to current worktree.[0m
 
       [1m[36m--dry-run[0m
@@ -77,9 +77,9 @@ Usage: [1m[36mwt step copy-ignored[0m [36m[OPTIONS][0m
 [1m[32mAutomation:[0m
       [1m[36m--format[0m[36m [0m[36m<FORMAT>[0m
           Output format[0m
-          [0m
+
           JSON prints structured result to stdout after the copy completes.[0m
-          
+
           [default: text]
           [possible values: text, json]
 

@@ -53,7 +53,7 @@ Usage: [1m[36mwt merge[0m [36m[OPTIONS][0m [36m[TARGET][0m
 [1m[32mArguments:[0m
   [36m[TARGET][0m
           Target branch[0m
-          [0m
+
           Defaults to default branch.[0m
 
 [1m[32mOptions:[0m
@@ -92,9 +92,9 @@ Usage: [1m[36mwt merge[0m [36m[OPTIONS][0m [36m[TARGET][0m
 
       [1m[36m--format[0m[36m [0m[36m<FORMAT>[0m
           Output format[0m
-          [0m
+
           JSON prints structured result to stdout after merge completes.[0m
-          
+
           [default: text]
           [possible values: text, json]
 

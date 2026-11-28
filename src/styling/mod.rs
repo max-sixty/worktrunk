@@ -40,7 +40,9 @@ pub use highlighting::{format_toml, highlight_code};
 pub use hyperlink::{Stream, hyperlink, strip_osc8_hyperlinks, supports_hyperlinks};
 pub use line::{StyledLine, StyledString, truncate_visible};
 pub use suggest::{suggest_command, suggest_command_in_dir};
-pub use wrap::{LongWords, spans_from_ansi, widest_word, wrap_spans, wrap_styled_text};
+pub use wrap::{
+    LongWords, Prepared, Wrapped, spans_from_ansi, wrap_hanging, wrap_spans, wrap_styled_text,
+};
 
 // ============================================================================
 // Verbosity
@@ -175,7 +177,7 @@ mod tests {
         format_code_with_gutter(
             highlighting::highlight_bash(content),
             Some(width),
-            LineFit::Wrap,
+            LineFit::Keep,
         )
     }
 
@@ -350,11 +352,11 @@ command = "npm install"
         let result = format_with_gutter(commit_msg, Some(80));
 
         assert_snapshot!(result, @"
-        [107m [0m This commit refactors the authentication system to use a more secure
-        [107m [0m token-based approach instead of the previous session-based system which had
-        [107m [0m several security vulnerabilities that were identified during the security
-        [107m [0m audit last month. The new implementation follows industry best practices and
-        [107m [0m includes proper token rotation and expiration handling.
+        [107m [0m This commit refactors the authentication system to use a more secure token-
+        [107m [0m [2m↪ [0mbased approach instead of the previous session-based system which had
+        [107m [0m [2m↪ [0mseveral security vulnerabilities that were identified during the security
+        [107m [0m [2m↪ [0maudit last month. The new implementation follows industry best practices and
+        [107m [0m [2m↪ [0mincludes proper token rotation and expiration handling.
         ");
     }
 
@@ -365,9 +367,9 @@ command = "npm install"
     fn test_format_with_gutter_preserves_indent_on_wrap() {
         let indented = "  fatal: Unable to create '/some/long/path/to/repository/.git/worktrees/name/index.lock': File exists.";
         assert_snapshot!(format_with_gutter(indented, Some(50)), @"
-        [107m [0m   fatal: Unable to create
-        [107m [0m   '/some/long/path/to/repository/.git/worktrees/name/index.lock':
-        [107m [0m   File exists.
+        [107m [0m   fatal: Unable to create '/some/long/path/to/
+        [107m [0m   [2m↪ [0mrepository/.git/worktrees/name/index.lock':
+        [107m [0m   [2m↪ [0mFile exists.
         ");
     }
 
