@@ -87,8 +87,6 @@ oh-my-pi's [2msession_shutdown[0m event clears the marker when the session exi
 
 [1m[32mHook location[0m
 
-Written to [2m~/.omp/agent/hooks/pre/worktrunk.ts[0m. Honors [2m$PI_CONFIG_DIR[0m,
-the active [2m$OMP_PROFILE[0m / [2m$PI_PROFILE[0m profile, and [2m$PI_CODING_AGENT_DIR[0m
-for the default profile.
+Written to [2m~/.omp/agent/hooks/pre/worktrunk.ts[0m. Honors [2m$PI_CONFIG_DIR[0m, the active [2m$OMP_PROFILE[0m / [2m$PI_PROFILE[0m profile, and [2m$PI_CODING_AGENT_DIR[0m for the default profile.
 
 ----- stderr -----

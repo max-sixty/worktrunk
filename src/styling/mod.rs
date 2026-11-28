@@ -33,9 +33,9 @@ pub use anstyle::Style as AnstyleStyle;
 pub use constants::*;
 pub use format::{
     GUTTER_OVERHEAD, format_bash_with_gutter, format_bash_with_gutter_chopped, format_with_gutter,
-    wrap_styled_text,
+    wrap_styled_text, wrap_styled_text_hanging,
 };
-pub use highlighting::format_toml;
+pub use highlighting::{format_json, format_toml};
 pub use hyperlink::{Stream, hyperlink, strip_osc8_hyperlinks, supports_hyperlinks};
 pub use line::{StyledLine, StyledString, truncate_visible};
 pub use suggest::{suggest_command, suggest_command_in_dir};
@@ -169,7 +169,6 @@ mod tests {
     use super::format::{LineFit, format_bash_with_gutter_at_width};
     use super::*;
     use anstyle::Style;
-    use unicode_width::UnicodeWidthStr;
 
     #[test]
     fn terminal_width_for_statusline_returns_a_width() {
@@ -310,58 +309,11 @@ command = "npm install"
         );
     }
 
-    // Word-wrapping tests
-    #[test]
-    fn test_wrap_text_no_wrapping_needed() {
-        let result = super::format::wrap_text_at_width("short line", 50);
-        assert_eq!(result, vec!["short line"]);
-    }
-
-    #[test]
-    fn test_wrap_text_at_word_boundary() {
-        let text = "This is a very long line that needs to be wrapped at word boundaries";
-        let result = super::format::wrap_text_at_width(text, 30);
-
-        // Should wrap at word boundaries
-        assert!(result.len() > 1);
-
-        // Each line should be within the width limit (or be a single long word)
-        for line in &result {
-            assert!(
-                line.width() <= 30 || !line.contains(' '),
-                "Line '{}' has width {} which exceeds 30 and contains spaces",
-                line,
-                line.width()
-            );
-        }
-
-        // Joining should recover most of the original text (whitespace may differ)
-        let rejoined = result.join(" ");
-        assert_eq!(
-            rejoined.split_whitespace().collect::<Vec<_>>(),
-            text.split_whitespace().collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn test_wrap_text_single_long_word() {
-        // A single word longer than max_width should still be included
-        let result = super::format::wrap_text_at_width("verylongwordthatcannotbewrapped", 10);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0], "verylongwordthatcannotbewrapped");
-    }
-
-    #[test]
-    fn test_wrap_text_empty_input() {
-        let result = super::format::wrap_text_at_width("", 50);
-        assert_eq!(result, vec![""]);
-    }
-
     #[test]
     fn test_wrap_text_unicode() {
         // Unicode characters should be handled correctly by width
         let text = "This line has emoji 🎉 and should wrap correctly when needed";
-        let result = super::format::wrap_text_at_width(text, 30);
+        let result = wrap_styled_text(text, 30);
 
         // Should wrap
         assert!(result.len() > 1);
@@ -480,8 +432,6 @@ command = "npm install"
 
     #[test]
     fn test_wrap_text_with_ansi_codes() {
-        use super::format::wrap_text_at_width;
-
         // Simulate a git log line with ANSI color codes
         // Visual content: "* 9452817 Clarify wt merge worktree removal behavior" (52 chars)
         // But with ANSI codes, the raw string is much longer
@@ -490,7 +440,7 @@ command = "npm install"
         // Without ANSI stripping, this would wrap prematurely because the raw string
         // (with escape codes) is ~70 chars. With proper ANSI stripping, the visual
         // width is only ~52 chars, so it should NOT wrap at width 60.
-        let result = wrap_text_at_width(colored_text, 60);
+        let result = wrap_styled_text(colored_text, 60);
 
         assert_eq!(
             result.len(),
@@ -503,7 +453,7 @@ command = "npm install"
         );
 
         // Now test that it DOES wrap when visual width exceeds max_width
-        let result = wrap_text_at_width(colored_text, 30);
+        let result = wrap_styled_text(colored_text, 30);
         assert!(
             result.len() > 1,
             "Should wrap into multiple lines when visual width (52) > max_width (30)"

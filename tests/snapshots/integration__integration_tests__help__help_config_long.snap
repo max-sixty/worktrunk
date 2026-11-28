@@ -45,7 +45,7 @@ success: true
 exit_code: 0
 ----- stdout -----
 wt config - Manage user & project configs[0m
-
+[0m
 Includes shell integration, hooks, and saved state.[0m
 
 Usage: [1m[36mwt config[0m [36m[OPTIONS][0m [36m<COMMAND>[0m
@@ -196,7 +196,8 @@ Generate commit messages automatically during merge. Requires an external CLI to
 Create [2m~/.codex/worktrunk-commit-instructions.txt[0m containing just [2m.[0m (no newline). Accepting Worktrunk's first-run Codex setup creates the file for you.
 
 [107m [0m [2m[36m[commit.generation][0m
-[107m [0m [2mcommand = [0m[2m[32m"codex exec -m gpt-6-luna -c model_reasoning_effort='none' -c project_doc_max_bytes=0 -c skills.max_context_tokens=1 -c agents.enabled=false -c features.goals=false -c web_search=disabled -c 'model_instructions_file=\"~/.codex/worktrunk-commit-instructions.txt\"' -c features.shell_tool=false -c features.unified_exec=false -c features.apps=false -c features.plugins=false --ephemeral --sandbox=read-only --json - | jq -sr '[.[] | select(.item.type? == \"agent_message\")] | last.item.text'"[0m
+[107m [0m [2mcommand = [0m[2m[32m"codex exec -m gpt-6-luna -c model_reasoning_effort='none' -c project_doc_max_bytes=0 -c skills.max_context_tokens=1 -c agents.enabled=false -c features.goals=false -c web_search=disabled -c 'model_instructions_file=\"~/.codex/worktrunk-commit-instructions.txt\"' -c features.shell_tool=false -c features.unified_exec=false -c features.apps=false -c features.plugins=false --ephemeral --sandbox=read-only --json - | jq -sr '[.[] | select(.item.type? == \"agent_message\")] |
+[107m [0m [2m[32mlast.item.text'"[0m
 
 [32mOpenCode[0m
 
@@ -229,13 +230,7 @@ Persistent flag values for [2mwt list[0m. Override on command line as needed.
 [107m [0m 
 [107m [0m [2mtimeout-ms = [0m[2m[33m0[0m[2m     [0m[2m# Wall-clock budget for the entire collect phase; 0 disables[0m
 
-[2mcolumns[0m selects and orders the columns the [2mwt list[0m table and the [2mwt switch[0m
-picker render; [2m--format json[0m ignores it and always emits every field. Omit it
-for the default set. It is meant to drive a per-invocation
-alias ([2mwt --config-set 'list.columns=[…]' list[0m),
-giving a named view without disturbing the default [2mwt list[0m. A static setting
-works but pins one layout over a table that otherwise adapts to [2m--full[0m and
-terminal width.
+[2mcolumns[0m selects and orders the columns the [2mwt list[0m table and the [2mwt switch[0m picker render; [2m--format json[0m ignores it and always emits every field. Omit it for the default set. It is meant to drive a per-invocation alias ([2mwt --config-set 'list.columns=[…]' list[0m), giving a named view without disturbing the default [2mwt list[0m. A static setting works but pins one layout over a table that otherwise adapts to [2m--full[0m and terminal width.
 
 Valid built-in names:
 
@@ -253,20 +248,13 @@ Valid built-in names:
 - [2mage[0m — Time since the last commit
 - [2mmessage[0m — The head commit's subject
 
-A selection mixes built-ins with custom columns, each named
-by its [2m[list.custom-columns][0m header ([2mcolumns = ["branch", "Ticket", "ci"][0m),
-and is exhaustive: only the listed columns render. Omit [2mcolumns[0m to keep the
-default set, where custom columns append automatically.
+A selection mixes built-ins with custom columns, each named by its [2m[list.custom-columns][0m header ([2mcolumns = ["branch", "Ticket", "ci"][0m), and is exhaustive: only the listed columns render. Omit [2mcolumns[0m to keep the default set, where custom columns append automatically.
 
-Listing a column forces it on, space permitting: [2mci[0m shows without [2m--full[0m. A
-column whose data source is missing still stays hidden — [2msummary[0m needs an LLM
-command ([2m[commit.generation][0m), [2murl[0m needs a [2m[list] url[0m template.
+Listing a column forces it on, space permitting: [2mci[0m shows without [2m--full[0m. A column whose data source is missing still stays hidden — [2msummary[0m needs an LLM command ([2m[commit.generation][0m), [2murl[0m needs a [2m[list] url[0m template.
 
 [1mCustom columns [experimental][0m
 
-Custom columns add per-branch context to the [2mwt list[0m table. Each
-[2m[list.custom-columns][0m entry is a column: the key is the header, the template
-renders each row's cell.
+Custom columns add per-branch context to the [2mwt list[0m table. Each [2m[list.custom-columns][0m entry is a column: the key is the header, the template renders each row's cell.
 
 [107m [0m [2m[36m[list.custom-columns.Ticket][0m
 [107m [0m [2mtemplate = [0m[2m[32m"{{ vars.ticket }}"[0m[2m   [0m[2m# Required; the result is the cell text[0m
@@ -274,25 +262,14 @@ renders each row's cell.
 [107m [0m [2mpriority = [0m[2m[33m9[0m[2m                     [0m[2m# Optional drop order when the terminal narrows;[0m
 [107m [0m [2m                                 [0m[2m# lower = kept longer (default: 9, the URL band)[0m
 
-Templates may reference [2m{{ branch }}[0m, [2m{{ worktree_path }}[0m,
-[2m{{ worktree_name }}[0m (empty for branch-only rows), and two per-branch
-namespaces:
+Templates may reference [2m{{ branch }}[0m, [2m{{ worktree_path }}[0m, [2m{{ worktree_name }}[0m (empty for branch-only rows), and two per-branch namespaces:
 
-- [2m{{ vars.* }}[0m — values stored with
-  [2mwt config state vars set[0m.
-- [2m{{ git.branch.* }}[0m — the branch's own git config under [2mbranch.<name>.*[0m,
-  read straight from [2mgit config[0m (e.g. [2m{{ git.branch.jira }}[0m for a key you
-  set yourself, or the git-native [2mdescription[0m). Git lowercases config variable
-  names, so [2mbranch.<name>.nvciShelf[0m reads as [2m{{ git.branch.nvcishelf }}[0m.
+- [2m{{ vars.* }}[0m — values stored with [2mwt config state vars set[0m.
+- [2m{{ git.branch.* }}[0m — the branch's own git config under [2mbranch.<name>.*[0m, read straight from [2mgit config[0m (e.g. [2m{{ git.branch.jira }}[0m for a key you set yourself, or the git-native [2mdescription[0m). Git lowercases config variable names, so [2mbranch.<name>.nvciShelf[0m reads as [2m{{ git.branch.nvcishelf }}[0m.
 
-All standard filters work ([2msanitize[0m, [2mhash_port[0m, [2mcodename[0m, …). A row
-where the template renders empty (e.g. a branch without the key) shows an
-empty cell; a column that is empty for every row is dropped from the table.
-[2mwt list --format json[0m includes the rendered values under
-[2mitems[].display.columns[0m in schema 2, or under [2mcolumns[0m in schema 1.
+All standard filters work ([2msanitize[0m, [2mhash_port[0m, [2mcodename[0m, …). A row where the template renders empty (e.g. a branch without the key) shows an empty cell; a column that is empty for every row is dropped from the table. [2mwt list --format json[0m includes the rendered values under [2mitems[].display.columns[0m in schema 2, or under [2mcolumns[0m in schema 1.
 
-A [2mJira[0m column reading a key kept in git config, and a [2mSummary[0m column
-showing just the first line of the git-native branch description:
+A [2mJira[0m column reading a key kept in git config, and a [2mSummary[0m column showing just the first line of the git-native branch description:
 
 [107m [0m [2m[36m[list.custom-columns.Jira][0m
 [107m [0m [2mtemplate = [0m[2m[32m"{{ git.branch.jira }}"[0m
@@ -381,7 +358,7 @@ A key containing [2m*[0m matches any run of characters, [2m/[0m included, so
 [107m [0m [2m[36m[projects."git.company.example/platform/*"][0m
 [107m [0m [2mworktree-path = [0m[2m[32m".worktrees/{{ branch | sanitize }}"[0m
 
-Every matching entry applies, least- to most-specific, following the rule above: a more specific entry — [2mgit.company.example/platform/*[0m over [2mgit.company.example/*[0m — wins where both set the same setting, while hooks and aliases from every matching entry all run, least-specific first. A literal key is the most specific of all; specificity is the count of non-[2m*[0m characters in the key. End a host-wide key with [2m/*[0m — a bare [2mgit.company.example*[0m also covers hosts whose names merely start with that 
+Every matching entry applies, least- to most-specific, following the rule above: a more specific entry — [2mgit.company.example/platform/*[0m over [2mgit.company.example/*[0m — wins where both set the same setting, while hooks and aliases from every matching entry all run, least-specific first. A literal key is the most specific of all; specificity is the count of non-[2m*[0m characters in the key. End a host-wide key with [2m/*[0m — a bare [2mgit.company.example*[0m also covers hosts whose names merely start with that
 string. A remote on a non-default SSH port carries the port in its identifier, so its host-wide key is [2mgit.company.example:2222/*[0m.
 
 Entries in [2mapprovals.toml[0m match the same way, so a hand-written pattern entry approves its commands for every repository it covers.

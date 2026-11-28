@@ -45,7 +45,7 @@ success: true
 exit_code: 0
 ----- stdout -----
 wt remove - Remove worktree; delete branch if merged[0m
-
+[0m
 Defaults to the current worktree.[0m
 
 Usage: [1m[36mwt remove[0m [36m[OPTIONS][0m [36m[BRANCHES]...[0m
@@ -69,12 +69,12 @@ Usage: [1m[36mwt remove[0m [36m[OPTIONS][0m [36m[BRANCHES]...[0m
 
       [1m[36m--reap[0m
           Kill processes started in the worktree [experimental][0m
-          
+          [0m
           Before removal, terminate processes whose working directory is under the worktree — dev servers, watchers, language servers. Processes holding a controlling terminal (interactive shells, terminal editors) are left alone. Unix only.[0m
 
   [1m[36m-f[0m, [1m[36m--force[0m
           Force worktree removal[0m
-          
+          [0m
           Remove a dirty worktree, including staged, modified, and untracked files. Without this flag, removal fails if the worktree has any uncommitted changes.[0m
 
   [1m[36m-h[0m, [1m[36m--help[0m
@@ -86,7 +86,7 @@ Usage: [1m[36mwt remove[0m [36m[OPTIONS][0m [36m[BRANCHES]...[0m
 
       [1m[36m--format[0m[36m [0m[36m<FORMAT>[0m
           Output format[0m
-          
+          [0m
           JSON prints structured result to stdout after removal completes.[0m
           
           [default: text]

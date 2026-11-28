@@ -229,11 +229,10 @@ Getting started
   wt list                       # Show all worktrees
   wt remove                     # Remove worktree; delete branch if merged
 
-Run `wt config shell install` to set up directory switching.
-Run `wt config create` to customize worktree locations.
+- Run `wt config shell install` to set up directory switching.
+- Run `wt config create` to customize worktree locations.
 
-Docs: https://worktrunk.dev
-GitHub: https://github.com/max-sixty/worktrunk")]
+Docs: https://worktrunk.dev · GitHub: https://github.com/max-sixty/worktrunk")]
 pub(crate) struct Cli {
     /// Working directory for this command
     #[arg(

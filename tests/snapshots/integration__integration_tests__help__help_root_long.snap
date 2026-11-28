@@ -86,10 +86,9 @@ Getting started
   wt list                       # Show all worktrees
   wt remove                     # Remove worktree; delete branch if merged
 
-Run [2mwt config shell install[0m to set up directory switching.
-Run [2mwt config create[0m to customize worktree locations.
+- Run [2mwt config shell install[0m to set up directory switching.
+- Run [2mwt config create[0m to customize worktree locations.
 
-Docs: https://worktrunk.dev
-GitHub: https://github.com/max-sixty/worktrunk
+Docs: https://worktrunk.dev · GitHub: https://github.com/max-sixty/worktrunk
 
 ----- stderr -----

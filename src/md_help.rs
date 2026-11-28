@@ -1,12 +1,14 @@
 //! Minimal markdown rendering for CLI help text.
 
+use ansi_str::AnsiStr;
 use anstyle::{AnsiColor, Color, Color as AnsiStyleColor, Style};
 use crossterm::style::Attribute;
 use termimad::{CompoundStyle, MadSkin, TableBorderChars};
+use unicode_width::UnicodeWidthStr;
 
 use worktrunk::styling::{
-    DEFAULT_HELP_WIDTH, format_bash_with_gutter, format_bash_with_gutter_chopped, format_toml,
-    format_with_gutter, wrap_styled_text,
+    DEFAULT_HELP_WIDTH, format_bash_with_gutter, format_bash_with_gutter_chopped, format_json,
+    format_toml, format_with_gutter, wrap_styled_text, wrap_styled_text_hanging,
 };
 
 /// Table border style matching our help text format:
@@ -37,13 +39,21 @@ fn help_table_skin() -> MadSkin {
     skin
 }
 
-/// How fenced code blocks render: quoted in the house gutter (the default, for
-/// help pages and the summary tab) or flush and dim with no gutter. The picker's
-/// `pr` description pane renders the whole body gutter-free, so it picks `Flush`.
+/// Which markdown a body is, which sets how it renders.
+///
+/// `Help` is authored Markdown: help pages, and the summary tab's commit-style
+/// summaries. A paragraph's source lines join and wrap as one (Markdown's soft
+/// line breaks), wrapped lines hang under a list item's text or a clap entry's
+/// description, and fenced code is quoted in the house gutter.
+///
+/// `Forge` is a PR or MR body or comment for the picker's `pr` and comments
+/// panes. Each source line renders as its own line, as the forge shows a
+/// comment, and fenced code renders flush and dim with no gutter, since the
+/// panes are gutter-free.
 #[derive(Clone, Copy, PartialEq)]
-enum CodeBlocks {
-    Gutter,
-    Flush,
+enum Dialect {
+    Help,
+    Forge,
 }
 
 /// Render markdown in help text to ANSI: green headers, inline formatting,
@@ -53,17 +63,17 @@ enum CodeBlocks {
 /// If `width` is provided, prose and tables wrap to that width. Headers are
 /// never wrapped.
 pub(crate) fn render_markdown_in_help_with_width(help: &str, width: Option<usize>) -> String {
-    render_markdown(help, width, CodeBlocks::Gutter)
+    render_markdown(help, width, Dialect::Help)
 }
 
 /// Like [`render_markdown_in_help_with_width`], but renders fenced code blocks
 /// flush and dim rather than quoted in the house gutter — for the picker's `pr`
 /// description pane, which renders the whole body gutter-free and flush-left.
 pub(crate) fn render_markdown_flush(help: &str, width: Option<usize>) -> String {
-    render_markdown(help, width, CodeBlocks::Flush)
+    render_markdown(help, width, Dialect::Forge)
 }
 
-fn render_markdown(help: &str, width: Option<usize>, code_blocks: CodeBlocks) -> String {
+fn render_markdown(help: &str, width: Option<usize>, dialect: Dialect) -> String {
     let green = Style::new().fg_color(Some(Color::Ansi(AnsiColor::Green)));
 
     let mut result = String::new();
@@ -115,7 +125,7 @@ fn render_markdown(help: &str, width: Option<usize>, code_blocks: CodeBlocks) ->
                     &code_block_lang,
                     chop_next_block,
                     width,
-                    code_blocks,
+                    dialect,
                 ));
                 result.push('\n');
                 in_code_block = false;
@@ -193,11 +203,25 @@ fn render_markdown(help: &str, width: Option<usize>, code_blocks: CodeBlocks) ->
             let header_text = render_header_text(header_text).to_uppercase();
             result.push_str(&format!("{green}{header_text}{green:#}\n"));
         } else {
-            // Prose text - wrap if width is specified
-            let formatted = render_inline_formatting(line);
+            // Prose. In help, an unindented paragraph or list item takes in the
+            // lines that continue it, so it wraps as one block at any width.
+            let mut text = line.to_string();
+            let plain = line.ansi_strip();
+            if dialect == Dialect::Help && !plain.trim().is_empty() && !plain.starts_with(' ') {
+                let content_column = list_marker_width(line);
+                while let Some(next) = lines.get(i + 1)
+                    && continues_paragraph(next, content_column)
+                    && !text.ends_with("  ")
+                {
+                    text.push(' ');
+                    text.push_str(next.trim_start());
+                    i += 1;
+                }
+            }
+            let formatted = render_inline_formatting(&text);
             if let Some(w) = width {
-                // wrap_styled_text preserves leading indentation on continuation lines
-                for wrapped_line in wrap_styled_text(&formatted, w) {
+                let hang = hanging_column(&text, dialect);
+                for wrapped_line in wrap_styled_text_hanging(&formatted, w, hang) {
                     result.push_str(&wrapped_line);
                     result.push('\n');
                 }
@@ -219,13 +243,75 @@ fn render_markdown(help: &str, width: Option<usize>, code_blocks: CodeBlocks) ->
             &code_block_lang,
             chop_next_block,
             width,
-            code_blocks,
+            dialect,
         ));
         result.push('\n');
     }
 
     // Color status symbols to match their descriptions
     colorize_status_symbols(&result)
+}
+
+/// Width of the list marker a line starts with (`- `, `* `, `+ `, `1. `), which
+/// is where the item's text starts.
+fn list_marker_width(line: &str) -> Option<usize> {
+    if ["- ", "* ", "+ "]
+        .iter()
+        .any(|marker| line.starts_with(marker))
+    {
+        return Some(2);
+    }
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    (digits > 0 && line[digits..].starts_with(". ")).then_some(digits + 2)
+}
+
+/// Whether `next` continues the paragraph or list item above it rather than
+/// ending it or starting a block of its own. An unindented line continues
+/// either (a lazy continuation); an indented one continues only a list item,
+/// at the column of its text.
+fn continues_paragraph(next: &str, content_column: Option<usize>) -> bool {
+    // Clap's blank lines can hold a bare reset, so judge the visible text.
+    let plain = next.ansi_strip();
+    let trimmed = plain.trim_start();
+    let indent = plain.len() - trimmed.len();
+    if trimmed.is_empty() || (indent > 0 && Some(indent) != content_column) {
+        return false;
+    }
+    let heading = trimmed.trim_start_matches('#');
+    let starts_block = (heading.len() < trimmed.len() && heading.starts_with(' '))
+        || (trimmed.starts_with('|') && trimmed.ends_with('|'))
+        || trimmed.starts_with("```")
+        || trimmed.starts_with("<!--")
+        || trimmed.starts_with('>')
+        || ["---", "***", "___"].contains(&trimmed)
+        || list_marker_width(trimmed).is_some();
+    !starts_block
+}
+
+/// The column a wrapped prose line's continuations start at. In help, they
+/// hang under a list item's text, and under the description of a clap entry
+/// (an indented `-h` option or subcommand, whose name and description clap
+/// separates with two or more spaces and doesn't wrap). Otherwise they start
+/// at the line's indent.
+fn hanging_column(source: &str, dialect: Dialect) -> usize {
+    let plain = source.ansi_strip();
+    let rest = plain.trim_start_matches(' ');
+    let indent = plain.len() - rest.len();
+    if dialect == Dialect::Forge {
+        return indent;
+    }
+    if let Some(marker) = list_marker_width(rest) {
+        return indent + marker;
+    }
+    if indent >= 2
+        && let Some(gap) = rest.find("  ")
+    {
+        let description = rest[gap..].trim_start_matches(' ');
+        if !description.is_empty() {
+            return plain[..plain.len() - description.len()].width();
+        }
+    }
+    indent
 }
 
 /// Render one fenced code block's collected lines.
@@ -240,10 +326,10 @@ fn render_code_block(
     code_block_lang: &str,
     chop_block: bool,
     width: Option<usize>,
-    code_blocks: CodeBlocks,
+    dialect: Dialect,
 ) -> String {
     let content = code_block_lines.join("\n");
-    if code_blocks == CodeBlocks::Flush {
+    if dialect == Dialect::Forge {
         // Flush code feeds the gutter-free `pr`/comments panes. Wrap each
         // line to width (word-wrap, preserving indent) and dim every
         // resulting piece, so a long line doesn't overflow the pane — and,
@@ -260,6 +346,7 @@ fn render_code_block(
     }
     match code_block_lang {
         "toml" => format_toml(&content),
+        "json" => format_json(&content),
         "console" => {
             // Strip `$ ` prompt from console blocks for copy-paste.
             // The prefix is preserved in source for web docs.
@@ -346,14 +433,193 @@ fn render_table_with_termimad(lines: &[&str], max_width: Option<usize>) -> Strin
 
     // Preprocess lines to strip markdown links and unescape pipes
     // (termimad doesn't handle either)
-    let processed: Vec<String> = lines
-        .iter()
-        .map(|line| unescape_table_pipes(&strip_markdown_links(line)))
-        .collect();
-    let markdown = processed.join("\n");
-
     let width = max_width.unwrap_or(DEFAULT_HELP_WIDTH);
+    let linkless: Vec<String> = lines
+        .iter()
+        .map(|line| strip_markdown_links(line))
+        .collect();
+    let markdown = wrap_table_cells(&linkless, width)
+        .unwrap_or(linkless)
+        .iter()
+        .map(|line| unescape_table_pipes(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+
     help_table_skin().text(&markdown, Some(width)).to_string()
+}
+
+/// Wrap a markdown table's cells at word boundaries into continuation rows, so
+/// that it fits `width` without termimad narrowing a column below its longest
+/// word, which termimad does by splitting the word ("collec" / "ted").
+///
+/// Columns narrow from the widest down, never below their longest word or
+/// termimad's 3-column minimum. `None` when the table already fits, or when
+/// its longest words can't fit side by side; termimad's own fitting stands
+/// then.
+fn wrap_table_cells(lines: &[String], width: usize) -> Option<Vec<String>> {
+    // `None` for the delimiter row under the header
+    let rows: Vec<Option<Vec<&str>>> = lines.iter().map(|line| table_cells(line)).collect();
+    let columns = rows.iter().flatten().map(Vec::len).max()?;
+    // termimad draws a border before each column and after the last
+    let budget = width.checked_sub(columns + 1)?;
+    let mut widths = vec![3; columns];
+    let mut floors = vec![3; columns];
+    for cells in rows.iter().flatten() {
+        for (column, cell) in cells.iter().enumerate() {
+            let words = cell_word_widths(cell);
+            let cell_width = words.iter().sum::<usize>() + words.len() - 1;
+            widths[column] = widths[column].max(cell_width);
+            floors[column] = floors[column].max(words.into_iter().max().unwrap_or(0));
+        }
+    }
+    if widths.iter().sum::<usize>() <= budget || floors.iter().sum::<usize>() > budget {
+        return None;
+    }
+    while widths.iter().sum::<usize>() > budget {
+        let widest = (0..columns)
+            .filter(|&column| widths[column] > floors[column])
+            .max_by_key(|&column| (widths[column], std::cmp::Reverse(column)))?;
+        widths[widest] -= 1;
+    }
+
+    let mut wrapped = Vec::new();
+    for (line, cells) in lines.iter().zip(&rows) {
+        let Some(cells) = cells else {
+            wrapped.push(line.clone());
+            continue;
+        };
+        let cell_lines: Vec<Vec<String>> = cells
+            .iter()
+            .zip(&widths)
+            .map(|(cell, &width)| wrap_table_cell(cell, width))
+            .collect();
+        let height = cell_lines.iter().map(Vec::len).max().unwrap_or(1);
+        for row in 0..height {
+            let row_cells: Vec<&str> = cell_lines
+                .iter()
+                .map(|lines| lines.get(row).map_or("", String::as_str))
+                .collect();
+            wrapped.push(format!("| {} |", row_cells.join(" | ")));
+        }
+    }
+    Some(wrapped)
+}
+
+/// A markdown table row's cells, trimmed, split at pipes that aren't escaped
+/// as `\|`. `None` for the delimiter row (`|---|:--:|`).
+fn table_cells(line: &str) -> Option<Vec<&str>> {
+    let inner = line.trim().strip_prefix('|')?;
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    let mut cells = Vec::new();
+    let mut start = 0;
+    let bytes = inner.as_bytes();
+    for (i, &byte) in bytes.iter().enumerate() {
+        if byte == b'|' && (i == 0 || bytes[i - 1] != b'\\') {
+            cells.push(inner[start..i].trim());
+            start = i + 1;
+        }
+    }
+    cells.push(inner[start..].trim());
+    let delimiter = cells
+        .iter()
+        .all(|cell| !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':'));
+    (!delimiter).then_some(cells)
+}
+
+/// The inline spans open at some point in table-cell markdown: a code span
+/// (`` ` ``), bold (`**`), italic (`*`) and strikethrough (`~~`), whose
+/// markers termimad draws as styling rather than text.
+#[derive(Clone, Copy, Default)]
+struct CellSpans {
+    code: bool,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+}
+
+impl CellSpans {
+    /// Visible width of `word`, read from the spans open before it, leaving
+    /// the spans open after it.
+    fn advance(&mut self, word: &str) -> usize {
+        let mut width = 0;
+        let mut chars = word.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '`' => self.code = !self.code,
+                '*' if !self.code && chars.peek() == Some(&'*') => {
+                    chars.next();
+                    self.bold = !self.bold;
+                }
+                '*' if !self.code => self.italic = !self.italic,
+                '~' if !self.code && chars.peek() == Some(&'~') => {
+                    chars.next();
+                    self.strike = !self.strike;
+                }
+                _ => width += c.to_string().width(),
+            }
+        }
+        width
+    }
+
+    /// Markers closing the open spans, innermost first.
+    fn close(self) -> String {
+        [
+            (self.code, "`"),
+            (self.italic, "*"),
+            (self.bold, "**"),
+            (self.strike, "~~"),
+        ]
+        .iter()
+        .filter(|(open, _)| *open)
+        .map(|(_, marker)| *marker)
+        .collect()
+    }
+
+    /// Markers re-opening the open spans, outermost first.
+    fn reopen(self) -> String {
+        [
+            (self.strike, "~~"),
+            (self.bold, "**"),
+            (self.italic, "*"),
+            (self.code, "`"),
+        ]
+        .iter()
+        .filter(|(open, _)| *open)
+        .map(|(_, marker)| *marker)
+        .collect()
+    }
+}
+
+/// Visible widths of a table cell's space-separated words.
+fn cell_word_widths(cell: &str) -> Vec<usize> {
+    let mut spans = CellSpans::default();
+    cell.split(' ').map(|word| spans.advance(word)).collect()
+}
+
+/// Wrap one table cell's markdown at spaces to `width`. A span that a break
+/// falls inside is closed at the line's end and re-opened at the next line's
+/// start, so each line is markdown of its own.
+fn wrap_table_cell(cell: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut line_width = 0;
+    let mut spans = CellSpans::default();
+    for word in cell.split(' ') {
+        let before = spans;
+        let word_width = spans.advance(word);
+        if line_width > 0 && line_width + 1 + word_width > width {
+            line.push_str(&before.close());
+            lines.push(std::mem::replace(&mut line, before.reopen()));
+            line_width = 0;
+        } else if line_width > 0 {
+            line.push(' ');
+            line_width += 1;
+        }
+        line.push_str(word);
+        line_width += word_width;
+    }
+    lines.push(line);
+    lines
 }
 
 /// Unescape pipe characters in markdown table cells: `\|` -> `|`
@@ -988,14 +1254,138 @@ mod tests {
         assert_snapshot!(result, @"
         [32mOther environment variables[0m
 
-                     Variable                                Purpose                    
-         ───────────────────────────────── ──────────────────────────────────────────── 
-         [2mWORKTRUNK_BIN[0m                     Override binary path for shell wrappers      
-                                           (useful for testing dev builds)              
-         WORKTRUNK_CONFIG_PATH             Override user config file location           
-         [2mWORKTRUNK_MAX_CONCURRENT_COMMANDS[0m Max parallel git commands (default: 32).     
-                                           Lower if hitting resource limits.            
+                     Variable                              Purpose                  
+         ───────────────────────────────── ──────────────────────────────────────── 
+         [2mWORKTRUNK_BIN[0m                     Override binary path for shell wrappers  
+                                           (useful for testing dev builds)          
+         WORKTRUNK_CONFIG_PATH             Override user config file location       
+         [2mWORKTRUNK_MAX_CONCURRENT_COMMANDS[0m Max parallel git commands (default: 32). 
+                                           Lower if hitting resource limits.        
          NO_COLOR                          Disable colored output (standard)
         ");
+    }
+
+    fn plain(rendered: &str) -> String {
+        rendered.ansi_strip().into_owned()
+    }
+
+    /// A paragraph hard-wrapped in the source reflows as one block, as
+    /// Markdown joins soft line breaks, instead of keeping the source's
+    /// short lines.
+    #[test]
+    fn test_hard_wrapped_paragraph_reflows() {
+        let help = "The last subcolumn shows the branch's marker, set with\n\
+                    `wt config state marker set` — usually an\n\
+                    emoji saying what the branch is for.\n\
+                    \n\
+                    Next paragraph.";
+        assert_snapshot!(plain(&render_markdown_in_help_with_width(help, Some(60))), @"
+        The last subcolumn shows the branch's marker, set with wt
+        config state marker set — usually an emoji saying what the
+        branch is for.
+
+        Next paragraph.
+        ");
+    }
+
+    /// A list item takes in its continuation lines and hangs its wrapped lines
+    /// under its text; the next item, a heading and a table each end the block.
+    #[test]
+    fn test_list_item_reflows_and_hangs() {
+        let help = "- `{{ owner }}` — primary remote owner path (may include\n  \
+                    subgroups like `group/subgroup`)\n\
+                    - `{{ repo }}` — directory name\n\
+                    ## Heading\n\
+                    text\n\
+                    | A | B |\n\
+                    | --- | --- |";
+        assert_snapshot!(plain(&render_markdown_in_help_with_width(help, Some(50))), @"
+        - {{ owner }} — primary remote owner path (may
+          include subgroups like group/subgroup)
+        - {{ repo }} — directory name
+        Heading
+        text
+          A   B  
+         ─── ───
+        ");
+    }
+
+    /// Clap's blank line between a command's title and its description holds a
+    /// bare reset; it still separates them.
+    #[test]
+    fn test_blank_line_holding_a_reset_ends_the_paragraph() {
+        let reset = anstyle::Reset;
+        let help =
+            format!("wt config - Manage configs{reset}\n{reset}\nIncludes shell integration.");
+        assert_snapshot!(plain(&render_markdown_in_help_with_width(&help, Some(80))), @"
+        wt config - Manage configs
+
+        Includes shell integration.
+        ");
+    }
+
+    /// Forge markdown keeps each source line, as the forge shows a comment.
+    #[test]
+    fn test_forge_markdown_keeps_source_lines() {
+        let body = "first line\nsecond line";
+        assert_snapshot!(plain(&render_markdown_flush(body, Some(80))), @"
+        first line
+        second line
+        ");
+    }
+
+    /// A `-h` option's description wraps under its own column, the way clap
+    /// would lay it out, rather than under the option's indent.
+    #[test]
+    fn test_short_help_option_hangs_at_description_column() {
+        let help = "Options:\n      --format <FORMAT>  Output format [default: table] [possible values: table, json]\n  -h, --help             Print help";
+        assert_snapshot!(plain(&render_markdown_in_help_with_width(help, Some(60))), @"
+        Options:
+              --format <FORMAT>  Output format [default: table]
+                                 [possible values: table, json]
+          -h, --help             Print help
+        ");
+    }
+
+    /// A narrow table wraps its cells at spaces rather than splitting a word,
+    /// as termimad does when it narrows a column below its longest word.
+    #[test]
+    fn test_narrow_table_wraps_cells_at_word_boundaries() {
+        let lines = vec![
+            "| Symbol | `display.state` | Meaning |",
+            "| --- | --- | --- |",
+            "| `⊂` | `\"integrated\"` | Content integrated into the default branch via different history |",
+            "| `✗` | `\"would_conflict\"` | Merging into the default branch would conflict |",
+        ];
+        assert_snapshot!(plain(&render_table(&lines, Some(50))), @r#"
+        Symbol  display.state           Meaning          
+        ────── ──────────────── ──────────────────────── 
+        ⊂      "integrated"     Content integrated into  
+                                the default branch via   
+                                different history        
+        ✗      "would_conflict" Merging into the default 
+                                branch would conflict
+        "#);
+    }
+
+    /// A code span a cell wrap falls inside is closed and re-opened, so both
+    /// lines keep the code styling.
+    #[test]
+    fn test_wrap_table_cell_reopens_spans() {
+        assert_eq!(
+            wrap_table_cell("run `wt config state marker set` now", 12),
+            vec!["run `wt`", "`config state`", "`marker set`", "now"]
+        );
+        assert_eq!(
+            wrap_table_cell("**bold words here**", 9),
+            vec!["**bold**", "**words**", "**here**"]
+        );
+    }
+
+    /// A ```json block is highlighted like TOML.
+    #[test]
+    fn test_render_markdown_in_help_json_code_block() {
+        let result = render_markdown_in_help("```json\n{\"ahead\": 3, \"pr\": null}\n```");
+        assert_snapshot!(result, @r#"[107m [0m [2m{[0m[2m[32m"ahead"[0m[2m: [0m[2m[33m3[0m[2m, [0m[2m[32m"pr"[0m[2m: [0m[2m[33mnull[0m[2m}[0m"#);
     }
 }

@@ -79,9 +79,7 @@ Usage: [1m[36mwt config show[0m [36m[OPTIONS][0m
   [1m[36m-y[0m, [1m[36m--yes[0m
           Skip approval prompts
 
-Shows config sources and checks for invalid TOML or list columns, misplaced or
-deprecated keys, and commands awaiting approval. It renders every section
-before failing; warnings exit zero.
+Shows config sources and checks for invalid TOML or list columns, misplaced or deprecated keys, and commands awaiting approval. It renders every section before failing; warnings exit zero.
 
 [1m[32mFull diagnostics[0m
 

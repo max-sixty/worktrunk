@@ -78,8 +78,6 @@ Usage: [1m[36mwt config approvals clear[0m [36m[OPTIONS][0m
 
 Removes saved approvals, requiring re-approval on next command run.
 
-By default, clears approvals for the current project. Use [2m--global[0m to clear
-all approvals across all projects, or [2m--stale[0m to clear only approvals for
-commands no longer in the project config (edited or removed since approval).
+By default, clears approvals for the current project. Use [2m--global[0m to clear all approvals across all projects, or [2m--stale[0m to clear only approvals for commands no longer in the project config (edited or removed since approval).
 
 ----- stderr -----

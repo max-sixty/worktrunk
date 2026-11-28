@@ -1,9 +1,13 @@
-//! Syntax highlighting for bash and TOML
+//! Syntax highlighting for bash, TOML and JSON
 //!
-//! Provides token-to-style mappings for tree-sitter bash and synoptic TOML highlighting.
+//! Provides token-to-style mappings for tree-sitter bash and synoptic TOML and
+//! JSON highlighting.
 
 use anstyle::{AnsiColor, Color, Style};
 use synoptic::{TokOpt, from_extension};
+
+use super::format::{GUTTER_OVERHEAD, wrap_styled_text};
+use super::terminal_width;
 
 // ============================================================================
 // Bash Syntax Highlighting
@@ -83,61 +87,73 @@ pub(super) fn bash_token_style(kind: &str) -> Option<Style> {
 }
 
 // ============================================================================
-// TOML Syntax Highlighting
+// TOML and JSON Syntax Highlighting
 // ============================================================================
 
-/// Formats TOML content with syntax highlighting using synoptic
+/// Formats TOML content with syntax highlighting in the house gutter
 ///
 /// Returns formatted output without trailing newline (consistent with format_with_gutter
 /// and format_bash_with_gutter).
 pub fn format_toml(content: &str) -> String {
-    // synoptic has built-in TOML support, so this always succeeds
-    let mut highlighter = from_extension("toml", 4).expect("synoptic supports TOML");
+    format_synoptic(content, "toml", None)
+}
+
+/// Formats JSON content with syntax highlighting in the house gutter, like
+/// [`format_toml`].
+pub fn format_json(content: &str) -> String {
+    format_synoptic(content, "json", None)
+}
+
+/// Highlight `content` with synoptic's highlighter for the file `extension`
+/// and quote it in the house gutter. A line wider than the terminal (or
+/// `max_width`, for tests) wraps, its continuations hanging at its indent.
+fn format_synoptic(content: &str, extension: &str, max_width: Option<usize>) -> String {
+    let mut highlighter =
+        from_extension(extension, 4).unwrap_or_else(|| panic!("synoptic supports {extension}"));
     let gutter = super::GUTTER;
     let dim = Style::new().dimmed();
+    let available_width = max_width
+        .or_else(terminal_width)
+        .unwrap_or(usize::MAX)
+        .saturating_sub(GUTTER_OVERHEAD);
     let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
 
     // Process all lines through the highlighter
     highlighter.run(&lines);
 
-    // Render each line with gutter and appropriate styling
     // Build lines without trailing newline - caller is responsible for element separation
     let output_lines: Vec<String> = lines
         .iter()
         .enumerate()
-        .map(|(y, line)| {
-            let mut line_output = format!("{gutter} {gutter:#} ");
-
+        .flat_map(|(y, line)| {
+            let mut styled = String::new();
             for token in highlighter.line(y, line) {
                 let (text, style) = match token {
-                    TokOpt::Some(text, kind) => (text, toml_token_style(&kind)),
+                    TokOpt::Some(text, kind) => (text, token_style(&kind)),
                     TokOpt::None(text) => (text, None),
                 };
-
-                if let Some(s) = style {
-                    line_output.push_str(&format!("{s}{text}{s:#}"));
-                } else {
-                    // Unstyled tokens (keys, operators, whitespace) rendered dim
-                    line_output.push_str(&format!("{dim}{text}{dim:#}"));
-                }
+                // Unstyled tokens (keys, operators, whitespace) render dim
+                let s = style.unwrap_or(dim);
+                styled.push_str(&format!("{s}{text}{s:#}"));
             }
-
-            line_output
+            wrap_styled_text(&styled, available_width)
         })
+        .map(|piece| format!("{gutter} {gutter:#} {piece}"))
         .collect();
 
     output_lines.join("\n")
 }
 
-/// Maps TOML token kinds to anstyle styles
+/// Maps synoptic's TOML and JSON token kinds to anstyle styles
 ///
-/// Token names come from synoptic's TOML highlighter:
-/// - "string": quoted strings
-/// - "comment": hash-prefixed comments
+/// Token names come from synoptic's TOML and JSON highlighters:
+/// - "string": quoted strings (JSON keys too)
+/// - "comment": hash-prefixed comments (TOML)
 /// - "boolean": true/false values
-/// - "table": table headers [...]
+/// - "table": table headers [...] (TOML)
 /// - "digit": numeric values
-fn toml_token_style(kind: &str) -> Option<Style> {
+/// - "keyword": `null` (JSON), `inf` and `nan` (TOML)
+fn token_style(kind: &str) -> Option<Style> {
     // All styles include .dimmed() so highlighted tokens match the dim base text,
     // consistent with bash_token_style(). We do NOT use .bold() because bold (SGR 1)
     // and dim (SGR 2) are mutually exclusive in some terminals like Alacritty.
@@ -159,8 +175,8 @@ fn toml_token_style(kind: &str) -> Option<Style> {
                 .dimmed(),
         ),
 
-        // Booleans and numbers - dim yellow
-        "boolean" | "digit" => Some(
+        // Booleans, numbers and null - dim yellow
+        "boolean" | "digit" | "keyword" => Some(
             Style::new()
                 .fg_color(Some(Color::Ansi(AnsiColor::Yellow)))
                 .dimmed(),
@@ -173,6 +189,7 @@ fn toml_token_style(kind: &str) -> Option<Style> {
 
 #[cfg(test)]
 mod tests {
+    use ansi_str::AnsiStr;
     use insta::assert_snapshot;
 
     use super::*;
@@ -205,18 +222,18 @@ mod tests {
         assert!(bash_token_style("embedded").is_none());
     }
 
-    /// Each TOML token type maps to the expected color.
+    /// Each TOML and JSON token type maps to the expected color.
     #[test]
-    fn test_toml_token_styles() {
+    fn test_token_styles() {
         let cases = [
             ("string", AnsiColor::Green),
             ("table", AnsiColor::Cyan),
             ("boolean", AnsiColor::Yellow),
             ("digit", AnsiColor::Yellow),
+            ("keyword", AnsiColor::Yellow),
         ];
         for (name, expected_color) in cases {
-            let style =
-                toml_token_style(name).unwrap_or_else(|| panic!("{name} should have a style"));
+            let style = token_style(name).unwrap_or_else(|| panic!("{name} should have a style"));
             assert_eq!(
                 style.get_fg_color(),
                 Some(Color::Ansi(expected_color)),
@@ -224,11 +241,11 @@ mod tests {
             );
         }
         // Comments have a style but no specific color (dimmed)
-        assert!(toml_token_style("comment").is_some());
+        assert!(token_style("comment").is_some());
         // Unknown tokens return None
-        assert!(toml_token_style("unknown").is_none());
-        assert!(toml_token_style("key").is_none());
-        assert!(toml_token_style("operator").is_none());
+        assert!(token_style("unknown").is_none());
+        assert!(token_style("key").is_none());
+        assert!(token_style("operator").is_none());
     }
 
     /// format_toml produces highlighted, guttered output for various inputs.
@@ -251,6 +268,33 @@ mod tests {
         assert_snapshot!(format_toml(""), @"");
     }
 
+    /// format_json colors strings, numbers, booleans and null; the rest is dim.
+    #[test]
+    fn test_format_json() {
+        assert_snapshot!(
+            format_json(r#"{"branch": "feature", "ahead": 3, "main": false, "pr": null}"#),
+            @r#"[107m [0m [2m{[0m[2m[32m"branch"[0m[2m: [0m[2m[32m"feature"[0m[2m, [0m[2m[32m"ahead"[0m[2m: [0m[2m[33m3[0m[2m, [0m[2m[32m"main"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m[32m"pr"[0m[2m: [0m[2m[33mnull[0m[2m}[0m"#
+        );
+    }
+
+    /// A highlighted line past the width wraps, its continuation hanging at
+    /// the line's indent.
+    #[test]
+    fn test_format_synoptic_wraps_at_indent() {
+        let json = r#"    "head": {"sha": "05a4a45d", "subject": "Add login page"}"#;
+        let plain: Vec<String> = format_synoptic(json, "json", Some(40))
+            .lines()
+            .map(|line| line.ansi_strip().into_owned())
+            .collect();
+        assert_eq!(
+            plain,
+            vec![
+                r#"      "head": {"sha": "05a4a45d","#,
+                r#"      "subject": "Add login page"}"#,
+            ]
+        );
+    }
+
     /// format_toml handles both styled tokens (string, table) and unstyled text.
     #[test]
     fn test_format_toml_has_styled_and_unstyled_text() {
@@ -267,7 +311,7 @@ mod tests {
             for token in highlighter.line(y, line) {
                 match token {
                     TokOpt::Some(_, kind) => {
-                        if toml_token_style(&kind).is_some() {
+                        if token_style(&kind).is_some() {
                             has_styled = true;
                         }
                     }

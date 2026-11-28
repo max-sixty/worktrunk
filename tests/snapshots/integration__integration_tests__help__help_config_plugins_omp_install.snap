@@ -80,9 +80,6 @@ Writes the Worktrunk hook to oh-my-pi's profile-aware user hook directory.
 
 [1m[32mHook location[0m
 
-The default location is [2m~/.omp/agent/hooks/pre/worktrunk.ts[0m. The installer
-honors [2m$PI_CONFIG_DIR[0m and active [2m$OMP_PROFILE[0m / [2m$PI_PROFILE[0m profiles.
-[2m$PI_CODING_AGENT_DIR[0m overrides the agent directory for the default profile
-only — named profiles ignore it, matching oh-my-pi's own resolution.
+The default location is [2m~/.omp/agent/hooks/pre/worktrunk.ts[0m. The installer honors [2m$PI_CONFIG_DIR[0m and active [2m$OMP_PROFILE[0m / [2m$PI_PROFILE[0m profiles. [2m$PI_CODING_AGENT_DIR[0m overrides the agent directory for the default profile only — named profiles ignore it, matching oh-my-pi's own resolution.
 
 ----- stderr -----

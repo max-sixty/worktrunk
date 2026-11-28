@@ -73,9 +73,7 @@ Usage: [1m[36mwt config plugins pi install[0m [36m[OPTIONS][0m
 
 Writes the Worktrunk extension to Pi's user extension directory.
 
-Where oh-my-pi is on [2mPATH[0m and Pi is not — the state a user of the pre-split
-[2mpi install[0m is in — the output names [2mwt config plugins omp install[0m before
-writing anything.
+Where oh-my-pi is on [2mPATH[0m and Pi is not — the state a user of the pre-split [2mpi install[0m is in — the output names [2mwt config plugins omp install[0m before writing anything.
 
 [1m[32mExamples[0m
 
@@ -84,11 +82,8 @@ writing anything.
 
 [1m[32mExtension location[0m
 
-The default location is [2m~/.pi/agent/extensions/worktrunk.ts[0m.
-[2m$PI_CODING_AGENT_DIR[0m replaces the agent directory ([2m~/.pi/agent[0m).
+The default location is [2m~/.pi/agent/extensions/worktrunk.ts[0m. [2m$PI_CODING_AGENT_DIR[0m replaces the agent directory ([2m~/.pi/agent[0m).
 
-This targets Pi (<https://github.com/earendil-works/pi>), which loads
-extensions from [2mextensions/[0m. oh-my-pi ([2momp[0m) is a separate agent with a
-different hook API — use [2mwt config plugins omp install[0m for that.
+This targets Pi (<https://github.com/earendil-works/pi>), which loads extensions from [2mextensions/[0m. oh-my-pi ([2momp[0m) is a separate agent with a different hook API — use [2mwt config plugins omp install[0m for that.
 
 ----- stderr -----

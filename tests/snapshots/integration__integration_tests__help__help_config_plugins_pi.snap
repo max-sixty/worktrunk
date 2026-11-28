@@ -87,7 +87,6 @@ Pi's [2msession_shutdown[0m event clears the marker when the session exits.
 
 [1m[32mExtension location[0m
 
-Written to [2m~/.pi/agent/extensions/worktrunk.ts[0m. [2m$PI_CODING_AGENT_DIR[0m
-replaces the agent directory.
+Written to [2m~/.pi/agent/extensions/worktrunk.ts[0m. [2m$PI_CODING_AGENT_DIR[0m replaces the agent directory.
 
 ----- stderr -----

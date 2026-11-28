@@ -72,9 +72,7 @@ Usage: [1m[36mwt config update[0m [36m[OPTIONS][0m
   [1m[36m-y[0m, [1m[36m--yes[0m
           Skip approval prompts
 
-Updates deprecated settings in user and project config files
-to their current equivalents, removes deprecated keys that have no equivalent,
-and reports each one. Shows a diff and asks for confirmation.
+Updates deprecated settings in user and project config files to their current equivalents, removes deprecated keys that have no equivalent, and reports each one. Shows a diff and asks for confirmation.
 
 [1m[32mExamples[0m
 

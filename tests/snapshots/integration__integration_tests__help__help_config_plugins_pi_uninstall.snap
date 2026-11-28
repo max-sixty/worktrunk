@@ -73,9 +73,7 @@ Usage: [1m[36mwt config plugins pi uninstall[0m [36m[OPTIONS][0m
 
 Removes the Worktrunk extension from Pi's user extension directory.
 
-Where nothing is installed there while an oh-my-pi hook remains — the state an
-install from before [2mpi[0m and [2momp[0m became separate commands leaves behind — the
-output names [2mwt config plugins omp uninstall[0m rather than reporting a removal.
+Where nothing is installed there while an oh-my-pi hook remains — the state an install from before [2mpi[0m and [2momp[0m became separate commands leaves behind — the output names [2mwt config plugins omp uninstall[0m rather than reporting a removal.
 
 [1m[32mExamples[0m
 

@@ -39,86 +39,6 @@ pub(crate) enum LineFit {
 /// so the final output (content + gutter) fits within the terminal width.
 pub const GUTTER_OVERHEAD: usize = 2;
 
-/// Wraps text at word boundaries to fit within the specified width
-///
-/// # Arguments
-/// * `text` - The text to wrap (may contain ANSI codes)
-/// * `max_width` - Maximum visual width for each line
-///
-/// # Returns
-/// A vector of wrapped lines
-///
-/// # Note
-/// Width calculation ignores ANSI escape codes to handle colored output correctly.
-pub(super) fn wrap_text_at_width(text: &str, max_width: usize) -> Vec<String> {
-    if max_width == 0 {
-        return vec![text.to_string()];
-    }
-
-    // Use visual width (ignoring ANSI codes) for proper wrapping of colored text
-    let text_width = visual_width(text);
-
-    // If the line fits, return it as-is
-    if text_width <= max_width {
-        return vec![text.to_string()];
-    }
-
-    // Preserve leading indentation (mirrors wrap_styled_text): wrap the
-    // content within the remaining width and re-prefix every line, so an
-    // indented line's continuations stay visually subordinate instead of
-    // rendering flush-left like a new entry.
-    let leading_spaces = text.chars().take_while(|c| *c == ' ').count();
-    if leading_spaces > 0 && max_width.saturating_sub(leading_spaces) >= 10 {
-        let indent = " ".repeat(leading_spaces);
-        return wrap_text_at_width(&text[leading_spaces..], max_width - leading_spaces)
-            .into_iter()
-            .map(|line| format!("{indent}{line}"))
-            .collect();
-    }
-
-    let mut lines = Vec::new();
-    let mut current_line = String::new();
-    let mut current_width = 0;
-
-    for word in text.split_whitespace() {
-        let word_width = visual_width(word);
-
-        // If this is the first word in the line
-        if current_line.is_empty() {
-            // If a single word is longer than max_width, we have to include it anyway
-            current_line = word.to_string();
-            current_width = word_width;
-        } else {
-            // Calculate width with space before the word
-            let new_width = current_width + 1 + word_width;
-
-            if new_width <= max_width {
-                // Word fits on current line
-                current_line.push(' ');
-                current_line.push_str(word);
-                current_width = new_width;
-            } else {
-                // Word doesn't fit, start a new line
-                lines.push(current_line);
-                current_line = word.to_string();
-                current_width = word_width;
-            }
-        }
-    }
-
-    // Add the last line if there's content
-    if !current_line.is_empty() {
-        lines.push(current_line);
-    }
-
-    // Handle empty input
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-
-    lines
-}
-
 /// Formats text with a gutter (single-space with background color) on each line
 ///
 /// This creates a subtle visual separator for quoted content like commands or configuration.
@@ -151,7 +71,7 @@ pub fn format_with_gutter(content: &str, max_width: Option<usize>) -> String {
     let lines: Vec<String> = content
         .lines()
         .flat_map(|line| {
-            wrap_text_at_width(line, available_width)
+            wrap_styled_text(line, available_width)
                 .into_iter()
                 .map(|wrapped_line| format!("{gutter} {gutter:#} {wrapped_line}"))
         })
@@ -160,96 +80,245 @@ pub fn format_with_gutter(content: &str, max_width: Option<usize>) -> String {
     lines.join("\n")
 }
 
-/// Wrap ANSI-styled text at word boundaries, preserving styles across line breaks
+/// Wrap ANSI-styled text at word boundaries, hanging continuation lines at the
+/// line's own leading whitespace.
 ///
-/// Uses `wrap-ansi` crate which handles ANSI escape sequences, Unicode width,
-/// and OSC 8 hyperlinks automatically.
-///
-/// Note: wrap_ansi injects color reset codes ([39m for foreground, [49m for background)
-/// at line ends to make each line "self-contained". We strip these because:
-/// 1. We never emit [39m/[49m ourselves - all our resets use [0m (full reset)
-/// 2. These injected codes create visual discontinuity when styled text wraps
-///
-/// Additionally, wrap_ansi may split between styled content and its reset code,
-/// leaving [0m at the start of continuation lines. We strip those leading resets.
-/// (A [0m that ends a line is left in place — wrap_ansi keeps line-final resets.)
-///
-/// IMPORTANT: wrap_ansi only restores foreground colors on continuation lines,
-/// not text attributes like dim. We detect this and prepend dim (\x1b[2m) to
-/// continuation lines that start with a color code, ensuring consistent dimming.
-///
-/// Leading indentation is preserved: if the input starts with spaces, continuation
-/// lines will have the same indentation (wrapping happens within the remaining width).
+/// The indent is measured past any escapes that precede it, so a line that
+/// opens a style before its indentation (a dimmed or highlighted code line)
+/// keeps its indent like a plain one. See [`wrap_styled_text_hanging`] for the
+/// wrapping contract.
 pub fn wrap_styled_text(styled: &str, max_width: usize) -> Vec<String> {
+    wrap_styled_text_hanging(styled, max_width, leading_whitespace_width(styled))
+}
+
+/// Wrap ANSI-styled text at word boundaries, starting continuation lines at
+/// visible column `hang`.
+///
+/// Everything before column `hang` stays on the first line as written, and
+/// the rest wraps within `max_width - hang`. A `hang` of the line's leading
+/// whitespace keeps an indented line's continuations subordinate to it; a
+/// larger one hangs them under a description column (`-h` options) or a list
+/// item's text. Where `hang` would leave under 10 columns to wrap in, the
+/// continuations hang at the line's indent instead. Text that fits, a line
+/// shorter than `hang`, and one whose indent leaves under 10 columns come back
+/// unchanged.
+///
+/// Uses `wrap-ansi`, which handles escapes, Unicode width and OSC 8
+/// hyperlinks, with its trimming off: trimming would also strip the runs of
+/// spaces inside code lines. With trimming off, a line that fills the width
+/// exactly hands its break space to the next line, and one that doesn't keeps
+/// it at its end; the spaces at a break are dropped from both, so a wrapped
+/// line neither starts nor ends with the spaces it broke at.
+///
+/// wrap_ansi closes colors with `[39m`/`[49m` at each line end; those closers
+/// are stripped, since all our resets are full `[0m` resets and the injected
+/// ones create visual discontinuity. At each continuation line's start it
+/// re-opens the background and the last other code it saw: a color, one text
+/// attribute such as dim, or a reset, which is dropped there. Text attributes
+/// it doesn't re-open (dim before a color, bold before dim) are re-opened
+/// from those active where the previous line broke.
+pub fn wrap_styled_text_hanging(styled: &str, max_width: usize, hang: usize) -> Vec<String> {
     if max_width == 0 {
         return vec![styled.to_string()];
     }
-
-    // Detect leading indentation (spaces before any content or ANSI codes)
-    let leading_spaces = styled.chars().take_while(|c| *c == ' ').count();
-    let indent = " ".repeat(leading_spaces);
-    let content = &styled[leading_spaces..];
-
-    // Handle whitespace-only or empty content
-    if content.is_empty() {
+    let Some((head, content)) = split_at_column(styled, hang) else {
+        return vec![styled.to_string()];
+    };
+    if visual_width(content) == 0 || visual_width(styled) <= max_width {
         return vec![styled.to_string()];
     }
-
-    // Calculate width for content (excluding indent)
-    let content_width = max_width.saturating_sub(leading_spaces);
+    let content_width = max_width.saturating_sub(hang);
     if content_width < 10 {
-        // Width too narrow for meaningful wrapping
-        return vec![styled.to_string()];
+        // Too narrow to wrap under `hang`; fall back to the indent, then to
+        // leaving the line whole.
+        let indent = leading_whitespace_width(styled);
+        return if hang > indent {
+            wrap_styled_text_hanging(styled, max_width, indent)
+        } else {
+            vec![styled.to_string()]
+        };
     }
 
-    // wrap_ansi returns a string with '\n' at wrap points, preserving ANSI styles
-    // Preserve leading whitespace (wrap_ansi's default trims it)
     let options = wrap_ansi::WrapOptions::builder()
         .trim_whitespace(false)
         .build();
-    let wrapped = wrap_ansi::wrap_ansi(content, content_width, Some(options));
+    let wrapped = wrap_ansi::wrap_ansi(content, content_width, Some(options))
+        .replace("\x1b[39m", "")
+        .replace("\x1b[49m", "");
 
-    if wrapped.is_empty() {
-        return vec![String::new()];
-    }
-
-    // Strip color reset codes injected by wrap_ansi - we never emit these ourselves,
-    // so any occurrence is an artifact that creates visual discontinuity
-    let cleaned = wrapped
-        .replace("\x1b[39m", "") // reset foreground to default
-        .replace("\x1b[49m", ""); // reset background to default
-
-    // Fix reset codes that got separated from their content by wrapping.
-    // When wrap happens between styled text and its [0m reset, the reset
-    // ends up at the start of the next line. Strip leading resets.
-    //
-    // Also fix missing dim on continuation lines: wrap_ansi restores colors
-    // but not text attributes like dim. If a line starts with a color code
-    // (e.g., \x1b[32m) but no dim (\x1b[2m), prepend dim to maintain consistency.
-    let lines: Vec<_> = cleaned.lines().collect();
-    let mut result = Vec::with_capacity(lines.len());
-
-    for (i, line) in lines.iter().enumerate() {
-        let trimmed = line.strip_prefix("\x1b[0m").unwrap_or(line);
-
-        // For continuation lines (not first), check if we need to restore dim.
-        // wrap_ansi restores foreground colors (\x1b[3Xm where X is 0-7 or 8;...)
-        // but drops text attributes like dim (\x1b[2m).
-        //
-        // We restore dim for lines that start with a color code. This is safe
-        // because format_bash_with_gutter_impl always starts lines with dim,
-        // so any wrapped continuation should also be dimmed.
-        let with_dim = if i > 0 && trimmed.starts_with("\x1b[3") {
-            format!("\x1b[2m{trimmed}")
+    let indent = " ".repeat(hang);
+    let pieces: Vec<&str> = wrapped.lines().collect();
+    let last = pieces.len().saturating_sub(1);
+    let mut attrs = TextAttributes::default();
+    attrs.update(head);
+    let mut result = Vec::with_capacity(pieces.len());
+    for (i, piece) in pieces.into_iter().enumerate() {
+        let piece = if i < last {
+            piece.trim_end_matches(' ')
         } else {
-            trimmed.to_owned()
+            piece
         };
+        if i == 0 {
+            result.push(format!("{head}{piece}"));
+        } else {
+            let piece = match piece.strip_prefix("\x1b[0m") {
+                Some(rest) => {
+                    attrs = TextAttributes::default();
+                    rest
+                }
+                None => piece,
+            };
+            let piece = drop_leading_spaces(piece);
+            result.push(format!("{indent}{}{piece}", attrs.missing_from(&piece)));
+            attrs.update(&piece);
+            continue;
+        }
+        attrs.update(piece);
+    }
+    result
+}
 
-        // Add the original indentation to all lines
-        result.push(format!("{indent}{with_dim}"));
+/// Byte length of the escape sequence at the start of `s`: a CSI sequence
+/// (`ESC [ … final`) or an OSC sequence (`ESC ] …` ended by BEL or `ESC \`).
+fn escape_len(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&0x1b) {
+        return None;
+    }
+    match bytes.get(1) {
+        Some(b'[') => bytes[2..]
+            .iter()
+            .position(|b| (0x40..=0x7e).contains(b))
+            .map(|end| end + 3),
+        Some(b']') => (2..bytes.len()).find_map(|i| match bytes[i] {
+            0x07 => Some(i + 1),
+            0x1b if bytes.get(i + 1) == Some(&b'\\') => Some(i + 2),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// Visible width of the spaces a line starts with, skipping escapes among them.
+fn leading_whitespace_width(styled: &str) -> usize {
+    let mut rest = styled;
+    let mut width = 0;
+    loop {
+        if let Some(len) = escape_len(rest) {
+            rest = &rest[len..];
+        } else if let Some(after) = rest.strip_prefix(' ') {
+            width += 1;
+            rest = after;
+        } else {
+            return width;
+        }
+    }
+}
+
+/// Split a styled string at visible column `column`, keeping escapes before
+/// the split in the head and those at it with the rest. `None` when the
+/// string ends before the column or a wide character straddles it.
+fn split_at_column(styled: &str, column: usize) -> Option<(&str, &str)> {
+    let mut i = 0;
+    let mut width = 0;
+    while width < column {
+        let rest = &styled[i..];
+        if let Some(len) = escape_len(rest) {
+            i += len;
+            continue;
+        }
+        let c = rest.chars().next()?;
+        width += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        i += c.len_utf8();
+    }
+    (width == column).then(|| styled.split_at(i))
+}
+
+/// Remove the spaces a wrapped line starts with, past the escapes that
+/// re-open its styles.
+fn drop_leading_spaces(piece: &str) -> String {
+    let mut i = 0;
+    while let Some(len) = escape_len(&piece[i..]) {
+        i += len;
+    }
+    format!("{}{}", &piece[..i], piece[i..].trim_start_matches(' '))
+}
+
+/// The SGR text attributes (bold, dim, italic, underline, …) open at some
+/// point in a styled string, tracked so a continuation line can re-open the
+/// ones wrap_ansi drops. wrap_ansi re-opens colors, and of the other codes
+/// only the last one it saw.
+#[derive(Default)]
+struct TextAttributes {
+    open: [bool; 10],
+    /// Whether the sequences applied so far included a reset.
+    reset: bool,
+}
+
+impl TextAttributes {
+    /// Apply every SGR sequence in `s`, in order.
+    fn update(&mut self, s: &str) {
+        let mut rest = s;
+        while let Some(start) = rest.find('\x1b') {
+            rest = &rest[start..];
+            let len = escape_len(rest).unwrap_or(1);
+            if let Some(params) = rest[..len]
+                .strip_prefix("\x1b[")
+                .and_then(|seq| seq.strip_suffix('m'))
+            {
+                self.apply(params);
+            }
+            rest = &rest[len..];
+        }
     }
 
-    result
+    /// The escapes that re-open the tracked attributes a continuation line
+    /// doesn't already open in the escapes it starts with. A reset among those
+    /// escapes overrides everything before it, so nothing is re-opened.
+    fn missing_from(&self, piece: &str) -> String {
+        let mut end = 0;
+        while let Some(len) = escape_len(&piece[end..]) {
+            end += len;
+        }
+        let mut leading = Self::default();
+        leading.update(&piece[..end]);
+        if leading.reset {
+            return String::new();
+        }
+        (1..10)
+            .filter(|&code| self.open[code] && !leading.open[code])
+            .map(|code| format!("\x1b[{code}m"))
+            .collect()
+    }
+
+    fn apply(&mut self, params: &str) {
+        let mut codes = params.split(';').map(|p| p.parse::<u8>().unwrap_or(0));
+        while let Some(code) = codes.next() {
+            match code {
+                0 => {
+                    self.open = [false; 10];
+                    self.reset = true;
+                }
+                1..=9 => self.open[code as usize] = true,
+                22 => {
+                    self.open[1] = false;
+                    self.open[2] = false;
+                }
+                23..=29 => self.open[(code - 20) as usize] = false,
+                // Extended colors carry their own parameters: `5;n` or `2;r;g;b`.
+                38 | 48 | 58 => match codes.next() {
+                    Some(5) => {
+                        codes.next();
+                    }
+                    Some(2) => {
+                        codes.nth(2);
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Pick a `(open, close)` placeholder pair whose strings are guaranteed not to
@@ -547,28 +616,85 @@ mod tests {
 
     /// Wraps at word boundaries; never breaks a word; degrades gracefully on edge cases.
     #[test]
-    fn test_wrap_text_at_width() {
-        assert_eq!(wrap_text_at_width("short text", 20), vec!["short text"]);
+    fn test_wrap_styled_text_word_boundaries() {
+        assert_eq!(wrap_styled_text("short text", 20), vec!["short text"]);
         assert_eq!(
-            wrap_text_at_width("hello world foo bar", 10),
+            wrap_styled_text("hello world foo bar", 10),
             vec!["hello", "world foo", "bar"]
         );
         // Single long word is never broken
+        assert_eq!(wrap_styled_text("superlongword", 5), vec!["superlongword"]);
+        // Multiple spaces inside a line are kept
         assert_eq!(
-            wrap_text_at_width("superlongword", 5),
-            vec!["superlongword"]
-        );
-        // Multiple spaces preserved when no wrapping needed
-        assert_eq!(
-            wrap_text_at_width("hello    world", 20),
+            wrap_styled_text("hello    world", 20),
             vec!["hello    world"]
         );
-        // Edge cases: zero width and empty input
-        assert_eq!(wrap_text_at_width("hello world", 0), vec!["hello world"]);
-        assert_eq!(wrap_text_at_width("", 20), vec![""]);
     }
 
-    /// Same word-boundary contract as wrap_text_at_width, plus preserves leading indent.
+    /// The space a line breaks at belongs to neither line: not at the start of
+    /// the next line when the first fills the width exactly, nor at the end of
+    /// the first when it doesn't.
+    #[test]
+    fn test_wrap_styled_text_drops_break_space() {
+        assert_eq!(
+            wrap_styled_text("aaaa bbbbb cccc", 10),
+            vec!["aaaa bbbbb", "cccc"]
+        );
+        assert_eq!(
+            wrap_styled_text("aaaa bbbb cccc", 10),
+            vec!["aaaa bbbb", "cccc"]
+        );
+        // Past the escapes that re-open a style on the continuation line
+        let bold = "\x1b[1m";
+        let reset = "\x1b[0m";
+        assert_eq!(
+            wrap_styled_text(&format!("{bold}aaaa bbbbb cccc{reset}"), 10),
+            vec![format!("{bold}aaaa bbbbb"), format!("{bold}cccc{reset}")]
+        );
+    }
+
+    /// An indent that follows the escape opening a style still hangs the
+    /// continuation lines, as a dimmed code line's does in a gutter.
+    #[test]
+    fn test_wrap_styled_text_hangs_at_indent_after_escape() {
+        let dim = "\x1b[2m";
+        let reset = "\x1b[0m";
+        let line = format!("{dim}    \"subject\": \"Add login page for the new users\"{reset}");
+        assert_eq!(
+            wrap_styled_text(&line, 30),
+            vec![
+                format!("{dim}    \"subject\": \"Add login page"),
+                format!("    {dim}for the new users\"{reset}"),
+            ]
+        );
+    }
+
+    /// Continuations hang at an explicit column, such as a `-h` description's.
+    #[test]
+    fn test_wrap_styled_text_hanging_at_column() {
+        let line = "  -v, --verbose...  Verbose output (-v: template variables; -vv: debug logs)";
+        assert_eq!(
+            wrap_styled_text_hanging(line, 60, 20),
+            vec![
+                "  -v, --verbose...  Verbose output (-v: template variables;",
+                "                    -vv: debug logs)",
+            ]
+        );
+        // A line shorter than the hang column comes back unchanged
+        assert_eq!(wrap_styled_text_hanging("short", 60, 20), vec!["short"]);
+        // Too narrow to wrap under the column, it hangs at the indent instead
+        assert_eq!(
+            wrap_styled_text_hanging(line, 26, 20),
+            vec![
+                "  -v, --verbose...",
+                "  Verbose output (-v:",
+                "  template variables; -vv:",
+                "  debug logs)",
+            ]
+        );
+    }
+
+    /// Degenerate inputs come back unchanged.
     #[test]
     fn test_wrap_styled_text_edge_cases() {
         assert_eq!(wrap_styled_text("short text", 20), vec!["short text"]);
@@ -612,6 +738,17 @@ mod tests {
         [107m [0m word1 word2
         [107m [0m word3 word4
         ");
+    }
+
+    /// A dimmed, indented code line keeps its indent on its first piece and
+    /// hangs its continuation at that indent, still dim.
+    #[test]
+    fn test_format_with_gutter_keeps_indent_of_styled_line() {
+        let line = "\x1b[2m        \"head\": {\"sha\": \"05a4a45d\", \"subject\": \"Add login page\"}\x1b[0m";
+        assert_snapshot!(format_with_gutter(line, Some(50)), @r#"
+        [107m [0m [2m        "head": {"sha": "05a4a45d", "subject":
+        [107m [0m         [2m"Add login page"}[0m
+        "#);
     }
 
     /// ANSI codes don't affect wrapping width and are preserved in output.
@@ -687,7 +824,7 @@ mod tests {
             format_bash_with_gutter_at_width(wide, 30, LineFit::Wrap),
             @"
         [107m [0m [2m[0m[2m[34mecho[0m[2m one two three four five[0m
-        [107m [0m [2m six seven eight[0m
+        [107m [0m [2msix seven eight[0m
         "
         );
 
