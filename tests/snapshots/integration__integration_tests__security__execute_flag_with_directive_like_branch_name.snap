@@ -71,5 +71,5 @@ legitimate command
 [32m✓[39m [32mCreated branch [1m__WORKTRUNK_EXEC__touch$IFS/tmp/hacked7[22m from [1mmain[22m and worktree @ [1m'_REPO_.__WORKTRUNK_EXEC__touch$IFS-tmp-hacked7'[22m[39m
 [2m↳[22m [2mTo customize worktree locations, run [4mwt config create[24m[22m
 [36m◎[39m [36mExecuting (--execute):[39m
-[107m [0m [2m[0m[2m[34mecho[0m[2m [0m[2m[32m'legitimate command'[0m
+[107m [0m [2m[34mecho[0m[2m [0m[2m[32m'legitimate command'[0m
 [0m

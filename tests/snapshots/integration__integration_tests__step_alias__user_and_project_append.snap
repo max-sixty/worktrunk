@@ -62,8 +62,8 @@ success: true
 exit_code: 0
 ----- stdout -----
 [2m○[22m Alias [1mshared[22m (user) would run:
-[107m [0m [2m[0m[2m[34mecho[0m[2m user-version[0m
+[107m [0m [2m[34mecho[0m[2m user-version[0m
 [2m○[22m Alias [1mshared[22m (project) would run:
-[107m [0m [2m[0m[2m[34mecho[0m[2m project-version[0m
+[107m [0m [2m[34mecho[0m[2m project-version[0m
 
 ----- stderr -----

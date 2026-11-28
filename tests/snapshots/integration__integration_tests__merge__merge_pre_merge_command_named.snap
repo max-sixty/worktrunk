@@ -63,11 +63,11 @@ exit_code: 0
 
 ----- stderr -----
 [36m◎[39m [36mRunning pre-merge [1mproject:format[22m[39m
-[107m [0m [2m[0m[2m[34mexit[0m[2m 0[0m
+[107m [0m [2m[34mexit[0m[2m 0[0m
 [0m[36m◎[39m [36mRunning pre-merge [1mproject:lint[22m[39m
-[107m [0m [2m[0m[2m[34mexit[0m[2m 0[0m
+[107m [0m [2m[34mexit[0m[2m 0[0m
 [0m[36m◎[39m [36mRunning pre-merge [1mproject:test[22m[39m
-[107m [0m [2m[0m[2m[34mexit[0m[2m 0[0m
+[107m [0m [2m[34mexit[0m[2m 0[0m
 [0m[36m◎[39m [36mMerging 1 commit to [1mmain[22m @ [2m[HASH][22m (no commit/squash/rebase needed)[39m
 [107m [0m * [33m[HASH][m Add feature file
 [107m [0m  feature.txt | 1 [32m+[m

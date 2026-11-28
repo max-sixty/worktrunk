@@ -135,9 +135,8 @@ impl PageMode {
 /// Terminal `--help` renders through clap directly and still prints the section
 /// for every command.
 ///
-/// The section is last in the block: `help_reference_inner` cuts
-/// `after_long_help` off at `find_after_help_start`, which is the first
-/// non-indented line after it.
+/// The section is last in the block: `help_reference_inner` returns the
+/// reference without the `after_long_help` that follows it.
 fn take_global_options(reference: &str, kept: &mut bool) -> String {
     // Clap renders references with color escapes even under NO_COLOR, so match
     // on the stripped text.
@@ -257,32 +256,29 @@ pub fn maybe_handle_help_with_pager(
         // Fall through if not a help request
     }
 
-    let mut cmd = cli::build_command();
-    cmd = crate::completion::inject_hook_subcommands(cmd);
+    let width = worktrunk::styling::terminal_width();
+    let mut after_helps = Vec::new();
+    let mut cmd = help_command(width, &mut after_helps);
 
     if let Err(err) = cmd.try_get_matches_from_mut(args_os) {
         match err.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-                // .ansi() renders the StyledStr's styles as escapes; its
-                // Display renders the text without them.
-                let clap_output = err.render().ansi().to_string();
+                let (reference, after_help) = split_help(&err, &after_helps);
 
                 // Splice configured aliases into `wt --help` and
                 // `wt step --help` (and their `-h` / bare-subcommand
                 // equivalents) so the help surfaces both the built-ins and
                 // the user's aliases. Other help pages pass through.
-                let clap_output = match alias_help_context {
-                    Some(ctx) => crate::commands::augment_help(&clap_output, ctx),
-                    None => clap_output,
+                let reference = match alias_help_context {
+                    Some(ctx) => crate::commands::augment_help(&reference, ctx, width),
+                    None => reference,
                 };
 
-                // Render markdown sections (tables, code blocks, prose) with proper wrapping.
-                // Clap's own wrapping is off (`term_width = 0` on `Cli`), so our
-                // renderer controls all line breaks.
-                let help = crate::md_help::render_markdown_in_help_with_width(
-                    &clap_output,
-                    worktrunk::styling::terminal_width(),
-                );
+                let mut help = format!("{}\n", reference.trim_end());
+                if let Some(markdown) = after_help {
+                    help.push('\n');
+                    help.push_str(&crate::md_help::render_help_markdown(markdown, width));
+                }
 
                 // Page only when stdout is a TTY; redirected help stays on stdout.
                 // use_pager=false for -h (short help), true for --help (long help)
@@ -315,7 +311,7 @@ fn help_reference(command_path: &[&str], width: Option<usize>) -> String {
 }
 
 /// Normalize fences in clap-rendered help output for downstream Markdown
-/// consumers. `--help-md` and `help_reference_inner` both run this.
+/// consumers of `--help-md`.
 fn normalize_clap_help_fences(text: &str) -> String {
     text
         // clap's default for usage blocks — strip the language for plain markdown
@@ -330,67 +326,78 @@ fn help_reference_inner(command_path: &[&str], width: Option<usize>) -> String {
     args.extend(command_path.iter().map(|s| s.to_string()));
     args.push("--help".to_string());
 
-    let mut cmd = cli::build_command();
-    cmd = crate::completion::inject_hook_subcommands(cmd);
-    if let Some(w) = width {
-        cmd = cmd.term_width(w);
-    }
-
-    let help_block = if let Err(err) = cmd.try_get_matches_from_mut(args)
-        && matches!(
-            err.kind(),
-            ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-        ) {
-        normalize_clap_help_fences(&err.render().ansi().to_string())
-    } else {
-        return String::new();
-    };
-
-    // Strip after_long_help if present (it appears at the end)
-    // Find it by looking for the first ## heading after Options/Arguments
-    if let Some(after_help_start) = find_after_help_start(&help_block) {
-        help_block[..after_help_start].trim_end().to_string()
-    } else {
-        help_block
+    let mut after_helps = Vec::new();
+    let mut cmd = help_command(width, &mut after_helps);
+    match cmd.try_get_matches_from_mut(args) {
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) =>
+        {
+            split_help(&err, &after_helps).0.trim_end().to_string()
+        }
+        _ => String::new(),
     }
 }
 
-/// Find where after_long_help starts in help output.
+/// Marks where clap printed a command's authored after-help text. Clap
+/// prints whatever text a command's `after_help` holds without reading it,
+/// so a marker naming an index in [`help_command`]'s list survives intact.
+const AFTER_HELP_MARKER: &str = "\u{FFFC}wt-after-help:";
+
+/// The command tree for a help request, with clap laying out its reference
+/// (usage, arguments, options, subcommands) at `width`, or at the source's own
+/// line breaks when `None`.
 ///
-/// Clap outputs: usage, description, commands/options, Global Options, then after_long_help.
-/// The after_long_help can start with a heading or plain text.
-fn find_after_help_start(help: &str) -> Option<usize> {
-    // After Global Options section, a blank line followed by non-indented text is after_long_help
-    let mut past_global_options = false;
-    let mut saw_blank_after_options = false;
-    let mut blank_offset = None;
-    let mut offset = 0;
-
-    for line in help.lines() {
-        // Strip ANSI codes for pattern matching
-        let plain_line = line.ansi_strip();
-
-        if plain_line.starts_with("Global Options:") {
-            past_global_options = true;
-            offset += line.len() + 1;
-            continue;
+/// The authored Markdown each command keeps in `after_help` and
+/// `after_long_help` is not clap's to lay out: it renders through the
+/// Markdown renderer, or goes to the docs site. Each is moved into
+/// `after_helps` and replaced by a marker naming it there, so clap still picks
+/// which of a command's two texts a request shows (`-h` or `--help`), and
+/// [`split_help`] finds the one it picked.
+fn help_command(width: Option<usize>, after_helps: &mut Vec<String>) -> clap::Command {
+    fn swap(mut cmd: clap::Command, after_helps: &mut Vec<String>) -> clap::Command {
+        let mut marker = |text: &clap::builder::StyledStr| {
+            after_helps.push(text.to_string());
+            format!("{AFTER_HELP_MARKER}{}", after_helps.len() - 1)
+        };
+        if let Some(text) = cmd.get_after_help() {
+            let marked = marker(text);
+            cmd = cmd.after_help(marked);
         }
-
-        if past_global_options {
-            if plain_line.is_empty() {
-                saw_blank_after_options = true;
-                blank_offset = Some(offset);
-            } else if saw_blank_after_options && !plain_line.starts_with(' ') {
-                // Non-indented line after blank = start of after_long_help
-                return blank_offset;
-            } else if plain_line.starts_with(' ') {
-                // Still in indented options, reset blank tracking
-                saw_blank_after_options = false;
-            }
+        if let Some(text) = cmd.get_after_long_help() {
+            let marked = marker(text);
+            cmd = cmd.after_long_help(marked);
         }
-        offset += line.len() + 1;
+        for sub in cmd.get_subcommands_mut() {
+            *sub = swap(std::mem::take(sub), after_helps);
+        }
+        cmd
     }
-    None
+
+    let cmd = crate::completion::inject_hook_subcommands(cli::build_command())
+        .term_width(width.unwrap_or(0));
+    swap(cmd, after_helps)
+}
+
+/// Split clap's rendered help at the after-help marker: the reference, as
+/// ANSI, and the authored Markdown the marker names, if clap printed one.
+fn split_help<'a>(err: &clap::Error, after_helps: &'a [String]) -> (String, Option<&'a str>) {
+    // .ansi() renders the StyledStr's styles as escapes; its Display renders
+    // the text without them.
+    let rendered = err.render().ansi().to_string();
+    let Some(at) = rendered.find(AFTER_HELP_MARKER) else {
+        return (rendered, None);
+    };
+    let index = rendered[at + AFTER_HELP_MARKER.len()..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|digits| digits.parse::<usize>().ok());
+    (
+        rendered[..at].to_string(),
+        index.and_then(|i| after_helps.get(i)).map(String::as_str),
+    )
 }
 
 /// Extract the `about` (definition) and subtitle from a command's metadata.
@@ -573,7 +580,7 @@ Commands with pages: switch, list, merge, remove, step, hook, config"
 ///
 /// Only runs on `after_long_help` Markdown, not on terminal reference blocks.
 ///
-/// The terminal counterpart is `md_help::colorize_status_symbols()`.
+/// The terminal counterpart is `colorize_status_symbols()` in `md_help.rs`.
 fn post_process_for_html(text: &str) -> String {
     // First pass: move [experimental] from heading lines to a separate line after
     // the heading. This keeps the badge out of the generated anchor slug.

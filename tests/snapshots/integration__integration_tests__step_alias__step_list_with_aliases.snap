@@ -76,8 +76,8 @@ Usage: [1m[36mwt step[0m [36m[OPTIONS][0m [36m<COMMAND>[0m
   [1m[36mrelocate[0m      [experimental] Move worktrees to expected paths
   [1m[36mtether[0m        [experimental] Run a command; kill its whole process tree when its worktree is removed
 
-[32m[1mAliases:[39m[22m
-  [36m[1mdeploy[39m[22m[0m, [36m[1mport[39m[22m[0m, [36m[1msquash[39m[22m [33m(shadowed by built-in)[39m[0m
+[1m[32mAliases:[0m
+  [1m[36mdeploy[0m, [1m[36mport[0m, [1m[36msquash[0m [33m(shadowed by built-in)[0m
 
 Run [2mwt config alias show[0m for the full definitions.
 

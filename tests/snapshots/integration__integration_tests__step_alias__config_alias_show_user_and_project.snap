@@ -62,8 +62,8 @@ success: true
 exit_code: 0
 ----- stdout -----
 [2m○[22m Alias [1mdeploy[22m (user):
-[107m [0m [2m[0m[2m[34mecho[0m[2m from user[0m
+[107m [0m [2m[34mecho[0m[2m from user[0m
 [2m○[22m Alias [1mdeploy[22m (project):
-[107m [0m [2m[0m[2m[34mecho[0m[2m from project[0m
+[107m [0m [2m[34mecho[0m[2m from project[0m
 
 ----- stderr -----

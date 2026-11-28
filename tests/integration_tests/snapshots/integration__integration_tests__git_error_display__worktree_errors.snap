@@ -39,7 +39,7 @@ expression: render_cases(cases)
 [107m [0m Preparing worktree (new branch 'fix')
 [107m [0m fatal: cannot lock ref 'refs/heads/fix'
 [2m↳[22m [2mFailed command, [4mexit code 128[24m:[22m
-[107m [0m [2m[0m[2m[34mgit[0m[2m worktree add /tmp/repo.fix [0m[2m[36m-b[0m[2m fix main[0m
+[107m [0m [2m[34mgit[0m[2m worktree add /tmp/repo.fix [0m[2m[36m-b[0m[2m fix main[0m
 
 ## worktree missing
 

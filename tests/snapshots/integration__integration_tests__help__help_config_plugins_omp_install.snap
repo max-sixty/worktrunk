@@ -75,8 +75,8 @@ Writes the Worktrunk hook to oh-my-pi's profile-aware user hook directory.
 
 [1m[32mExamples[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins omp install[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins omp install [0m[2m[36m--yes[0m
+[107m [0m [2m[34mwt[0m[2m config plugins omp install[0m
+[107m [0m [2m[34mwt[0m[2m config plugins omp install [0m[2m[36m--yes[0m
 
 [1m[32mHook location[0m
 

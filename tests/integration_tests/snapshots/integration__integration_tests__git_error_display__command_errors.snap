@@ -46,7 +46,7 @@ expression: render_cases(cases)
 ## unnamed hook failed
 
 [31m✗[39m [31m[1mpre-start user hook[22m failed (exit code 127)[39m
-[107m [0m [2m[0m[2m[34mecho[0m[2m test[0m
+[107m [0m [2m[34mecho[0m[2m test[0m
 
 ## hook failed with skip hint
 

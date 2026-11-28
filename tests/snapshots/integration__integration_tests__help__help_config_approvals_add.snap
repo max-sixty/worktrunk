@@ -81,6 +81,6 @@ By default, shows only unapproved commands. Use [2m--all[0m to review all comm
 
 [1m[32mExamples[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config approvals add [0m[2m[36m--yes[0m
+[107m [0m [2m[34mwt[0m[2m config approvals add [0m[2m[36m--yes[0m
 
 ----- stderr -----

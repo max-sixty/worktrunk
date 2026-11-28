@@ -218,21 +218,24 @@ pub(crate) enum StatuslineFormat {
 #[command(disable_help_subcommand = true)]
 #[command(styles = help_styles())]
 #[command(arg_required_else_help = true)]
-// Disable clap's text wrapping - we handle wrapping in the markdown renderer.
-// This prevents clap from breaking markdown tables by wrapping their rows.
+// Keep source line breaks unless told a width: the help path sets the terminal
+// width for clap's reference (`help_command` in help.rs), and `--help-md`
+// prints the authored Markdown as written.
 #[command(term_width = 0)]
-#[command(after_long_help = "\
-Getting started
+#[command(after_long_help = r#"Getting started
 
-  wt switch --create feature    # Create worktree and branch
-  wt switch feature             # Switch to worktree
-  wt list                       # Show all worktrees
-  wt remove                     # Remove worktree; delete branch if merged
+```bash
+wt switch --create feature    # Create worktree and branch
+wt switch feature             # Switch to worktree
+wt list                       # Show all worktrees
+wt remove                     # Remove worktree; delete branch if merged
+```
 
-- Run `wt config shell install` to set up directory switching.
-- Run `wt config create` to customize worktree locations.
+Run `wt config shell install` to set up directory switching.\
+Run `wt config create` to customize worktree locations.
 
-Docs: https://worktrunk.dev · GitHub: https://github.com/max-sixty/worktrunk")]
+Docs: https://worktrunk.dev\
+GitHub: https://github.com/max-sixty/worktrunk"#)]
 pub(crate) struct Cli {
     /// Working directory for this command
     #[arg(

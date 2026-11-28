@@ -85,7 +85,7 @@ Shows config sources and checks for invalid TOML or list columns, misplaced or d
 
 Use [2m--full[0m to run diagnostic checks:
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config show [0m[2m[36m--full[0m
+[107m [0m [2m[34mwt[0m[2m config show [0m[2m[36m--full[0m
 
 This tests:
 - [1mCI tool status[0m — Whether the CLI for the repository's forge ([2mgh[0m, [2mglab[0m, [2mtea[0m, or [2maz[0m) is installed and authenticated

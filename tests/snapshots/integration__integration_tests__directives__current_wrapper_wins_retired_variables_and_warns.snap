@@ -75,5 +75,5 @@ feature
 [33m▲[39m [33mShell wrapper is out of date — --execute output may be buffered instead of using the terminal[39m
 [2m↳[22m [2mTo update the shell wrapper, run [4mwt config shell install[24m[22m
 [36m◎[39m [36mExecuting (--execute):[39m
-[107m [0m [2m[0m[2m[34mgit[0m[2m rev-parse [0m[2m[36m--abbrev-ref[0m[2m HEAD[0m
+[107m [0m [2m[34mgit[0m[2m rev-parse [0m[2m[36m--abbrev-ref[0m[2m HEAD[0m
 [0m

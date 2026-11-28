@@ -1733,8 +1733,8 @@ exit 9
     wait_for_file_content(&unnamed);
     assert_snapshot!(fs::read_to_string(&unnamed).unwrap(), @"
     [31m✗[39m [31m[1mpost-switch user hook[22m failed (exit code 9)[39m
-    [107m [0m [2m[0m[2m[34mtrue[0m
-    [107m [0m [2m[0m[2m[34mexit[0m[2m 9[0m
+    [107m [0m [2m[34mtrue[0m
+    [107m [0m [2m[34mexit[0m[2m 9[0m
     ");
 }
 

@@ -63,9 +63,9 @@ exit_code: 0
 
 ----- stderr -----
 [2m○[22m [1mpre-switch user:noop[22m source
-[107m [0m [2m[0m[2m[34mtrue[0m
+[107m [0m [2m[34mtrue[0m
 [2m○[22m [1mpre-switch user:noop[22m result
-[107m [0m [2m[0m[2m[34mtrue[0m
+[107m [0m [2m[34mtrue[0m
 [2m○[22m [1mpre-switch[22m template variables:
 [107m [0m branch                = feature
 [107m [0m worktree_path         = _REPO_.feature
@@ -91,6 +91,6 @@ exit_code: 0
 [107m [0m hook_type             = pre-switch
 [107m [0m hook_name             = noop
 [36m◎[39m [36mRunning pre-switch [1muser:noop[22m[39m
-[107m [0m [2m[0m[2m[34mtrue[0m
+[107m [0m [2m[34mtrue[0m
 [0m[33m▲[39m [33mWorktree for [1mfeature[22m @ [1m_REPO_.feature[22m, but cannot change directory — shell integration not installed[39m
 [2m↳[22m [2mTo enable automatic cd, run [4mwt config shell install[24m[22m

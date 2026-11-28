@@ -77,6 +77,6 @@ Where nothing is installed there while an oh-my-pi hook remains — the state an
 
 [1m[32mExamples[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins pi uninstall[0m
+[107m [0m [2m[34mwt[0m[2m config plugins pi uninstall[0m
 
 ----- stderr -----

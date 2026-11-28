@@ -283,10 +283,11 @@ fn test_help_md_subcommand() {
 }
 
 /// Verifies width handling when help is narrower than its content:
-/// - Markdown tables stay intact (no mid-row breaks), extending past 80 columns.
+/// - Markdown tables fit the width, wrapping cells at spaces.
 /// - Captured `wt list` example tables (`<!-- wt list … -->` blocks) are chopped
 ///   to width with an ellipsis — like real `wt list` — instead of word-wrapping,
-///   while hand-authored command sessions (the `jq` examples) still wrap.
+///   while hand-authored command sessions (the `jq` examples) still wrap, each
+///   continuation marked.
 #[test]
 fn test_help_list_narrow_terminal() {
     help_settings().bind(|| {
@@ -294,6 +295,55 @@ fn test_help_list_narrow_terminal() {
         cmd.env("COLUMNS", "80");
         cmd.args(["list", "--help"]);
         assert_cmd_snapshot!("help_list_narrow_80", cmd);
+    });
+}
+
+/// In narrow short help, clap lays out the options at the terminal width:
+/// descriptions move under their options with no whitespace-only rows and no
+/// line past the edge. The title line is clap's `{name} - {about}`, which clap
+/// doesn't fit to the width, so it is skipped.
+#[rstest]
+fn test_short_help_narrow(#[values(38, 40)] columns: usize) {
+    let mut cmd = wt_command();
+    cmd.env("COLUMNS", columns.to_string());
+    cmd.args(["list", "-h"]);
+    let output = cmd.output().expect("failed to run command");
+    let stdout = String::from_utf8_lossy(&output.stdout)
+        .ansi_strip()
+        .into_owned();
+    for line in stdout.lines().skip(1) {
+        assert!(
+            line.is_empty() || !line.trim().is_empty(),
+            "whitespace-only row at {columns} columns:\n{stdout}"
+        );
+        assert!(
+            line.chars().count() <= columns,
+            "line past {columns} columns: {line:?}\n{stdout}"
+        );
+    }
+}
+
+/// The `wt hook` functions table keeps each column at least as wide as its
+/// longest word where the width allows, and breaks only the identifiers too
+/// long for a fair share of it, after `_`. The short `Example` and
+/// `Description` headers stay whole.
+#[rstest]
+fn test_help_hook_functions_table(#[values(60, 80)] columns: usize) {
+    let mut cmd = wt_command();
+    cmd.env("COLUMNS", columns.to_string());
+    cmd.args(["hook", "--help"]);
+    let output = cmd.output().expect("failed to run command");
+    let stdout = String::from_utf8_lossy(&output.stdout)
+        .ansi_strip()
+        .into_owned();
+    let table = stdout
+        .lines()
+        .skip_while(|line| !line.contains("Function"))
+        .take_while(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    help_settings().bind(|| {
+        insta::assert_snapshot!(format!("help_hook_functions_table_{columns}"), table);
     });
 }
 

@@ -87,14 +87,14 @@ collect milestones; the skeleton/first-result markers need a terminal (TTY) capt
 [1m[32mExamples[0m
 
 Profile the last [2m-vv[0m run in this repo:
-[107m [0m [2m[0m[2m[34mwt[0m[2m [0m[2m[36m-vv[0m[2m list[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config state logs profile[0m
+[107m [0m [2m[34mwt[0m[2m [0m[2m[36m-vv[0m[2m list[0m
+[107m [0m [2m[34mwt[0m[2m config state logs profile[0m
 
 Profile a trace from elsewhere (e.g. a CI artifact), by path or on stdin:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config state logs profile ci-run.jsonl[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config state logs profile [0m[2m[36m-[0m[2m [0m[2m[36m<[0m[2m ci-run.jsonl[0m
+[107m [0m [2m[34mwt[0m[2m config state logs profile ci-run.jsonl[0m
+[107m [0m [2m[34mwt[0m[2m config state logs profile [0m[2m[36m-[0m[2m [0m[2m[36m<[0m[2m ci-run.jsonl[0m
 
 JSON for scripting:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config state logs profile [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.by_type[0]'[0m
+[107m [0m [2m[34mwt[0m[2m config state logs profile [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.by_type[0]'[0m
 
 ----- stderr -----

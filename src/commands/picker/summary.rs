@@ -18,7 +18,11 @@ use super::super::list::model::ListItem;
 pub(super) fn render_summary(text: &str, width: usize) -> String {
     // Already styled (e.g. dim "no changes" message) — just wrap
     if text.contains('\x1b') {
-        return crate::md_help::render_markdown_in_help_with_width(text, Some(width));
+        return text
+            .lines()
+            .flat_map(|line| worktrunk::styling::wrap_styled_text(line, width))
+            .map(|line| line + "\n")
+            .collect();
     }
 
     // Promote subject line to H4 (bold) for visual hierarchy
@@ -28,7 +32,7 @@ pub(super) fn render_summary(text: &str, width: usize) -> String {
         format!("#### {text}")
     };
 
-    crate::md_help::render_markdown_in_help_with_width(&markdown, Some(width))
+    crate::md_help::render_help_markdown(&markdown, Some(width))
 }
 
 /// Generate the Summary-tab pane for one item.

@@ -81,4 +81,4 @@ exit_code: 0
 [33m▲[39m [33mCannot change directory — shell integration not installed[39m
 [2m↳[22m [2mTo enable automatic cd, run [4mwt config shell install[24m[22m
 [36m◎[39m [36mExecuting (--execute) @ [1m_REPO_.exec-trailing[22m:[39m
-[107m [0m [2m[0m[2m[34msh[0m[2m [0m[2m[36m-c[0m[2m [0m[2m[32m'printf '[0m[2m\'[0m[2m[32m'<%s>\n'[0m[2m\'[0m[2m[32m' "$@"'[0m[2m _ [0m[2m[32m'$x'[0m[2m\'[0m[2m[32m's hello'[0m[2m [0m[2m[32m'with space'[0m[2m [0m[2m[32m''[0m[2m [0m[2m[32m'café'[0m
+[107m [0m [2m[34msh[0m[2m [0m[2m[36m-c[0m[2m [0m[2m[32m'printf '[0m[2m\'[0m[2m[32m'<%s>\n'[0m[2m\'[0m[2m[32m' "$@"'[0m[2m _ [0m[2m[32m'$x'[0m[2m\'[0m[2m[32m's hello'[0m[2m [0m[2m[32m'with space'[0m[2m [0m[2m[32m''[0m[2m [0m[2m[32m'café'[0m

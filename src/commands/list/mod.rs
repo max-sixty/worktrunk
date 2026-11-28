@@ -432,11 +432,6 @@ pub(crate) fn format_summary_message(
         &body,
         max_width.unwrap_or(usize::MAX).saturating_sub(INDENT.len()),
     )
-    .iter()
-    // The wrapper keeps the space it broke on, which would land a
-    // continuation one column right of the indent.
-    .map(|line| line.trim())
-    .collect::<Vec<_>>()
     .join(&format!("\n{INDENT}"));
 
     if let Some(shown) = shown

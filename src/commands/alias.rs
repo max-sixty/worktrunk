@@ -773,8 +773,9 @@ pub(crate) enum HelpContext {
 /// aliases. Hooks use Command-tree injection because they have a fixed
 /// schema clap can render faithfully; aliases use text-splicing because the
 /// `Aliases:` block is a name list plus a shadowed-by-builtin flag and a
-/// pointer to `wt config alias show`, none of which has a clap analogue.
-pub(crate) fn augment_help(help: &str, context: HelpContext) -> String {
+/// pointer to `wt config alias show`, none of which has a clap analogue. The
+/// block wraps to `width`, as clap wraps the sections around it.
+pub(crate) fn augment_help(help: &str, context: HelpContext, width: Option<usize>) -> String {
     // Help must not emit deprecation/unknown-field warnings or write `.new`
     // migration files as a side effect of rendering the alias list.
     worktrunk::config::suppress_warnings();
@@ -790,7 +791,7 @@ pub(crate) fn augment_help(help: &str, context: HelpContext) -> String {
     // rendered output. The search prefix is derived from the same style
     // clap uses (our `help_styles().get_header()`), so if the header
     // styling changes both sides move together.
-    let aliases_section = render_aliases_help_section(&aliases, context);
+    let aliases_section = render_aliases_help_section(&aliases, context, width);
     let options_heading = format!(
         "{}Options:",
         crate::cli::help_styles().get_header().render()
@@ -820,8 +821,9 @@ pub(crate) fn augment_help(help: &str, context: HelpContext) -> String {
 fn render_aliases_help_section(
     entries: &[(String, CommandConfig, HookSource)],
     context: HelpContext,
+    width: Option<usize>,
 ) -> String {
-    use std::fmt::Write as _;
+    use worktrunk::styling::{LongWords, StyledLine, StyledString, wrap_spans};
 
     // `entries` is sorted by (name, source); collapse user/project duplicates.
     let mut names: Vec<&str> = Vec::new();
@@ -831,36 +833,49 @@ fn render_aliases_help_section(
         }
     }
 
-    // `cformat!`'s `</>` emits `\e[39m`, which the markdown pass over this
-    // output (`wrap_styled_text`) strips — leaving the fg color dangling onto
-    // the following text. Terminate each name with a full reset (`\e[0m`, which
-    // survives that pass) so the comma separators render uncolored, matching
-    // how clap closes each `Commands:` entry.
-    let reset = anstyle::Reset;
-    let list = names
-        .iter()
-        .map(|&name| {
-            let shadowed = match context {
-                HelpContext::TopLevel => is_top_level_builtin(name),
-                HelpContext::Step => BUILTIN_STEP_COMMANDS.contains(&name),
-            };
-            let styled = if shadowed {
-                cformat!("<bold><cyan>{name}</></> <yellow>(shadowed by built-in)</>")
-            } else {
-                cformat!("<bold><cyan>{name}</></>")
-            };
-            format!("{styled}{reset}")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let styles = crate::cli::help_styles();
+    let shadow_note = anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::Yellow.into()));
+    let mut list = Vec::new();
+    for (i, &name) in names.iter().enumerate() {
+        if i > 0 {
+            list.push(StyledString::raw(", "));
+        }
+        list.push(StyledString::styled(name, *styles.get_literal()));
+        let shadowed = match context {
+            HelpContext::TopLevel => is_top_level_builtin(name),
+            HelpContext::Step => BUILTIN_STEP_COMMANDS.contains(&name),
+        };
+        if shadowed {
+            list.push(StyledString::raw(" "));
+            list.push(StyledString::styled("(shadowed by built-in)", shadow_note));
+        }
+    }
 
-    let mut out = String::new();
-    let _ = writeln!(out, "{}", cformat!("<bold><green>Aliases:</></>"));
-    let _ = write!(
-        out,
-        "  {list}\n\nRun `wt config alias show` for the full definitions."
+    let mut indent = StyledLine::new();
+    indent.push_raw("  ");
+    let header = styles.get_header();
+    let mut out = vec![format!("{header}Aliases:{header:#}")];
+    out.extend(
+        wrap_spans(
+            &list,
+            width.unwrap_or(usize::MAX),
+            &indent,
+            &indent,
+            LongWords::Keep,
+        )
+        .iter()
+        .map(StyledLine::render),
     );
-    out
+    out.push(String::new());
+    out.push(
+        crate::md_help::render_help_markdown(
+            "Run `wt config alias show` for the full definitions.",
+            width,
+        )
+        .trim_end()
+        .to_string(),
+    );
+    out.join("\n")
 }
 
 /// Load aliases for display as a flat list sorted by name, with source tagged.
@@ -1700,23 +1715,23 @@ cmd = [
         // Top level: `list` shadows the `wt list` built-in. `commit` is a
         // step-only built-in — `wt commit` still runs the alias.
         insta::assert_snapshot!(
-            render_aliases_help_section(&sorted, HelpContext::TopLevel).ansi_strip(),
+            render_aliases_help_section(&sorted, HelpContext::TopLevel, None).ansi_strip(),
             @"
         Aliases:
           commit, deploy, list (shadowed by built-in), shared
 
-        Run `wt config alias show` for the full definitions.
+        Run wt config alias show for the full definitions.
         "
         );
 
         // Under `wt step`: `commit` shadows `wt step commit`; `list` does not.
         insta::assert_snapshot!(
-            render_aliases_help_section(&sorted, HelpContext::Step).ansi_strip(),
+            render_aliases_help_section(&sorted, HelpContext::Step, None).ansi_strip(),
             @"
         Aliases:
           commit (shadowed by built-in), deploy, list, shared
 
-        Run `wt config alias show` for the full definitions.
+        Run wt config alias show for the full definitions.
         "
         );
     }

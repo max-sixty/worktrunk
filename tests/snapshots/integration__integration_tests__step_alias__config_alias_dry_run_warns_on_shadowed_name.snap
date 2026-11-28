@@ -62,7 +62,7 @@ success: true
 exit_code: 0
 ----- stdout -----
 [2m○[22m Alias [1mlist[22m (project) would run:
-[107m [0m [2m[0m[2m[34mecho[0m[2m custom list[0m
+[107m [0m [2m[34mecho[0m[2m custom list[0m
 
 ----- stderr -----
 [33m▲[39m [33mAlias [1mlist[22m is shadowed by built-in [1mwt list[22m[39m

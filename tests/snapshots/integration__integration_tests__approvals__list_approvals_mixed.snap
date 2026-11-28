@@ -62,18 +62,18 @@ exit_code: 0
 ----- stdout -----
 [36mAPPROVED[39m
 [2m○[22m pre-merge:
-[107m [0m [2m[0m[2m[34mcargo[0m[2m test[0m
+[107m [0m [2m[34mcargo[0m[2m test[0m
 [2m○[22m alias [1mdeploy[22m:
-[107m [0m [2m[0m[2m[34mecho[0m[2m deploying [0m[2m[32m{{[0m[2m branch [0m[2m[32m}}[0m
+[107m [0m [2m[34mecho[0m[2m deploying [0m[2m[32m{{[0m[2m branch [0m[2m[32m}}[0m
 
 [36mUNAPPROVED[39m
 [36m❯[39m post-start [1mdev[22m:
-[107m [0m [2m[0m[2m[34mnpm[0m[2m run dev[0m
+[107m [0m [2m[34mnpm[0m[2m run dev[0m
 [36m❯[39m commit-template-append:
 [107m [0m Use conventional commits.
 
 [33m▲[39m [33mApproved commands no longer in project config:[39m
-[107m [0m [2m[0m[2m[34msome[0m[2m removed command[0m
+[107m [0m [2m[34msome[0m[2m removed command[0m
 [2m↳[22m [2mTo clear stale approvals, run [4mwt config approvals clear --stale[24m[22m
 
 ----- stderr -----

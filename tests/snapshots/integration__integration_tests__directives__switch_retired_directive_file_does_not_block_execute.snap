@@ -70,4 +70,4 @@ exit_code: 0
 [33m▲[39m [33mWorktree for [1mfeature[22m @ [1m_REPO_.feature[22m, but cannot change directory — shell wrapper is out of date[39m
 [2m↳[22m [2mTo update the shell wrapper, run [4mwt config shell install[24m[22m
 [36m◎[39m [36mExecuting (--execute) @ [1m_REPO_.feature[22m:[39m
-[107m [0m [2m[0m[2m[34msh[0m[2m [0m[2m[36m-c[0m[2m [0m[2m[32m'echo spawned > retired-execute-ran'[0m
+[107m [0m [2m[34msh[0m[2m [0m[2m[36m-c[0m[2m [0m[2m[32m'echo spawned > retired-execute-ran'[0m

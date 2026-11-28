@@ -73,8 +73,8 @@ Usage: [1m[36mwt config plugins claude uninstall[0m [36m[OPTIONS][0m
 
 Uninstalls the Worktrunk plugin from Claude Code and removes its marketplace. Equivalent to:
 
-[107m [0m [2m[0m[2m[34mclaude[0m[2m plugin uninstall worktrunk@worktrunk[0m
-[107m [0m [2m[0m[2m[34mclaude[0m[2m plugin marketplace remove worktrunk[0m
+[107m [0m [2m[34mclaude[0m[2m plugin uninstall worktrunk@worktrunk[0m
+[107m [0m [2m[34mclaude[0m[2m plugin marketplace remove worktrunk[0m
 
 Requires [2mclaude[0m CLI. Both removals run every time, tolerating only the "already gone" error Claude Code itself reports. Running it again is safe, and finishes an uninstall that removed the plugin and then failed on the marketplace.
 

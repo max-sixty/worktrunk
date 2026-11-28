@@ -2852,7 +2852,7 @@ mod tests {
         [31m✗[39m [31mFailed to create worktree for [1mfeature[22m from base [1mmain[22m[39m
         [107m [0m fatal: ref exists
         [2m↳[22m [2mFailed command, [4mexit code 128[24m:[22m
-        [107m [0m [2m[0m[2m[34mgit[0m[2m worktree add /path [0m[2m[36m-b[0m[2m feature main[0m
+        [107m [0m [2m[34mgit[0m[2m worktree add /path [0m[2m[36m-b[0m[2m feature main[0m
         ");
     }
 

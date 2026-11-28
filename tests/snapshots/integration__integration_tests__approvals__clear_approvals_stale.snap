@@ -64,5 +64,5 @@ exit_code: 0
 
 ----- stderr -----
 [32m✓[39m [32mCleared 2 stale approvals for this project:[39m
-[107m [0m [2m[0m[2m[34msome[0m[2m removed command[0m
-[107m [0m [2m[0m[2m[34mother[0m[2m removed command[0m
+[107m [0m [2m[34msome[0m[2m removed command[0m
+[107m [0m [2m[34mother[0m[2m removed command[0m

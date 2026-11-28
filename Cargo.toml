@@ -137,7 +137,7 @@ cli = [
     "dep:tokio",
     "dep:arboard",
     "dep:open",
-    "dep:termimad",
+    "dep:pulldown-cmark",
     "dep:tracing-log",
     "dep:tracing-subscriber",
 ]
@@ -264,7 +264,6 @@ tree-sitter-bash = { version = "0.25.1", optional = true }
 tree-sitter-highlight = { version = "0.27", optional = true }
 unicode-segmentation = "1.12"
 unicode-width = "0.2.2"
-wrap-ansi = "0.1"
 osc8 = "0.1.0"
 supports-hyperlinks = "3"
 home = "0.5.12"
@@ -277,7 +276,8 @@ which = "8.0.2"
 # Cross-platform path canonicalization that avoids Windows verbatim paths (\\?\)
 # which external tools like git cannot handle. On Unix, it's a no-op wrapper.
 dunce = "1.0"
-termimad = { version = "0.35.1", optional = true }
+# CommonMark events for terminal help and the picker's forge panes.
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 urlencoding = "2.1"
 # Git transport URL syntax (scheme, SCP, userinfo, IPv6, ports) for
 # `GitRemoteUrl`; Worktrunk keeps only the namespace/repo and forge policy.

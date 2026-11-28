@@ -77,13 +77,13 @@ Where oh-my-pi is on [2mPATH[0m and Pi is not — the state a user of the pre-
 
 [1m[32mExamples[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins pi install[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins pi install [0m[2m[36m--yes[0m
+[107m [0m [2m[34mwt[0m[2m config plugins pi install[0m
+[107m [0m [2m[34mwt[0m[2m config plugins pi install [0m[2m[36m--yes[0m
 
 [1m[32mExtension location[0m
 
 The default location is [2m~/.pi/agent/extensions/worktrunk.ts[0m. [2m$PI_CODING_AGENT_DIR[0m replaces the agent directory ([2m~/.pi/agent[0m).
 
-This targets Pi (<https://github.com/earendil-works/pi>), which loads extensions from [2mextensions/[0m. oh-my-pi ([2momp[0m) is a separate agent with a different hook API — use [2mwt config plugins omp install[0m for that.
+This targets Pi (https://github.com/earendil-works/pi), which loads extensions from [2mextensions/[0m. oh-my-pi ([2momp[0m) is a separate agent with a different hook API — use [2mwt config plugins omp install[0m for that.
 
 ----- stderr -----

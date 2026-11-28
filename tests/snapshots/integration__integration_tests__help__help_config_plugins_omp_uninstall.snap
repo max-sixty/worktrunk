@@ -75,6 +75,6 @@ Removes the Worktrunk hook from oh-my-pi's active user hook directory.
 
 [1m[32mExamples[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins omp uninstall[0m
+[107m [0m [2m[34mwt[0m[2m config plugins omp uninstall[0m
 
 ----- stderr -----

@@ -88,7 +88,7 @@ pub(super) fn url_line(url: &str) -> String {
 /// [`field_label`], so it matches the metadata labels above it) over the full
 /// `body` rendered flush as markdown (bold headers, styled lists, inline code;
 /// fenced code blocks dim and flush) via
-/// [`render_markdown_flush`](crate::md_help::render_markdown_flush) —
+/// [`render_forge_markdown`](crate::md_help::render_forge_markdown) —
 /// nothing is quoted in the house gutter, so the whole body sits flush-left.
 /// Blank lines set the label off from the inline metadata above and from its
 /// body below. The whole body renders; the preview pane scrolls
@@ -105,7 +105,7 @@ pub(super) fn description(body: &str, width: usize) -> String {
     }
     let reset = Reset;
     let label = field_label("description");
-    let rendered = crate::md_help::render_markdown_flush(body, Some(width));
+    let rendered = crate::md_help::render_forge_markdown(body, Some(width));
     format!("\n{reset}{label}\n\n{rendered}\n")
 }
 
@@ -116,14 +116,14 @@ pub(super) fn description(body: &str, width: usize) -> String {
 /// (the bar plus its pad take two columns) so the gutter's own wrap is a no-op
 /// rather than re-breaking the already-styled lines.
 ///
-/// The body renders *flush* ([`render_markdown_flush`](crate::md_help::render_markdown_flush)),
+/// The body renders *flush* ([`render_forge_markdown`](crate::md_help::render_forge_markdown)),
 /// not gutter-quoted: a comment's own fenced code block would otherwise get its
 /// own house gutter from the markdown renderer, and quoting that inside this
 /// gutter nests two bars — the outer re-wrap then strands continuation lines
 /// without a bar and drops their dim. Flush keeps a single gutter, and flush
 /// code blocks pre-wrap to the inner width so this gutter's wrap stays a no-op.
 pub(super) fn markdown_in_gutter(body: &str, width: usize) -> String {
-    let rendered = crate::md_help::render_markdown_flush(body, Some(width.saturating_sub(2)));
+    let rendered = crate::md_help::render_forge_markdown(body, Some(width.saturating_sub(2)));
     format_with_gutter(&rendered, Some(width))
 }
 
@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn description_renders_markdown() {
         // Markdown is styled, not shown verbatim: a bold span carries the SGR-1
-        // termimad emits, and the literal `**` markers are gone.
+        // the renderer emits, and the literal `**` markers are gone.
         let out = description("Fixes the **flaky** retry.", 80);
         assert!(out.contains("\x1b[1m"), "bold rendered: {out:?}");
         assert!(!out.contains("**"), "markers consumed: {out:?}");

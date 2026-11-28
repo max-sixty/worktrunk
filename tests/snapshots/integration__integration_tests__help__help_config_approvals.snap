@@ -79,25 +79,25 @@ Project hooks and project aliases prompt for approval on first run to prevent un
 [1m[32mExamples[0m
 
 List commands and their approval status for current project:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config approvals list[0m
+[107m [0m [2m[34mwt[0m[2m config approvals list[0m
 
 Pre-approve all hook and alias commands for current project:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config approvals add[0m
+[107m [0m [2m[34mwt[0m[2m config approvals add[0m
 
 Pre-approve without prompting, for a container or CI job:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config approvals add [0m[2m[36m--yes[0m
+[107m [0m [2m[34mwt[0m[2m config approvals add [0m[2m[36m--yes[0m
 
 Clear approvals for current project:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config approvals clear[0m
+[107m [0m [2m[34mwt[0m[2m config approvals clear[0m
 
 Clear only approvals for commands no longer in the project config:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config approvals clear [0m[2m[36m--stale[0m
+[107m [0m [2m[34mwt[0m[2m config approvals clear [0m[2m[36m--stale[0m
 
 Clear global approvals:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config approvals clear [0m[2m[36m--global[0m
+[107m [0m [2m[34mwt[0m[2m config approvals clear [0m[2m[36m--global[0m
 
 Check whether an unattended run would stop for approval:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config approvals list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[36m-r[0m[2m .state[0m
+[107m [0m [2m[34mwt[0m[2m config approvals list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[36m-r[0m[2m .state[0m
 
 [1m[32mHow approvals work[0m
 
@@ -110,12 +110,12 @@ Approved commands are saved to [2m~/.config/worktrunk/approvals.toml[0m. Re-ap
 [2mwt config approvals list[0m reads the state without prompting or writing it, so an orchestrator can find out whether a non-interactive run will stop for approval before scheduling one. [2m--format=json[0m emits:
 
 [107m [0m [2m{[0m
-[107m [0m [2m  [0m[2m[32m"state"[0m[2m: [0m[2m[32m"approval_required"[0m[2m,[0m
-[107m [0m [2m  [0m[2m[32m"commands"[0m[2m: [[0m
-[107m [0m [2m    {[0m[2m[32m"phase"[0m[2m: [0m[2m[32m"post-start"[0m[2m, [0m[2m[32m"name"[0m[2m: [0m[2m[32m"dev"[0m[2m, [0m[2m[32m"template"[0m[2m: [0m[2m[32m"npm run dev"[0m[2m, [0m[2m[32m"approved"[0m[2m: [0m[2m[33mfalse[0m[2m},[0m
-[107m [0m [2m    {[0m[2m[32m"phase"[0m[2m: [0m[2m[32m"pre-merge"[0m[2m, [0m[2m[32m"template"[0m[2m: [0m[2m[32m"cargo test"[0m[2m, [0m[2m[32m"approved"[0m[2m: [0m[2m[33mtrue[0m[2m}[0m
+[107m [0m [2m  "state": [0m[2m[32m"approval_required"[0m[2m,[0m
+[107m [0m [2m  "commands": [[0m
+[107m [0m [2m    {"phase": [0m[2m[32m"post-start"[0m[2m, "name": [0m[2m[32m"dev"[0m[2m, "template": [0m[2m[32m"npm run dev"[0m[2m, "approved": [0m[2m[33mfalse[0m[2m},[0m
+[107m [0m [2m    {"phase": [0m[2m[32m"pre-merge"[0m[2m, "template": [0m[2m[32m"cargo test"[0m[2m, "approved": [0m[2m[33mtrue[0m[2m}[0m
 [107m [0m [2m  ],[0m
-[107m [0m [2m  [0m[2m[32m"stale"[0m[2m: [[0m[2m[32m"some removed command"[0m[2m][0m
+[107m [0m [2m  "stale": [[0m[2m[32m"some removed command"[0m[2m][0m
 [107m [0m [2m}[0m
 
 [2mstate[0m is [2mno_commands[0m (the project declares none), [2mapproval_required[0m (at least one is unapproved), or [2mapproved[0m. [2mname[0m is absent for an unnamed command and for the commit-template fragment.

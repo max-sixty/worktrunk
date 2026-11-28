@@ -65,6 +65,6 @@ exit_code: 0
 
 [36mPROJECT HOOKS[39m @ _REPO_/.config/wt.toml
 [36m❯[39m post-remove [1mnotify[22m: [2m(requires approval)[22m
-[107m [0m [2m[0m[2m[34mecho[0m[2m removed[0m
+[107m [0m [2m[34mecho[0m[2m removed[0m
 
 ----- stderr -----

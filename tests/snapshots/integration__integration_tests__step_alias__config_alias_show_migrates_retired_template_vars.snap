@@ -61,8 +61,8 @@ success: true
 exit_code: 0
 ----- stdout -----
 [2m○[22m Alias [1mhere[22m (user):
-[107m [0m [2m[0m[2m[34mecho[0m[2m [0m[2m[32m{{[0m[2m worktree_path [0m[2m[32m}}[0m
+[107m [0m [2m[34mecho[0m[2m [0m[2m[32m{{[0m[2m worktree_path [0m[2m[32m}}[0m
 [2m○[22m Alias [1mopen[22m (project):
-[107m [0m [2m[0m[2m[34mcode[0m[2m [0m[2m[32m{{[0m[2m repo_path [0m[2m[32m}}[0m
+[107m [0m [2m[34mcode[0m[2m [0m[2m[32m{{[0m[2m repo_path [0m[2m[32m}}[0m
 
 ----- stderr -----

@@ -96,9 +96,9 @@ Without a subcommand, runs [2mget[0m.
 [1m[32mExamples[0m
 
 Show cache contents:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config state cache[0m
+[107m [0m [2m[34mwt[0m[2m config state cache[0m
 
 Drop all caches:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config state cache clear[0m
+[107m [0m [2m[34mwt[0m[2m config state cache clear[0m
 
 ----- stderr -----

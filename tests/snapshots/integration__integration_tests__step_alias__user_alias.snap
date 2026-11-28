@@ -62,6 +62,6 @@ success: true
 exit_code: 0
 ----- stdout -----
 [2m○[22m Alias [1muser-cmd[22m (user) would run:
-[107m [0m [2m[0m[2m[34mecho[0m[2m from-user[0m
+[107m [0m [2m[34mecho[0m[2m from-user[0m
 
 ----- stderr -----

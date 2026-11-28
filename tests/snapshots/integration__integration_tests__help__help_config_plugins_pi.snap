@@ -82,8 +82,8 @@ Pi's [2msession_shutdown[0m event clears the marker when the session exits.
 
 [1m[32mExamples[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins pi install[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins pi uninstall[0m
+[107m [0m [2m[34mwt[0m[2m config plugins pi install[0m
+[107m [0m [2m[34mwt[0m[2m config plugins pi uninstall[0m
 
 [1m[32mExtension location[0m
 

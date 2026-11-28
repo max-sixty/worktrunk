@@ -64,4 +64,4 @@ exit_code: 1
 [31m✗[39m [31mFailed to create worktree for [1mshared-feature[22m[39m
 [107m [0m fatal: invalid reference: shared-feature
 [2m↳[22m [2mFailed command, [4mexit code 128[24m:[22m
-[107m [0m [2m[0m[2m[34mgit[0m[2m [0m[2m[36m-c[0m[2m branch.autoSetupMerge=simple worktree add [0m[2m[36m--[0m[2m _REPO_.shared-feature shared-feature[0m
+[107m [0m [2m[34mgit[0m[2m [0m[2m[36m-c[0m[2m branch.autoSetupMerge=simple worktree add [0m[2m[36m--[0m[2m _REPO_.shared-feature shared-feature[0m

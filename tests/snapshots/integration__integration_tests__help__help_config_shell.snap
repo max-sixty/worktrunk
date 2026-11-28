@@ -79,7 +79,7 @@ A subprocess cannot change its parent shell's directory. Shell integration defin
 
 [1m[32mSetup[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config shell install[0m
+[107m [0m [2m[34mwt[0m[2m config shell install[0m
 
 Start a new shell after installation to load the wrapper. Invoke [2mwt[0m by name. Running a binary path or [2mgit wt[0m bypasses the wrapper, so the shell's directory stays unchanged.
 
@@ -89,7 +89,7 @@ Start a new shell after installation to load the wrapper. Invoke [2mwt[0m by n
 
 [1m[32mCheck the current shell[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config show[0m
+[107m [0m [2m[34mwt[0m[2m config show[0m
 
 The SHELL INTEGRATION section reports whether the wrapper is active in the current session. Installation and activation are separate: a configured shell can still be running without the wrapper until its config is reloaded.
 

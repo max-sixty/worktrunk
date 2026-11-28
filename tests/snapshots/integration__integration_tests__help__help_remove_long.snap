@@ -112,31 +112,31 @@ Usage: [1m[36mwt remove[0m [36m[OPTIONS][0m [36m[BRANCHES]...[0m
 
 Remove current worktree:
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m remove[0m
-[107m [0m [2m[0m[2m[34m◎[0m[2m Running pre-remove project:cleanup[0m
-[107m [0m [2m  [0m[2m[34mflyctl[0m[2m scale count 0[0m
-[107m [0m [2m[0m[2m[34mScaling[0m[2m app to 0 machines[0m
-[107m [0m [2m[0m[2m[34m◎[0m[2m Removing api worktree & [0m[2m[34mbranch[0m[2m in background ([0m[2m[34msame[0m[2m commit as main, _)[0m
-[107m [0m [2m[0m[2m[34m○[0m[2m Switched to worktree for main @ ~/repo[0m
+[107m [0m [2m[34mwt[0m[2m remove[0m
+[107m [0m [2m◎ Running pre-remove project:cleanup[0m
+[107m [0m [2m  flyctl scale count 0[0m
+[107m [0m [2mScaling app to 0 machines[0m
+[107m [0m [2m◎ Removing api worktree & branch in background (same commit as main, _)[0m
+[107m [0m [2m○ Switched to worktree for main @ ~/repo[0m
 
 Remove specific worktrees / branches:
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m remove feature-branch[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m remove old-feature another-branch[0m
+[107m [0m [2m[34mwt[0m[2m remove feature-branch[0m
+[107m [0m [2m[34mwt[0m[2m remove old-feature another-branch[0m
 
 To choose interactively, open the [2mwt switch[0m picker and press [2mAlt-x[0m on a row.
 
 Keep the branch:
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m remove [0m[2m[36m--no-delete-branch[0m[2m feature-branch[0m
+[107m [0m [2m[34mwt[0m[2m remove [0m[2m[36m--no-delete-branch[0m[2m feature-branch[0m
 
 If [2m[remove] delete-branch = false[0m is configured, use [2m--delete-branch[0m to delete a branch for one removal:
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m remove [0m[2m[36m--delete-branch[0m[2m feature-branch[0m
+[107m [0m [2m[34mwt[0m[2m remove [0m[2m[36m--delete-branch[0m[2m feature-branch[0m
 
 Force-delete an unmerged branch:
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m remove [0m[2m[36m-D[0m[2m experimental[0m
+[107m [0m [2m[34mwt[0m[2m remove [0m[2m[36m-D[0m[2m experimental[0m
 
 [1m[32mBranch cleanup[0m
 
@@ -166,9 +166,9 @@ Worktrunk has two force flags for different situations:
  [2m--force[0m ([2m-f[0m)        Worktree Worktree has uncommitted changes 
  [2m--force-delete[0m ([2m-D[0m) Branch   Branch has unmerged commits      
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m remove feature [0m[2m[36m--force[0m[2m       # Remove dirty worktree[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m remove feature [0m[2m[36m-D[0m[2m            # Delete unmerged branch[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m remove feature [0m[2m[36m--force[0m[2m [0m[2m[36m-D[0m[2m    # Both[0m
+[107m [0m [2m[34mwt[0m[2m remove feature [0m[2m[36m--force[0m[2m       # Remove dirty worktree[0m
+[107m [0m [2m[34mwt[0m[2m remove feature [0m[2m[36m-D[0m[2m            # Delete unmerged branch[0m
+[107m [0m [2m[34mwt[0m[2m remove feature [0m[2m[36m--force[0m[2m [0m[2m[36m-D[0m[2m    # Both[0m
 
 Before [2m--force[0m discards uncommitted changes, Worktrunk saves them (except ignored files and changes inside submodules) to [2mrefs/wt-backup/<branch>[0m and prints a command to recover them in a new worktree.
 
@@ -182,12 +182,12 @@ Removal runs in the background by default — the command returns immediately, a
 
 [2m--reap[0m terminates processes left running in the worktree before it is removed — a [2mpost-start[0m dev server, a file watcher, a language server — freeing the ports and file handles they hold. Processes are discovered by working directory: any process whose current directory is at or under the worktree path ([2mSIGTERM[0m, then [2mSIGKILL[0m for survivors).
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m remove [0m[2m[36m--reap[0m[2m feature[0m
-[107m [0m [2m[0m[2m[34m◎[0m[2m Reaping 2 processes under feature worktree[0m
-[107m [0m [2m   [0m[2m[34m┃[0m[2m 51234 node[0m
-[107m [0m [2m   [0m[2m[34m┃[0m[2m 51240 esbuild[0m
-[107m [0m [2m[0m[2m[34m✓[0m[2m Reaped 2 processes[0m
-[107m [0m [2m[0m[2m[34m◎[0m[2m Removing feature worktree & [0m[2m[34mbranch[0m[2m in background ([0m[2m[34msame[0m[2m commit as main, _)[0m
+[107m [0m [2m[34mwt[0m[2m remove [0m[2m[36m--reap[0m[2m feature[0m
+[107m [0m [2m◎ Reaping 2 processes under feature worktree[0m
+[107m [0m [2m   ┃ 51234 node[0m
+[107m [0m [2m   ┃ 51240 esbuild[0m
+[107m [0m [2m✓ Reaped 2 processes[0m
+[107m [0m [2m◎ Removing feature worktree & branch in background (same commit as main, _)[0m
 
 To avoid killing work the user did not mean to kill, two guards keep [2m--reap[0m conservative:
 

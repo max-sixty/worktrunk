@@ -19,6 +19,7 @@ mod highlighting;
 mod hyperlink;
 mod line;
 mod suggest;
+mod wrap;
 
 use ansi_str::AnsiStr;
 use unicode_width::UnicodeWidthStr;
@@ -32,13 +33,14 @@ pub use anstyle::Style as AnstyleStyle;
 // Re-export our public types
 pub use constants::*;
 pub use format::{
-    GUTTER_OVERHEAD, format_bash_with_gutter, format_bash_with_gutter_chopped, format_with_gutter,
-    wrap_styled_text, wrap_styled_text_hanging,
+    GUTTER_OVERHEAD, LineFit, fit_code_lines, format_bash_with_gutter,
+    format_bash_with_gutter_chopped, format_code_with_gutter, format_with_gutter, quote_in_gutter,
 };
-pub use highlighting::{format_json, format_toml};
+pub use highlighting::{format_toml, highlight_code};
 pub use hyperlink::{Stream, hyperlink, strip_osc8_hyperlinks, supports_hyperlinks};
 pub use line::{StyledLine, StyledString, truncate_visible};
 pub use suggest::{suggest_command, suggest_command_in_dir};
+pub use wrap::{LongWords, spans_from_ansi, widest_word, wrap_spans, wrap_styled_text};
 
 // ============================================================================
 // Verbosity
@@ -165,10 +167,17 @@ pub fn fix_dim_after_color_reset(s: &str) -> String {
 mod tests {
     use insta::assert_snapshot;
 
-    #[cfg(feature = "syntax-highlighting")]
-    use super::format::{LineFit, format_bash_with_gutter_at_width};
     use super::*;
     use anstyle::Style;
+
+    #[cfg(feature = "syntax-highlighting")]
+    fn bash_at_width(content: &str, width: usize) -> String {
+        format_code_with_gutter(
+            highlighting::highlight_bash(content),
+            Some(width),
+            LineFit::Wrap,
+        )
+    }
 
     #[test]
     fn terminal_width_for_statusline_returns_a_width() {
@@ -514,16 +523,8 @@ command = "npm install"
 
     #[test]
     fn test_wrap_styled_text_preserves_dim_across_wrap_points() {
-        // This test verifies that wrap_ansi preserves dim styling across wrap points.
-        // This was a bug where wrap_ansi lost track of ANSI state at line breaks,
-        // causing text after the wrap to lose its dim styling.
-        //
-        // Simulate what format_bash_with_gutter produces:
-        // - Starts with dim
-        // - Highlighted tokens have styles like bold+dim+color
-        // - After each highlight, we reset then restore dim: [0m[2m
-        // - Unhighlighted text stays dimmed
-
+        // Text after a wrap point keeps its dim styling: every piece of every
+        // wrapped line opens the style it had in the input.
         let dim = Style::new().dimmed();
         let reset = anstyle::Reset;
         let cmd_style = Style::new()
@@ -548,20 +549,15 @@ command = "npm install"
             result
         );
 
-        // The key assertion: each wrapped line should start with dim
-        // wrap_ansi should restore the dim state at the start of each wrapped line
-        let dim_code = "\x1b[2m";
-
-        for (i, line) in result.iter().enumerate() {
-            // Every line should start with dim code
-            // Line 0: starts with our initial dim
-            // Line 1+: wrap_ansi should prepend dim to maintain state
-            assert!(
-                line.starts_with(dim_code),
-                "Line {} should START with dim code, but got: {:?}",
-                i + 1,
-                &line[..line.len().min(30)]
-            );
+        for line in &result {
+            for span in spans_from_ansi(line) {
+                assert!(
+                    span.style.is_some_and(|style| style
+                        .get_effects()
+                        .contains(anstyle::Effects::DIMMED)),
+                    "every piece stays dim: {line:?}"
+                );
+            }
         }
     }
 
@@ -575,7 +571,7 @@ command = "npm install"
         let command = "cp -cR {{ repo_root }}/target/debug/.fingerprint {{ repo_root }}/target/debug/build {{ worktree }}/target/debug/";
 
         // Use explicit width for deterministic output (avoids env var mutation in parallel tests)
-        let result = format_bash_with_gutter_at_width(command, 80, LineFit::Wrap);
+        let result = bash_at_width(command, 80);
 
         // Snapshot the raw output to verify ANSI codes are consistent
         assert_snapshot!(result);
@@ -606,7 +602,7 @@ cp -cR {{ repo_root }}/target/debug/.fingerprint {{ repo_root }}/target/debug/bu
 }}/target/debug/"#;
 
         // Use explicit width for deterministic output (avoids env var mutation in parallel tests)
-        let result = format_bash_with_gutter_at_width(multiline_command, 80, LineFit::Wrap);
+        let result = bash_at_width(multiline_command, 80);
 
         // Snapshot the output - each line should have consistent dim styling
         assert_snapshot!(result);
@@ -715,10 +711,10 @@ cp -cR {{ repo_root }}/target/debug/.fingerprint {{ repo_root }}/target/debug/bu
         let command = "cp -cR path/to/source path/to/dest";
         let result = format_bash_with_gutter(command);
 
-        // Verify commands are dim+blue: [0m][2m][34m] (reset, dim, blue)
+        // Verify commands are dim+blue: [2m][34m] (dim, blue)
         assert!(
-            result.contains("\x1b[0m\x1b[2m\x1b[34m"),
-            "Commands should be dim+blue [0m][2m][34m].\n\
+            result.contains("\x1b[2m\x1b[34m"),
+            "Commands should be dim+blue [2m][34m].\n\
              Output:\n{:?}",
             result
         );

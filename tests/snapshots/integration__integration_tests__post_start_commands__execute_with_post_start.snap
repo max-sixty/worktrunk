@@ -73,4 +73,4 @@ exit_code: 0
 [2m↳[22m [2mTo enable automatic cd, run [4mwt config shell install[24m[22m
 [36m◎[39m [36mRunning post-start: project @ [1m_REPO_.feature[22m[39m
 [36m◎[39m [36mExecuting (--execute) @ [1m_REPO_.feature[22m:[39m
-[107m [0m [2m[0m[2m[34msh[0m[2m [0m[2m[36m-c[0m[2m [0m[2m[32m'echo '[0m[2m\'[0m[2m[32m'Execute flag'[0m[2m\'[0m[2m[32m' > execute.txt'[0m
+[107m [0m [2m[34msh[0m[2m [0m[2m[36m-c[0m[2m [0m[2m[32m'echo '[0m[2m\'[0m[2m[32m'Execute flag'[0m[2m\'[0m[2m[32m' > execute.txt'[0m

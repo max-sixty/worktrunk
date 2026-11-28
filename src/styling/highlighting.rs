@@ -1,13 +1,59 @@
-//! Syntax highlighting for bash, TOML and JSON
+//! Syntax highlighting for code shown in the terminal
 //!
-//! Provides token-to-style mappings for tree-sitter bash and synoptic TOML and
-//! JSON highlighting.
+//! Each highlighter turns source text into one [`StyledLine`] per source line:
+//! tree-sitter for bash, synoptic for TOML and JSON. Wrapping, truncating and
+//! quoting the lines is the caller's (see `format.rs`).
 
 use anstyle::{AnsiColor, Color, Style};
 use synoptic::{TokOpt, from_extension};
 
-use super::format::{GUTTER_OVERHEAD, wrap_styled_text};
-use super::terminal_width;
+use super::format::{LineFit, format_code_with_gutter};
+use super::line::{StyledLine, StyledString};
+
+/// Highlight a code block in `language`, one styled line per source line.
+///
+/// `console` is a shell session: lines starting with `$ ` are commands,
+/// highlighted as bash with the prompt dropped so a reader can paste them, and
+/// a command continues onto the next line after a trailing backslash. Every
+/// other line is the commands' output and renders dim, as do languages with no
+/// highlighter.
+pub fn highlight_code(language: &str, code: &str) -> Vec<StyledLine> {
+    match language {
+        "toml" => highlight_synoptic(code, "toml"),
+        "json" => highlight_synoptic(code, "json"),
+        "bash" | "sh" | "shell" => highlight_bash(code),
+        "console" => highlight_console(code),
+        _ => code.lines().map(dim_line).collect(),
+    }
+}
+
+fn dim_line(text: &str) -> StyledLine {
+    let mut line = StyledLine::new();
+    line.push_styled(text, Style::new().dimmed());
+    line
+}
+
+fn highlight_console(code: &str) -> Vec<StyledLine> {
+    let lines: Vec<&str> = code.lines().collect();
+    let mut highlighted = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        match lines[i].strip_prefix("$ ") {
+            Some(first) => {
+                let mut command = vec![first];
+                while command.last().is_some_and(|line| line.ends_with('\\')) && i + 1 < lines.len()
+                {
+                    i += 1;
+                    command.push(lines[i]);
+                }
+                highlighted.extend(highlight_bash(&command.join("\n")));
+            }
+            None => highlighted.push(dim_line(lines[i])),
+        }
+        i += 1;
+    }
+    highlighted
+}
 
 // ============================================================================
 // Bash Syntax Highlighting
@@ -27,7 +73,7 @@ use super::terminal_width;
 /// - "number": numeric values
 /// - "embedded": embedded content
 #[cfg(feature = "syntax-highlighting")]
-pub(super) fn bash_token_style(kind: &str) -> Option<Style> {
+fn bash_token_style(kind: &str) -> Option<Style> {
     // All styles include .dimmed() so highlighted tokens match the dim base text.
     // We do NOT use .bold() because bold (SGR 1) and dim (SGR 2) are mutually
     // exclusive in some terminals like Alacritty - bold would cancel dim.
@@ -86,68 +132,243 @@ pub(super) fn bash_token_style(kind: &str) -> Option<Style> {
     }
 }
 
+/// Pick a `(open, close)` placeholder pair whose strings are guaranteed not to
+/// appear as substrings of `content`. Starts from the short base `WTO`/`WTC`
+/// and suffix-extends with a hex counter until both candidates are absent —
+/// the round-trip restore phase replaces these substrings with `{{`/`}}`, so a
+/// real collision (e.g., a tempdir name containing `WTC`) would corrupt output.
+#[cfg(feature = "syntax-highlighting")]
+fn unique_template_placeholders(content: &str) -> (String, String) {
+    let mut open = String::from("WTO");
+    let mut close = String::from("WTC");
+    let mut suffix: u32 = 0;
+    while content.contains(&open) || content.contains(&close) {
+        suffix = suffix.checked_add(1).expect("placeholder suffix exhausted");
+        open = format!("WTO{suffix:X}");
+        close = format!("WTC{suffix:X}");
+    }
+    (open, close)
+}
+
+/// Highlight bash, one styled line per source line. Unhighlighted text is dim.
+///
+/// Uses unified highlighting (the entire command at once), so context carries
+/// across line breaks and a multi-line string highlights as one.
+#[cfg(feature = "syntax-highlighting")]
+pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
+    use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
+
+    // Normalize line endings: CRLF to LF, and trim trailing newlines, which
+    // would add blank lines. The trim also covers a bare trailing \r: askama
+    // strips a template's final newline, so a CRLF checkout leaves renders
+    // ending in a lone \r that the pair replacement can't catch.
+    let content = content.replace("\r\n", "\n");
+    let content = content.trim_end_matches(['\n', '\r']);
+
+    // Replace Jinja template delimiters with identifier placeholders before parsing.
+    // Tree-sitter can't parse `{{` and `}}` (especially when split across lines),
+    // so we swap them out and restore after highlighting. Placeholders must NOT
+    // contain quote characters — they break quote boundaries when adjacent to
+    // existing quotes (e.g., `"{{ var }}"` → `""WTO" var "WTC""` with double quotes,
+    // or `'text {{ var }}'` → `'text 'WTO'...'WTC''` with single quotes).
+    //
+    // Close placeholder gets a trailing space so tree-sitter doesn't merge it with
+    // adjacent path characters (e.g., `}}/path` → `WTC/path` would be one "function"
+    // token, giving the path the wrong color). The space is stripped during restoration.
+    //
+    // Placeholders must not appear as substrings of `content` — otherwise the
+    // restore phase would mangle them into `{{`/`}}`. The base pair `WTO`/`WTC`
+    // is 3 alphabetic chars, so any 6-char alphabetic tempdir name has a
+    // non-trivial chance of containing one (`OuiWTC` was the case that hit
+    // Windows CI). Suffix-extend until we find a collision-free pair.
+    let (tpl_open, tpl_close) = unique_template_placeholders(content);
+    let normalized = content
+        .replace("{{", &tpl_open)
+        .replace("}}", &format!("{tpl_close} "));
+    let content = normalized.as_str();
+
+    let dim = Style::new().dimmed();
+    let string_style = bash_token_style("string").unwrap_or(dim);
+
+    // Set up tree-sitter bash highlighting
+    let highlight_names = vec![
+        "function", // Commands like npm, git, cargo
+        "keyword",  // Keywords like for, if, while
+        "string",   // Quoted strings
+        "operator", // Operators like &&, ||, |, $, -
+        "comment",  // Comments
+        "number",   // Numbers
+        "variable", // Variables
+        "constant", // Constants/flags
+    ];
+
+    let mut config = HighlightConfiguration::new(
+        tree_sitter_bash::LANGUAGE.into(),
+        "bash",
+        tree_sitter_bash::HIGHLIGHT_QUERY,
+        "", // injections query
+        "", // locals query
+    )
+    .expect("tree-sitter-bash HIGHLIGHT_QUERY should be valid");
+    config.configure(&highlight_names);
+
+    let mut highlighter = Highlighter::new();
+    let highlights = highlighter
+        .highlight(
+            &config,
+            content.as_bytes(),
+            None, // encoding: None = UTF-8
+            None, // cancellation flag
+            |_| None,
+        )
+        .expect("highlighting valid UTF-8 should not fail");
+
+    let mut lines = vec![StyledLine::new()];
+    let mut push = |text: &str, style: Style| {
+        for (i, part) in text.split('\n').enumerate() {
+            if i > 0 {
+                lines.push(StyledLine::new());
+            }
+            if part.is_empty() {
+                continue;
+            }
+            let line = lines.last_mut().expect("lines starts non-empty");
+            match line.segments.last_mut() {
+                Some(last) if last.style == Some(style) => last.text.push_str(part),
+                _ => line.push_styled(part, style),
+            }
+        }
+    };
+
+    // Template placeholders are restored here, where the active style is known:
+    // `{{ }}` renders as a string whether it sits inside one or stands bare.
+    let mut pending_highlight: Option<usize> = None;
+    let mut active_style: Option<Style> = None;
+    let mut ate_tpl_boundary = false;
+
+    for event in highlights {
+        match event.expect("bash highlighting does not fail") {
+            HighlightEvent::Source { start, end } => {
+                let Some(text) = content.get(start..end) else {
+                    continue;
+                };
+                // Strip boundary space inserted after TPL_CLOSE for token separation.
+                // The space may land in a separate Source event from TPL_CLOSE itself.
+                let mut text = if std::mem::take(&mut ate_tpl_boundary) {
+                    text.strip_prefix(' ').unwrap_or(text)
+                } else {
+                    text
+                };
+
+                // Apply pending highlight style. Skip for pure placeholder tokens —
+                // tree-sitter sees e.g. `WTC` as a "function" but that's meaningless;
+                // placeholder restoration handles the styling.
+                let is_placeholder = text == tpl_close || text == tpl_open;
+                if let Some(idx) = pending_highlight.take()
+                    && let Some(name) = highlight_names.get(idx)
+                    && let Some(style) = bash_token_style(name)
+                    && !is_placeholder
+                {
+                    active_style = Some(style);
+                }
+                let base = active_style.unwrap_or(dim);
+
+                while !text.is_empty() {
+                    let open = text.find(&tpl_open).map(|at| (at, true));
+                    let close = text.find(&tpl_close).map(|at| (at, false));
+                    let Some((at, is_open)) = [open, close].into_iter().flatten().min() else {
+                        push(text, base);
+                        break;
+                    };
+                    push(&text[..at], base);
+                    if is_open {
+                        push("{{", string_style);
+                        text = &text[at + tpl_open.len()..];
+                    } else {
+                        push("}}", string_style);
+                        text = &text[at + tpl_close.len()..];
+                        match text.strip_prefix(' ') {
+                            Some(rest) => text = rest,
+                            None => ate_tpl_boundary = text.is_empty(),
+                        }
+                    }
+                }
+            }
+            HighlightEvent::HighlightStart(idx) => {
+                pending_highlight = Some(idx.0);
+            }
+            HighlightEvent::HighlightEnd => {
+                pending_highlight = None;
+                active_style = None;
+            }
+        }
+    }
+    lines
+}
+
+/// Without tree-sitter, bash shows as plain text.
+#[cfg(not(feature = "syntax-highlighting"))]
+pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
+    content
+        .lines()
+        .map(|line| {
+            let mut styled = StyledLine::new();
+            styled.push_raw(line);
+            styled
+        })
+        .collect()
+}
+
 // ============================================================================
 // TOML and JSON Syntax Highlighting
 // ============================================================================
 
-/// Formats TOML content with syntax highlighting in the house gutter
+/// Formats TOML content with syntax highlighting using synoptic
 ///
-/// Returns formatted output without trailing newline (consistent with format_with_gutter
-/// and format_bash_with_gutter).
+/// Lines show whole, however wide: this shows a reader's real config file.
+/// Returns formatted output without trailing newline (consistent with
+/// format_with_gutter and format_bash_with_gutter).
 pub fn format_toml(content: &str) -> String {
-    format_synoptic(content, "toml", None)
+    format_code_with_gutter(highlight_synoptic(content, "toml"), None, LineFit::Keep)
 }
 
-/// Formats JSON content with syntax highlighting in the house gutter, like
-/// [`format_toml`].
-pub fn format_json(content: &str) -> String {
-    format_synoptic(content, "json", None)
-}
-
-/// Highlight `content` with synoptic's highlighter for the file `extension`
-/// and quote it in the house gutter. A line wider than the terminal (or
-/// `max_width`, for tests) wraps, its continuations hanging at its indent.
-fn format_synoptic(content: &str, extension: &str, max_width: Option<usize>) -> String {
+/// Highlight with synoptic's highlighter for the file `extension`. Unstyled
+/// text (keys, punctuation, whitespace) is dim. In JSON, a string followed by
+/// `:` is a key and stays dim like a TOML key.
+fn highlight_synoptic(content: &str, extension: &str) -> Vec<StyledLine> {
     let mut highlighter =
         from_extension(extension, 4).unwrap_or_else(|| panic!("synoptic supports {extension}"));
-    let gutter = super::GUTTER;
     let dim = Style::new().dimmed();
-    let available_width = max_width
-        .or_else(terminal_width)
-        .unwrap_or(usize::MAX)
-        .saturating_sub(GUTTER_OVERHEAD);
     let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
-
-    // Process all lines through the highlighter
     highlighter.run(&lines);
 
-    // Build lines without trailing newline - caller is responsible for element separation
-    let output_lines: Vec<String> = lines
+    lines
         .iter()
         .enumerate()
-        .flat_map(|(y, line)| {
-            let mut styled = String::new();
-            for token in highlighter.line(y, line) {
+        .map(|(y, line)| {
+            let tokens = highlighter.line(y, line);
+            let mut styled = StyledLine::new();
+            for (i, token) in tokens.iter().enumerate() {
                 let (text, style) = match token {
-                    TokOpt::Some(text, kind) => (text, token_style(&kind)),
+                    TokOpt::Some(text, kind) => {
+                        let key = extension == "json"
+                            && kind == "string"
+                            && matches!(tokens.get(i + 1), Some(TokOpt::None(next)) if next.trim_start().starts_with(':'));
+                        (text, if key { None } else { token_style(kind) })
+                    }
                     TokOpt::None(text) => (text, None),
                 };
-                // Unstyled tokens (keys, operators, whitespace) render dim
-                let s = style.unwrap_or(dim);
-                styled.push_str(&format!("{s}{text}{s:#}"));
+                styled.push(StyledString::styled(text.as_str(), style.unwrap_or(dim)));
             }
-            wrap_styled_text(&styled, available_width)
+            styled
         })
-        .map(|piece| format!("{gutter} {gutter:#} {piece}"))
-        .collect();
-
-    output_lines.join("\n")
+        .collect()
 }
 
 /// Maps synoptic's TOML and JSON token kinds to anstyle styles
 ///
 /// Token names come from synoptic's TOML and JSON highlighters:
-/// - "string": quoted strings (JSON keys too)
+/// - "string": quoted strings
 /// - "comment": hash-prefixed comments (TOML)
 /// - "boolean": true/false values
 /// - "table": table headers [...] (TOML)
@@ -189,10 +410,17 @@ fn token_style(kind: &str) -> Option<Style> {
 
 #[cfg(test)]
 mod tests {
-    use ansi_str::AnsiStr;
     use insta::assert_snapshot;
 
     use super::*;
+
+    fn render(lines: &[StyledLine]) -> String {
+        lines
+            .iter()
+            .map(StyledLine::render)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 
     /// Each bash token type maps to the expected color.
     #[test]
@@ -268,64 +496,176 @@ mod tests {
         assert_snapshot!(format_toml(""), @"");
     }
 
-    /// format_json colors strings, numbers, booleans and null; the rest is dim.
+    /// A config file shows whole lines, however wide, so a reader's own file
+    /// keeps its line breaks.
     #[test]
-    fn test_format_json() {
+    fn test_format_toml_keeps_long_lines() {
+        let line = format!("command = \"{}\"", "x ".repeat(100));
+        assert_eq!(format_toml(&line).lines().count(), 1);
+    }
+
+    /// JSON keys stay dim like TOML keys; values, numbers, booleans and null
+    /// take the TOML palette.
+    #[test]
+    fn test_json_keys_are_plain() {
         assert_snapshot!(
-            format_json(r#"{"branch": "feature", "ahead": 3, "main": false, "pr": null}"#),
-            @r#"[107m [0m [2m{[0m[2m[32m"branch"[0m[2m: [0m[2m[32m"feature"[0m[2m, [0m[2m[32m"ahead"[0m[2m: [0m[2m[33m3[0m[2m, [0m[2m[32m"main"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m[32m"pr"[0m[2m: [0m[2m[33mnull[0m[2m}[0m"#
+            render(&highlight_code("json", r#"{"branch": "feature", "ahead": 3, "main": false, "pr": null}"#)),
+            @r#"[2m{[0m[2m"branch"[0m[2m: [0m[2m[32m"feature"[0m[2m, [0m[2m"ahead"[0m[2m: [0m[2m[33m3[0m[2m, [0m[2m"main"[0m[2m: [0m[2m[33mfalse[0m[2m, [0m[2m"pr"[0m[2m: [0m[2m[33mnull[0m[2m}[0m"#
         );
     }
 
-    /// A highlighted line past the width wraps, its continuation hanging at
-    /// the line's indent.
+    /// In a console block, only `$ ` lines are commands: the prompt goes and
+    /// the command is highlighted, continuing past a trailing backslash.
+    /// Output lines are dim and unhighlighted.
     #[test]
-    fn test_format_synoptic_wraps_at_indent() {
-        let json = r#"    "head": {"sha": "05a4a45d", "subject": "Add login page"}"#;
-        let plain: Vec<String> = format_synoptic(json, "json", Some(40))
-            .lines()
-            .map(|line| line.ansi_strip().into_owned())
-            .collect();
-        assert_eq!(
-            plain,
-            vec![
-                r#"      "head": {"sha": "05a4a45d","#,
-                r#"      "subject": "Add login page"}"#,
-            ]
-        );
+    #[cfg(feature = "syntax-highlighting")]
+    fn test_console_highlights_only_commands() {
+        let code = "$ wt merge \\\n    --yes\n◎ Scaling branch in 0.02s\n✓ Merged";
+        assert_snapshot!(render(&highlight_code("console", code)), @r"
+        [2m[34mwt[0m[2m merge \[0m
+        [2m    [0m[2m[36m--yes[0m
+        [2m◎ Scaling branch in 0.02s[0m
+        [2m✓ Merged[0m
+        ");
     }
 
-    /// format_toml handles both styled tokens (string, table) and unstyled text.
+    /// Regression: tree-sitter identifies `&&` as operators even at line ends.
     #[test]
-    fn test_format_toml_has_styled_and_unstyled_text() {
-        use synoptic::{TokOpt, from_extension};
+    #[cfg(feature = "syntax-highlighting")]
+    fn test_unified_multiline_highlighting() {
+        use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
-        let content = "key = \"value\"";
-        let mut highlighter = from_extension("toml", 4).expect("synoptic supports TOML");
-        let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
-        highlighter.run(&lines);
+        let cmd = "echo 'line1' &&\necho 'line2' &&\necho 'line3'";
 
-        let mut has_styled = false;
-        let mut has_unstyled = false;
-        for (y, line) in lines.iter().enumerate() {
-            for token in highlighter.line(y, line) {
-                match token {
-                    TokOpt::Some(_, kind) => {
-                        if token_style(&kind).is_some() {
-                            has_styled = true;
-                        }
-                    }
-                    TokOpt::None(_) => {
-                        has_unstyled = true;
-                    }
+        let highlight_names = vec![
+            "function", "keyword", "string", "operator", "comment", "number", "variable",
+            "constant",
+        ];
+
+        let mut config = HighlightConfiguration::new(
+            tree_sitter_bash::LANGUAGE.into(),
+            "bash",
+            tree_sitter_bash::HIGHLIGHT_QUERY,
+            "",
+            "",
+        )
+        .unwrap();
+        config.configure(&highlight_names);
+
+        let mut highlighter = Highlighter::new();
+
+        let mut output = String::new();
+        let highlights = highlighter
+            .highlight(&config, cmd.as_bytes(), None, None, |_| None)
+            .unwrap();
+        for event in highlights {
+            match event.unwrap() {
+                HighlightEvent::Source { start, end } => {
+                    output.push_str(&cmd[start..end]);
+                }
+                HighlightEvent::HighlightStart(idx) => {
+                    output.push_str(&format!("[{}:", highlight_names[idx.0]));
+                }
+                HighlightEvent::HighlightEnd => {
+                    output.push(']');
                 }
             }
         }
 
-        assert!(has_styled, "Should have at least one styled token");
-        assert!(
-            has_unstyled,
-            "Should have at least one unstyled text segment"
+        assert_snapshot!(output, @"
+        [function:echo] [string:'line1'] [operator:&&]
+        [function:echo] [string:'line2'] [operator:&&]
+        [function:echo] [string:'line3']
+        ");
+    }
+
+    /// Regression: `{{ }}` inside double quotes are restored without breaking highlighting.
+    #[test]
+    #[cfg(feature = "syntax-highlighting")]
+    fn test_template_vars_inside_quotes_restored() {
+        let cmd = r#"if [ "{{ target }}" = "main" ]; then git pull && git push; fi"#;
+        let plain: Vec<String> = highlight_bash(cmd)
+            .iter()
+            .map(StyledLine::plain_text)
+            .collect();
+        assert_eq!(plain, [cmd]);
+    }
+
+    /// Regression: template syntax `{{ }}` doesn't prevent command identification.
+    #[test]
+    #[cfg(feature = "syntax-highlighting")]
+    fn test_highlighting_with_template_syntax() {
+        use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
+
+        let cmd = "echo {{ branch }} && mkdir {{ path }}";
+
+        let highlight_names = vec!["function", "keyword", "string", "operator", "constant"];
+
+        let mut config = HighlightConfiguration::new(
+            tree_sitter_bash::LANGUAGE.into(),
+            "bash",
+            tree_sitter_bash::HIGHLIGHT_QUERY,
+            "",
+            "",
+        )
+        .unwrap();
+        config.configure(&highlight_names);
+
+        let mut highlighter = Highlighter::new();
+
+        let mut output = String::new();
+        let highlights = highlighter
+            .highlight(&config, cmd.as_bytes(), None, None, |_| None)
+            .unwrap();
+        for event in highlights {
+            match event.unwrap() {
+                HighlightEvent::Source { start, end } => {
+                    output.push_str(&cmd[start..end]);
+                }
+                HighlightEvent::HighlightStart(idx) => {
+                    output.push_str(&format!("[{}:", highlight_names[idx.0]));
+                }
+                HighlightEvent::HighlightEnd => {
+                    output.push(']');
+                }
+            }
+        }
+
+        assert_snapshot!(output, @"[function:echo] {{ branch }} [operator:&&] [function:mkdir] {{ path }}");
+    }
+
+    /// Regression: content containing the base `WTC`/`WTO` placeholder substrings
+    /// (e.g., a Windows tempdir name whose 6 random alphabetic chars happen to
+    /// include `WTC`) round-trips through the highlighter unchanged. Without the
+    /// `unique_template_placeholders` guard, the restore phase would replace the
+    /// `WTC` inside the path with `}}` and corrupt the output.
+    #[test]
+    #[cfg(feature = "syntax-highlighting")]
+    fn test_content_containing_placeholder_substring_is_preserved() {
+        for content in [r"D:\tmp\.tmpOuiWTC\repo/../repo.feature", "echo /a/b/WTO/c"] {
+            let plain: Vec<String> = highlight_bash(content)
+                .iter()
+                .map(StyledLine::plain_text)
+                .collect();
+            assert_eq!(plain, [content]);
+        }
+    }
+
+    /// A bare trailing \r is normalized away rather than parsed as content.
+    ///
+    /// Askama strips a template's final newline; on a CRLF checkout (Windows
+    /// builds without eol control) that leaves the render ending in a lone \r,
+    /// which tree-sitter would otherwise emit as a trailing token.
+    #[test]
+    #[cfg(feature = "syntax-highlighting")]
+    fn test_trailing_cr_is_normalized() {
+        assert_eq!(
+            render(&highlight_bash("echo hello\r")),
+            render(&highlight_bash("echo hello")),
+        );
+        assert_eq!(
+            render(&highlight_bash("function wt\n    wt $argv\nend\r")),
+            render(&highlight_bash("function wt\n    wt $argv\nend")),
         );
     }
 }

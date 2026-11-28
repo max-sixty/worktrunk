@@ -82,8 +82,8 @@ oh-my-pi's [2msession_shutdown[0m event clears the marker when the session exi
 
 [1m[32mExamples[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins omp install[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins omp uninstall[0m
+[107m [0m [2m[34mwt[0m[2m config plugins omp install[0m
+[107m [0m [2m[34mwt[0m[2m config plugins omp uninstall[0m
 
 [1m[32mHook location[0m
 

@@ -86,6 +86,6 @@ exit_code: 0
 [107m [0m remote_url            = ../origin.git
 [107m [0m cwd                   = _REPO_
 [2m○[22m [1meval[22m source
-[107m [0m [2m[0m[2m[32m{{[0m[2m[0m[2m branch [0m[2m[36m|[0m[2m [0m[2m[34mhash_port[0m[2m [0m[2m[32m}}[0m
+[107m [0m [2m[32m{{[0m[2m branch [0m[2m[36m|[0m[2m [0m[2m[34mhash_port[0m[2m [0m[2m[32m}}[0m
 [2m○[22m [1meval[22m result
-[107m [0m [2m[0m[2m[34m12107[0m
+[107m [0m [2m[34m12107[0m

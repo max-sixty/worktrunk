@@ -78,7 +78,7 @@ Installs a configuration skill — documentation Codex can read to help set up L
 
 [1m[32mExamples[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins codex install[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins codex uninstall[0m
+[107m [0m [2m[34mwt[0m[2m config plugins codex install[0m
+[107m [0m [2m[34mwt[0m[2m config plugins codex uninstall[0m
 
 ----- stderr -----

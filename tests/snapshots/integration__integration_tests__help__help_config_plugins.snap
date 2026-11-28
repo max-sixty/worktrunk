@@ -88,10 +88,10 @@ Install and manage Worktrunk plugins for AI coding tools.
 
 [1m[32mExamples[0m
 
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins claude install[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins codex install[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins omp install[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins opencode install[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins pi install[0m
+[107m [0m [2m[34mwt[0m[2m config plugins claude install[0m
+[107m [0m [2m[34mwt[0m[2m config plugins codex install[0m
+[107m [0m [2m[34mwt[0m[2m config plugins omp install[0m
+[107m [0m [2m[34mwt[0m[2m config plugins opencode install[0m
+[107m [0m [2m[34mwt[0m[2m config plugins pi install[0m
 
 ----- stderr -----

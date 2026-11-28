@@ -77,15 +77,15 @@ Updates deprecated settings in user and project config files to their current eq
 [1m[32mExamples[0m
 
 Preview and apply updates:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config update[0m
+[107m [0m [2m[34mwt[0m[2m config update[0m
 
 Apply without confirmation:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config update [0m[2m[36m--yes[0m
+[107m [0m [2m[34mwt[0m[2m config update [0m[2m[36m--yes[0m
 
 Write the migrated config to a file instead of updating in place:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config update [0m[2m[36m--output[0m[2m migrated.toml[0m
+[107m [0m [2m[34mwt[0m[2m config update [0m[2m[36m--output[0m[2m migrated.toml[0m
 
 Print the migrated config:
-[107m [0m [2m[0m[2m[34mwt[0m[2m config update [0m[2m[36m--output=-[0m
+[107m [0m [2m[34mwt[0m[2m config update [0m[2m[36m--output=-[0m
 
 ----- stderr -----

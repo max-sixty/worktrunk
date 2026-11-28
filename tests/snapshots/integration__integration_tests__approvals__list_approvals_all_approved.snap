@@ -62,7 +62,7 @@ exit_code: 0
 ----- stdout -----
 [36mAPPROVED[39m
 [2m○[22m pre-merge:
-[107m [0m [2m[0m[2m[34mcargo[0m[2m test[0m
+[107m [0m [2m[34mcargo[0m[2m test[0m
 
 [36mUNAPPROVED[39m
 [2m↳[22m [2m(none)[22m
