@@ -24,6 +24,7 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
@@ -50,11 +51,12 @@ wt config plugins - Plugin management
 Usage: [1m[36mwt config plugins[0m [36m[OPTIONS][0m [36m<COMMAND>[0m
 
 [1m[32mCommands:[0m
-  [1m[36mclaude[0m    Claude Code plugin
-  [1m[36mcodex[0m     Codex plugin
-  [1m[36momp[0m       oh-my-pi activity hook
-  [1m[36mopencode[0m  OpenCode plugin
-  [1m[36mpi[0m        Pi activity extension
+  [1m[36mantigravity[0m  Antigravity plugin
+  [1m[36mclaude[0m       Claude Code plugin
+  [1m[36mcodex[0m        Codex plugin
+  [1m[36momp[0m          oh-my-pi activity hook
+  [1m[36mopencode[0m     OpenCode plugin
+  [1m[36mpi[0m           Pi activity extension
 
 [1m[32mOptions:[0m
   [1m[36m-h[0m, [1m[36m--help[0m
@@ -80,6 +82,7 @@ Install and manage Worktrunk plugins for AI coding tools.
 
 [1m[32mSupported tools[0m
 
+- [1mantigravity[0m — Antigravity plugin (activity tracking + Worktrunk configuration skill)
 - [1mclaude[0m — Claude Code plugin (activity tracking + statusline)
 - [1mcodex[0m — Codex plugin (activity tracking + Worktrunk configuration skill)
 - [1momp[0m — oh-my-pi hook (activity tracking)
@@ -88,6 +91,7 @@ Install and manage Worktrunk plugins for AI coding tools.
 
 [1m[32mExamples[0m
 
+[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins antigravity install[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m config plugins claude install[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m config plugins codex install[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m config plugins omp install[0m

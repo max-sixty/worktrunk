@@ -1,0 +1,26 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "worktrunk",
+  "displayName": "Worktrunk",
+  "version": "0.1.0",
+  "description": "Worktrunk is a CLI for Git worktree management, designed for parallel AI agent workflows. This plugin provides configuration guidance (LLM commit messages, project hooks, worktree paths) and automatic activity tracking (🤖/💬 indicators in `wt list` showing active Antigravity sessions).",
+  "logo": "assets/icon.png",
+  "suggestedPrompts": [
+    "Set up LLM-generated commit messages for Worktrunk",
+    "Add project hooks to .config/wt.toml for this repository",
+    "Configure a custom worktree path template for Worktrunk"
+  ],
+  "author": {
+    "name": "Worktrunk",
+    "url": "https://github.com/max-sixty/worktrunk"
+  },
+  "homepage": "https://worktrunk.dev",
+  "repository": "https://github.com/max-sixty/worktrunk",
+  "license": "MIT OR Apache-2.0",
+  "keywords": [
+    "git",
+    "worktree",
+    "antigravity",
+    "agent"
+  ]
+}

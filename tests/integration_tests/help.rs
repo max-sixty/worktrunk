@@ -120,6 +120,15 @@ fn test_remove_help_shows_delete_branch_override() {
 #[case("help_config_show", "config show --help")]
 #[case("help_config_update", "config update --help")]
 #[case("help_config_plugins", "config plugins --help")]
+#[case("help_config_plugins_antigravity", "config plugins antigravity --help")]
+#[case(
+    "help_config_plugins_antigravity_install",
+    "config plugins antigravity install --help"
+)]
+#[case(
+    "help_config_plugins_antigravity_uninstall",
+    "config plugins antigravity uninstall --help"
+)]
 #[case("help_config_plugins_codex", "config plugins codex --help")]
 #[case(
     "help_config_plugins_codex_install",

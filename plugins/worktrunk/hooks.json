@@ -1,0 +1,27 @@
+{
+  "worktrunk": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "bash ./hooks/wt.sh config plugins antigravity hook || echo {}"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ./hooks/wt.sh config plugins antigravity hook || echo '{\"decision\":\"allow\"}'"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "bash ./hooks/wt.sh config plugins antigravity hook || echo {}"
+      }
+    ]
+  }
+}
