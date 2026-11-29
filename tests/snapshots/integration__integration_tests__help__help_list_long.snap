@@ -1,5 +1,6 @@
 ---
 source: tests/integration_tests/help.rs
+assertion_line: 55
 info:
   program: wt
   args:
@@ -256,43 +257,7 @@ Each [2m[list.custom-columns][0m entry in user config adds a column. Its key s
 
 [1m[32mJSON output[0m
 
-[2m--format=json[0m emits one envelope object. Items carry independent facts; rendered strings (including the collapsed Status value) live under [2mdisplay[0m:
-
-[107m [0m [2m{[0m
-[107m [0m [2m  "schema": 2,[0m
-[107m [0m [2m  "repo": {[0m
-[107m [0m [2m    "default_branch": "main",[0m
-[107m [0m [2m    "forge": {"url": "https://github.com/org/repo", "provider": "github",[0m
-[107m [0m [2m              "host": "github.com", "owner": "org", "name": "repo",[0m
-[107m [0m [2m              "remote": "origin"}[0m
-[107m [0m [2m  },[0m
-[107m [0m [2m  "collected": {"ci": false, "summary": false},[0m
-[107m [0m [2m  "items": [[0m
-[107m [0m [2m    {[0m
-[107m [0m [2m      "branch": "feature",[0m
-[107m [0m [2m      "head": {"sha": "05a4a45d…", "short_sha": "05a4a45",[0m
-[107m [0m [2m               "subject": "Add login page",[0m
-[107m [0m [2m               "committed_at": "2025-01-01T08:00:00Z"},[0m
-[107m [0m [2m      "worktree": {"path": "/home/user/repo.feature",[0m
-[107m [0m [2m                   "modified_at": "2025-01-01T09:30:00Z",[0m
-[107m [0m [2m                   "main": false, "current": true, "previous": false,[0m
-[107m [0m [2m                   "detached": false, "branch_mismatch": false,[0m
-[107m [0m [2m                   "duplicate_branch": false,[0m
-[107m [0m [2m                   "changes": {"staged": false, "modified": true,[0m
-[107m [0m [2m                               "untracked": false, "renamed": false,[0m
-[107m [0m [2m                               "deleted": false, "conflicted": false,[0m
-[107m [0m [2m                               "diff": {"added": 10, "deleted": 2}}},[0m
-[107m [0m [2m      "default_branch": {"ahead": 3, "behind": 1,[0m
-[107m [0m [2m                         "diff": {"added": 50, "deleted": 20},[0m
-[107m [0m [2m                         "orphan": false, "integration": null,[0m
-[107m [0m [2m                         "merge_conflicts": false},[0m
-[107m [0m [2m      "upstream": {"remote": "origin", "branch": "feature",[0m
-[107m [0m [2m                   "ahead": 0, "behind": 2},[0m
-[107m [0m [2m      "display": {"state": "diverged", "symbols": "!↕",[0m
-[107m [0m [2m                  "statusline": "feature …"}[0m
-[107m [0m [2m    }[0m
-[107m [0m [2m  ][0m
-[107m [0m [2m}[0m
+[2m--format=json[0m emits one envelope object. Items carry independent facts; rendered strings (including the collapsed Status value) live under [2mdisplay[0m.
 
 How "no value" reads:
 
@@ -331,6 +296,81 @@ Examples:
 [107m [0m [0m
 [107m [0m [2m# Stale CI (local changes not reflected in CI)[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--full[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.checks.stale) | .branch'[0m
+
+An envelope, trimmed to one item:
+
+[107m [0m [2m{[0m
+[107m [0m [2m  "schema": 2,[0m
+[107m [0m [2m  "repo": {[0m
+[107m [0m [2m    "default_branch": "main",[0m
+[107m [0m [2m    "forge": {[0m
+[107m [0m [2m      "url": "https://github.com/org/repo",[0m
+[107m [0m [2m      "provider": "github",[0m
+[107m [0m [2m      "host": "github.com",[0m
+[107m [0m [2m      "owner": "org",[0m
+[107m [0m [2m      "name": "repo",[0m
+[107m [0m [2m      "remote": "origin"[0m
+[107m [0m [2m    }[0m
+[107m [0m [2m  },[0m
+[107m [0m [2m  "collected": {[0m
+[107m [0m [2m    "ci": false,[0m
+[107m [0m [2m    "summary": false[0m
+[107m [0m [2m  },[0m
+[107m [0m [2m  "items": [[0m
+[107m [0m [2m    {[0m
+[107m [0m [2m      "branch": "feature",[0m
+[107m [0m [2m      "head": {[0m
+[107m [0m [2m        "sha": "05a4a45d…",[0m
+[107m [0m [2m        "short_sha": "05a4a45",[0m
+[107m [0m [2m        "subject": "Add login page",[0m
+[107m [0m [2m        "committed_at": "2025-01-01T08:00:00Z"[0m
+[107m [0m [2m      },[0m
+[107m [0m [2m      "worktree": {[0m
+[107m [0m [2m        "path": "/home/user/repo.feature",[0m
+[107m [0m [2m        "modified_at": "2025-01-01T09:30:00Z",[0m
+[107m [0m [2m        "main": false,[0m
+[107m [0m [2m        "current": true,[0m
+[107m [0m [2m        "previous": false,[0m
+[107m [0m [2m        "detached": false,[0m
+[107m [0m [2m        "branch_mismatch": false,[0m
+[107m [0m [2m        "duplicate_branch": false,[0m
+[107m [0m [2m        "changes": {[0m
+[107m [0m [2m          "staged": false,[0m
+[107m [0m [2m          "modified": true,[0m
+[107m [0m [2m          "untracked": false,[0m
+[107m [0m [2m          "renamed": false,[0m
+[107m [0m [2m          "deleted": false,[0m
+[107m [0m [2m          "conflicted": false,[0m
+[107m [0m [2m          "diff": {[0m
+[107m [0m [2m            "added": 10,[0m
+[107m [0m [2m            "deleted": 2[0m
+[107m [0m [2m          }[0m
+[107m [0m [2m        }[0m
+[107m [0m [2m      },[0m
+[107m [0m [2m      "default_branch": {[0m
+[107m [0m [2m        "ahead": 3,[0m
+[107m [0m [2m        "behind": 1,[0m
+[107m [0m [2m        "diff": {[0m
+[107m [0m [2m          "added": 50,[0m
+[107m [0m [2m          "deleted": 20[0m
+[107m [0m [2m        },[0m
+[107m [0m [2m        "orphan": false,[0m
+[107m [0m [2m        "merge_conflicts": false[0m
+[107m [0m [2m      },[0m
+[107m [0m [2m      "upstream": {[0m
+[107m [0m [2m        "remote": "origin",[0m
+[107m [0m [2m        "branch": "feature",[0m
+[107m [0m [2m        "ahead": 0,[0m
+[107m [0m [2m        "behind": 2[0m
+[107m [0m [2m      },[0m
+[107m [0m [2m      "display": {[0m
+[107m [0m [2m        "state": "diverged",[0m
+[107m [0m [2m        "symbols": "!↕⇣",[0m
+[107m [0m [2m        "statusline": "feature …"[0m
+[107m [0m [2m      }[0m
+[107m [0m [2m    }[0m
+[107m [0m [2m  ][0m
+[107m [0m [2m}[0m
 
 A JSON Schema for the envelope is published at worktrunk.dev/schema/list-v2.json.
 

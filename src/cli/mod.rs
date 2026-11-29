@@ -968,45 +968,7 @@ template = "{{ vars.ticket }}"
 
 ## JSON output
 
-`--format=json` emits one envelope object. Items carry independent facts; rendered strings (including the collapsed Status value) live under `display`:
-
-```json
-{
-  "schema": 2,
-  "repo": {
-    "default_branch": "main",
-    "forge": {"url": "https://github.com/org/repo", "provider": "github",
-              "host": "github.com", "owner": "org", "name": "repo",
-              "remote": "origin"}
-  },
-  "collected": {"ci": false, "summary": false},
-  "items": [
-    {
-      "branch": "feature",
-      "head": {"sha": "05a4a45d…", "short_sha": "05a4a45",
-               "subject": "Add login page",
-               "committed_at": "2025-01-01T08:00:00Z"},
-      "worktree": {"path": "/home/user/repo.feature",
-                   "modified_at": "2025-01-01T09:30:00Z",
-                   "main": false, "current": true, "previous": false,
-                   "detached": false, "branch_mismatch": false,
-                   "duplicate_branch": false,
-                   "changes": {"staged": false, "modified": true,
-                               "untracked": false, "renamed": false,
-                               "deleted": false, "conflicted": false,
-                               "diff": {"added": 10, "deleted": 2}}},
-      "default_branch": {"ahead": 3, "behind": 1,
-                         "diff": {"added": 50, "deleted": 20},
-                         "orphan": false, "integration": null,
-                         "merge_conflicts": false},
-      "upstream": {"remote": "origin", "branch": "feature",
-                   "ahead": 0, "behind": 2},
-      "display": {"state": "diverged", "symbols": "!↕",
-                  "statusline": "feature …"}
-    }
-  ]
-}
-```
+`--format=json` emits one envelope object. Items carry independent facts; rendered strings (including the collapsed Status value) live under `display`.
 
 How "no value" reads:
 
@@ -1046,6 +1008,83 @@ $ wt list --format=json | jq '.items[] | select(.upstream.ahead > 0) | {branch, 
 
 # Stale CI (local changes not reflected in CI)
 $ wt list --format=json --full | jq '.items[] | select(.checks.stale) | .branch'
+```
+
+An envelope, trimmed to one item:
+
+```json
+{
+  "schema": 2,
+  "repo": {
+    "default_branch": "main",
+    "forge": {
+      "url": "https://github.com/org/repo",
+      "provider": "github",
+      "host": "github.com",
+      "owner": "org",
+      "name": "repo",
+      "remote": "origin"
+    }
+  },
+  "collected": {
+    "ci": false,
+    "summary": false
+  },
+  "items": [
+    {
+      "branch": "feature",
+      "head": {
+        "sha": "05a4a45d…",
+        "short_sha": "05a4a45",
+        "subject": "Add login page",
+        "committed_at": "2025-01-01T08:00:00Z"
+      },
+      "worktree": {
+        "path": "/home/user/repo.feature",
+        "modified_at": "2025-01-01T09:30:00Z",
+        "main": false,
+        "current": true,
+        "previous": false,
+        "detached": false,
+        "branch_mismatch": false,
+        "duplicate_branch": false,
+        "changes": {
+          "staged": false,
+          "modified": true,
+          "untracked": false,
+          "renamed": false,
+          "deleted": false,
+          "conflicted": false,
+          "diff": {
+            "added": 10,
+            "deleted": 2
+          }
+        }
+      },
+      "default_branch": {
+        "ahead": 3,
+        "behind": 1,
+        "diff": {
+          "added": 50,
+          "deleted": 20
+        },
+        "orphan": false,
+        "merge_conflicts": false
+      },
+      "upstream": {
+        "remote": "origin",
+        "branch": "feature",
+        "ahead": 0,
+        "behind": 2
+      },
+      "display": {
+        "state": "diverged",
+        "symbols": "!↕⇣",
+        "statusline": "feature …"
+      }
+    }
+  ]
+}
 ```
 
 A JSON Schema for the envelope is published at [worktrunk.dev/schema/list-v2.json](https://worktrunk.dev/schema/list-v2.json).
