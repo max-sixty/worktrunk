@@ -79,6 +79,8 @@ For a path placeholder that may have adjacent ANSI styling, use add_path_placeho
 
 Test a belief at the cheapest boundary that proves it: direct tests for parsing and state transitions; integration for Git, filesystem, and process wiring; PTY for terminal behavior. Assert topology and absence preconditions in the fixture, not only in comments. When route choice matters, assert the recorded call as well as the result. Prefer one test with minimal contrasting inputs for one belief. Do not test a dependency's own constructor.
 
+Keep a reworked test on every platform its behavior covers. To observe a spawned child, such as its cwd, configure the cross-platform mock from src/testing/mock_stub.rs instead of writing a #[cfg(unix)] script.
+
 ### Guards that scan source text
 
 Absence guards must read every file they claim to cover and fail on traversal or read errors. Reuse tests/common/source_scan.rs, whose module doc explains visit_files and per-root coverage. An empty or partially skipped walk can make an absence assertion pass falsely.
