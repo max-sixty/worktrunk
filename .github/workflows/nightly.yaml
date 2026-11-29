@@ -64,7 +64,7 @@ jobs:
     #
     # `dorny/paths-filter` works against the GitHub API for PR events, so
     # no checkout step is needed.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       pull-requests: read
     outputs:
@@ -110,7 +110,7 @@ jobs:
     # everywhere.
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
     - name: 📂 Checkout code
       uses: actions/checkout@v7
@@ -169,8 +169,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-26.04
             name: linux
+          # Held on 24.04: its package sources carry Git 2.43.0, which the
+          # install step below pins; newer Ubuntu releases don't ship it.
           - os: ubuntu-24.04
             name: git-2.43.0
             git: '2.43.0'
@@ -243,6 +245,11 @@ jobs:
     # PTY tests are intentionally off because they read $SHELL from the
     # runner env, which resolves differently on `ubuntu-24.04-arm` and
     # masks musl/arm signal with environment noise.
+    #
+    # The musl rows stay on 24.04. renamore's build script probes for
+    # `renameat2` with `musl-gcc`; newer Ubuntu musl provides it, so the probe
+    # passes and renamore skips its syscall wrapper, but rustc links against
+    # Rust's self-contained musl, which lacks the symbol, and the link fails.
     needs: gate
     if: needs.gate.outputs.run == 'true'
     strategy:
@@ -288,7 +295,7 @@ jobs:
     # PRs touching deps.
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
     - name: 📂 Checkout code
       uses: actions/checkout@v7
@@ -325,7 +332,7 @@ jobs:
     # under-specifies.
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
     - name: 📂 Checkout code
       uses: actions/checkout@v7
@@ -372,7 +379,7 @@ jobs:
     # describe ascends to the outer repo) surfaces only on this no-git build.
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
     - name: 📂 Checkout code
       uses: actions/checkout@v7
@@ -397,7 +404,7 @@ jobs:
     # docs or link failure opens the nightly-failure issue.
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       # Authenticate lychee requests to GitHub to avoid rate limiting
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -434,7 +441,7 @@ jobs:
     # take ~10-15 min without a binary cache; nightly cadence absorbs it.
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
     - name: 📂 Checkout code
       uses: actions/checkout@v7

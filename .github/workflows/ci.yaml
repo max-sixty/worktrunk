@@ -4,7 +4,12 @@ name: ci
 # The tend-weekly workflow checks for updates and opens bump PRs (see
 # .claude/skills/running-tend/SKILL.md → "Weekly Maintenance: CI Pin Bumps").
 # - windows-2025: Pinned to current -latest equivalent
-# - ubuntu-24.04, macos-26: Pinned to current -latest equivalents
+# - ubuntu-26.04, macos-26: Pinned to current -latest equivalents
+# - ubuntu-24.04 (nightly.yaml git-2.43.0 row): its package sources carry
+#   the minimum supported Git, 2.43.0
+# - ubuntu-24.04, ubuntu-24.04-arm (nightly.yaml release-target musl rows): newer
+#   Ubuntu musl makes renamore skip the renameat2 wrapper that Rust's
+#   self-contained musl needs
 
 on:
   push:
@@ -26,7 +31,7 @@ env:
 
 jobs:
   lint:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
     - name: 📂 Checkout code
       uses: actions/checkout@v7
@@ -48,7 +53,7 @@ jobs:
     # `pub mod` in src/lib.rs starts using one of those crates, library
     # consumers (e.g. worktrunk-sync) would silently regain the transitive
     # dependency graph. These checks fail before that can ship.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
     - name: 📂 Checkout code
       uses: actions/checkout@v7
@@ -75,7 +80,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-26.04
             name: linux
           - os: macos-26
             name: macos
@@ -153,7 +158,7 @@ jobs:
   # = …)]` code, which only the full `test` matrix compiles; acceptable for a
   # gate whose job is broken links and stale locks, not platform behavior.
   fast-checks:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
     - name: 📂 Checkout code
       uses: actions/checkout@v7
@@ -176,7 +181,7 @@ jobs:
 
   # Check if Cargo/CI files changed (for conditional jobs below)
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       pull-requests: read
@@ -204,7 +209,7 @@ jobs:
             - '.github/workflows/publish-docs.yaml'
 
   msrv:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: changes
     if: needs.changes.outputs.cargo == 'true' || github.event_name == 'workflow_dispatch'
     steps:
@@ -229,7 +234,7 @@ jobs:
       run: cargo msrv verify
 
   check-docs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: changes
     if: needs.changes.outputs.docs == 'true' || github.event_name == 'workflow_dispatch'
     steps:

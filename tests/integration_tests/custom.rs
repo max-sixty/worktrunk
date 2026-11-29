@@ -438,29 +438,27 @@ fn custom_subcommand_propagates_exit_code() {
 
 #[test]
 fn custom_subcommand_respects_global_dash_c_flag() {
-    // `wt -C <dir> foo` should run `wt-foo` with `<dir>` as its cwd. We verify
-    // by reading argv, not cwd, because MockResponse doesn't reflect cwd —
-    // instead we run `pwd` via a shell wrapper using the `file` response. Too
-    // fiddly; simpler: use a unique temp dir as cwd and have the mock emit
-    // `$PWD` via its stderr field. Alas, MockResponse just emits literals.
-    //
-    // Instead: point `-C` at a sentinel dir, and have the mock exit 0. The
-    // assertion is indirect — if wt fails to chdir to the dir (because it
-    // doesn't exist from the parent's cwd), the child will still run because
-    // we pass an absolute path. So we verify by confirming the child ran and
-    // exited cleanly even though the parent's cwd is unrelated.
+    // `wt -C <dir> foo` runs `wt-foo` with `<dir>` as its cwd. The mock reads
+    // its config from `.`, and only the `-C` directory holds that config and
+    // the sentinel it prints, so a child started anywhere else can't print it.
+    let name = "wt-wt-test-extcmd-cwd";
+    let bin_dir = mock_bin_dir(name, MockResponse::file("sentinel.txt"));
     let target_dir = worktrunk::testing::tempdir().unwrap();
-    let dir = mock_bin_dir("wt-wt-test-extcmd-cwd", MockResponse::output("ok\n"));
+    std::fs::copy(
+        bin_dir.path().join(format!("{name}.json")),
+        target_dir.path().join(format!("{name}.json")),
+    )
+    .unwrap();
+    std::fs::write(target_dir.path().join("sentinel.txt"), "target-sentinel\n").unwrap();
+    let parent_dir = worktrunk::testing::tempdir().unwrap();
 
     let mut cmd = wt_command();
-    prepend_path(&mut cmd, dir.path());
-    cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", dir.path());
-    cmd.current_dir(std::env::temp_dir());
-    cmd.args([
-        "-C",
-        target_dir.path().to_str().unwrap(),
-        "wt-test-extcmd-cwd",
-    ]);
+    prepend_path(&mut cmd, bin_dir.path());
+    cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", ".")
+        .current_dir(parent_dir.path())
+        .arg("-C")
+        .arg(target_dir.path())
+        .arg("wt-test-extcmd-cwd");
 
     let output = cmd.output().expect("failed to run wt");
     assert!(
@@ -468,6 +466,7 @@ fn custom_subcommand_respects_global_dash_c_flag() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "target-sentinel\n");
 }
 
 #[test]
