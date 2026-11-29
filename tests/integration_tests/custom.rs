@@ -436,37 +436,38 @@ fn custom_subcommand_propagates_exit_code() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn custom_subcommand_respects_global_dash_c_flag() {
-    // `wt -C <dir> foo` should run `wt-foo` with `<dir>` as its cwd. We verify
-    // by reading argv, not cwd, because MockResponse doesn't reflect cwd —
-    // instead we run `pwd` via a shell wrapper using the `file` response. Too
-    // fiddly; simpler: use a unique temp dir as cwd and have the mock emit
-    // `$PWD` via its stderr field. Alas, MockResponse just emits literals.
-    //
-    // Instead: point `-C` at a sentinel dir, and have the mock exit 0. The
-    // assertion is indirect — if wt fails to chdir to the dir (because it
-    // doesn't exist from the parent's cwd), the child will still run because
-    // we pass an absolute path. So we verify by confirming the child ran and
-    // exited cleanly even though the parent's cwd is unrelated.
-    let target_dir = worktrunk::testing::tempdir().unwrap();
-    let dir = mock_bin_dir("wt-wt-test-extcmd-cwd", MockResponse::output("ok\n"));
+    // `wt -C <dir> foo` runs `wt-foo` with `<dir>` as its cwd. The child
+    // prints its cwd, so a dropped `-C` shows up as the parent's directory.
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = worktrunk::testing::tempdir().unwrap();
+    let script = dir.path().join("wt-wt-test-extcmd-cwd");
+    std::fs::write(&script, "#!/bin/sh\npwd -P\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let parent_dir = dunce::canonicalize(dir.path()).unwrap();
+    let target_dir = parent_dir.join("target");
+    std::fs::create_dir(&target_dir).unwrap();
 
     let mut cmd = wt_command();
     prepend_path(&mut cmd, dir.path());
-    cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", dir.path());
-    cmd.current_dir(std::env::temp_dir());
-    cmd.args([
-        "-C",
-        target_dir.path().to_str().unwrap(),
-        "wt-test-extcmd-cwd",
-    ]);
+    cmd.current_dir(&parent_dir)
+        .arg("-C")
+        .arg(&target_dir)
+        .arg("wt-test-extcmd-cwd");
 
     let output = cmd.output().expect("failed to run wt");
     assert!(
         output.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        target_dir.to_str().unwrap()
     );
 }
 
