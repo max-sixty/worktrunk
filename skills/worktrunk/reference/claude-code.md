@@ -2,15 +2,15 @@
 
 Worktrunk ships a plugin for each supported agent CLI. What a plugin provides depends on the hooks that CLI exposes:
 
-| Capability | Claude Code | Codex | OpenCode | Pi | oh-my-pi | Gemini CLI |
-|---|:-:|:-:|:-:|:-:|:-:|:-:|
-| Configuration skill | ✓ | ✓ |  |  |  | ✓ |
-| Activity tracking (🤖/💬 in `wt list`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Worktree isolation | ✓ |  | ✓ |  |  |  |
-| `/wt-switch-create` skill | ✓ |  |  |  |  |  |
-| `/wt-diff` pane | ✓ |  |  |  |  |  |
+| Capability | Claude Code | Codex | OpenCode | Pi | oh-my-pi | Antigravity | Gemini CLI |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Configuration skill | ✓ | ✓ |  |  |  | ✓ | ✓ |
+| Activity tracking (🤖/💬 in `wt list`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Worktree isolation | ✓ |  | ✓ |  |  |  |  |
+| `/wt-switch-create` skill | ✓ |  |  |  |  |  |  |
+| `/wt-diff` pane | ✓ |  |  |  |  |  |  |
 
-The configuration skill is documentation the agent reads to help set up LLM commits, hooks, and troubleshooting. Activity tracking shows which worktrees have running sessions. Worktree isolation needs worktree-lifecycle hooks, which only Claude Code and OpenCode 2 expose, so Codex, Pi, oh-my-pi, and Gemini users invoke `wt switch --create` and `wt remove` directly.
+The configuration skill is documentation the agent reads to help set up LLM commits, hooks, and troubleshooting. Activity tracking shows which worktrees have running sessions. Worktree isolation needs worktree-lifecycle hooks, which only Claude Code and OpenCode 2 expose, so Codex, Pi, oh-my-pi, Antigravity, and Gemini users invoke `wt switch --create` and `wt remove` directly.
 
 ## Installation
 
@@ -70,6 +70,20 @@ wt config plugins omp install
 
 oh-my-pi (`omp`) is a Pi-derived agent with its own config root and hook API, so it takes a separate command. This writes the activity hook to `~/.omp/agent/hooks/pre/worktrunk.ts`. Named `$OMP_PROFILE` or `$PI_PROFILE` profiles use `~/.omp/profiles/<profile>/agent`, `$PI_CONFIG_DIR` changes the `.omp` config root, and `$PI_CODING_AGENT_DIR` overrides the agent directory for the default profile. `wt config plugins omp uninstall` removes the hook.
 
+### Antigravity
+
+```bash
+wt config plugins antigravity install
+```
+
+Manual equivalent:
+
+```bash
+agy plugin install https://github.com/max-sixty/worktrunk/tree/main/plugins/worktrunk
+```
+
+Installing once makes the plugin available across Antigravity App, Antigravity CLI, and Antigravity IDE. `wt config plugins antigravity uninstall` (or `agy plugin uninstall worktrunk`) removes it.
+
 ### Gemini CLI
 
 ```bash
@@ -107,7 +121,7 @@ $ wt list
 - 🤖 — agent is working
 - 💬 — agent is waiting or idle
 
-Every plugin clears the marker when a session ends. A stale marker can remain if the agent process is killed before its session-end hook runs. In every case, `wt config state marker clear` removes a marker manually.
+Claude Code, Codex, OpenCode, Pi, oh-my-pi, and Gemini CLI clear the marker when a session ends. Antigravity has no session-end hook, so its marker stays at 💬 after a session closes until another session runs in that worktree. A stale marker can also remain if an agent process is killed before its session-end hook runs. In every case, `wt config state marker clear` removes a marker manually.
 
 ### Manual status markers
 
