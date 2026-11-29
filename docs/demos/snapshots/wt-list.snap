@@ -1,5 +1,5 @@
 $ wt list
-  [1mBranch[0m   [1mStatus[0m      [1mHEAD±[0m     [1mmain↕[0m    [1mmain…±[0m    [1mRemote⇅[0m  [1mCommit[0m    [1mAge[0m
+  [1mBranch[0m   [1mStatus[0m       [1m@±[0m        [1m^↕[0m        [1m^…±[0m     [1mRemote⇅[0m  [1mCommit[0m    [1mAge[0m
 @ main         [2m^[22m[2m|[22m                                      [2m|[0m     [2m8dd23db[0m    [2m1d[0m
 + hooks    [36m+[39m[36m![39m  [2m↑[22m       [32m+2[0m        [32m↑1[0m       [32m+12[0m   [31m-7[0m           [2m71fcfa0[0m    [2m2h[0m
 + [2mbilling[0m      [2m_[22m[2m|[22m                                      [2m|[0m     [2m8dd23db[0m    [2m1d[0m
@@ -9,7 +9,7 @@ $ wt list
 [2m○[22m [2mShowing 5 worktrees, 3 with changes, 2 ahead, hidden: Path, Message[0m
 [0m
 $ wt list --full
-  [1mBranch[0m   [1mStatus[0m      [1mHEAD±[0m     [1mmain↕[0m    [1mmain…±[0m    [1mSummary[0m       [1mRemote⇅[0m  [1mCI[0m
+  [1mBranch[0m   [1mStatus[0m       [1m@±[0m        [1m^↕[0m        [1m^…±[0m     [1mSummary[0m       [1mRemote⇅[0m  [1mCI[0m
 @ main         [2m^[22m[2m|[22m                                                    [2m|[0m     [32m#[0m
 + hooks    [36m+[39m[36m![39m  [2m↑[22m       [32m+2[0m        [32m↑1[0m       [32m+12[0m   [31m-7[0m  Add math op…
 + [2mbilling[0m      [2m_[22m[2m|[22m                                                    [2m|[0m     [32m#6[0m
@@ -20,7 +20,7 @@ $ wt list --full
   Message[0m
 [0m
 $ wt list --branches
-  [1mBranch[0m        [1mStatus[0m      [1mHEAD±[0m     [1mmain↕[0m    [1mmain…±[0m    [1mRemote⇅[0m  [1mCommit[0m    [1mAge[0m
+  [1mBranch[0m        [1mStatus[0m       [1m@±[0m        [1m^↕[0m        [1m^…±[0m     [1mRemote⇅[0m  [1mCommit[0m    [1mAge[0m
 @ main              [2m^[22m[2m|[22m                                      [2m|[0m     [2m8dd23db[0m    [2m1d[0m
 + hooks         [36m+[39m[36m![39m  [2m↑[22m       [32m+2[0m        [32m↑1[0m       [32m+12[0m   [31m-7[0m           [2m71fcfa0[0m    [2m2h[0m
 + [2mbilling[0m           [2m_[22m[2m|[22m                                      [2m|[0m     [2m8dd23db[0m    [2m1d[0m
