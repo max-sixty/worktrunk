@@ -157,8 +157,6 @@ impl<'a> Renderer<'a> {
             Event::Text(text) => {
                 if let Some((_, code)) = &mut self.code {
                     code.push_str(&text);
-                } else if let Some(html) = &mut self.html {
-                    html.push_str(&text);
                 } else {
                     self.push_text(&text, false);
                 }
@@ -196,9 +194,8 @@ impl<'a> Renderer<'a> {
             Event::TaskListMarker(done) => {
                 self.push_text(if done { "[x] " } else { "[ ] " }, false);
             }
-            Event::FootnoteReference(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
-                self.push_text(&text, false);
-            }
+            // Footnotes and math are off in the parser's options.
+            _ => {}
         }
     }
 
@@ -1245,6 +1242,46 @@ mod tests {
         assert_eq!(widths.iter().sum::<usize>(), 57);
         assert!(widths.iter().all(|&w| w > 3), "{widths:?}");
         assert!(layouts <= 2 * 57, "{layouts} layouts");
+    }
+
+    /// A PR body's inline HTML, rules, task lists, strikethrough, indented
+    /// code, an empty list item, and right-aligned table columns
+    /// render the way the forge shows them; inline comments vanish.
+    #[test]
+    fn test_forge_pr_body() {
+        let body = "Press <kbd>Ctrl</kbd>-C<!-- reviewers: try it -->.\n\n---\n\n- [x] tests\n- [ ] ~~docs~~\n-\n\n    cargo test --release\n\n| Case | ms |\n|---|---:|\n| cold | 120 |\n| warm | 8 |";
+        assert_snapshot!(plain(&render_forge_markdown(body, Some(30))), @"
+        Press <kbd>Ctrl</kbd>-C.
+
+        ──────────────────────────────
+
+        - [x] tests
+        - [ ] docs
+        - 
+
+        cargo test --release
+
+         Case ms  
+         ──── ─── 
+         cold 120 
+         warm   8
+        ");
+    }
+
+    /// With more columns than the pane has room for one each, every column
+    /// still gets one, and the table still renders.
+    #[test]
+    fn test_table_with_too_many_columns_for_the_pane() {
+        let header = (1..=11)
+            .map(|i| format!("c{i}"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let rule = ["---"; 11].join("|");
+        let row = ["x"; 11].join(" | ");
+        let markdown = format!("| {header} |\n|{rule}|\n| {row} |");
+        let rendered = plain(&render_forge_markdown(&markdown, Some(18)));
+        let rule = rendered.lines().find(|l| l.contains('─')).expect("a rule");
+        assert_eq!(rule.split_whitespace().collect::<Vec<_>>(), vec!["─"; 11]);
     }
 
     /// The pane's width is a hard limit: an 11-column benchmark table from a

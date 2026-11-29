@@ -256,7 +256,7 @@ impl Prepared {
                 break_line(&mut lines, &mut line, &open, &mut measure);
                 column = rest_width;
                 has_word = false;
-            } else if has_word || measure.lines == 0 {
+            } else {
                 if build {
                     for atom in pending {
                         push_atom(&mut line, atom, &mut open);
@@ -277,11 +277,7 @@ impl Prepared {
                 && line_room > 0
                 && column + columns(tail, tail_columns, column) > width
             {
-                if column >= width {
-                    break_line(&mut lines, &mut line, &open, &mut measure);
-                    column = rest_width;
-                }
-                chunks = break_word(tail, width - column, line_room);
+                chunks = break_word(tail, width.saturating_sub(column), line_room);
                 let (last, cut) = chunks.split_last().expect("a word has a chunk");
                 measure.broken_words += usize::from(!cut.is_empty());
                 for chunk in cut {
@@ -1066,6 +1062,137 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// Each SGR code the reader maps sets or ends its effect or color, as a
+    /// terminal would; unknown codes and malformed colors leave the style.
+    #[test]
+    fn sgr_codes_map_to_styles() {
+        let bold = Style::new().bold();
+        let red = Color::Ansi(AnsiColor::Red);
+        let cases: [(&str, Style, Style); 24] = [
+            ("5", Style::new(), Style::new().blink()),
+            ("6", Style::new(), Style::new().blink()),
+            ("7", Style::new(), Style::new().invert()),
+            ("8", Style::new(), Style::new().hidden()),
+            ("9", Style::new(), Style::new().strikethrough()),
+            ("4:0", Style::new().underline(), Style::new()),
+            (
+                "4:3",
+                Style::new(),
+                Style::new().effects(Effects::CURLY_UNDERLINE),
+            ),
+            (
+                "21",
+                Style::new().underline(),
+                Style::new().effects(Effects::DOUBLE_UNDERLINE),
+            ),
+            ("22", bold.dimmed(), Style::new()),
+            ("23", Style::new().italic(), Style::new()),
+            ("24", Style::new().underline(), Style::new()),
+            ("25", Style::new().blink(), Style::new()),
+            ("27", Style::new().invert(), Style::new()),
+            ("28", Style::new().hidden(), Style::new()),
+            ("29", Style::new().strikethrough(), Style::new()),
+            ("39", Style::new().fg_color(Some(red)), Style::new()),
+            ("41", Style::new(), Style::new().bg_color(Some(red))),
+            ("49", Style::new().bg_color(Some(red)), Style::new()),
+            (
+                "58;5;1",
+                Style::new(),
+                Style::new().underline_color(Some(Ansi256Color(1).into())),
+            ),
+            ("59", Style::new().underline_color(Some(red)), Style::new()),
+            (
+                "91",
+                Style::new(),
+                Style::new().fg_color(Some(Color::Ansi(AnsiColor::BrightRed))),
+            ),
+            (
+                "101",
+                Style::new(),
+                Style::new().bg_color(Some(Color::Ansi(AnsiColor::BrightRed))),
+            ),
+            ("38;9", bold, bold),
+            ("53", bold, bold),
+        ];
+        for (code, before, after) in cases {
+            let input = format!("{before}a\x1b[{code}mb");
+            let spans = spans_from_ansi(&input);
+            let style = |s: &StyledString| s.style.unwrap_or_default();
+            let last = spans.last().expect("text after the code");
+            assert!(last.text.ends_with('b'), "SGR {code}: {spans:?}");
+            assert_eq!(style(last), after, "SGR {code}");
+        }
+    }
+
+    /// A style set before a wrap applies again on the next line.
+    #[test]
+    fn styles_apply_again_after_a_wrap() {
+        let lines = wrap_styled_line(
+            "\x1b[1;91mbold bright words\x1b[0m",
+            12,
+            &StyledLine::new(),
+            None,
+        );
+        let style = Style::new()
+            .bold()
+            .fg_color(Some(Color::Ansi(AnsiColor::BrightRed)));
+        assert_eq!(
+            lines,
+            [
+                format!("{style}bold bright{style:#}"),
+                format!("{style}words{style:#}")
+            ]
+        );
+    }
+
+    /// Escapes other than SGR and OSC 8, such as git's erase-line and a
+    /// window title, take no columns and print nothing.
+    #[test]
+    fn other_escapes_drop() {
+        let spans = spans_from_ansi("a\x1b[Kb\x1b]0;title\x07c");
+        let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "abc");
+        assert!(spans.iter().all(|s| s.style.is_none()), "{spans:?}");
+    }
+
+    /// At width 0 there is nowhere to wrap to, so a line prints as given.
+    #[test]
+    fn width_zero_leaves_a_line_whole() {
+        let bold = Style::new().bold();
+        let line = format!("{bold}one two three{bold:#}");
+        assert_eq!(wrap_styled_line(&line, 0, &StyledLine::new(), None), [line]);
+    }
+
+    /// A line of code never breaks, however narrow.
+    #[test]
+    fn verbatim_never_breaks() {
+        let none = StyledLine::new();
+        let code = [StyledString::raw("cargo build --release").breaking(BreakPolicy::Verbatim)];
+        assert_eq!(wrap_spans(&code, 8, &none, &none, LongWords::Keep).len(), 1);
+    }
+
+    /// A hyperlinked word too wide for its cell breaks by force, and every
+    /// chunk stays inside the link, so each line is clickable.
+    #[test]
+    fn a_forced_split_keeps_the_hyperlink_on_each_chunk() {
+        let open = "\x1b]8;;https://example.com/x\x1b\\";
+        let close = "\x1b]8;;\x1b\\";
+        let spans = spans_from_ansi(&format!("{open}abcdefghijkl{close}"));
+        let none = StyledLine::new();
+        let lines: Vec<String> = wrap_spans(&spans, 5, &none, &none, LongWords::Break)
+            .iter()
+            .map(StyledLine::render)
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                format!("{open}abcde{close}"),
+                format!("{open}fghi{close}"),
+                format!("{open}jkl{close}")
+            ]
+        );
     }
 
     /// Selective resets end their own effect only: SGR 24 ends an underline,

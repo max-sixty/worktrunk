@@ -338,28 +338,20 @@ fn help_reference_inner(command_path: &[&str], width: Option<usize>) -> String {
     // command with no long text.)
     let cmd = cli::build_command_with(|cmd, _| mark_after_help(cmd, |_| MARKER.to_string()));
     let mut cmd = crate::completion::inject_hook_subcommands(cmd).term_width(width.unwrap_or(0));
-    match cmd.try_get_matches_from_mut(args) {
-        Err(err)
-            if matches!(
-                err.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-            ) =>
-        {
-            let rendered = err.render().ansi().to_string();
-            let reference = rendered.split(MARKER).next().unwrap_or_default();
-            reference.trim_end().to_string()
-        }
-        _ => String::new(),
-    }
+    // `--help` on a command always ends the parse with its rendered help.
+    let rendered = cmd
+        .try_get_matches_from_mut(args)
+        .err()
+        .map(|err| err.render().ansi().to_string())
+        .unwrap_or_default();
+    let reference = rendered.split(MARKER).next().unwrap_or_default();
+    reference.trim_end().to_string()
 }
 
-/// Put `marker(kind)` in place of a command's authored after-help, `s` for
-/// `after_help` and `l` for `after_long_help`, so clap's rendered help can be
-/// split there.
+/// Put `marker('l')` in place of a command's authored after-help, which every
+/// command keeps in `after_long_help`, so clap's rendered help can be split
+/// there.
 fn mark_after_help(mut cmd: clap::Command, marker: impl Fn(char) -> String) -> clap::Command {
-    if cmd.get_after_help().is_some() {
-        cmd = cmd.after_help(marker('s'));
-    }
     if cmd.get_after_long_help().is_some() {
         cmd = cmd.after_long_help(marker('l'));
     }
@@ -368,18 +360,16 @@ fn mark_after_help(mut cmd: clap::Command, marker: impl Fn(char) -> String) -> c
 
 /// What the help path lays out itself for one command: the title clap's
 /// template would print as `{name} - {about}`, and the authored Markdown in
-/// `after_help` / `after_long_help`. Texts are ANSI.
+/// `after_long_help`. Texts are ANSI.
 struct MarkedCommand {
     path: String,
     about: Option<String>,
     long_about: Option<String>,
-    after_help: Option<String>,
     after_long_help: Option<String>,
 }
 
 /// Opens a marker naming a [`MarkedCommand`] and the text clap picked:
-/// `S`/`L` for the short or long title, `s`/`l` for the short or long
-/// after-help. Clap prints a command's before- and after-help text without
+/// `S`/`L` for the short or long title, `l` for the after-help. Clap prints a command's before- and after-help text without
 /// reading it, so the marker survives intact.
 const MARKER: &str = "\u{FFFC}wt-help:";
 const MARKER_END: char = '\u{FFFC}';
@@ -397,7 +387,7 @@ const MARKED_TEMPLATE: &str =
 /// line breaks when `None`.
 ///
 /// Two parts aren't clap's to lay out. The authored Markdown each command
-/// keeps in `after_help` and `after_long_help` renders through the Markdown
+/// keeps in `after_long_help` renders through the Markdown
 /// renderer. The `{name} - {about}` title is wrapped by clap without counting
 /// the name, so it runs past a narrow terminal. Each command's texts are kept
 /// in the returned list and replaced with markers naming them, so clap still
@@ -415,7 +405,6 @@ fn help_command(width: Option<usize>) -> (clap::Command, Vec<MarkedCommand>) {
             path: path.to_string(),
             about: text(cmd.get_about()),
             long_about: text(cmd.get_long_about()),
-            after_help: text(cmd.get_after_help()),
             after_long_help: text(cmd.get_after_long_help()),
         };
         let marker = |kind: char| format!("{MARKER}{index}{kind}{MARKER_END}");
@@ -496,10 +485,8 @@ fn lay_out_help<'a>(
 
     let (reference, after_help) = match rest.find(MARKER) {
         Some(at) => {
-            let after_help = parse(&rest[at..]).and_then(|(command, kind, _)| match kind {
-                'l' => command.after_long_help.as_deref(),
-                _ => command.after_help.as_deref(),
-            });
+            let after_help =
+                parse(&rest[at..]).and_then(|(command, _, _)| command.after_long_help.as_deref());
             (&rest[..at], after_help)
         }
         None => (rest, None),
