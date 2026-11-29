@@ -175,9 +175,9 @@ In the headers, [2m@[0m stands for the worktree's own [2mHEAD[0m and [2m^[
 branch, whatever it is named — the same shortcuts [2mwt switch[0m accepts.
 
 Counts too large for their column are shortened, rounded down, and drawn
-brighter: [2mC[0m is hundreds and [2mK[0m thousands ([2m↑3C[0m is 300–399 commits, [2m+2K[0m is 2,000–
-2,999 lines), and [2m∞[0m means 10,000 or more. Line counts stay exact up to 999;
-commit counts up to 99. [2m--format=json[0m carries the exact counts.
+brighter: [2mC[0m is hundreds and [2mK[0m thousands ([2m↑3C[0m is 300–399 commits, [2m+2K[0m is
+2,000–2,999 lines), and [2m∞[0m means 10,000 or more. Line counts stay exact up to
+999; commit counts up to 99. [2m--format=json[0m carries the exact counts.
 
 The table sizes itself to the terminal. When the columns don't all fit, the
 least important go first — roughly right to left, since the order above runs
@@ -413,43 +413,46 @@ Envelope fields:
  [2mcollected[0m object [2m{ci, summary}[0m — which gated fact families this run requested, 
                   so an absent [2mpr[0m/[2mchecks[0m/[2msummary[0m reads as "not requested"       
                   rather than "none"                                            
- [2mitems[0m     array  One object per row: a worktree, a local branch, or a remote-  
-                  only branch                                                   
+ [2mitems[0m     array  One object per row: a worktree, a local branch, or a          
+                  remote-only branch                                            
 
 Item fields:
 
-     Field       Type                         Description                       
- ────────────── ─────── ─────────────────────────────────────────────────────── 
- [2mbranch[0m         string/ Branch name; null for a detached-HEAD worktree. Remote  
-                null    rows carry the bare name with the remote in [2mremote[0m      
- [2mremote[0m         string  Remote name, present only on remote-only branch rows    
- [2mhead[0m           object/ HEAD commit (see head object); null for unborn branches 
-                null                                                            
- [2mworktree[0m       object  Worktree facts (see worktree object); absent on branch- 
-                        only rows                                               
- [2mdefault_branch[0m object  Relation to the default branch (see default_branch      
-                        object); absent on the default branch itself            
- [2mupstream[0m       object  Tracking branch (see upstream object); absent when none 
-                        is configured                                           
- [2mpr[0m             object  Open PR/MR (see pr object); collected with [2m--full[0m       
- [2mchecks[0m         object  CI pipeline (see checks object); collected with [2m--full[0m  
- [2mdev_server[0m     object  [2m{url, listening}[0m from the project's [2mlist.url[0m template;  
-                        absent when not configured                              
- [2msummary[0m        string  LLM branch summary; needs [2m--full[0m, [2m[list] summary =[0m      
-                        [2mtrue[0m, and a [2m[commit.generation][0m command                 
- [2mmarker[0m         string  Branch marker from [2mwt config state marker[0m; absent when  
-                        none is set                                             
- [2mvars[0m           object  Per-branch variables from [2mwt config state vars[0m          
- [2mdisplay[0m        object  Rendered strings (see display object)                   
+     Field         Type                         Description                     
+ ────────────── ─────────── ─────────────────────────────────────────────────── 
+ [2mbranch[0m         string/null Branch name; null for a detached-HEAD worktree.     
+                            Remote rows carry the bare name with the remote in  
+                            [2mremote[0m                                              
+ [2mremote[0m         string      Remote name, present only on remote-only branch     
+                            rows                                                
+ [2mhead[0m           object/null HEAD commit (see head object); null for unborn      
+                            branches                                            
+ [2mworktree[0m       object      Worktree facts (see worktree object); absent on     
+                            branch-only rows                                    
+ [2mdefault_branch[0m object      Relation to the default branch (see default_branch  
+                            object); absent on the default branch itself        
+ [2mupstream[0m       object      Tracking branch (see upstream object); absent when  
+                            none is configured                                  
+ [2mpr[0m             object      Open PR/MR (see pr object); collected with [2m--full[0m   
+ [2mchecks[0m         object      CI pipeline (see checks object); collected with     
+                            [2m--full[0m                                              
+ [2mdev_server[0m     object      [2m{url, listening}[0m from the project's [2mlist.url[0m        
+                            template; absent when not configured                
+ [2msummary[0m        string      LLM branch summary; needs [2m--full[0m, [2m[list] summary =[0m  
+                            [2mtrue[0m, and a [2m[commit.generation][0m command             
+ [2mmarker[0m         string      Branch marker from [2mwt config state marker[0m; absent   
+                            when none is set                                    
+ [2mvars[0m           object      Per-branch variables from [2mwt config state vars[0m      
+ [2mdisplay[0m        object      Rendered strings (see display object)               
 
 [32mhead object[0m
 
     Field        Type                          Description                      
  ──────────── ─────────── ───────────────────────────────────────────────────── 
  [2msha[0m          string      Full commit SHA (40 chars)                            
- [2mshort_sha[0m    string/null Short commit SHA, abbreviated per [2mcore.abbrev[0m (auto-  
-                          extends for ambiguous prefixes); null when the commit 
-                          can't be read                                         
+ [2mshort_sha[0m    string/null Short commit SHA, abbreviated per [2mcore.abbrev[0m         
+                          (auto-extends for ambiguous prefixes); null when the  
+                          commit can't be read                                  
  [2msubject[0m      string/null Commit subject (first line); null when not loaded, as 
                           for a prunable worktree                               
  [2mcommitted_at[0m string/null Committer time, RFC 3339 UTC; null when not loaded    
@@ -649,8 +652,8 @@ vocabulary matches Claude Code's statusline [2mpr.review_state[0m field.
 [107m [0m [2m# Stale CI (local changes not reflected in CI)[0m
 [107m [0m [2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--full[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.checks.stale) | .branch'[0m
 
-A JSON Schema for the envelope is published at worktrunk.dev/schema/list-
-v2.json.
+A JSON Schema for the envelope is published at
+worktrunk.dev/schema/list-v2.json.
 
 [32mSchema 1[0m
 
@@ -666,8 +669,8 @@ The original bare-array format — one object per row, no envelope — selected 
                                         means [2m"branch"[0m                          
  [2mcommit.sha[0m, [2m.short_sha[0m, [2m.message[0m       [2mhead.sha[0m, [2m.short_sha[0m, [2m.subject[0m          
  [2mcommit.timestamp[0m (Unix)                [2mhead.committed_at[0m (RFC 3339 UTC)        
- [2mworking_tree.staged[0m, [2m.modified[0m, [2m.[0m      [2mworktree.changes.*[0m                      
- [2muntracked[0m, [2m.renamed[0m, [2m.deleted[0m, [2m.diff[0m                                           
+ [2mworking_tree.staged[0m, [2m.modified[0m,        [2mworktree.changes.*[0m                      
+ [2m.untracked[0m, [2m.renamed[0m, [2m.deleted[0m, [2m.diff[0m                                          
  [2moperation_state[0m [2m"conflicts"[0m            [2mworktree.changes.conflicted[0m             
  [2moperation_state[0m [2m"rebase"[0m, [2m"merge"[0m, …   [2mworktree.operation[0m                      
  [2mmain_state[0m                             [2mdisplay.state[0m                           
@@ -676,11 +679,11 @@ The original bare-array format — one object per row, no envelope — selected 
                                         [2m"same_commit"[0m rather than folding it    
                                         into [2mmain_state[0m)                        
  [2mmain.ahead[0m, [2m.behind[0m, [2m.diff[0m             [2mdefault_branch.ahead[0m, [2m.behind[0m, [2m.diff[0m    
- [2mremote.name[0m, [2m.branch[0m, [2m.ahead[0m, [2m.behind[0m  [2mupstream.remote[0m, [2m.branch[0m, [2m.ahead[0m, [2m.[0m     
-                                        [2mbehind[0m                                  
- [2mworktree.state[0m                         [2mworktree.locked[0m, [2m.prunable[0m, [2m.duplicate_[0m 
-                                        [2mbranch[0m, [2m.branch_mismatch[0m — independent, 
-                                        so they co-occur                        
+ [2mremote.name[0m, [2m.branch[0m, [2m.ahead[0m, [2m.behind[0m  [2mupstream.remote[0m, [2m.branch[0m, [2m.ahead[0m,       
+                                        [2m.behind[0m                                 
+ [2mworktree.state[0m                         [2mworktree.locked[0m, [2m.prunable[0m,             
+                                        [2m.duplicate_branch[0m, [2m.branch_mismatch[0m —   
+                                        independent, so they co-occur           
  [2mworktree.reason[0m                        [2mworktree.locked.reason[0m,                 
                                         [2mworktree.prunable.reason[0m                
  [2mworktree.detached[0m                      [2mworktree.detached[0m                       

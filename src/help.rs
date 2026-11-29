@@ -400,7 +400,10 @@ const MARKED_TEMPLATE: &str =
 /// it. Only a help request builds this tree.
 fn help_command(width: Option<usize>) -> (clap::Command, Vec<MarkedCommand>) {
     let mut marked = Vec::new();
-    let cmd = cli::build_command_with(|cmd, path| {
+    // Hook stubs join the tree first, so their help is laid out like the rest.
+    let root =
+        crate::completion::inject_hook_subcommands(<cli::Cli as clap::CommandFactory>::command());
+    let cmd = cli::prepare_tree(root, |cmd, path| {
         let index = marked.len();
         let text = |text: Option<&clap::builder::StyledStr>| text.map(|t| t.ansi().to_string());
         let command = MarkedCommand {
@@ -427,7 +430,7 @@ fn help_command(width: Option<usize>) -> (clap::Command, Vec<MarkedCommand>) {
         marked.push(command);
         cmd
     });
-    let cmd = crate::completion::inject_hook_subcommands(cmd).term_width(width.unwrap_or(0));
+    let cmd = cmd.term_width(width.unwrap_or(0));
     (cmd, marked)
 }
 

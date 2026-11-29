@@ -26,8 +26,8 @@ use anstyle::{AnsiColor, Color, Effects, Style};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use worktrunk::styling::{
-    DEFAULT_HELP_WIDTH, LineFit, LongWords, Prepared, StyledLine, StyledString, fit_code_lines,
-    highlight_code, quote_in_gutter, wrap_hanging, wrap_spans,
+    BreakPolicy, DEFAULT_HELP_WIDTH, LineFit, LongWords, Prepared, StyledLine, StyledString,
+    fit_code_lines, highlight_code, quote_in_gutter, wrap_spans,
 };
 
 /// Render authored help Markdown at `width` columns (unwrapped when `None`).
@@ -112,6 +112,8 @@ struct Renderer<'a> {
     table: Option<TableBuilder>,
     /// Blank lines to emit before the next line, and their prefix.
     blank: Option<(usize, StyledLine)>,
+    /// The line whose preceding blank lines were last counted.
+    blank_line: Option<usize>,
     /// Set by a `<!-- wt list … -->` marker: the captured `wt list` output in
     /// the next code block is chopped to the width like real `wt list`, not
     /// wrapped, which would shear its columns apart.
@@ -136,6 +138,7 @@ impl<'a> Renderer<'a> {
             html: None,
             table: None,
             blank: None,
+            blank_line: None,
             chop_next_code: false,
         }
     }
@@ -294,15 +297,19 @@ impl<'a> Renderer<'a> {
             }
             TagEnd::HtmlBlock => {
                 // Comments are docs expansion markers or notes to editors and
-                // never show; the HTML around them prints as written.
+                // never show; the HTML around them prints as written, blank
+                // lines and all.
                 let html = self.html.take().unwrap_or_default();
                 let (visible, comments) = strip_html_comments(&html);
                 self.chop_next_code |= comments.iter().any(|c| c.trim().starts_with("wt list"));
-                for line in visible.lines().filter(|line| !line.trim().is_empty()) {
-                    self.push_text(line, false);
-                    self.push_inline(Inline::Break);
+                let visible = visible.strip_suffix('\n').unwrap_or(&visible);
+                if !visible.trim().is_empty() {
+                    for line in visible.split('\n') {
+                        self.push_text(line.trim_end_matches('\r'), false);
+                        self.push_inline(Inline::Break);
+                    }
+                    self.flush_inline();
                 }
-                self.flush_inline();
             }
             TagEnd::List(_) => {
                 self.flush_inline();
@@ -376,10 +383,20 @@ impl<'a> Renderer<'a> {
             Dialect::Help => count.min(1),
             Dialect::Forge => count,
         };
-        if count > 0 && self.blank.is_none() {
-            let (_, mut prefix) = self.prefixes();
-            prefix.trim_end();
-            self.blank = Some((count, prefix));
+        // A list and its first item start on one line; count its blanks once.
+        if count == 0 || self.blank_line == Some(line_start) {
+            return;
+        }
+        self.blank_line = Some(line_start);
+        match &mut self.blank {
+            // Runs on both sides of a block that shows nothing (a comment) add up.
+            Some((pending, _)) if self.dialect == Dialect::Forge => *pending += count,
+            Some(_) => {}
+            None => {
+                let (_, mut prefix) = self.prefixes();
+                prefix.trim_end();
+                self.blank = Some((count, prefix));
+            }
         }
     }
 
@@ -399,7 +416,14 @@ impl<'a> Renderer<'a> {
         } else {
             text.to_string()
         };
-        self.push_inline(Inline::Span(StyledString { text, style }));
+        let breaks = if code {
+            BreakPolicy::Code
+        } else {
+            BreakPolicy::Text
+        };
+        self.push_inline(Inline::Span(
+            StyledString::new(text, style).breaking(breaks),
+        ));
     }
 
     fn push_inline(&mut self, inline: Inline) {
@@ -435,10 +459,13 @@ impl<'a> Renderer<'a> {
             if self.heading.is_some() {
                 // One style covers a heading, so its spans join into one.
                 let mut line = first;
-                line.push(StyledString {
-                    text: spans.iter().map(|span| span.text.as_str()).collect(),
-                    style: self.heading,
-                });
+                line.push(StyledString::new(
+                    spans
+                        .iter()
+                        .map(|span| span.text.as_str())
+                        .collect::<String>(),
+                    self.heading,
+                ));
                 self.push_line(line);
             } else {
                 for line in wrap_spans(&spans, self.width, &first, &rest, LongWords::Keep) {
@@ -448,32 +475,19 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// Code in help shows whole (or chopped, after a `<!-- wt list -->`
-    /// marker). A picker pane can't wrap a long line itself, so forge code
-    /// wraps there, each continuation behind a dim `↪`.
+    /// Help code reflows as [`LineFit::Reflow`] says (or is chopped, after a
+    /// `<!-- wt list -->` marker). A picker pane can't wrap a long line
+    /// itself, so forge code is text there, wrapping behind a dim `↪`.
     fn render_code(&mut self, language: &str, code: &str) {
         let width = self.width.saturating_sub(self.prefix_width());
         let chop = std::mem::take(&mut self.chop_next_code);
         let lines = match self.dialect {
             Dialect::Help => {
-                let fit = if chop { LineFit::Chop } else { LineFit::Keep };
+                let fit = if chop { LineFit::Chop } else { LineFit::Reflow };
                 let width = width.saturating_sub(worktrunk::styling::GUTTER_OVERHEAD);
                 quote_in_gutter(fit_code_lines(highlight_code(language, code), width, fit))
             }
-            Dialect::Forge => {
-                let mark = StyledString::styled("↪ ", Style::new().dimmed());
-                highlight_code("", code)
-                    .iter()
-                    .flat_map(|line| {
-                        wrap_hanging(
-                            &line.segments,
-                            width,
-                            &StyledLine::new(),
-                            Some(mark.clone()),
-                        )
-                    })
-                    .collect()
-            }
+            Dialect::Forge => fit_code_lines(highlight_code("", code), width, LineFit::Reflow),
         };
         self.push_block_lines(lines);
     }
@@ -627,39 +641,43 @@ struct ColumnLayout {
 }
 
 /// Choose column widths that sum to `budget`: the fewest lines in the table,
-/// counting each broken word as [`BROKEN_WORD_COST`] lines, and among those
-/// the fewest breaks inside a styled span such as inline code.
+/// counting each broken word as [`BROKEN_WORD_COST`] lines, then the fewest
+/// breaks inside inline code, then the fewest wrapped cell lines.
 ///
-/// Only an oversized word, one wider than an even share of the budget, can
-/// break: each column is at least as wide as its widest other word (and 3),
-/// unless those floors don't fit together, and at most its natural width.
+/// A word breaks only when the widest words can't all fit side by side: each
+/// column is at least as wide as its widest word when those floors fit
+/// together, so a code name is never split to save lines of prose. When they
+/// don't, only an oversized word (wider than an even share of the budget) may
+/// break, and a column is at least as wide as its widest other word.
 ///
-/// Widths start from each column's natural width, capped to what the budget
-/// allows, narrowing the widest until they sum to the budget. Then width moves
-/// between pairs of columns, by any amount, while a move lowers the cost. Each
-/// column is laid out at most once per width, and only at widths within the
-/// budget. Also returns how many column layouts that took.
+/// This is a local search. Widths start from each column's natural width,
+/// capped to what the budget allows, narrowing the widest until they sum to
+/// the budget. Then the best single move, of any amount of width from one
+/// column to another, repeats while it lowers the cost. Where words may
+/// break, it can miss an allocation that needs width from two columns at
+/// once, such as one that keeps a long word whole when no single column can
+/// give up that much without a cost of its own. Each column is laid out at
+/// most once per width, and only at widths within the budget; the count of
+/// layouts is returned too.
 fn fit_columns(cells: &[Vec<Prepared>], natural: &[usize], budget: usize) -> (Vec<usize>, usize) {
     let columns = cells.len();
-    // A word wider than an even share of the width is oversized and may
-    // break; a column is never narrower than its widest other word.
-    let share = budget / columns.max(1);
-    let floors: Vec<usize> = (0..columns)
-        .map(|c| {
-            cells[c]
-                .iter()
-                .map(|cell| cell.widest_word_within(share))
-                .max()
-                .unwrap_or(0)
-                .max(MIN_COLUMN)
-                .min(natural[c])
-        })
-        .collect();
-    let lo = if floors.iter().sum::<usize>() <= budget {
-        floors
-    } else {
-        natural.iter().map(|&n| n.min(MIN_COLUMN)).collect()
+    let floors = |limit: usize| -> Vec<usize> {
+        (0..columns)
+            .map(|c| {
+                cells[c]
+                    .iter()
+                    .map(|cell| cell.widest_word_within(limit))
+                    .max()
+                    .unwrap_or(0)
+                    .max(MIN_COLUMN)
+                    .min(natural[c])
+            })
+            .collect()
     };
+    let lo = [floors(usize::MAX), floors(budget / columns.max(1))]
+        .into_iter()
+        .find(|lo| lo.iter().sum::<usize>() <= budget)
+        .unwrap_or_else(|| natural.iter().map(|&n| n.min(MIN_COLUMN)).collect());
     let lo_sum: usize = lo.iter().sum();
     if lo_sum >= budget {
         return (lo, 0);
@@ -667,13 +685,12 @@ fn fit_columns(cells: &[Vec<Prepared>], natural: &[usize], budget: usize) -> (Ve
     let hi: Vec<usize> = (0..columns)
         .map(|c| natural[c].min(budget - (lo_sum - lo[c])))
         .collect();
-
     let mut widths = hi.clone();
     while widths.iter().sum::<usize>() > budget {
         let widest = (0..columns)
             .filter(|&c| widths[c] > lo[c])
             .max_by_key(|&c| (widths[c], std::cmp::Reverse(c)))
-            .expect("the minimums fit the budget");
+            .expect("the floors fit the budget");
         widths[widest] -= 1;
     }
 
@@ -683,7 +700,7 @@ fn fit_columns(cells: &[Vec<Prepared>], natural: &[usize], budget: usize) -> (Ve
     };
     let mut current = costs.cost(&widths);
     loop {
-        let mut best: Option<(Vec<usize>, (usize, usize, usize))> = None;
+        let mut best: Option<(Vec<usize>, Cost)> = None;
         for from in 0..columns {
             for to in (0..columns).filter(|&to| to != from) {
                 let most = (widths[from] - lo[from]).min(hi[to] - widths[to]);
@@ -707,6 +724,10 @@ fn fit_columns(cells: &[Vec<Prepared>], natural: &[usize], budget: usize) -> (Ve
     (widths, costs.layouts.len())
 }
 
+/// Lines (with broken words), then breaks inside inline code, then wrapped
+/// cell lines; see [`TableCost::cost`].
+type Cost = (usize, usize, usize);
+
 /// The cost of a table's column widths, laying out each column at most once
 /// per width.
 struct TableCost<'a> {
@@ -715,23 +736,29 @@ struct TableCost<'a> {
 }
 
 impl TableCost<'_> {
+    /// Column `c` laid out at width `w`, from the cache.
+    fn layout(&mut self, c: usize, w: usize) -> &ColumnLayout {
+        let cells = self.cells;
+        self.layouts.entry((c, w)).or_insert_with(|| {
+            let none = StyledLine::new();
+            let wrapped: Vec<_> = cells[c]
+                .iter()
+                .map(|cell| cell.layout(w, &none, &none, LongWords::Break))
+                .collect();
+            ColumnLayout {
+                lines: wrapped.iter().map(|w| w.lines.len()).collect(),
+                broken_words: wrapped.iter().map(|w| w.broken_words).sum(),
+                span_breaks: wrapped.iter().map(|w| w.span_breaks).sum(),
+            }
+        })
+    }
+
     /// Lines in the table, plus [`BROKEN_WORD_COST`] per broken word; then
-    /// breaks inside styled spans; then the lines of all cells, so a cell
+    /// breaks inside inline code; then the lines of all cells, so a cell
     /// beside a taller one stays whole when it can.
-    fn cost(&mut self, widths: &[usize]) -> (usize, usize, usize) {
-        let none = StyledLine::new();
+    fn cost(&mut self, widths: &[usize]) -> Cost {
         for (c, &w) in widths.iter().enumerate() {
-            self.layouts.entry((c, w)).or_insert_with(|| {
-                let wrapped: Vec<_> = self.cells[c]
-                    .iter()
-                    .map(|cell| cell.layout(w, &none, &none, LongWords::Break))
-                    .collect();
-                ColumnLayout {
-                    lines: wrapped.iter().map(|w| w.lines.len()).collect(),
-                    broken_words: wrapped.iter().map(|w| w.broken_words).sum(),
-                    span_breaks: wrapped.iter().map(|w| w.span_breaks).sum(),
-                }
-            });
+            self.layout(c, w);
         }
         let columns: Vec<&ColumnLayout> = widths
             .iter()
@@ -783,20 +810,44 @@ fn row_lines(
         .collect()
 }
 
-/// Remove HTML comments, returning the text around them and each comment's
-/// inner text. An unclosed comment runs to the end.
+/// Remove HTML comments from the HTML pulldown-cmark reports, keeping every
+/// other character, and return each comment's inner text.
+///
+/// A comment opens with `<!--` between tags, not inside one, where it can be
+/// a quoted attribute's data, and runs to `-->` (or the end). A line that
+/// held only a comment goes with it, so the comment leaves no blank line.
 fn strip_html_comments(html: &str) -> (String, Vec<&str>) {
-    let mut visible = String::new();
+    let mut visible = String::with_capacity(html.len());
     let mut comments = Vec::new();
-    let mut rest = html;
-    while let Some(start) = rest.find("<!--") {
-        visible.push_str(&rest[..start]);
-        let inner = &rest[start + 4..];
-        let end = inner.find("-->").unwrap_or(inner.len());
-        comments.push(&inner[..end]);
-        rest = inner.get(end + 3..).unwrap_or("");
+    let mut in_tag = false;
+    let mut quote: Option<char> = None;
+    let mut chars = html.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if !in_tag && html[at..].starts_with("<!--") {
+            let inner = &html[at + 4..];
+            let end = inner.find("-->").map_or(html.len(), |i| at + 4 + i + 3);
+            comments.push(&inner[..inner.find("-->").unwrap_or(inner.len())]);
+            let line_start = visible.rfind('\n').map_or(0, |i| i + 1);
+            let line_end = html[end..].find('\n').map_or(html.len(), |i| end + i);
+            let mut resume = end;
+            if visible[line_start..].trim().is_empty() && html[end..line_end].trim().is_empty() {
+                visible.truncate(line_start);
+                resume = (line_end + 1).min(html.len());
+            }
+            while chars.peek().is_some_and(|&(i, _)| i < resume) {
+                chars.next();
+            }
+            continue;
+        }
+        match (in_tag, quote, c) {
+            (true, Some(q), _) if c == q => quote = None,
+            (true, None, '"' | '\'') => quote = Some(c),
+            (true, None, '>') => in_tag = false,
+            (false, _, '<') => in_tag = true,
+            _ => {}
+        }
+        visible.push(c);
     }
-    visible.push_str(rest);
     (visible, comments)
 }
 
@@ -1203,20 +1254,101 @@ mod tests {
     /// 60 columns once took a layout per column of its natural width.
     #[test]
     fn test_table_fitting_work_is_bounded_by_the_width() {
+        // Both columns are wider than the budget, so the search moves width
+        // between them; each still lays out at most once per width.
         let long = "word ".repeat(420);
-        let cells: Vec<Vec<Prepared>> = [vec!["Key", "a"], vec!["Value", long.as_str()]]
-            .iter()
-            .map(|column| {
-                column
-                    .iter()
-                    .map(|text| Prepared::new(&[StyledString::raw(*text)]))
-                    .collect()
-            })
-            .collect();
-        let natural = [3, long.len()];
+        let medium = "term ".repeat(60);
+        let cells: Vec<Vec<Prepared>> = [
+            vec!["Key", medium.as_str(), "b"],
+            vec!["Value", long.as_str(), "short"],
+        ]
+        .iter()
+        .map(|column| {
+            column
+                .iter()
+                .map(|text| Prepared::new(&[StyledString::raw(*text)]))
+                .collect()
+        })
+        .collect();
+        let natural = [medium.len(), long.len()];
         let (widths, layouts) = fit_columns(&cells, &natural, 57);
         assert_eq!(widths.iter().sum::<usize>(), 57);
+        assert!(widths.iter().all(|&w| w > 3), "{widths:?}");
         assert!(layouts <= 2 * 57, "{layouts} layouts");
+    }
+
+    /// A code name stays whole when every column's widest word fits side by
+    /// side, rather than split to save lines of prose, even where keeping it
+    /// takes width from two columns at once.
+    #[test]
+    fn test_table_keeps_code_names_whole_when_they_fit() {
+        let hooks = "| Aspect | Project hooks | User hooks |\n|--------|--------------|------------|\n| Location | `.config/wt.toml` | `~/.config/worktrunk/config.toml` |\n| Scope | Single repository | All repositories (or [per-project](/config/#user-project-specific-settings)) |\n| Approval | Required | Not required |\n| Execution order | `pre-*`: after user hooks. `post-*`: alongside them | `pre-*`: first. `post-*`: alongside project hooks |";
+        let files = "| File | Location | Contains | Committed & shared |\n|------|----------|----------|--------------------|\n| **User config** | `~/.config/worktrunk/config.toml` | Worktree path template, LLM commit configs, etc | ✗ |\n| **Project config** | `.config/wt.toml` | Project hooks, dev server URL | ✓ |";
+        let variables = "| Kind | Variable | Description |\n|---|---|---|\n| active | `{{ short_commit }}` | Branch HEAD SHA, abbreviated per `core.abbrev` |\n| operation | `{{ base_worktree_path }}` | Base worktree path |\n| | `{{ target_worktree_path }}` | Target worktree path (when target has a worktree) |\n| | `{{ pr_number }}` | PR/MR number (switch and create hooks; when switching via `pr:N` / `mr:N`) |\n| repo | `{{ primary_worktree_path }}` | Primary worktree path |\n| | `{{ remote_repo }}` | Repository name from the primary remote URL, without `.git` |";
+        for (markdown, width, name) in [
+            (hooks, 59, "~/.config/worktrunk/config.toml"),
+            (files, 70, "~/.config/worktrunk/config.toml"),
+            (variables, 60, "{{ base_worktree_path }}"),
+            (variables, 60, "{{ primary_worktree_path }}"),
+        ] {
+            let rendered = plain(&render_help_markdown(markdown, Some(width)));
+            assert!(rendered.contains(name), "at {width}:\n{rendered}");
+        }
+    }
+
+    /// A help example keeps its code whole and wraps its comments onto lines
+    /// that repeat the marker at the comment's column; output lines wrap
+    /// behind `↪`, and a `$ ` command stays whole.
+    #[test]
+    fn test_code_comments_and_output_reflow() {
+        let markdown = "```toml\nsummary = false    # Enable LLM branch summaries (requires [commit.generation])\n# a comment-only line that is long enough to wrap around\n```\n```console\n$ wt step commit --stage=all --and-a-long-flag\n◎ Generating commit message and committing changes... (2 files, +26)\n```";
+        assert_snapshot!(plain(&render_help_markdown(markdown, Some(44))), @"
+        summary = false    # Enable LLM branch
+                           # summaries (requires
+                           # [commit.generation])
+        # a comment-only line that is long enough
+        # to wrap around
+        wt step commit --stage=all --and-a-long-flag
+        ◎ Generating commit message and committing
+        ↪ changes... (2 files, +26)
+        ");
+    }
+
+    /// Prose breaks only at whitespace: not after the hyphen of a hook name,
+    /// the slash of a pair, the dot of a host or the dash of a range.
+    #[test]
+    fn test_prose_breaks_only_at_whitespace() {
+        let markdown = "Post-commit hooks run for each PR/MR at worktrunk.dev/schema/list-v2.json over 2,000–2,999 lines";
+        for width in 10..40 {
+            let rendered = plain(&render_help_markdown(markdown, Some(width)));
+            let words: Vec<&str> = rendered.split_whitespace().collect();
+            assert_eq!(
+                words,
+                markdown.split_whitespace().collect::<Vec<_>>(),
+                "at {width}"
+            );
+        }
+    }
+
+    /// HTML from the forge prints as written, blank lines included, with
+    /// only its comments removed: `<!--` inside a quoted attribute is data.
+    #[test]
+    fn test_forge_html_keeps_everything_but_comments() {
+        assert_snapshot!(plain(&render_forge_markdown("<div title=\"data <!-- test\">visible</div>\nActual message", Some(80))), @r#"
+        <div title="data <!-- test">visible</div>
+        Actual message
+        "#);
+        assert_snapshot!(plain(&render_forge_markdown("<pre>first\n\nsecond</pre>", Some(80))), @"
+        <pre>first
+
+        second</pre>
+        ");
+        assert_snapshot!(plain(&render_forge_markdown("a\n\n<!-- c -->\n\nb", Some(80))), @"
+        a
+
+
+        b
+        ");
     }
 
     /// A word that fits a column breaks only when that saves lines; a forced

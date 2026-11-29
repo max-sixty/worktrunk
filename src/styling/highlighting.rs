@@ -8,28 +8,38 @@ use anstyle::{AnsiColor, Color, Style};
 use synoptic::{TokOpt, from_extension};
 
 use super::format::{LineFit, format_code_with_gutter};
-use super::line::{StyledLine, StyledString};
+use super::line::{BreakPolicy, StyledLine, StyledString};
 
 /// Highlight a code block in `language`, one styled line per source line.
 ///
-/// `console` is a shell session: lines starting with `$ ` are commands,
-/// highlighted as bash with the prompt dropped so a reader can paste them, and
-/// a command continues onto the next line after a trailing backslash. Every
-/// other line is the commands' output and renders dim, as do languages with no
-/// highlighter.
+/// Code segments are [`BreakPolicy::Verbatim`] and comments
+/// [`BreakPolicy::Comment`], as the highlighter's own tokens say. `console` is
+/// a shell session: lines starting with `$ ` are commands, highlighted as bash
+/// with the prompt dropped so a reader can paste them, and a command continues
+/// onto the next line after a trailing backslash. Every other line is the
+/// commands' output, there to be read: dim [`BreakPolicy::Text`], as is a
+/// block with no language or `text`. Other languages with no highlighter are
+/// dim and verbatim.
 pub fn highlight_code(language: &str, code: &str) -> Vec<StyledLine> {
     match language {
         "toml" => highlight_synoptic(code, "toml"),
         "json" => highlight_synoptic(code, "json"),
         "bash" | "sh" | "shell" => highlight_bash(code),
         "console" => highlight_console(code),
-        _ => code.lines().map(dim_line).collect(),
+        "" | "text" => code
+            .lines()
+            .map(|l| dim_line(l, BreakPolicy::Text))
+            .collect(),
+        _ => code
+            .lines()
+            .map(|l| dim_line(l, BreakPolicy::Verbatim))
+            .collect(),
     }
 }
 
-fn dim_line(text: &str) -> StyledLine {
+fn dim_line(text: &str, breaks: BreakPolicy) -> StyledLine {
     let mut line = StyledLine::new();
-    line.push_styled(text, Style::new().dimmed());
+    line.push(StyledString::styled(text, Style::new().dimmed()).breaking(breaks));
     line
 }
 
@@ -48,7 +58,7 @@ fn highlight_console(code: &str) -> Vec<StyledLine> {
                 }
                 highlighted.extend(highlight_bash(&command.join("\n")));
             }
-            None => highlighted.push(dim_line(lines[i])),
+            None => highlighted.push(dim_line(lines[i], BreakPolicy::Text)),
         }
         i += 1;
     }
@@ -190,8 +200,10 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
     let dim = Style::new().dimmed();
     let string_style = bash_token_style("string").unwrap_or(dim);
 
-    // Set up tree-sitter bash highlighting
-    let highlight_names = vec![
+    // Tree-sitter bash highlighting. Building the configuration compiles the
+    // grammar's query, which costs far more than highlighting a command, so
+    // it is built once and shared.
+    const HIGHLIGHT_NAMES: [&str; 8] = [
         "function", // Commands like npm, git, cargo
         "keyword",  // Keywords like for, if, while
         "string",   // Quoted strings
@@ -201,21 +213,25 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
         "variable", // Variables
         "constant", // Constants/flags
     ];
-
-    let mut config = HighlightConfiguration::new(
-        tree_sitter_bash::LANGUAGE.into(),
-        "bash",
-        tree_sitter_bash::HIGHLIGHT_QUERY,
-        "", // injections query
-        "", // locals query
-    )
-    .expect("tree-sitter-bash HIGHLIGHT_QUERY should be valid");
-    config.configure(&highlight_names);
+    static CONFIG: std::sync::OnceLock<HighlightConfiguration> = std::sync::OnceLock::new();
+    let config = CONFIG.get_or_init(|| {
+        let mut config = HighlightConfiguration::new(
+            tree_sitter_bash::LANGUAGE.into(),
+            "bash",
+            tree_sitter_bash::HIGHLIGHT_QUERY,
+            "", // injections query
+            "", // locals query
+        )
+        .expect("tree-sitter-bash HIGHLIGHT_QUERY should be valid");
+        config.configure(&HIGHLIGHT_NAMES);
+        config
+    });
+    let highlight_names = HIGHLIGHT_NAMES;
 
     let mut highlighter = Highlighter::new();
     let highlights = highlighter
         .highlight(
-            &config,
+            config,
             content.as_bytes(),
             None, // encoding: None = UTF-8
             None, // cancellation flag
@@ -223,8 +239,9 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
         )
         .expect("highlighting valid UTF-8 should not fail");
 
+    // Code is verbatim; a comment's text may wrap (see `LineFit::Reflow`).
     let mut lines = vec![StyledLine::new()];
-    let mut push = |text: &str, style: Style| {
+    let mut push = |text: &str, style: Style, breaks: BreakPolicy| {
         for (i, part) in text.split('\n').enumerate() {
             if i > 0 {
                 lines.push(StyledLine::new());
@@ -234,8 +251,10 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
             }
             let line = lines.last_mut().expect("lines starts non-empty");
             match line.segments.last_mut() {
-                Some(last) if last.style == Some(style) => last.text.push_str(part),
-                _ => line.push_styled(part, style),
+                Some(last) if last.style == Some(style) && last.breaks == breaks => {
+                    last.text.push_str(part)
+                }
+                _ => line.push(StyledString::styled(part, style).breaking(breaks)),
             }
         }
     };
@@ -244,6 +263,7 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
     // `{{ }}` renders as a string whether it sits inside one or stands bare.
     let mut pending_highlight: Option<usize> = None;
     let mut active_style: Option<Style> = None;
+    let mut in_comment = false;
     let mut ate_tpl_boundary = false;
 
     for event in highlights {
@@ -266,26 +286,34 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
                 let is_placeholder = text == tpl_close || text == tpl_open;
                 if let Some(idx) = pending_highlight.take()
                     && let Some(name) = highlight_names.get(idx)
-                    && let Some(style) = bash_token_style(name)
-                    && !is_placeholder
                 {
-                    active_style = Some(style);
+                    in_comment = *name == "comment";
+                    if let Some(style) = bash_token_style(name)
+                        && !is_placeholder
+                    {
+                        active_style = Some(style);
+                    }
                 }
                 let base = active_style.unwrap_or(dim);
+                let breaks = if in_comment {
+                    BreakPolicy::Comment
+                } else {
+                    BreakPolicy::Verbatim
+                };
 
                 while !text.is_empty() {
                     let open = text.find(&tpl_open).map(|at| (at, true));
                     let close = text.find(&tpl_close).map(|at| (at, false));
                     let Some((at, is_open)) = [open, close].into_iter().flatten().min() else {
-                        push(text, base);
+                        push(text, base, breaks);
                         break;
                     };
-                    push(&text[..at], base);
+                    push(&text[..at], base, breaks);
                     if is_open {
-                        push("{{", string_style);
+                        push("{{", string_style, breaks);
                         text = &text[at + tpl_open.len()..];
                     } else {
-                        push("}}", string_style);
+                        push("}}", string_style, breaks);
                         text = &text[at + tpl_close.len()..];
                         match text.strip_prefix(' ') {
                             Some(rest) => text = rest,
@@ -300,6 +328,7 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
             HighlightEvent::HighlightEnd => {
                 pending_highlight = None;
                 active_style = None;
+                in_comment = false;
             }
         }
     }
@@ -313,7 +342,7 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
         .lines()
         .map(|line| {
             let mut styled = StyledLine::new();
-            styled.push_raw(line);
+            styled.push(StyledString::raw(line).breaking(BreakPolicy::Verbatim));
             styled
         })
         .collect()
@@ -385,7 +414,13 @@ fn highlight_synoptic(content: &str, extension: &str) -> Vec<StyledLine> {
                     && kind.as_deref() == Some("string")
                     && followed_by_colon(y, i);
                 let style = kind.as_deref().filter(|_| !key).and_then(token_style);
-                styled.push(StyledString::styled(text.as_str(), style.unwrap_or(dim)));
+                let breaks = match kind.as_deref() {
+                    Some("comment") => BreakPolicy::Comment,
+                    _ => BreakPolicy::Verbatim,
+                };
+                styled.push(
+                    StyledString::styled(text.as_str(), style.unwrap_or(dim)).breaking(breaks),
+                );
             }
             styled
         })

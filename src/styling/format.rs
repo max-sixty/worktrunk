@@ -2,30 +2,37 @@
 //!
 //! Provides functions for formatting commands and configuration with visual gutters.
 //!
-//! Code shows whole: every line as written, tabs and all, however wide, since
-//! a reader copies it from help and shell-setup output and checks it in an
-//! approval prompt. A terminal or pager that wraps a long line starts the rest
-//! at column 0, outside the gutter bar, so it can't pass for a line of code.
-//! Quoted text that isn't code (git output, file lists, error bodies) wraps at
-//! spaces instead, each continuation behind a dim `↪` at the line's indent, so
-//! a wrapped path in a file list doesn't read as a second file.
+//! Code shows whole: every token as written, tabs and all, however wide,
+//! since a reader copies it from help and shell-setup output and checks it in
+//! an approval prompt. A terminal or pager that wraps a long line starts the
+//! rest at column 0, outside the gutter bar, so it can't pass for a line of
+//! code. Quoted text that isn't code (git output, file lists, error bodies)
+//! wraps at spaces instead, each continuation behind a dim `↪` at the line's
+//! indent, so a wrapped path in a file list doesn't read as a second file.
 
 use anstyle::Style;
 
 use super::highlighting::highlight_bash;
-use super::line::{StyledLine, StyledString, truncate_visible};
+use super::line::{BreakPolicy, StyledLine, StyledString, truncate_visible};
 use super::terminal_width;
-use super::wrap::wrap_ansi_line;
+use super::wrap::{LongWords, advance, wrap_ansi_line, wrap_hanging, wrap_spans};
 
 /// How a code line wider than its space is fitted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LineFit {
-    /// Leave the line whole. Code takes this.
+    /// Leave every line whole: code a reader checks character for character,
+    /// such as an approval preview or a config file.
     Keep,
     /// Truncate with an ellipsis, keeping columns aligned. Captured `wt list`
     /// tables take this: they illustrate output, and wrapping would shear
     /// their columns apart.
     Chop,
+    /// Help examples. Code stays whole; a comment's text wraps onto lines
+    /// that repeat its marker at its column, which still paste as comments;
+    /// and lines that are text to read (command output, a plain block) wrap
+    /// behind a dim `↪`. What is which comes from each segment's
+    /// [`BreakPolicy`], set by the highlighter.
+    Reflow,
 }
 
 /// Width overhead added by format_with_gutter()
@@ -79,6 +86,10 @@ pub fn format_with_gutter(content: &str, max_width: Option<usize>) -> String {
 pub fn fit_code_lines(lines: Vec<StyledLine>, width: usize, fit: LineFit) -> Vec<StyledLine> {
     match fit {
         LineFit::Keep => lines,
+        LineFit::Reflow => lines
+            .into_iter()
+            .flat_map(|line| reflow_line(line, width))
+            .collect(),
         LineFit::Chop => {
             let dim = Style::new().dimmed();
             lines
@@ -99,6 +110,51 @@ pub fn fit_code_lines(lines: Vec<StyledLine>, width: usize, fit: LineFit) -> Vec
                 .collect()
         }
     }
+}
+
+/// Fit one line of a help example; see [`LineFit::Reflow`]. A comment wraps
+/// at its own column when that leaves a third of the width, else at the
+/// line's indent. A line that fits comes back unchanged.
+fn reflow_line(line: StyledLine, width: usize) -> Vec<StyledLine> {
+    if advance(0, &line.plain_text()) <= width {
+        return vec![line];
+    }
+    let dim = Style::new().dimmed();
+    let wrapped = if line.segments.iter().all(|s| s.breaks == BreakPolicy::Text) {
+        let mark = StyledString::styled("↪ ", dim);
+        wrap_hanging(&line.segments, width, &StyledLine::new(), Some(mark))
+    } else if let Some(at) = line
+        .segments
+        .iter()
+        .position(|s| s.breaks == BreakPolicy::Comment)
+    {
+        let code = StyledLine {
+            segments: line.segments[..at].to_vec(),
+        };
+        let comment = &line.segments[at..];
+        // The marker is the comment's leading `#`s and the space after them.
+        let text: String = comment.iter().map(|s| s.text.as_str()).collect();
+        let hashes = text.len() - text.trim_start_matches('#').len();
+        let marker_len = hashes + (text[hashes..].len() - text[hashes..].trim_start().len());
+        let plain = code.plain_text();
+        let column = advance(0, &plain);
+        let mut rest = StyledLine::new();
+        if width.saturating_sub(column) >= width.div_ceil(3) {
+            rest.push_raw(" ".repeat(column));
+        } else {
+            rest.push_raw(&plain[..plain.len() - plain.trim_start().len()]);
+        }
+        rest.push(
+            StyledString::new(&text[..marker_len], comment[0].style).breaking(BreakPolicy::Comment),
+        );
+        wrap_spans(comment, width, &code, &rest, LongWords::Keep)
+    } else {
+        return vec![line];
+    };
+    if wrapped.len() == 1 {
+        return vec![line];
+    }
+    wrapped
 }
 
 /// The house gutter: the colored bar and a space.
@@ -222,6 +278,27 @@ mod tests {
         assert!(
             ansi_str::AnsiStr::ansi_strip(&out).contains("'one\ttwo'"),
             "{out:?}"
+        );
+    }
+
+    /// A comment after code wraps at its own column, tabs counted to their
+    /// stops, each continuation repeating the marker; the code stays whole.
+    #[test]
+    #[cfg(feature = "syntax-highlighting")]
+    fn test_reflow_wraps_a_comment_at_its_column() {
+        let lines = fit_code_lines(
+            highlight_bash("\tx=1 # one two three four five"),
+            24,
+            LineFit::Reflow,
+        );
+        let plain: Vec<String> = lines.iter().map(StyledLine::plain_text).collect();
+        assert_eq!(
+            plain,
+            [
+                "\tx=1 # one two",
+                "            # three four",
+                "            # five"
+            ]
         );
     }
 

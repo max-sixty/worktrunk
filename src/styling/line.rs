@@ -70,19 +70,43 @@ fn truncate_visible_with_ellipsis(rendered: &str, max_width: usize, ellipsis: &s
     out
 }
 
+/// Where wrapping may break a segment's text. Set by what the text is, apart
+/// from how it looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BreakPolicy {
+    /// Prose: at whitespace, and between ideographs.
+    #[default]
+    Text,
+    /// Inline code: only at whitespace.
+    Code,
+    /// A line of code: never, so it can be copied as written.
+    Verbatim,
+    /// A comment in a line of code: like text, its continuations repeating
+    /// the comment marker at the comment's column.
+    Comment,
+}
+
 /// A piece of text with an optional style
 #[derive(Clone, Debug)]
 pub struct StyledString {
     pub text: String,
     pub style: Option<Style>,
+    pub breaks: BreakPolicy,
 }
 
 impl StyledString {
-    fn new(text: impl Into<String>, style: Option<Style>) -> Self {
+    pub fn new(text: impl Into<String>, style: Option<Style>) -> Self {
         Self {
             text: text.into(),
             style,
+            breaks: BreakPolicy::Text,
         }
+    }
+
+    /// The same text with another break policy.
+    pub fn breaking(mut self, breaks: BreakPolicy) -> Self {
+        self.breaks = breaks;
+        self
     }
 
     pub fn raw(text: impl Into<String>) -> Self {

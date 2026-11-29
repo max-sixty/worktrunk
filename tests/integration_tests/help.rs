@@ -301,19 +301,24 @@ fn test_help_list_narrow_terminal() {
 /// In narrow short help, every line fits: clap lays out the options at the
 /// terminal width (descriptions move under their options, with no
 /// whitespace-only rows), and the help path wraps the `{name} - {about}` title
-/// and the usage line, which clap prints whole.
+/// and the usage line, which clap prints whole. A hook type's stub command
+/// gets the same layout as the rest.
 #[rstest]
 fn test_short_help_narrow(
     #[values(38, 40)] columns: usize,
-    #[values("list", "switch", "remove")] command: &str,
+    #[values("list", "switch", "remove", "hook pre-merge")] command: &str,
 ) {
     let mut cmd = wt_command();
     cmd.env("COLUMNS", columns.to_string());
-    cmd.args([command, "-h"]);
+    cmd.args(command.split_whitespace().chain(["-h"]));
     let output = cmd.output().expect("failed to run command");
     let stdout = String::from_utf8_lossy(&output.stdout)
         .ansi_strip()
         .into_owned();
+    assert!(
+        stdout.starts_with(&format!("wt {command} - ")),
+        "untitled help at {columns} columns:\n{stdout}"
+    );
     for line in stdout.lines() {
         assert!(
             line.is_empty() || !line.trim().is_empty(),

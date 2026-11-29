@@ -199,6 +199,7 @@ path = "tests/cancel_background.rs"
 anyhow = "1.0.102"
 anstream = "1.0"
 anstyle = "1.0.13"
+anstyle-parse = "1.0"
 ansi-str = "0.9"
 color-print = "0.3.7"
 askama = { version = "0.16", default-features = false, features = ["derive", "std"] }

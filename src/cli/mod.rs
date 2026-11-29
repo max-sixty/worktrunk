@@ -120,8 +120,18 @@ pub(crate) fn build_command() -> Command {
 
 /// Build the clap Command like [`build_command`], passing each command and its
 /// path (`wt step commit`) through `prepare` once the shared template is set.
-pub(crate) fn build_command_with(mut prepare: impl FnMut(Command, &str) -> Command) -> Command {
-    apply_help_template_recursive(Cli::command(), DEFAULT_COMMAND_NAME, &mut prepare)
+pub(crate) fn build_command_with(prepare: impl FnMut(Command, &str) -> Command) -> Command {
+    prepare_tree(Cli::command(), prepare)
+}
+
+/// Set the shared template on every command of `root`, a tree built from
+/// [`Cli`] (perhaps with commands added), and pass each with its path through
+/// `prepare`.
+pub(crate) fn prepare_tree(
+    root: Command,
+    mut prepare: impl FnMut(Command, &str) -> Command,
+) -> Command {
+    apply_help_template_recursive(root, DEFAULT_COMMAND_NAME, &mut prepare)
 }
 
 /// Parent commands whose subcommands can be suggested for unrecognized top-level commands.

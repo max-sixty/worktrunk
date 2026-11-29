@@ -4589,6 +4589,7 @@ dependencies = [
  "ansi-to-tui",
  "anstream",
  "anstyle",
+ "anstyle-parse",
  "anyhow",
  "arboard",
  "askama",
