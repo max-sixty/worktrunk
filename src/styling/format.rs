@@ -15,7 +15,7 @@ use anstyle::Style;
 use super::highlighting::highlight_bash;
 use super::line::{BreakPolicy, StyledLine, StyledString, truncate_visible};
 use super::terminal_width;
-use super::wrap::{LongWords, advance, wrap_ansi_line, wrap_hanging, wrap_spans};
+use super::wrap::{LongWords, advance, wrap_hanging, wrap_spans, wrap_styled_line};
 
 /// How a code line wider than its space is fitted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,7 +77,7 @@ pub fn format_with_gutter(content: &str, max_width: Option<usize>) -> String {
     // Build lines without trailing newline - caller is responsible for element separation
     content
         .lines()
-        .flat_map(|line| wrap_ansi_line(line, width, &gutter(), Some(mark.clone())))
+        .flat_map(|line| wrap_styled_line(line, width, &gutter(), Some(mark.clone())))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -95,7 +95,7 @@ pub fn fit_code_lines(lines: Vec<StyledLine>, width: usize, fit: LineFit) -> Vec
             lines
                 .into_iter()
                 .map(|line| {
-                    // truncate_visible ends a chopped line with a bare `…\x1b[0m`.
+                    // truncate_visible ends a chopped line with `…` and a bare reset.
                     // Re-dim the ellipsis so it matches the dimmed block instead of
                     // rendering at full brightness.
                     let chopped = truncate_visible(&line.render(), width);
@@ -249,9 +249,8 @@ mod tests {
     /// each continuation is marked.
     #[test]
     fn test_format_with_gutter_keeps_color_across_a_wrap() {
-        let green = "\x1b[32m";
-        let reset = "\x1b[0m";
-        let line = format!("{green}    one two three four five six{reset}");
+        let green = Style::new().fg_color(Some(anstyle::AnsiColor::Green.into()));
+        let line = format!("{green}    one two three four five six{green:#}");
         assert_snapshot!(format_with_gutter(&line, Some(22)), @"
         [107m [0m [32m    one two three[0m
         [107m [0m     [2m↪ [0m[32mfour five six[0m

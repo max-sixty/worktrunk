@@ -626,15 +626,13 @@ cp -cR {{ repo_root }}/target/debug/.fingerprint {{ repo_root }}/target/debug/bu
     #[cfg(feature = "syntax-highlighting")]
     #[test]
     fn test_no_color_discontinuity_in_template_variables() {
-        // Regression test: wrap_ansi injects [39m (reset foreground color) at line ends
-        // when it thinks a color is "open". This creates visual discontinuity where
-        // template variables like `{{ worktree` on line N and `}}` on line N+1 have
-        // different styling even though both should just be dim.
+        // Every highlighted segment carries its whole style and ends in a full
+        // reset ([0m), so a template variable split across lines (`{{ worktree`
+        // on one line, `}}` on the next) styles both halves the same. A partial
+        // reset such as [39m (foreground) or [49m (background) would mean a
+        // style leaked across a segment or line boundary.
         //
-        // We never emit [39m ourselves - all our resets use [0m (full reset).
-        // So any [39m in the output is an artifact from wrap_ansi that we must strip.
-        //
-        // This is the actual post-start command from user config that exposed the bug.
+        // This is a real post-start command from a user config.
         let command = r#"[ -d {{ repo_root }}/target/debug/deps ] && [ ! -e {{ worktree }}/target ] &&
 mkdir -p {{ worktree }}/target/debug/deps &&
 cp -c {{ repo_root }}/target/debug/deps/*.rlib {{ repo_root }}/target/debug/deps/*.rmeta {{ worktree
@@ -648,7 +646,7 @@ cp -cR {{ repo_root }}/target/debug/.fingerprint {{ repo_root }}/target/debug/bu
         // [39m is "reset foreground to default" - we never emit this, only [0m (full reset).
         assert!(
             !result.contains("\x1b[39m"),
-            "Output should NOT contain [39m (foreground reset) - this indicates wrap_ansi discontinuity.\n\
+            "Output should NOT contain [39m (foreground reset): a style leaked across a boundary.\n\
              Found [39m in output:\n{}",
             result
                 .lines()

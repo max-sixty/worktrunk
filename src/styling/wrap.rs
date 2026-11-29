@@ -267,7 +267,7 @@ pub fn wrap_spans(
 /// indent, behind `mark` when given. `first` prefixes the first line and counts
 /// toward the width, as it does in every continuation. A line that fits comes
 /// back unchanged, escapes and all, after `first`.
-pub fn wrap_ansi_line(
+pub fn wrap_styled_line(
     styled: &str,
     width: usize,
     first: &StyledLine,
@@ -307,7 +307,7 @@ pub fn wrap_styled_text(styled: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return vec![styled.to_string()];
     }
-    wrap_ansi_line(styled, width, &StyledLine::new(), None)
+    wrap_styled_line(styled, width, &StyledLine::new(), None)
 }
 
 /// Read an ANSI-styled string into styled segments, in one pass of a VT
@@ -1039,16 +1039,9 @@ mod tests {
     /// 22 ends bold, and the text after is plain.
     #[test]
     fn selective_resets_apply() {
-        // Raw SGR: anstyle renders neither selective resets nor colon forms.
-        let sgr = |params: &str| format!("\u{1b}[{params}m");
-        let spans = spans_from_ansi(&format!(
-            "{}link{} plain {}bold red{} red{} tail",
-            sgr("4"),
-            sgr("24"),
-            sgr("1;31"),
-            sgr("22"),
-            sgr("39")
-        ));
+        let spans = spans_from_ansi(
+            "\x1b[4mlink\x1b[24m plain \x1b[1;31mbold red\x1b[22m red\x1b[39m tail",
+        );
         let styles: Vec<(&str, Option<Style>)> =
             spans.iter().map(|s| (s.text.as_str(), s.style)).collect();
         let red = Style::new().fg_color(Some(Color::Ansi(AnsiColor::Red)));
@@ -1062,12 +1055,7 @@ mod tests {
                 (" tail", None),
             ]
         );
-        let colors = spans_from_ansi(&format!(
-            "{}a{}b{}c",
-            sgr("38;5;208"),
-            sgr("38:2::1:2:3"),
-            sgr("48;2;4;5;6")
-        ));
+        let colors = spans_from_ansi("\x1b[38;5;208ma\x1b[38:2::1:2:3mb\x1b[48;2;4;5;6mc");
         assert_eq!(
             colors[0].style,
             Some(Style::new().fg_color(Some(Color::Ansi256(Ansi256Color(208)))))

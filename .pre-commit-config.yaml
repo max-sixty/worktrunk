@@ -62,10 +62,13 @@ repos:
         language: pygrep
         types: ["rust"]
         entry: '\\x1b\['
-        # format.rs strips ANSI codes injected by wrap_ansi crate
+        # styling/mod.rs: fix_dim_after_color_reset rewrites one raw escape
+        #   sequence, and its tests assert on the escapes the renderers emit
+        # styling/wrap.rs: the ANSI parser's tests feed raw SGR that anstyle
+        #   can't produce (selective resets, colon-separated colors)
         # picker tests verify ANSI dimming behavior
         # src/testing: validate_ansi_codes tests raw escape sequences
-        exclude: '^(tests/|.*_test\.rs$|src/styling/(mod|format)\.rs$|src/commands/picker/|src/testing/)'
+        exclude: '^(tests/|.*_test\.rs$|src/styling/(mod|wrap)\.rs$|src/commands/picker/|src/testing/)'
       - id: no-std-canonicalize-in-tests
         name: no-std-canonicalize-in-tests
         description: Use dunce::canonicalize in tests to avoid Windows \\?\ prefix issues
