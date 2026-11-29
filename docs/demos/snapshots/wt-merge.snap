@@ -1,5 +1,5 @@
 $ wt list
-  [1mBranch[0m  [1mStatus[0m      [1mHEAD±[0m     [1mmain↕[0m    [1mmain…±[0m    [1mRemote⇅[0m  [1mCommit[0m    [1mAge[0m
+  [1mBranch[0m  [1mStatus[0m       [1m@±[0m        [1m^↕[0m        [1m^…±[0m     [1mRemote⇅[0m  [1mCommit[0m    [1mAge[0m
 @ main        [2m^[22m[2m|[22m                                      [2m|[0m     [2m2bdcf67[0m    [2m1d[0m
 + hooks   [36m+[39m[36m![39m  [2m↑[22m      [32m+25[0m        [32m↑1[0m       [32m+12[0m   [31m-7[0m           [2m411beae[0m    [2m2h[0m
 + alpha    [36m![39m[36m?[39m [2m↑[22m[2m⇡[22m    [32m+106[0m  [31m-14[0m   [32m↑5[0m      [32m+264[0m   [31m-3[0m   [32m⇡1[0m      [2m94a16dc[0m    [2m3d[0m
@@ -24,7 +24,7 @@ $ wt merge
 [2m○[22m Switched to worktree for [1mmain[22m @ [1m~/w/acme[22m
 [0m
 $ wt list --branches --full
-  [1mBranch[0m        [1mStatus[0m      [1mHEAD±[0m     [1mmain↕[0m    [1mmain…±[0m    [1mRemote⇅[0m  [1mCI[0m     [1mCommit[0m
+  [1mBranch[0m        [1mStatus[0m       [1m@±[0m        [1m^↕[0m        [1m^…±[0m     [1mRemote⇅[0m  [1mCI[0m     [1mCommit[0m
 @ main              [2m^[22m[2m|[22m                                      [2m|[0m     [32m#[0m      [2m2bdcf67[0m
 + hooks         [36m+[39m[36m![39m  [2m↑[22m      [32m+25[0m        [32m↑1[0m       [32m+12[0m   [31m-7[0m                  [2m411beae[0m
 + alpha          [36m![39m[36m?[39m [2m↑[22m[2m⇡[22m    [32m+106[0m  [31m-14[0m   [32m↑5[0m      [32m+264[0m   [31m-3[0m   [32m⇡1[0m      [2m[32m#1[0m     [2m94a16dc[0m
