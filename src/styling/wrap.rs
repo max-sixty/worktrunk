@@ -277,7 +277,12 @@ impl Prepared {
                 && line_room > 0
                 && column + columns(tail, tail_columns, column) > width
             {
-                chunks = break_word(tail, width.saturating_sub(column), line_room);
+                // Leading whitespace can fill the line before the word starts.
+                if column >= width {
+                    break_line(&mut lines, &mut line, &open, &mut measure);
+                    column = rest_width;
+                }
+                chunks = break_word(tail, width - column, line_room);
                 let (last, cut) = chunks.split_last().expect("a word has a chunk");
                 measure.broken_words += usize::from(!cut.is_empty());
                 for chunk in cut {
@@ -1117,6 +1122,12 @@ mod tests {
             ("53", bold, bold),
         ];
         for (code, before, after) in cases {
+            // A style the code doesn't touch must survive it.
+            let keep = |style: Style| match code {
+                "41" | "49" | "101" => style.italic(),
+                _ => style.bg_color(Some(Color::Ansi(AnsiColor::Blue))),
+            };
+            let (before, after) = (keep(before), keep(after));
             let input = format!("{before}a\x1b[{code}mb");
             let spans = spans_from_ansi(&input);
             let style = |s: &StyledString| s.style.unwrap_or_default();
@@ -1170,7 +1181,9 @@ mod tests {
     fn verbatim_never_breaks() {
         let none = StyledLine::new();
         let code = [StyledString::raw("cargo build --release").breaking(BreakPolicy::Verbatim)];
-        assert_eq!(wrap_spans(&code, 8, &none, &none, LongWords::Keep).len(), 1);
+        let lines = wrap_spans(&code, 8, &none, &none, LongWords::Keep);
+        let plain: Vec<String> = lines.iter().map(StyledLine::plain_text).collect();
+        assert_eq!(plain, ["cargo build --release"]);
     }
 
     /// A hyperlinked word too wide for its cell breaks by force, and every

@@ -157,6 +157,9 @@ impl<'a> Renderer<'a> {
             Event::Text(text) => {
                 if let Some((_, code)) = &mut self.code {
                     code.push_str(&text);
+                } else if let Some(html) = &mut self.html {
+                    // Indentation inside an HTML block arrives as text.
+                    html.push_str(&text);
                 } else {
                     self.push_text(&text, false);
                 }
@@ -1250,7 +1253,18 @@ mod tests {
     #[test]
     fn test_forge_pr_body() {
         let body = "Press <kbd>Ctrl</kbd>-C<!-- reviewers: try it -->.\n\n---\n\n- [x] tests\n- [ ] ~~docs~~\n-\n\n    cargo test --release\n\n| Case | ms |\n|---|---:|\n| cold | 120 |\n| warm | 8 |";
-        assert_snapshot!(plain(&render_forge_markdown(body, Some(30))), @"
+        let rendered = render_forge_markdown(body, Some(30));
+        let strike = Style::new().strikethrough();
+        let dim = Style::new().dimmed();
+        assert!(
+            rendered.contains(&format!("{strike}docs{strike:#}")),
+            "{rendered:?}"
+        );
+        assert!(
+            rendered.contains(&format!("{dim}cargo test --release{dim:#}")),
+            "{rendered:?}"
+        );
+        assert_snapshot!(plain(&rendered), @"
         Press <kbd>Ctrl</kbd>-C.
 
         ──────────────────────────────
@@ -1282,6 +1296,40 @@ mod tests {
         let rendered = plain(&render_forge_markdown(&markdown, Some(18)));
         let rule = rendered.lines().find(|l| l.contains('─')).expect("a rule");
         assert_eq!(rule.split_whitespace().collect::<Vec<_>>(), vec!["─"; 11]);
+        let row = rendered.lines().last().expect("a row");
+        assert_eq!(row.split_whitespace().collect::<Vec<_>>(), vec!["x"; 11]);
+    }
+
+    /// Indentation inside an HTML block is part of its source: an indented
+    /// comment between paragraphs leaves one blank line, as an unindented one
+    /// does, and a tab-indented `<pre>` in a list keeps its code's indent.
+    #[test]
+    fn test_forge_html_keeps_its_indentation() {
+        let comment = plain(&render_forge_markdown(
+            "a\n\n  <!-- hide -->\n\nb",
+            Some(80),
+        ));
+        assert_eq!(comment, "a\n\nb\n");
+        let pre = plain(&render_forge_markdown(
+            "- item\n\n\t<pre>\n\t  code line\n\t</pre>",
+            Some(80),
+        ));
+        assert_eq!(pre, "- item\n\n    <pre>\n      code line\n    </pre>\n");
+    }
+
+    /// Leading spaces in a cell's inline code can fill its column before the
+    /// word starts; the word then starts on the next line, inside the pane.
+    #[test]
+    fn test_table_cell_leading_spaces_stay_in_the_pane() {
+        let words = ["some words in the cell here"; 4].join(" | ");
+        let markdown = format!(
+            "| h0 | h1 | h2 | h3 | h4 |\n|---|---|---|---|---|\n| `   abcdefghij` | {words} |"
+        );
+        let rendered = plain(&render_forge_markdown(&markdown, Some(30)));
+        assert!(
+            rendered.lines().all(|line| line.chars().count() <= 30),
+            "{rendered}"
+        );
     }
 
     /// The pane's width is a hard limit: an 11-column benchmark table from a

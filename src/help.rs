@@ -369,8 +369,9 @@ struct MarkedCommand {
 }
 
 /// Opens a marker naming a [`MarkedCommand`] and the text clap picked:
-/// `S`/`L` for the short or long title, `l` for the after-help. Clap prints a command's before- and after-help text without
-/// reading it, so the marker survives intact.
+/// `S`/`L` for the short or long title, `l` for the after-help. Clap prints
+/// a command's before- and after-help text without reading it, so the marker
+/// survives intact.
 const MARKER: &str = "\u{FFFC}wt-help:";
 const MARKER_END: char = '\u{FFFC}';
 
@@ -387,12 +388,12 @@ const MARKED_TEMPLATE: &str =
 /// line breaks when `None`.
 ///
 /// Two parts aren't clap's to lay out. The authored Markdown each command
-/// keeps in `after_long_help` renders through the Markdown
-/// renderer. The `{name} - {about}` title is wrapped by clap without counting
-/// the name, so it runs past a narrow terminal. Each command's texts are kept
-/// in the returned list and replaced with markers naming them, so clap still
-/// picks what a request shows (`-h` or `--help`) and [`lay_out_help`] finds
-/// it. Only a help request builds this tree.
+/// keeps in `after_long_help` renders through the Markdown renderer. The
+/// `{name} - {about}` title is wrapped by clap without counting the name, so
+/// it runs past a narrow terminal. Each command's texts are kept in the
+/// returned list and replaced with markers naming them, so clap still picks
+/// what a request shows (`-h` or `--help`) and [`lay_out_help`] finds it.
+/// Only a help request builds this tree.
 fn help_command(width: Option<usize>) -> (clap::Command, Vec<MarkedCommand>) {
     let mut marked = Vec::new();
     // Hook stubs join the tree first, so their help is laid out like the rest.
