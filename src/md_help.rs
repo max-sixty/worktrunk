@@ -678,28 +678,32 @@ fn fit_columns(cells: &[Vec<Prepared>], natural: &[usize], budget: usize) -> (Ve
         .find(|lo| lo.iter().sum::<usize>() <= budget)
         .unwrap_or_else(|| natural.iter().map(|&n| n.min(MIN_COLUMN)).collect());
     let lo_sum: usize = lo.iter().sum();
-    if lo_sum >= budget {
-        // The width is a hard limit: with too many columns for three each,
-        // the widest gives up a column at a time, down to one.
-        let mut widths = lo;
-        for _ in budget..lo_sum {
-            let widest = (0..columns)
-                .max_by_key(|&c| (widths[c], std::cmp::Reverse(c)))
-                .expect("a table has a column");
-            widths[widest] = widths[widest].saturating_sub(1).max(1);
-        }
-        return (widths, 0);
-    }
-    let hi: Vec<usize> = (0..columns)
-        .map(|c| natural[c].min(budget - (lo_sum - lo[c])))
-        .collect();
+    let hi: Vec<usize> = if lo_sum >= budget {
+        lo.clone()
+    } else {
+        (0..columns)
+            .map(|c| natural[c].min(budget - (lo_sum - lo[c])))
+            .collect()
+    };
+    // The width is a hard limit: with too many columns for three each, a
+    // column may narrow to one.
+    let floor = if lo_sum > budget {
+        vec![1; columns]
+    } else {
+        lo.clone()
+    };
     let mut widths = hi.clone();
     while widths.iter().sum::<usize>() > budget {
-        let widest = (0..columns)
-            .filter(|&c| widths[c] > lo[c])
+        let Some(widest) = (0..columns)
+            .filter(|&c| widths[c] > floor[c])
             .max_by_key(|&c| (widths[c], std::cmp::Reverse(c)))
-            .expect("the floors fit the budget");
+        else {
+            break;
+        };
         widths[widest] -= 1;
+    }
+    if lo_sum >= budget {
+        return (widths, 0);
     }
 
     let mut costs = TableCost {

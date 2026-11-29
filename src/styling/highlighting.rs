@@ -409,10 +409,11 @@ fn highlight_synoptic(content: &str, extension: &str) -> Vec<StyledLine> {
     let line_starts: Vec<usize> = std::iter::once(0)
         .chain(content.match_indices('\n').map(|(at, _)| at + 1))
         .collect();
-    let in_comment = |y: usize, at: usize| {
-        comment_starts
-            .iter()
-            .any(|&start| start >= line_starts[y] && start <= at)
+    // Where line `y`'s comment starts, as a byte offset in `content`.
+    let comment_on = |y: usize| {
+        comment_starts.iter().copied().find(|&start| {
+            start >= line_starts[y] && line_starts.get(y + 1).is_none_or(|&next| start < next)
+        })
     };
 
     let followed_by_colon = |y: usize, i: usize| {
@@ -430,20 +431,24 @@ fn highlight_synoptic(content: &str, extension: &str) -> Vec<StyledLine> {
         .map(|(y, line)| {
             let mut styled = StyledLine::new();
             let mut at = line_starts[y];
+            let comment = comment_on(y);
             for (i, (text, kind)) in line.iter().enumerate() {
                 let key = extension == "json"
                     && kind.as_deref() == Some("string")
                     && followed_by_colon(y, i);
                 let style = kind.as_deref().filter(|_| !key).and_then(token_style);
-                let breaks = if in_comment(y, at) {
-                    BreakPolicy::Comment
-                } else {
-                    BreakPolicy::Verbatim
-                };
+                let style = style.unwrap_or(dim);
+                // A token can run past where the comment starts (synoptic
+                // reads a string's `#` as one); it splits there.
+                let split = comment.map_or(text.len(), |c| c.saturating_sub(at).min(text.len()));
+                let (code, rest) = text.split_at(split);
+                for (part, breaks) in [(code, BreakPolicy::Verbatim), (rest, BreakPolicy::Comment)]
+                {
+                    if !part.is_empty() {
+                        styled.push(StyledString::styled(part, style).breaking(breaks));
+                    }
+                }
                 at += text.len();
-                styled.push(
-                    StyledString::styled(text.as_str(), style.unwrap_or(dim)).breaking(breaks),
-                );
             }
             styled
         })
@@ -636,6 +641,18 @@ mod tests {
         assert_eq!(
             fit("x = 1    # one two three four", 22),
             ["x = 1    # one two", "         # three four"]
+        );
+        // A comment after a string holding `#` wraps like any other.
+        assert_eq!(
+            fit(
+                "ticket = \"echo '#123'\"   # look up the ticket by number",
+                40
+            ),
+            [
+                "ticket = \"echo '#123'\"   # look up the",
+                "                         # ticket by",
+                "                         # number"
+            ]
         );
     }
 
