@@ -436,27 +436,28 @@ fn custom_subcommand_propagates_exit_code() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn custom_subcommand_respects_global_dash_c_flag() {
-    // `wt -C <dir> foo` runs `wt-foo` with `<dir>` as its cwd. The child
-    // prints its cwd, so a dropped `-C` shows up as the parent's directory.
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = worktrunk::testing::tempdir().unwrap();
-    let script = dir.path().join("wt-wt-test-extcmd-cwd");
-    std::fs::write(&script, "#!/bin/sh\npwd -P\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let parent_dir = dunce::canonicalize(dir.path()).unwrap();
-    let target_dir = parent_dir.join("target");
-    std::fs::create_dir(&target_dir).unwrap();
+    // `wt -C <dir> foo` runs `wt-foo` with `<dir>` as its cwd. The mock reads
+    // its config from `.`, and only the `-C` directory holds that config and
+    // the sentinel it prints, so a child started anywhere else can't print it.
+    let name = "wt-wt-test-extcmd-cwd";
+    let bin_dir = mock_bin_dir(name, MockResponse::file("sentinel.txt"));
+    let target_dir = worktrunk::testing::tempdir().unwrap();
+    std::fs::copy(
+        bin_dir.path().join(format!("{name}.json")),
+        target_dir.path().join(format!("{name}.json")),
+    )
+    .unwrap();
+    std::fs::write(target_dir.path().join("sentinel.txt"), "target-sentinel\n").unwrap();
+    let parent_dir = worktrunk::testing::tempdir().unwrap();
 
     let mut cmd = wt_command();
-    prepend_path(&mut cmd, dir.path());
-    cmd.current_dir(&parent_dir)
+    prepend_path(&mut cmd, bin_dir.path());
+    cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", ".")
+        .current_dir(parent_dir.path())
         .arg("-C")
-        .arg(&target_dir)
+        .arg(target_dir.path())
         .arg("wt-test-extcmd-cwd");
 
     let output = cmd.output().expect("failed to run wt");
@@ -465,10 +466,7 @@ fn custom_subcommand_respects_global_dash_c_flag() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        target_dir.to_str().unwrap()
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "target-sentinel\n");
 }
 
 #[test]
