@@ -36,8 +36,9 @@ pub(crate) use alias::{
     try_alias,
 };
 pub(crate) use config::{
-    add_approvals, clear_approvals, handle_alias_dry_run, handle_alias_show, handle_cache_clear,
-    handle_cache_get, handle_claude_approve_enter_worktree, handle_claude_hook,
+    add_approvals, clear_approvals, handle_alias_dry_run, handle_alias_show,
+    handle_antigravity_hook, handle_antigravity_install, handle_antigravity_uninstall,
+    handle_cache_clear, handle_cache_get, handle_claude_approve_enter_worktree, handle_claude_hook,
     handle_claude_install, handle_claude_install_statusline, handle_claude_uninstall,
     handle_codex_install, handle_codex_uninstall, handle_config_create, handle_config_show,
     handle_config_update, handle_hints_clear, handle_hints_get, handle_logs_list,

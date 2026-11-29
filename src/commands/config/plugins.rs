@@ -248,18 +248,26 @@ pub fn handle_claude_hook() -> anyhow::Result<()> {
     };
 
     match hook {
-        ClaudeHook::UserPromptSubmit {} => set_marker(&project_dir, Some("🤖")),
-        ClaudeHook::Notification {} | ClaudeHook::PreToolUse {} | ClaudeHook::Stop {} => {
-            set_marker(&project_dir, Some("💬"))
+        ClaudeHook::UserPromptSubmit {} => {
+            set_marker(&project_dir, Some("🤖"));
+            Ok(())
         }
-        ClaudeHook::SessionEnd {} => set_marker(&project_dir, None),
+        ClaudeHook::Notification {} | ClaudeHook::PreToolUse {} | ClaudeHook::Stop {} => {
+            set_marker(&project_dir, Some("💬"));
+            Ok(())
+        }
+        ClaudeHook::SessionEnd {} => {
+            set_marker(&project_dir, None);
+            Ok(())
+        }
         ClaudeHook::PermissionRequest(request) => {
             // A payload `wt` can't resolve, such as a `cwd` in no repository,
             // declines, leaving the dialog.
             if approves_enter_worktree(&request).unwrap_or(false) {
                 return print_allow_decision();
             }
-            set_marker(&project_dir, Some("💬"))
+            set_marker(&project_dir, Some("💬"));
+            Ok(())
         }
         ClaudeHook::WorktreeCreate { name } => {
             // A directory no repository resolves from falls through to
@@ -327,11 +335,14 @@ fn print_allow_decision() -> anyhow::Result<()> {
     }))
 }
 
-/// Sets or clears the activity marker in the session's launch worktree.
-/// Marker failures never fail a Claude hook.
-fn set_marker(dir: &Path, marker: Option<&str>) -> anyhow::Result<()> {
+/// Sets or clears the activity marker in the given worktree directory.
+/// Returns `true` when `dir` resolved to a Git repository (even if detached),
+/// and `false` otherwise. Marker failures never fail a hook.
+pub(super) fn set_marker(dir: &Path, marker: Option<&str>) -> bool {
+    let Ok(repo) = Repository::at(dir) else {
+        return false;
+    };
     let _ = (|| -> anyhow::Result<()> {
-        let repo = Repository::at(dir)?;
         let Some(branch) = repo.current_worktree().branch()? else {
             return Ok(());
         };
@@ -347,7 +358,7 @@ fn set_marker(dir: &Path, marker: Option<&str>) -> anyhow::Result<()> {
         }
         Ok(())
     })();
-    Ok(())
+    true
 }
 
 /// The running `wt` binary, which the hook runs again for each action.

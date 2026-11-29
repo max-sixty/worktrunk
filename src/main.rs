@@ -43,13 +43,14 @@ use commands::handle_picker;
 use commands::worktree::{PushKind, handle_no_ff_merge, handle_push};
 use commands::{
     HookCliArgs, MergeFlagOverrides, MergeOptions, RebaseResult, SquashResult, add_approvals,
-    clear_approvals, flag_pair, handle_alias_dry_run, handle_alias_show, handle_cache_clear,
-    handle_cache_get, handle_claude_approve_enter_worktree, handle_claude_hook,
-    handle_claude_install, handle_claude_install_statusline, handle_claude_uninstall,
-    handle_codex_install, handle_codex_uninstall, handle_completions, handle_config_create,
-    handle_config_show, handle_config_update, handle_configure_shell, handle_custom_command,
-    handle_hints_clear, handle_hints_get, handle_hook_show, handle_init, handle_list,
-    handle_logs_list, handle_logs_profile, handle_merge, handle_omp_install, handle_omp_uninstall,
+    clear_approvals, flag_pair, handle_alias_dry_run, handle_alias_show, handle_antigravity_hook,
+    handle_antigravity_install, handle_antigravity_uninstall, handle_cache_clear, handle_cache_get,
+    handle_claude_approve_enter_worktree, handle_claude_hook, handle_claude_install,
+    handle_claude_install_statusline, handle_claude_uninstall, handle_codex_install,
+    handle_codex_uninstall, handle_completions, handle_config_create, handle_config_show,
+    handle_config_update, handle_configure_shell, handle_custom_command, handle_hints_clear,
+    handle_hints_get, handle_hook_show, handle_init, handle_list, handle_logs_list,
+    handle_logs_profile, handle_merge, handle_omp_install, handle_omp_uninstall,
     handle_opencode_install, handle_opencode_uninstall, handle_pi_install, handle_pi_uninstall,
     handle_promote, handle_rebase, handle_remove_command, handle_show_theme, handle_squash,
     handle_state_clear, handle_state_clear_all, handle_state_get, handle_state_set,
@@ -60,11 +61,12 @@ use commands::{
 
 use cli::{
     ApprovalsCommand, CacheAction, CiStatusAction, Cli, Commands, ConfigAliasCommand,
-    ConfigCommand, ConfigPluginsClaudeCommand, ConfigPluginsCodexCommand, ConfigPluginsCommand,
-    ConfigPluginsOmpCommand, ConfigPluginsOpencodeCommand, ConfigPluginsPiCommand,
-    ConfigShellCommand, DefaultBranchAction, GlobalFormatFlag, HintsAction, HookCommand,
-    HookOptions, ListArgs, ListSubcommand, LogsAction, MarkerAction, MergeArgs,
-    PreviousBranchAction, StateCommand, StateWrite, StepCommand, SwitchFormat, VarsAction,
+    ConfigCommand, ConfigPluginsAntigravityCommand, ConfigPluginsClaudeCommand,
+    ConfigPluginsCodexCommand, ConfigPluginsCommand, ConfigPluginsOmpCommand,
+    ConfigPluginsOpencodeCommand, ConfigPluginsPiCommand, ConfigShellCommand, DefaultBranchAction,
+    GlobalFormatFlag, HintsAction, HookCommand, HookOptions, ListArgs, ListSubcommand, LogsAction,
+    MarkerAction, MergeArgs, PreviousBranchAction, StateCommand, StateWrite, StepCommand,
+    SwitchFormat, VarsAction,
 };
 
 /// Render a clap error to stderr, appending a wt-specific nested-subcommand
@@ -619,6 +621,11 @@ fn handle_config_command(action: ConfigCommand, yes: bool) -> anyhow::Result<()>
 
 fn handle_plugins_command(action: ConfigPluginsCommand, yes: bool) -> anyhow::Result<()> {
     match action {
+        ConfigPluginsCommand::Antigravity { action } => match action {
+            ConfigPluginsAntigravityCommand::Install => handle_antigravity_install(yes),
+            ConfigPluginsAntigravityCommand::Uninstall => handle_antigravity_uninstall(yes),
+            ConfigPluginsAntigravityCommand::Hook => handle_antigravity_hook(),
+        },
         ConfigPluginsCommand::Claude { action } => match action {
             ConfigPluginsClaudeCommand::Install => handle_claude_install(yes),
             ConfigPluginsClaudeCommand::Uninstall => handle_claude_uninstall(yes),
