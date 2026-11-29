@@ -243,8 +243,13 @@ jobs:
     # output rendering on the cross-target triple, which is where
     # musl-vs-glibc and intel-vs-arm divergence shows up. Shell-integration
     # PTY tests are intentionally off because they read $SHELL from the
-    # runner env, which resolves differently on `ubuntu-26.04-arm` and
+    # runner env, which resolves differently on `ubuntu-24.04-arm` and
     # masks musl/arm signal with environment noise.
+    #
+    # The musl rows stay on 24.04. renamore's build script probes for
+    # `renameat2` with `musl-gcc`; newer Ubuntu musl provides it, so the probe
+    # passes and renamore skips its syscall wrapper, but rustc links against
+    # Rust's self-contained musl, which lacks the symbol, and the link fails.
     needs: gate
     if: needs.gate.outputs.run == 'true'
     strategy:
@@ -252,10 +257,10 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
-            runner: ubuntu-26.04
+            runner: ubuntu-24.04
             install: musl-tools
           - target: aarch64-unknown-linux-musl
-            runner: ubuntu-26.04-arm
+            runner: ubuntu-24.04-arm
             install: musl-tools
           - target: x86_64-apple-darwin
             runner: macos-26-intel

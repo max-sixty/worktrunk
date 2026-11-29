@@ -5,8 +5,11 @@ name: ci
 # .claude/skills/running-tend/SKILL.md → "Weekly Maintenance: CI Pin Bumps").
 # - windows-2025: Pinned to current -latest equivalent
 # - ubuntu-26.04, macos-26: Pinned to current -latest equivalents
-# - ubuntu-24.04 (nightly.yaml git-2.43.0 row only): its package sources carry
+# - ubuntu-24.04 (nightly.yaml git-2.43.0 row): its package sources carry
 #   the minimum supported Git, 2.43.0
+# - ubuntu-24.04, ubuntu-24.04-arm (nightly.yaml release-target musl rows): newer
+#   Ubuntu musl makes renamore skip the renameat2 wrapper that Rust's
+#   self-contained musl needs
 
 on:
   push:
