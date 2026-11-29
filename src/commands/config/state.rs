@@ -889,7 +889,7 @@ pub fn handle_state_set(key: &str, value: String, branch: Option<String>) -> any
     let repo = match Repository::current() {
         Ok(repo) => repo,
         Err(err) if key == "marker" && is_missing_repository_error(&err) => {
-            // The Claude Code / Codex / Gemini marker hooks call `marker set`
+            // The Codex / OpenCode / Pi / oh-my-pi marker hooks call `marker set`
             // unconditionally on every turn (`UserPromptSubmit`, `Stop`, …),
             // regardless of whether the session's directory is inside a git
             // repository. Before this, a session started outside a repo made

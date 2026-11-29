@@ -534,7 +534,7 @@ pub enum ConfigPluginsAntigravityCommand {
         after_long_help = r#"Installs the Worktrunk plugin into Antigravity (shared across Antigravity App, CLI, and IDE). Equivalent to:
 
 ```console
-$ agy plugin install https://github.com/max-sixty/worktrunk/tree/main/plugins/worktrunk
+$ agy plugin install https://github.com/max-sixty/worktrunk
 ```
 
 Requires `agy` CLI. Skips gracefully if already installed."#
