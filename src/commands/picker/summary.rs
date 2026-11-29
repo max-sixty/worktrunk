@@ -20,7 +20,14 @@ pub(super) fn render_summary(text: &str, width: usize) -> String {
     if text.contains('\x1b') {
         return text
             .lines()
-            .flat_map(|line| worktrunk::styling::wrap_styled_text(line, width))
+            .flat_map(|line| {
+                worktrunk::styling::wrap_styled_line(
+                    line,
+                    width,
+                    &worktrunk::styling::StyledLine::new(),
+                    None,
+                )
+            })
             .map(|line| line + "\n")
             .collect();
     }

@@ -26,7 +26,8 @@ $ wt switch -                      # Previous worktree (like cd -)
 $ wt switch --create new-feature   # Create new branch and worktree
 $ wt switch --create hotfix --base production
 $ wt switch pr:123                 # Switch to PR #123's branch
-$ wt switch https://github.com/owner/repo/pull/123   # ...or paste the PR's URL
+# ...or paste the PR's URL
+$ wt switch https://github.com/owner/repo/pull/123
 ```
 
 ## Creating a branch
@@ -48,7 +49,8 @@ If the branch already has a worktree, `wt switch` changes directories to it. Oth
 5. Spawns [post-start](/hook/#hook-types) and [post-switch hooks](/hook/#hook-types) in the background
 
 ```console
-$ wt switch feature                        # Existing branch → creates worktree
+# Existing branch → creates worktree
+$ wt switch feature
 $ wt switch --create feature               # New branch and worktree
 $ wt switch --create fix --base release    # New branch from release
 $ wt switch --create temp --no-hooks       # Skip hooks
@@ -160,8 +162,10 @@ The `pr:<number>` / `mr:<number>` shortcut and the PR/MR's web URL both resolve 
 $ wt switch pr:101                                  # GitHub PR #101
 $ wt switch https://github.com/owner/repo/pull/101  # ...the same PR, by URL
 $ wt switch mr:101                                  # GitLab MR !101
-$ wt switch https://gitlab.com/owner/repo/-/merge_requests/101  # ...the same MR, by URL
-$ wt switch --prs                                   # Browse open PRs/MRs in the picker
+# ...the same MR, by URL
+$ wt switch https://gitlab.com/owner/repo/-/merge_requests/101
+# Browse open PRs/MRs in the picker
+$ wt switch --prs
 ```
 
 Both work anywhere a branch is accepted, including `--base`. The `--create` flag cannot be used with a PR/MR reference since the branch already exists.
@@ -171,6 +175,23 @@ If the PR or MR is on a fork, the local branch uses its branch name directly, so
 The `--prs` flag adds the repository's open PRs (GitHub) or MRs (GitLab) that aren't already in the interactive picker. Selecting one switches to it as `pr:<number>` / `mr:<number>` would.
 
 Requires `gh` (GitHub), `glab` (GitLab), or an equivalent CLI installed and authenticated; see [forge platform](/config/#forge-platform) for Gitea, Azure DevOps, and other supported platforms.
+
+## Running a program after switching
+
+`--execute` (`-x`) runs one program in the worktree after switching. A variable inside a shell body is substituted before that shell parses it, so a path with spaces splits into several arguments. Pass it as a separate argument instead — `sh` binds the first one to `$0`, so the path arrives as `$1`:
+
+```sh
+wt switch feature -x sh -- -c 'cd "$1" && npm test' sh '{{ worktree_path }}'
+```
+
+`-x` is especially useful with shell aliases:
+
+```sh
+alias wsc='wt switch --create -x claude'
+wsc feature-branch -- 'Fix GH #322'
+```
+
+Then `wsc feature-branch` creates the worktree and launches Claude Code. Arguments after `--` are passed to the command, so `wsc feature -- 'Fix GH #322'` runs `claude 'Fix GH #322'`, starting Claude with a prompt.
 
 ## When wt switch fails
 
@@ -243,19 +264,9 @@ Options:
           or the invoking worktree when switching to an existing worktree.
 
           A variable inside a shell body is substituted before that shell parses it, so a path with
-          spaces splits into several arguments. Pass it as a separate argument instead — sh binds
-          the first one to $0, so the path arrives as $1:
-
-            wt switch feature -x sh -- -c 'cd "$1" && npm test' sh '{{ worktree_path }}'
-
-          Especially useful with shell aliases:
-
-            alias wsc='wt switch --create -x claude'
-            wsc feature-branch -- 'Fix GH #322'
-
-          Then wsc feature-branch creates the worktree and launches Claude Code. Arguments after --
-          are passed to the command, so wsc feature -- 'Fix GH #322' runs claude 'Fix GH #322',
-          starting Claude with a prompt.
+          spaces splits into several arguments; pass it as a separate argument instead. Arguments
+          after -- are passed to the command. See "Running a program after switching" below for
+          both.
 
           Template example: -x code -- '{{ worktree_path }}' opens VS Code at the worktree, -x tmux
           -- new -s '{{ branch | sanitize }}' starts a tmux session named after the branch.

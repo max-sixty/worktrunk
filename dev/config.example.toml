@@ -1,10 +1,12 @@
 # # User Configuration
 #
-# Create with `wt config create`. Values shown are defaults unless noted otherwise.
+# Create with `wt config create`. Values shown are defaults unless noted
+# otherwise.
 #
 # Location:
 #
-# - macOS/Linux: `~/.config/worktrunk/config.toml` (or `$XDG_CONFIG_HOME` if set)
+# - macOS/Linux: `~/.config/worktrunk/config.toml` (or `$XDG_CONFIG_HOME` if
+#   set)
 # - Windows: `%APPDATA%\worktrunk\config.toml`
 #
 # ## Worktree path template
@@ -13,16 +15,25 @@
 #
 # **Available template variables:**
 #
-# - `{{ repo_path }}` — absolute path to the repository root (e.g., `/Users/me/code/myproject`. Or for bare repos, the bare directory itself)
+# - `{{ repo_path }}` — absolute path to the repository root (e.g.,
+#   `/Users/me/code/myproject`. Or for bare repos, the bare directory
+#   itself)
 # - `{{ repo }}` — repository directory name (e.g., `myproject`)
-# - `{{ owner }}` — primary remote owner path (may include subgroups like `group/subgroup`)
-# - `{{ remote_repo }}` — repository name in the primary remote URL, without `.git` (e.g., `myproject`); differs from `{{ repo }}`, the directory on disk, when a clone was renamed
+# - `{{ owner }}` — primary remote owner path (may include subgroups like
+#   `group/subgroup`)
+# - `{{ remote_repo }}` — repository name in the primary remote URL, without
+#   `.git` (e.g., `myproject`); differs from `{{ repo }}`, the directory on
+#   disk, when a clone was renamed
 # - `{{ branch }}` — raw branch name (e.g., `feature/auth`)
-# - `{{ branch | sanitize }}` — filesystem-safe: `/` and `\` become `-` (e.g., `feature-auth`)
-# - `{{ branch | sanitize_db }}` — database-safe: lowercase, underscores, hash suffix (e.g., `feature_auth_x7k`)
-# - `{{ branch | codename(2) }}` — deterministic friendly name from a ~1.26M-combo pool (e.g., `malleable-opah`)
+# - `{{ branch | sanitize }}` — filesystem-safe: `/` and `\` become `-`
+#   (e.g., `feature-auth`)
+# - `{{ branch | sanitize_db }}` — database-safe: lowercase, underscores,
+#   hash suffix (e.g., `feature_auth_x7k`)
+# - `{{ branch | codename(2) }}` — deterministic friendly name from a
+#   ~1.26M-combo pool (e.g., `malleable-opah`)
 #
-# This is a smaller set than the variables hooks and aliases get (https://worktrunk.dev/hook/#template-variables).
+# This is a smaller set than the variables hooks and aliases get
+# (https://worktrunk.dev/hook/#template-variables).
 #
 # **Examples** for repo at `~/code/myproject`, branch `feature/auth`:
 #
@@ -38,7 +49,8 @@
 #
 # worktree-path = "{{ repo_path }}/../{{ repo }}.{{ branch | codename(2) }}"
 #
-# Friendly names with branch identity in a parent directory (`~/code/worktrees/feature-auth/malleable-opah`):
+# Friendly names with branch identity in a parent directory
+# (`~/code/worktrees/feature-auth/malleable-opah`):
 #
 # worktree-path = "{{ repo_path }}/../worktrees/{{ branch | sanitize }}/{{ branch | codename(2) }}"
 #
@@ -50,15 +62,18 @@
 #
 # worktree-path = "~/development/{{ owner }}/{{ repo }}/{{ branch }}"
 #
-# Bare repository cloned to `~/code/myproject/.git` (`~/code/myproject/feature-auth`):
+# Bare repository cloned to `~/code/myproject/.git`
+# (`~/code/myproject/feature-auth`):
 #
 # worktree-path = "{{ repo_path }}/../{{ branch | sanitize }}"
 #
-# `~` expands to the home directory. Relative paths resolve from `repo_path`.
+# `~` expands to the home directory. Relative paths resolve from
+# `repo_path`.
 #
 # ## LLM commit messages
 #
-# Generate commit messages automatically during merge. Requires an external CLI tool.
+# Generate commit messages automatically during merge. Requires an external
+# CLI tool.
 #
 # ### Claude Code
 #
@@ -67,7 +82,9 @@
 #
 # ### Codex
 #
-# Create `~/.codex/worktrunk-commit-instructions.txt` containing just `.` (no newline). Accepting Worktrunk's first-run Codex setup creates the file for you.
+# Create `~/.codex/worktrunk-commit-instructions.txt` containing just `.`
+# (no newline). Accepting Worktrunk's first-run Codex setup creates the file
+# for you.
 #
 # [commit.generation]
 # command = "codex exec -m gpt-6-luna -c model_reasoning_effort='none' -c project_doc_max_bytes=0 -c skills.max_context_tokens=1 -c agents.enabled=false -c features.goals=false -c web_search=disabled -c 'model_instructions_file=\"~/.codex/worktrunk-commit-instructions.txt\"' -c features.shell_tool=false -c features.unified_exec=false -c features.apps=false -c features.plugins=false --ephemeral --sandbox=read-only --json - | jq -sr '[.[] | select(.item.type? == \"agent_message\")] | last.item.text'"
@@ -82,7 +99,9 @@
 # [commit.generation]
 # command = "pi -p --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-context-files --model anthropic/claude-haiku-5-5 --thinking off"
 #
-# See LLM commits docs (https://worktrunk.dev/llm-commits/) for setup and Custom prompt templates (#custom-prompt-templates) for template customization.
+# See LLM commits docs (https://worktrunk.dev/llm-commits/) for setup and
+# Custom prompt templates (#custom-prompt-templates) for template
+# customization.
 #
 # ## Command config
 #
@@ -91,35 +110,42 @@
 # Persistent flag values for `wt list`. Override on command line as needed.
 #
 # [list]
-# summary = false    # Enable LLM branch summaries (requires [commit.generation])
+# # Enable LLM branch summaries (requires [commit.generation])
+# summary = false
 #
 # full = false       # Show CI status and LLM summaries (--full)
 # branches = false   # Include branches without worktrees (--branches)
 # remotes = false    # Include remote-only branches (--remotes)
 #
-# json-schema = 2    # JSON output schema: 2 (envelope, default) or 1 (bare array)
+# # JSON output schema: 2 (envelope, default) or 1 (bare array)
+# json-schema = 2
 #
-# columns = ["branch", "status", "ci", "path"]   # Columns to show, in order — built-ins or custom headers (omit for the default set)
+# # Columns to show, in order — built-ins or custom headers (omit for the default set)
+# columns = ["branch", "status", "ci", "path"]
 #
-# timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables
+# # Wall-clock budget for the entire collect phase; 0 disables
+# timeout-ms = 0
 #
-# `columns` selects and orders the columns the `wt list` table and the `wt switch`
-# picker render; `--format json` ignores it and always emits every field. Omit it
-# for the default set. It is meant to drive a per-invocation
-# alias (https://worktrunk.dev/extending/#aliases) (`wt --config-set 'list.columns=[…]' list`),
-# giving a named view without disturbing the default `wt list`. A static setting
-# works but pins one layout over a table that otherwise adapts to `--full` and
-# terminal width.
+# `columns` selects and orders the columns the `wt list` table and the `wt
+# switch` picker render; `--format json` ignores it and always emits every
+# field. Omit it for the default set. It is meant to drive a per-invocation
+# alias (https://worktrunk.dev/extending/#aliases) (`wt --config-set
+# 'list.columns=[…]' list`), giving a named view without disturbing the
+# default `wt list`. A static setting works but pins one layout over a table
+# that otherwise adapts to `--full` and terminal width.
 #
 # Valid built-in names:
 #
 # - `branch` — The branch name
 # - `status` — Git status symbols, plus any user-defined status
-# - `working-diff` — Uncommitted line changes against `HEAD`, including untracked files (header `@±`)
-# - `ahead-behind` — Commits ahead of and behind the default branch (header `^↕`)
+# - `working-diff` — Uncommitted line changes against `HEAD`, including
+#   untracked files (header `@±`)
+# - `ahead-behind` — Commits ahead of and behind the default branch (header
+#   `^↕`)
 # - `branch-diff` — Line changes against the default branch (header `^…±`)
 # - `summary` — An LLM-generated summary of the branch
-# - `upstream` — Commits ahead of and behind the upstream tracking branch (header `Remote⇅`)
+# - `upstream` — Commits ahead of and behind the upstream tracking branch
+#   (header `Remote⇅`)
 # - `ci` — CI status of the head commit
 # - `path` — The worktree's path
 # - `url` — Dev-server URL from the `[list] url` template
@@ -127,42 +153,46 @@
 # - `age` — Time since the last commit
 # - `message` — The head commit's subject
 #
-# A selection mixes built-ins with custom columns (#custom-columns), each named
-# by its `[list.custom-columns]` header (`columns = ["branch", "Ticket", "ci"]`),
-# and is exhaustive: only the listed columns render. Omit `columns` to keep the
-# default set, where custom columns append automatically.
+# A selection mixes built-ins with custom columns (#custom-columns), each
+# named by its `[list.custom-columns]` header (`columns = ["branch",
+# "Ticket", "ci"]`), and is exhaustive: only the listed columns render. Omit
+# `columns` to keep the default set, where custom columns append
+# automatically.
 #
-# Listing a column forces it on, space permitting: `ci` shows without `--full`. A
-# column whose data source is missing still stays hidden — `summary` needs an LLM
-# command (`[commit.generation]`), `url` needs a `[list] url` template.
+# Listing a column forces it on, space permitting: `ci` shows without
+# `--full`. A column whose data source is missing still stays hidden —
+# `summary` needs an LLM command (`[commit.generation]`), `url` needs a
+# `[list] url` template.
 #
 # #### Custom columns [experimental]
 #
 # Custom columns add per-branch context to the `wt list` table. Each
-# `[list.custom-columns]` entry is a column: the key is the header, the template
-# renders each row's cell.
+# `[list.custom-columns]` entry is a column: the key is the header, the
+# template renders each row's cell.
 #
 # [list.custom-columns.Ticket]
 # template = "{{ vars.ticket }}"   # Required; the result is the cell text
 # width = 20                       # Optional max display width (default: 40)
-# priority = 9                     # Optional drop order when the terminal narrows;
-#                                  # lower = kept longer (default: 9, the URL band)
+# # Optional drop order when the terminal narrows; lower = kept longer
+# # (default: 9, the URL band)
+# priority = 9
 #
-# Templates may reference `{{ branch }}`, `{{ worktree_path }}`,
-# `{{ worktree_name }}` (empty for branch-only rows), and two per-branch
+# Templates may reference `{{ branch }}`, `{{ worktree_path }}`, `{{
+# worktree_name }}` (empty for branch-only rows), and two per-branch
 # namespaces:
 #
-# - `{{ vars.* }}` — values stored with
-#   `wt config state vars set` (https://worktrunk.dev/config/#wt-config-state-vars).
-# - `{{ git.branch.* }}` — the branch's own git config under `branch.<name>.*`,
-#   read straight from `git config` (e.g. `{{ git.branch.jira }}` for a key you
-#   set yourself, or the git-native `description`). Git lowercases config variable
-#   names, so `branch.<name>.nvciShelf` reads as `{{ git.branch.nvcishelf }}`.
+# - `{{ vars.* }}` — values stored with `wt config state vars set`
+#   (https://worktrunk.dev/config/#wt-config-state-vars).
+# - `{{ git.branch.* }}` — the branch's own git config under
+#   `branch.<name>.*`, read straight from `git config` (e.g. `{{
+#   git.branch.jira }}` for a key you set yourself, or the git-native
+#   `description`). Git lowercases config variable names, so
+#   `branch.<name>.nvciShelf` reads as `{{ git.branch.nvcishelf }}`.
 #
 # All standard filters work (`sanitize`, `hash_port`, `codename`, …). A row
 # where the template renders empty (e.g. a branch without the key) shows an
-# empty cell; a column that is empty for every row is dropped from the table.
-# `wt list --format json` includes the rendered values under
+# empty cell; a column that is empty for every row is dropped from the
+# table. `wt list --format json` includes the rendered values under
 # `items[].display.columns` in schema 2, or under `columns` in schema 1.
 #
 # A `Jira` column reading a key kept in git config, and a `Summary` column
@@ -179,26 +209,31 @@
 # Shared by `wt step commit`, `wt step squash`, and `wt merge`.
 #
 # [commit]
-# stage = "all"      # What to stage before commit: "all", "tracked", or "none"
+# # What to stage before commit: "all", "tracked", or "none"
+# stage = "all"
 #
 # ### Merge
 #
 # Most flags are on by default. Set to false to change default behavior.
 #
 # [merge]
-# squash = true      # Squash commits into one (--no-squash to preserve history)
+# # Squash commits into one (--no-squash to preserve history)
+# squash = true
 # commit = true      # Commit uncommitted changes first (--no-commit to skip)
 # rebase = true      # Rebase onto target before merge (--no-rebase to skip)
 # remove = true      # Remove worktree after merge (--no-remove to keep)
 # verify = true      # Run hooks (--no-hooks to skip)
-# ff = true          # Fast-forward merge (--no-ff to create a merge commit instead)
+# # Fast-forward merge (--no-ff to create a merge commit instead)
+# ff = true
 #
 # ### Remove
 #
-# Persistent flag values for `wt remove`. Override on command line as needed.
+# Persistent flag values for `wt remove`. Override on command line as
+# needed.
 #
 # [remove]
-# delete-branch = true   # Delete branch after removal (--no-delete-branch to keep)
+# # Delete branch after removal (--no-delete-branch to keep)
+# delete-branch = true
 #
 # ### Switch
 #
@@ -206,33 +241,52 @@
 # cd = true          # Change directory after switching (--no-cd to skip)
 #
 # [switch.picker]
-# pager = "delta --paging=never"   # Example: override git's core.pager for diff preview
-# preview = true                   # Show the preview panel on open (Alt-p toggles)
+# # Example: override git's core.pager for diff preview
+# pager = "delta --paging=never"
+# # Show the preview panel on open (Alt-p toggles)
+# preview = true
 #
 # ### Step
 #
 # [step.copy-ignored]
 # exclude = []   # Additional excludes (e.g., [".cache/", ".turbo/"])
 #
-# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.
+# Built-in excludes (VCS metadata and tool-state directories) always apply;
+# the `wt step copy-ignored` docs
+# (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config
+# and project config exclusions are combined.
 #
 # ### User aliases
 #
-# Command templates that run as `wt <name>`. See the Extending Worktrunk guide (https://worktrunk.dev/extending/#aliases) for usage and flags.
+# Command templates that run as `wt <name>`. See the Extending Worktrunk
+# guide (https://worktrunk.dev/extending/#aliases) for usage and flags.
 #
 # [aliases]
 # greet = "echo Hello from {{ branch }}"
 # url = "echo http://localhost:{{ branch | hash_port }}"
 #
-# Aliases defined here apply to all projects. For project-specific aliases, use the project config (https://worktrunk.dev/config/#project-aliases) `[aliases]` section instead.
+# Aliases defined here apply to all projects. For project-specific aliases,
+# use the project config (https://worktrunk.dev/config/#project-aliases)
+# `[aliases]` section instead.
 #
 # ### User project-specific settings
 #
-# User config can include a `[projects]` table for project-specific settings — worktree layout, setting overrides, anything else — separate from the project config (https://worktrunk.dev/config/#project-configuration) shared with teammates.
+# User config can include a `[projects]` table for project-specific settings
+# — worktree layout, setting overrides, anything else — separate from the
+# project config (https://worktrunk.dev/config/#project-configuration)
+# shared with teammates.
 #
-# Entries are keyed by project identifier — `<host>/<owner>/<repo>` derived from the primary remote URL (no `.git` suffix; an explicit port other than SSH's default 22 stays with the host, as in `gitlab.example.com:2222/team/project`), or the canonical repo path when there is no remote. Run `wt config show` inside the repo to see the identifier for the current project; it appears in the `PROJECT CONFIG` section as `Identifier: …`.
+# Entries are keyed by project identifier — `<host>/<owner>/<repo>` derived
+# from the primary remote URL (no `.git` suffix; an explicit port other than
+# SSH's default 22 stays with the host, as in
+# `gitlab.example.com:2222/team/project`), or the canonical repo path when
+# there is no remote. Run `wt config show` inside the repo to see the
+# identifier for the current project; it appears in the `PROJECT CONFIG`
+# section as `Identifier: …`.
 #
-# Scalar values (like `worktree-path`) replace the global value; everything else (hooks, aliases, etc.) appends, global first. See how the layers rank (https://worktrunk.dev/config/#precedence).
+# Scalar values (like `worktree-path`) replace the global value; everything
+# else (hooks, aliases, etc.) appends, global first. See how the layers rank
+# (https://worktrunk.dev/config/#precedence).
 #
 # [projects."github.com/user/repo"]
 # worktree-path = ".worktrees/{{ branch | sanitize }}"
@@ -245,7 +299,9 @@
 #
 # #### Matching several repositories with one entry
 #
-# A key containing `*` matches any run of characters, `/` included, so one entry covers a whole host or namespace — including nested groups. `*` is the only wildcard; every other character, `.` among them, is literal.
+# A key containing `*` matches any run of characters, `/` included, so one
+# entry covers a whole host or namespace — including nested groups. `*` is
+# the only wildcard; every other character, `.` among them, is literal.
 #
 # # Every repository on a self-hosted forge whose hostname carries no brand
 # [projects."git.company.example/*"]
@@ -255,21 +311,39 @@
 # [projects."git.company.example/platform/*"]
 # worktree-path = ".worktrees/{{ branch | sanitize }}"
 #
-# Every matching entry applies, least- to most-specific, following the rule above: a more specific entry — `git.company.example/platform/*` over `git.company.example/*` — wins where both set the same setting, while hooks and aliases from every matching entry all run, least-specific first. A literal key is the most specific of all; specificity is the count of non-`*` characters in the key. End a host-wide key with `/*` — a bare `git.company.example*` also covers hosts whose names merely start with that string. A remote on a non-default SSH port carries the port in its identifier, so its host-wide key is `git.company.example:2222/*`.
+# Every matching entry applies, least- to most-specific, following the rule
+# above: a more specific entry — `git.company.example/platform/*` over
+# `git.company.example/*` — wins where both set the same setting, while
+# hooks and aliases from every matching entry all run, least-specific first.
+# A literal key is the most specific of all; specificity is the count of
+# non-`*` characters in the key. End a host-wide key with `/*` — a bare
+# `git.company.example*` also covers hosts whose names merely start with
+# that string. A remote on a non-default SSH port carries the port in its
+# identifier, so its host-wide key is `git.company.example:2222/*`.
 #
-# Entries in `approvals.toml` match the same way, so a hand-written pattern entry approves its commands for every repository it covers.
+# Entries in `approvals.toml` match the same way, so a hand-written pattern
+# entry approves its commands for every repository it covers.
 #
 # #### Forge platform and hostname
 #
-# `forge` names the forge for the matched repositories — the user-level counterpart of the project config's forge platform (https://worktrunk.dev/config/#forge-platform) block, for a self-hosted host whose name carries no `github`, `gitlab`, or `gitea` for detection to read.
+# `forge` names the forge for the matched repositories — the user-level
+# counterpart of the project config's forge platform
+# (https://worktrunk.dev/config/#forge-platform) block, for a self-hosted
+# host whose name carries no `github`, `gitlab`, or `gitea` for detection to
+# read.
 #
 # [projects."git.company.example/*"]
-# forge.platform = "gitlab"                    # or "github", "gitea" (experimental), "azure-devops" (experimental)
-# forge.hostname = "api.git.company.example"   # API host, when the remote's own host isn't it
+# # or "github", "gitea" (experimental), "azure-devops" (experimental)
+# forge.platform = "gitlab"
+# # API host, when the remote's own host isn't it
+# forge.hostname = "api.git.company.example"
 #
-# A repository's own `[forge]` block still wins over any entry here, field by field.
+# A repository's own `[forge]` block still wins over any entry here, field
+# by field.
 #
-# Hooks support all three hook forms (https://worktrunk.dev/hook/#hook-forms). A table runs multiple commands concurrently; an array-of-tables pipeline runs steps in sequence:
+# Hooks support all three hook forms
+# (https://worktrunk.dev/hook/#hook-forms). A table runs multiple commands
+# concurrently; an array-of-tables pipeline runs steps in sequence:
 #
 # # Single command
 # [projects."github.com/user/repo"]
@@ -299,7 +373,9 @@
 # - `{{ git_diff }}`, `{{ git_diff_stat }}` — diff content
 # - `{{ branch }}`, `{{ repo }}` — context
 # - `{{ recent_commits }}` — recent commit messages
-# - `{{ user_guidance }}`, `{{ project_guidance }}` — rendered append fragments (see Appending to the prompt (https://worktrunk.dev/config/#appending-to-the-prompt))
+# - `{{ user_guidance }}`, `{{ project_guidance }}` — rendered append
+#   fragments (see Appending to the prompt
+#   (https://worktrunk.dev/config/#appending-to-the-prompt))
 #
 # Default template:
 #
@@ -350,7 +426,8 @@
 #
 # Available variables (in addition to commit template variables):
 #
-# - `{{ commit_details }}` — list of commits being squashed; each renders as its subject and exposes `.subject` / `.body`
+# - `{{ commit_details }}` — list of commits being squashed; each renders as
+#   its subject and exposes `.subject` / `.body`
 # - `{{ target_branch }}` — merge target branch
 #
 # Default template:
@@ -397,15 +474,21 @@
 #
 # #### Appending to the prompt
 #
-# `template-append` adds personal conventions to the commit and squash prompts without restating the whole template:
+# `template-append` adds personal conventions to the commit and squash
+# prompts without restating the whole template:
 #
 # [commit.generation]
 # template-append = """
 # - Explain the rationale in the body, not just the change
 # """
 #
-# See the LLM commits guide (https://worktrunk.dev/llm-commits/#appending-to-the-prompt) for how the fragment renders and its project-config counterpart.
+# See the LLM commits guide
+# (https://worktrunk.dev/llm-commits/#appending-to-the-prompt) for how the
+# fragment renders and its project-config counterpart.
 #
 # ## User hooks
 #
-# See `wt hook` (https://worktrunk.dev/hook/) for hook types, execution order, template variables, and examples. User hooks apply to all projects; project hooks (https://worktrunk.dev/config/#project-hooks) apply only to that repository.
+# See `wt hook` (https://worktrunk.dev/hook/) for hook types, execution
+# order, template variables, and examples. User hooks apply to all projects;
+# project hooks (https://worktrunk.dev/config/#project-hooks) apply only to
+# that repository.

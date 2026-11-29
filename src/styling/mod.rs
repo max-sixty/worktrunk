@@ -40,9 +40,7 @@ pub use highlighting::{format_toml, highlight_code};
 pub use hyperlink::{Stream, hyperlink, strip_osc8_hyperlinks, supports_hyperlinks};
 pub use line::{BreakPolicy, StyledLine, StyledString, truncate_visible};
 pub use suggest::{suggest_command, suggest_command_in_dir};
-pub use wrap::{
-    LongWords, Prepared, Wrapped, spans_from_ansi, wrap_hanging, wrap_spans, wrap_styled_text,
-};
+pub use wrap::{LongWords, Prepared, spans_from_ansi, wrap_hanging, wrap_spans, wrap_styled_line};
 
 // ============================================================================
 // Verbosity
@@ -324,7 +322,7 @@ command = "npm install"
     fn test_wrap_text_unicode() {
         // Unicode characters should be handled correctly by width
         let text = "This line has emoji 🎉 and should wrap correctly when needed";
-        let result = wrap_styled_text(text, 30);
+        let result = wrap_styled_line(text, 30, &StyledLine::new(), None);
 
         // Should wrap
         assert!(result.len() > 1);
@@ -451,7 +449,7 @@ command = "npm install"
         // Without ANSI stripping, this would wrap prematurely because the raw string
         // (with escape codes) is ~70 chars. With proper ANSI stripping, the visual
         // width is only ~52 chars, so it should NOT wrap at width 60.
-        let result = wrap_styled_text(colored_text, 60);
+        let result = wrap_styled_line(colored_text, 60, &StyledLine::new(), None);
 
         assert_eq!(
             result.len(),
@@ -464,24 +462,24 @@ command = "npm install"
         );
 
         // Now test that it DOES wrap when visual width exceeds max_width
-        let result = wrap_styled_text(colored_text, 30);
+        let result = wrap_styled_line(colored_text, 30, &StyledLine::new(), None);
         assert!(
             result.len() > 1,
             "Should wrap into multiple lines when visual width (52) > max_width (30)"
         );
     }
 
-    // wrap_styled_text tests
+    // wrap_styled_line tests
     #[test]
-    fn test_wrap_styled_text_no_wrapping_needed() {
-        let result = wrap_styled_text("short line", 50);
+    fn test_wrap_styled_line_no_wrapping_needed() {
+        let result = wrap_styled_line("short line", 50, &StyledLine::new(), None);
         assert_eq!(result, vec!["short line"]);
     }
 
     #[test]
-    fn test_wrap_styled_text_at_word_boundary() {
+    fn test_wrap_styled_line_at_word_boundary() {
         let text = "This is a very long line that needs wrapping";
-        let result = wrap_styled_text(text, 20);
+        let result = wrap_styled_line(text, 20, &StyledLine::new(), None);
 
         // Should wrap into multiple lines
         assert!(result.len() > 1);
@@ -499,11 +497,11 @@ command = "npm install"
     }
 
     #[test]
-    fn test_wrap_styled_text_preserves_styles_across_breaks() {
+    fn test_wrap_styled_line_preserves_styles_across_breaks() {
         // Create styled text: bold text that spans multiple words
         let bold = Style::new().bold();
         let input = format!("{bold}This is bold text that will wrap{bold:#}");
-        let result = wrap_styled_text(&input, 15);
+        let result = wrap_styled_line(&input, 15, &StyledLine::new(), None);
 
         // Should wrap
         assert!(result.len() > 1);
@@ -516,15 +514,20 @@ command = "npm install"
     }
 
     #[test]
-    fn test_wrap_styled_text_single_long_word() {
+    fn test_wrap_styled_line_single_long_word() {
         // A single word longer than max_width should still be included
-        let result = wrap_styled_text("verylongwordthatcannotbewrapped", 10);
+        let result = wrap_styled_line(
+            "verylongwordthatcannotbewrapped",
+            10,
+            &StyledLine::new(),
+            None,
+        );
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], "verylongwordthatcannotbewrapped");
     }
 
     #[test]
-    fn test_wrap_styled_text_preserves_dim_across_wrap_points() {
+    fn test_wrap_styled_line_preserves_dim_across_wrap_points() {
         // Text after a wrap point keeps its dim styling: every piece of every
         // wrapped line opens the style it had in the input.
         let dim = Style::new().dimmed();
@@ -541,7 +544,7 @@ command = "npm install"
         );
 
         // Wrap at a width that forces a break in the middle of unhighlighted text
-        let result = wrap_styled_text(&styled, 40);
+        let result = wrap_styled_line(&styled, 40, &StyledLine::new(), None);
 
         // Should wrap into multiple lines
         assert!(

@@ -16,7 +16,7 @@
 //! tab advances to the next 8-column stop and stays a tab.
 
 use ansi_str::AnsiStr;
-use anstyle::{Ansi256Color, AnsiColor, Color, Effects, RgbColor, Style};
+use anstyle::{Ansi256Color, Color, Effects, RgbColor, Style};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -27,10 +27,11 @@ const TAB_STOP: usize = 8;
 /// The fewest columns that start a broken word at the end of a line.
 const MIN_CHUNK: usize = 3;
 
-/// The OSC 8 sequence that closes a hyperlink. [`spans_from_ansi`] writes
-/// every hyperlink boundary in this ST-terminated form, so the wrapper can
-/// tell an opener from a closer by its text.
-const HYPERLINK_CLOSE: &str = "\x1b]8;;\x1b\\";
+/// The OSC 8 sequence that closes a hyperlink, as `osc8` writes it.
+/// [`spans_from_ansi`] writes every hyperlink boundary in this ST-terminated
+/// form, so the wrapper can tell an opener from a closer by its text.
+static HYPERLINK_CLOSE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| osc8::Hyperlink::END.to_string());
 
 /// What to do with a word wider than its line.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,16 +43,6 @@ pub enum LongWords {
     /// next, never leaving a tail of one or two characters. Table cells take
     /// this, since their columns must stay aligned.
     Break,
-}
-
-/// The result of a layout: its lines, and how many breaks fell where a reader
-/// would rather they didn't.
-pub struct Wrapped {
-    pub lines: Vec<StyledLine>,
-    /// Words cut by force, which only [`LongWords::Break`] does.
-    pub broken_words: usize,
-    /// Breaks between two words of one inline code segment.
-    pub span_breaks: usize,
 }
 
 /// Text with its break opportunities found once, so it can be laid out at
@@ -70,18 +61,32 @@ struct Piece {
 
 /// A run of one segment's text. An escape (a hyperlink boundary) takes no
 /// columns.
-#[derive(Clone)]
 struct Atom {
     text: String,
     style: Option<Style>,
     breaks: BreakPolicy,
-    /// The index of the segment it came from.
-    segment: usize,
+}
+
+/// Copies count their bytes as work, so a test catches text copied per piece.
+impl Clone for Atom {
+    fn clone(&self) -> Self {
+        self.with_text(&self.text)
+    }
 }
 
 impl Atom {
     fn is_escape(&self) -> bool {
         self.text.starts_with('\x1b')
+    }
+
+    /// `text` with this atom's style and policy, copying none of its text.
+    fn with_text(&self, text: &str) -> Atom {
+        count_work(text.len());
+        Atom {
+            text: text.to_string(),
+            style: self.style,
+            breaks: self.breaks,
+        }
     }
 }
 
@@ -90,12 +95,11 @@ impl Prepared {
         let mut plain = String::new();
         let mut atoms: Vec<(usize, Atom)> = Vec::new();
         let mut policies: Vec<(usize, usize, BreakPolicy)> = Vec::new();
-        for (segment, span) in content.iter().enumerate() {
+        for span in content {
             let atom = Atom {
                 text: span.text.clone(),
                 style: span.style,
                 breaks: span.breaks,
-                segment,
             };
             if !atom.is_escape() {
                 policies.push((plain.len(), plain.len() + span.text.len(), span.breaks));
@@ -128,10 +132,7 @@ impl Prepared {
                 }
                 let end = breaks[piece].saturating_sub(offset).min(text.len());
                 let end = if end == 0 { text.len() } else { end };
-                pieces[piece].push(Atom {
-                    text: text[..end].to_string(),
-                    ..atom.clone()
-                });
+                pieces[piece].push(atom.with_text(&text[..end]));
                 offset += end;
                 text = &text[end..];
             }
@@ -141,12 +142,11 @@ impl Prepared {
         Self { pieces }
     }
 
-    /// The width of the widest word no wider than `limit`.
-    pub fn widest_word_within(&self, limit: usize) -> usize {
+    /// The width of the widest word, which layout breaks only by force.
+    pub fn widest_word(&self) -> usize {
         self.pieces
             .iter()
             .map(|p| width_of(&p.word, 0))
-            .filter(|&w| w <= limit)
             .max()
             .unwrap_or(0)
     }
@@ -162,16 +162,13 @@ impl Prepared {
         first: &StyledLine,
         rest: &StyledLine,
         long_words: LongWords,
-    ) -> Wrapped {
+    ) -> Vec<StyledLine> {
         let rest_width = prefix_width(rest);
         let mut lines = Vec::new();
         let mut line = first.clone();
         let mut column = prefix_width(first);
         let mut has_word = false;
         let mut pending: &[Atom] = &[];
-        let mut last_code_segment: Option<usize> = None;
-        let mut broken_words = 0;
-        let mut span_breaks = 0;
         // The opener of a hyperlink the text has opened and not yet closed.
         let mut open: Option<String> = None;
 
@@ -190,10 +187,6 @@ impl Prepared {
                 && column + space_width + word_width > width
                 && !fills
             {
-                let next = piece.word.iter().find(|a| !a.is_escape());
-                if next.is_some_and(|n| Some(n.segment) == last_code_segment) {
-                    span_breaks += 1;
-                }
                 next_line(&mut lines, &mut line, rest, &open);
                 column = rest_width;
                 has_word = false;
@@ -219,7 +212,6 @@ impl Prepared {
                 }
                 let mut chunks = break_word(&word, width - column, line_room);
                 word = chunks.pop().unwrap_or_default();
-                broken_words += usize::from(!chunks.is_empty());
                 for chunk in chunks {
                     for atom in &chunk {
                         push_atom(&mut line, atom, &mut open);
@@ -234,19 +226,9 @@ impl Prepared {
             }
             column += word_width;
             has_word = true;
-            last_code_segment = word
-                .iter()
-                .rev()
-                .find(|a| !a.is_escape())
-                .filter(|a| a.breaks == BreakPolicy::Code)
-                .map(|a| a.segment);
         }
         lines.push(line);
-        Wrapped {
-            lines,
-            broken_words,
-            span_breaks,
-        }
+        lines
     }
 }
 
@@ -258,21 +240,22 @@ pub fn wrap_spans(
     rest: &StyledLine,
     long_words: LongWords,
 ) -> Vec<StyledLine> {
-    Prepared::new(content)
-        .layout(width, first, rest, long_words)
-        .lines
+    Prepared::new(content).layout(width, first, rest, long_words)
 }
 
 /// Wrap an ANSI-styled line to `width`, hanging its continuations at its
 /// indent, behind `mark` when given. `first` prefixes the first line and counts
 /// toward the width, as it does in every continuation. A line that fits comes
-/// back unchanged, escapes and all, after `first`.
+/// back unchanged, escapes and all, after `first`, as does any line at width 0.
 pub fn wrap_styled_line(
     styled: &str,
     width: usize,
     first: &StyledLine,
     mark: Option<StyledString>,
 ) -> Vec<String> {
+    if width == 0 {
+        return vec![first.render() + styled];
+    }
     let lines = wrap_hanging(&spans_from_ansi(styled), width, first, mark);
     if lines.len() == 1 {
         return vec![first.render() + styled];
@@ -301,20 +284,17 @@ pub fn wrap_hanging(
     wrap_spans(spans, width, first, &rest, LongWords::Keep)
 }
 
-/// Wrap an ANSI-styled line to `width`, continuations hanging at its indent.
-/// A line that fits comes back unchanged.
-pub fn wrap_styled_text(styled: &str, width: usize) -> Vec<String> {
-    if width == 0 {
-        return vec![styled.to_string()];
-    }
-    wrap_styled_line(styled, width, &StyledLine::new(), None)
-}
-
 /// Read an ANSI-styled string into styled segments, in one pass of a VT
-/// parser (`anstyle-parse`). Every SGR parameter applies, selective resets
-/// included. A hyperlink's OSC 8 opener and closer, BEL- or ST-terminated,
-/// each become a segment of their own, written ST-terminated, which takes no
-/// columns. Tabs stay; other controls and escapes drop.
+/// parser (`anstyle-parse`).
+///
+/// SGR maps reset; bold, dim, italic, underline (with its `4:n` styles and
+/// `21`), blink, inverse, hidden and strikethrough, each with its reset; and
+/// the 16-color, 256-color and RGB foreground, background and underline
+/// colors, `;`- or `:`-separated. Other SGR codes, such as `53` (overline),
+/// drop. A hyperlink's OSC 8 opener and closer, BEL- or ST-terminated, each
+/// become a segment of their own, written ST-terminated, which takes no
+/// columns; the URI is rebuilt from the parser's parameters, of which it
+/// keeps 16. Tabs stay; other controls and escapes drop.
 pub fn spans_from_ansi(styled: &str) -> Vec<StyledString> {
     let mut reader = AnsiReader::default();
     let mut parser = anstyle_parse::Parser::<anstyle_parse::DefaultCharAccumulator>::new();
@@ -379,7 +359,7 @@ impl anstyle_parse::Perform for AnsiReader {
         let url =
             String::from_utf8_lossy(&params.get(2..).unwrap_or_default().join(&b';')).into_owned();
         self.spans.push(StyledString::raw(if url.is_empty() {
-            HYPERLINK_CLOSE.to_string()
+            HYPERLINK_CLOSE.clone()
         } else {
             format!("\x1b]8;{link_params};{url}\x1b\\")
         }));
@@ -423,16 +403,16 @@ fn apply_sgr(mut style: Style, params: &anstyle_parse::Params) -> Style {
             27 => style.effects(effects.remove(Effects::INVERT)),
             28 => style.effects(effects.remove(Effects::HIDDEN)),
             29 => style.effects(effects.remove(Effects::STRIKETHROUGH)),
-            code @ 30..=37 => style.fg_color(Some(ansi_color(code - 30, false))),
+            code @ 30..=37 => style.fg_color(ansi_color(code - 30, false)),
             38 => style.fg_color(extended()),
             39 => style.fg_color(None),
-            code @ 40..=47 => style.bg_color(Some(ansi_color(code - 40, false))),
+            code @ 40..=47 => style.bg_color(ansi_color(code - 40, false)),
             48 => style.bg_color(extended()),
             49 => style.bg_color(None),
             58 => style.underline_color(extended()),
             59 => style.underline_color(None),
-            code @ 90..=97 => style.fg_color(Some(ansi_color(code - 90, true))),
-            code @ 100..=107 => style.bg_color(Some(ansi_color(code - 100, true))),
+            code @ 90..=97 => style.fg_color(ansi_color(code - 90, true)),
+            code @ 100..=107 => style.bg_color(ansi_color(code - 100, true)),
             _ => style,
         };
     }
@@ -464,25 +444,9 @@ fn extended_color<'a>(param: &[u16], rest: &mut impl Iterator<Item = &'a [u16]>)
     }
 }
 
-fn ansi_color(index: u16, bright: bool) -> Color {
-    use AnsiColor::*;
-    let colors = [Black, Red, Green, Yellow, Blue, Magenta, Cyan, White];
-    let brights = [
-        BrightBlack,
-        BrightRed,
-        BrightGreen,
-        BrightYellow,
-        BrightBlue,
-        BrightMagenta,
-        BrightCyan,
-        BrightWhite,
-    ];
-    let index = usize::from(index.min(7));
-    Color::Ansi(if bright {
-        brights[index]
-    } else {
-        colors[index]
-    })
+fn ansi_color(index: u16, bright: bool) -> Option<Color> {
+    let color = Ansi256Color(u8::try_from(index).ok()?).into_ansi()?;
+    Some(Color::Ansi(color.bright(bright)))
 }
 
 /// Byte offsets where `plain` may break, ending with its length. `policies`
@@ -508,7 +472,7 @@ fn break_opportunities(plain: &str, policies: &[(usize, usize, BreakPolicy)]) ->
                 .flatten()
                 .any(|c| c.width() == Some(2));
             match policies.get(segment).map_or(BreakPolicy::Text, |p| p.2) {
-                BreakPolicy::Text | BreakPolicy::Comment => space || ideographic,
+                BreakPolicy::Text => space || ideographic,
                 BreakPolicy::Code => space,
                 BreakPolicy::Verbatim => false,
             }
@@ -527,13 +491,7 @@ fn split_trailing_space(atoms: Vec<Atom>) -> Piece {
         }
         let trimmed = atom.text.trim_end_matches([' ', '\t']).len();
         if trimmed < atom.text.len() {
-            piece.space.insert(
-                0,
-                Atom {
-                    text: atom.text[trimmed..].to_string(),
-                    ..atom.clone()
-                },
-            );
+            piece.space.insert(0, atom.with_text(&atom.text[trimmed..]));
             atom.text.truncate(trimmed);
         }
         if !atom.text.is_empty() {
@@ -593,7 +551,7 @@ fn next_line(
     open: &Option<String>,
 ) {
     if open.is_some() {
-        line.push(StyledString::raw(HYPERLINK_CLOSE));
+        line.push(StyledString::raw(HYPERLINK_CLOSE.as_str()));
     }
     lines.push(std::mem::replace(line, rest.clone()));
     if let Some(opener) = open {
@@ -605,7 +563,7 @@ fn next_line(
 /// and track the hyperlink an escape opens or closes.
 fn push_atom(line: &mut StyledLine, atom: &Atom, open: &mut Option<String>) {
     if atom.is_escape() {
-        if atom.text == HYPERLINK_CLOSE {
+        if atom.text == *HYPERLINK_CLOSE {
             *open = None;
         } else if atom.text.starts_with("\x1b]8;") {
             *open = Some(atom.text.clone());
@@ -735,19 +693,15 @@ fn break_word(word: &[Atom], room: usize, line: usize) -> Vec<Vec<Atom>> {
 /// The atoms that hold `graphemes`, a contiguous run of one word's.
 fn slice_atoms(word: &[Atom], graphemes: &[Grapheme]) -> Vec<Atom> {
     let mut atoms: Vec<Atom> = Vec::new();
+    let mut last_source = None;
     for g in graphemes {
         let source = &word[g.atom];
+        let text = &source.text[g.start..g.end];
         match atoms.last_mut() {
-            Some(last)
-                if last.segment == source.segment && !source.is_escape() && !last.is_escape() =>
-            {
-                last.text.push_str(&source.text[g.start..g.end]);
-            }
-            _ => atoms.push(Atom {
-                text: source.text[g.start..g.end].to_string(),
-                ..source.clone()
-            }),
+            Some(last) if last_source == Some(g.atom) => last.text.push_str(text),
+            _ => atoms.push(source.with_text(text)),
         }
+        last_source = Some(g.atom);
     }
     atoms
 }
@@ -766,6 +720,8 @@ fn count_work(_steps: usize) {
 
 #[cfg(test)]
 mod tests {
+    use anstyle::AnsiColor;
+
     use super::*;
 
     fn plain(lines: &[StyledLine]) -> Vec<String> {
@@ -924,10 +880,6 @@ mod tests {
             wrap("{{ worktree_path_of_branch(\"main\") }}", 19, brk),
             ["{{ worktree_path_", "of_branch(\"main\")", "}}"]
         );
-        // However many cuts a word takes, it counts as one broken word.
-        let none = StyledLine::new();
-        let cut = Prepared::new(&raw("abcdefghij")).layout(4, &none, &none, brk);
-        assert_eq!((cut.lines.len(), cut.broken_words), (3, 1));
     }
 
     /// A wrapped line neither starts nor ends with a space, wherever the
@@ -956,35 +908,20 @@ mod tests {
         }
     }
 
-    /// Breaks between two words of inline code are counted, so a table can
-    /// prefer widths that keep a code span whole.
+    /// A table's floor is the widest word as layout sees it: inline code
+    /// breaks at its spaces.
     #[test]
-    fn counts_breaks_inside_inline_code() {
+    fn widest_word_follows_the_break_policy() {
         let spans = vec![
             StyledString::raw("run "),
             StyledString::raw("wt config state marker").breaking(BreakPolicy::Code),
         ];
-        let none = StyledLine::new();
-        let prepared = Prepared::new(&spans);
-        assert_eq!(
-            prepared
-                .layout(16, &none, &none, LongWords::Keep)
-                .span_breaks,
-            1
-        );
-        assert_eq!(
-            prepared
-                .layout(26, &none, &none, LongWords::Keep)
-                .span_breaks,
-            0
-        );
-        assert_eq!(prepared.widest_word_within(usize::MAX), 6);
-        assert_eq!(prepared.widest_word_within(5), 5);
+        assert_eq!(Prepared::new(&spans).widest_word(), 6);
         // No line may end with `{{` or start with `}}`: a template is one word.
         let template = Prepared::new(&[
             StyledString::raw("{{ target_worktree_path }}").breaking(BreakPolicy::Code)
         ]);
-        assert_eq!(template.widest_word_within(usize::MAX), 26);
+        assert_eq!(template.widest_word(), 26);
     }
 
     /// A tab advances to the next 8-column stop and stays a tab; an indent of
@@ -1084,12 +1021,12 @@ mod tests {
         for n in [1024, 4096] {
             let japanese = "日本語の文章".chars().cycle().take(n).collect::<String>();
             assert!(
-                measure(&japanese, LongWords::Keep) <= 4 * n,
+                measure(&japanese, LongWords::Keep) <= 16 * n,
                 "{n} ideographs"
             );
             let token = "x".repeat(n);
             assert!(
-                measure(&token, LongWords::Break) <= 4 * n,
+                measure(&token, LongWords::Break) <= 16 * n,
                 "{n}-character token"
             );
         }
@@ -1097,12 +1034,15 @@ mod tests {
 
     /// ANSI input wraps through the same spans; a line that fits is untouched.
     #[test]
-    fn wrap_styled_text_reads_ansi() {
+    fn wrap_styled_line_reads_ansi() {
         let bold = Style::new().bold();
         let input = format!("  {bold}one two three{bold:#} four");
-        assert_eq!(wrap_styled_text(&input, 80), vec![input.clone()]);
         assert_eq!(
-            wrap_styled_text(&input, 12),
+            wrap_styled_line(&input, 80, &StyledLine::new(), None),
+            vec![input.clone()]
+        );
+        assert_eq!(
+            wrap_styled_line(&input, 12, &StyledLine::new(), None),
             [
                 format!("  {bold}one two{bold:#}"),
                 format!("  {bold}three{bold:#} four")

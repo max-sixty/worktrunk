@@ -328,8 +328,10 @@ copy = "wt step copy-ignored"
 By default the copy runs from the primary worktree into the current one — what a `post-start` hook needs, since the new worktree is where the hook runs. `--from` and `--to` name either end by branch, so a copy can run between two worktrees from anywhere:
 
 ```console
-$ wt step copy-ignored --from main --to feature   # between two named worktrees
-$ wt step copy-ignored --from feature             # from feature into the current worktree
+# between two named worktrees
+$ wt step copy-ignored --from main --to feature
+# from feature into the current worktree
+$ wt step copy-ignored --from feature
 ```
 
 A branch named by `--from` or `--to` must have a worktree.

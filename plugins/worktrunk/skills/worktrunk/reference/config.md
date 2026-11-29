@@ -175,17 +175,21 @@ Persistent flag values for `wt list`. Override on command line as needed.
 
 ```toml
 [list]
-summary = false    # Enable LLM branch summaries (requires [commit.generation])
+# Enable LLM branch summaries (requires [commit.generation])
+summary = false
 
 full = false       # Show CI status and LLM summaries (--full)
 branches = false   # Include branches without worktrees (--branches)
 remotes = false    # Include remote-only branches (--remotes)
 
-json-schema = 2    # JSON output schema: 2 (envelope, default) or 1 (bare array)
+# JSON output schema: 2 (envelope, default) or 1 (bare array)
+json-schema = 2
 
-columns = ["branch", "status", "ci", "path"]   # Columns to show, in order — built-ins or custom headers (omit for the default set)
+# Columns to show, in order — built-ins or custom headers (omit for the default set)
+columns = ["branch", "status", "ci", "path"]
 
-timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables
+# Wall-clock budget for the entire collect phase; 0 disables
+timeout-ms = 0
 ```
 
 `columns` selects and orders the columns the `wt list` table and the `wt switch`
@@ -231,8 +235,9 @@ renders each row's cell.
 [list.custom-columns.Ticket]
 template = "{{ vars.ticket }}"   # Required; the result is the cell text
 width = 20                       # Optional max display width (default: 40)
-priority = 9                     # Optional drop order when the terminal narrows;
-                                 # lower = kept longer (default: 9, the URL band)
+# Optional drop order when the terminal narrows; lower = kept longer
+# (default: 9, the URL band)
+priority = 9
 ```
 
 Templates may reference `{{ branch }}`, `{{ worktree_path }}`,
@@ -269,7 +274,8 @@ Shared by `wt step commit`, `wt step squash`, and `wt merge`.
 
 ```toml
 [commit]
-stage = "all"      # What to stage before commit: "all", "tracked", or "none"
+# What to stage before commit: "all", "tracked", or "none"
+stage = "all"
 ```
 
 ### Merge
@@ -278,12 +284,14 @@ Most flags are on by default. Set to false to change default behavior.
 
 ```toml
 [merge]
-squash = true      # Squash commits into one (--no-squash to preserve history)
+# Squash commits into one (--no-squash to preserve history)
+squash = true
 commit = true      # Commit uncommitted changes first (--no-commit to skip)
 rebase = true      # Rebase onto target before merge (--no-rebase to skip)
 remove = true      # Remove worktree after merge (--no-remove to keep)
 verify = true      # Run hooks (--no-hooks to skip)
-ff = true          # Fast-forward merge (--no-ff to create a merge commit instead)
+# Fast-forward merge (--no-ff to create a merge commit instead)
+ff = true
 ```
 
 ### Remove
@@ -292,7 +300,8 @@ Persistent flag values for `wt remove`. Override on command line as needed.
 
 ```toml
 [remove]
-delete-branch = true   # Delete branch after removal (--no-delete-branch to keep)
+# Delete branch after removal (--no-delete-branch to keep)
+delete-branch = true
 ```
 
 ### Switch
@@ -302,8 +311,10 @@ delete-branch = true   # Delete branch after removal (--no-delete-branch to keep
 cd = true          # Change directory after switching (--no-cd to skip)
 
 [switch.picker]
-pager = "delta --paging=never"   # Example: override git's core.pager for diff preview
-preview = true                   # Show the preview panel on open (Alt-p toggles)
+# Example: override git's core.pager for diff preview
+pager = "delta --paging=never"
+# Show the preview panel on open (Alt-p toggles)
+preview = true
 ```
 
 ### Step
@@ -370,8 +381,10 @@ Entries in `approvals.toml` match the same way, so a hand-written pattern entry 
 
 ```toml
 [projects."git.company.example/*"]
-forge.platform = "gitlab"                    # or "github", "gitea" (experimental), "azure-devops" (experimental)
-forge.hostname = "api.git.company.example"   # API host, when the remote's own host isn't it
+# or "github", "gitea" (experimental), "azure-devops" (experimental)
+forge.platform = "gitlab"
+# API host, when the remote's own host isn't it
+forge.hostname = "api.git.company.example"
 ```
 
 A repository's own `[forge]` block still wins over any entry here, field by field.
@@ -557,8 +570,10 @@ The forge is read from the remote's hostname: any host carrying `github`, `gitla
 
 ```toml
 [forge]
-platform = "github"  # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
-hostname = "github.example.com"  # Example: API host (GHE / self-hosted GitLab)
+# or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
+platform = "github"
+# Example: API host (GHE / self-hosted GitLab)
+hostname = "github.example.com"
 ```
 
 When many repositories share one self-hosted host, name it once in user config with a [pattern-keyed `[projects]` entry](https://worktrunk.dev/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins, field by field.
@@ -1073,7 +1088,8 @@ Approved commands are saved to `~/.config/worktrunk/approvals.toml`. Re-approval
 {
   "state": "approval_required",
   "commands": [
-    {"phase": "post-start", "name": "dev", "template": "npm run dev", "approved": false},
+    {"phase": "post-start", "name": "dev", "template": "npm run dev",
+     "approved": false},
     {"phase": "pre-merge", "template": "cargo test", "approved": true}
   ],
   "stale": ["some removed command"]

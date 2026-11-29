@@ -217,17 +217,21 @@ See LLM commits docs for setup and Custom prompt templates for template customiz
 Persistent flag values for [2mwt list[0m. Override on command line as needed.
 
 [107m [0m [2m[36m[list][0m
-[107m [0m [2msummary = [0m[2m[33mfalse[0m[2m    [0m[2m# Enable LLM branch summaries (requires [commit.generation])[0m
+[107m [0m [2m# Enable LLM branch summaries (requires [commit.generation])[0m
+[107m [0m [2msummary = [0m[2m[33mfalse[0m
 [107m [0m 
 [107m [0m [2mfull = [0m[2m[33mfalse[0m[2m       [0m[2m# Show CI status and LLM summaries (--full)[0m
 [107m [0m [2mbranches = [0m[2m[33mfalse[0m[2m   [0m[2m# Include branches without worktrees (--branches)[0m
 [107m [0m [2mremotes = [0m[2m[33mfalse[0m[2m    [0m[2m# Include remote-only branches (--remotes)[0m
 [107m [0m 
-[107m [0m [2mjson-schema = [0m[2m[33m2[0m[2m    [0m[2m# JSON output schema: 2 (envelope, default) or 1 (bare array)[0m
+[107m [0m [2m# JSON output schema: 2 (envelope, default) or 1 (bare array)[0m
+[107m [0m [2mjson-schema = [0m[2m[33m2[0m
 [107m [0m 
-[107m [0m [2mcolumns = [[0m[2m[32m"branch"[0m[2m, [0m[2m[32m"status"[0m[2m, [0m[2m[32m"ci"[0m[2m, [0m[2m[32m"path"[0m[2m]   [0m[2m# Columns to show, in order — built-ins or custom headers (omit for the default set)[0m
+[107m [0m [2m# Columns to show, in order — built-ins or custom headers (omit for the default set)[0m
+[107m [0m [2mcolumns = [[0m[2m[32m"branch"[0m[2m, [0m[2m[32m"status"[0m[2m, [0m[2m[32m"ci"[0m[2m, [0m[2m[32m"path"[0m[2m][0m
 [107m [0m 
-[107m [0m [2mtimeout-ms = [0m[2m[33m0[0m[2m     [0m[2m# Wall-clock budget for the entire collect phase; 0 disables[0m
+[107m [0m [2m# Wall-clock budget for the entire collect phase; 0 disables[0m
+[107m [0m [2mtimeout-ms = [0m[2m[33m0[0m
 
 [2mcolumns[0m selects and orders the columns the [2mwt list[0m table and the [2mwt switch[0m picker render; [2m--format json[0m ignores it and always emits every field. Omit it for the default set. It is meant to drive a per-invocation alias ([2mwt --config-set 'list.columns=[…]' list[0m), giving a named view without disturbing the default [2mwt list[0m. A static setting works but pins one layout over a table that otherwise adapts to [2m--full[0m and terminal width.
 
@@ -258,8 +262,9 @@ Custom columns add per-branch context to the [2mwt list[0m table. Each [2m[li
 [107m [0m [2m[36m[list.custom-columns.Ticket][0m
 [107m [0m [2mtemplate = [0m[2m[32m"{{ vars.ticket }}"[0m[2m   [0m[2m# Required; the result is the cell text[0m
 [107m [0m [2mwidth = [0m[2m[33m20[0m[2m                       [0m[2m# Optional max display width (default: 40)[0m
-[107m [0m [2mpriority = [0m[2m[33m9[0m[2m                     [0m[2m# Optional drop order when the terminal narrows;[0m
-[107m [0m [2m                                 [0m[2m# lower = kept longer (default: 9, the URL band)[0m
+[107m [0m [2m# Optional drop order when the terminal narrows; lower = kept longer[0m
+[107m [0m [2m# (default: 9, the URL band)[0m
+[107m [0m [2mpriority = [0m[2m[33m9[0m
 
 Templates may reference [2m{{ branch }}[0m, [2m{{ worktree_path }}[0m, [2m{{ worktree_name }}[0m (empty for branch-only rows), and two per-branch namespaces:
 
@@ -281,26 +286,30 @@ A [2mJira[0m column reading a key kept in git config, and a [2mSummary[0m co
 Shared by [2mwt step commit[0m, [2mwt step squash[0m, and [2mwt merge[0m.
 
 [107m [0m [2m[36m[commit][0m
-[107m [0m [2mstage = [0m[2m[32m"all"[0m[2m      [0m[2m# What to stage before commit: "all", "tracked", or "none"[0m
+[107m [0m [2m# What to stage before commit: "all", "tracked", or "none"[0m
+[107m [0m [2mstage = [0m[2m[32m"all"[0m
 
 [32mMerge[0m
 
 Most flags are on by default. Set to false to change default behavior.
 
 [107m [0m [2m[36m[merge][0m
-[107m [0m [2msquash = [0m[2m[33mtrue[0m[2m      [0m[2m# Squash commits into one (--no-squash to preserve history)[0m
+[107m [0m [2m# Squash commits into one (--no-squash to preserve history)[0m
+[107m [0m [2msquash = [0m[2m[33mtrue[0m
 [107m [0m [2mcommit = [0m[2m[33mtrue[0m[2m      [0m[2m# Commit uncommitted changes first (--no-commit to skip)[0m
 [107m [0m [2mrebase = [0m[2m[33mtrue[0m[2m      [0m[2m# Rebase onto target before merge (--no-rebase to skip)[0m
 [107m [0m [2mremove = [0m[2m[33mtrue[0m[2m      [0m[2m# Remove worktree after merge (--no-remove to keep)[0m
 [107m [0m [2mverify = [0m[2m[33mtrue[0m[2m      [0m[2m# Run hooks (--no-hooks to skip)[0m
-[107m [0m [2mff = [0m[2m[33mtrue[0m[2m          [0m[2m# Fast-forward merge (--no-ff to create a merge commit instead)[0m
+[107m [0m [2m# Fast-forward merge (--no-ff to create a merge commit instead)[0m
+[107m [0m [2mff = [0m[2m[33mtrue[0m
 
 [32mRemove[0m
 
 Persistent flag values for [2mwt remove[0m. Override on command line as needed.
 
 [107m [0m [2m[36m[remove][0m
-[107m [0m [2mdelete-branch = [0m[2m[33mtrue[0m[2m   [0m[2m# Delete branch after removal (--no-delete-branch to keep)[0m
+[107m [0m [2m# Delete branch after removal (--no-delete-branch to keep)[0m
+[107m [0m [2mdelete-branch = [0m[2m[33mtrue[0m
 
 [32mSwitch[0m
 
@@ -308,8 +317,10 @@ Persistent flag values for [2mwt remove[0m. Override on command line as needed
 [107m [0m [2mcd = [0m[2m[33mtrue[0m[2m          [0m[2m# Change directory after switching (--no-cd to skip)[0m
 [107m [0m 
 [107m [0m [2m[36m[switch.picker][0m
-[107m [0m [2mpager = [0m[2m[32m"delta --paging=never"[0m[2m   [0m[2m# Example: override git's core.pager for diff preview[0m
-[107m [0m [2mpreview = [0m[2m[33mtrue[0m[2m                   [0m[2m# Show the preview panel on open (Alt-p toggles)[0m
+[107m [0m [2m# Example: override git's core.pager for diff preview[0m
+[107m [0m [2mpager = [0m[2m[32m"delta --paging=never"[0m
+[107m [0m [2m# Show the preview panel on open (Alt-p toggles)[0m
+[107m [0m [2mpreview = [0m[2m[33mtrue[0m
 
 [32mStep[0m
 
@@ -367,8 +378,10 @@ Entries in [2mapprovals.toml[0m match the same way, so a hand-written pattern 
 [2mforge[0m names the forge for the matched repositories — the user-level counterpart of the project config's forge platform block, for a self-hosted host whose name carries no [2mgithub[0m, [2mgitlab[0m, or [2mgitea[0m for detection to read.
 
 [107m [0m [2m[36m[projects."git.company.example/*"][0m
-[107m [0m [2mforge.platform = [0m[2m[32m"gitlab"[0m[2m                    [0m[2m# or "github", "gitea" (experimental), "azure-devops" (experimental)[0m
-[107m [0m [2mforge.hostname = [0m[2m[32m"api.git.company.example"[0m[2m   [0m[2m# API host, when the remote's own host isn't it[0m
+[107m [0m [2m# or "github", "gitea" (experimental), "azure-devops" (experimental)[0m
+[107m [0m [2mforge.platform = [0m[2m[32m"gitlab"[0m
+[107m [0m [2m# API host, when the remote's own host isn't it[0m
+[107m [0m [2mforge.hostname = [0m[2m[32m"api.git.company.example"[0m
 
 A repository's own [2m[forge][0m block still wins over any entry here, field by field.
 
@@ -534,8 +547,10 @@ URL column in [2mwt list[0m (dimmed when port not listening):
 The forge is read from the remote's hostname: any host carrying [2mgithub[0m, [2mgitlab[0m, or [2mgitea[0m anywhere in it, plus the Azure DevOps service domains. Name the forge explicitly for a host carrying none of those, such as a Forgejo instance at [2mforge.example.com[0m:
 
 [107m [0m [2m[36m[forge][0m
-[107m [0m [2mplatform = [0m[2m[32m"github"[0m[2m  [0m[2m# or "gitlab", "gitea" (experimental), "azure-devops" (experimental)[0m
-[107m [0m [2mhostname = [0m[2m[32m"github.example.com"[0m[2m  [0m[2m# Example: API host (GHE / self-hosted GitLab)[0m
+[107m [0m [2m# or "gitlab", "gitea" (experimental), "azure-devops" (experimental)[0m
+[107m [0m [2mplatform = [0m[2m[32m"github"[0m
+[107m [0m [2m# Example: API host (GHE / self-hosted GitLab)[0m
+[107m [0m [2mhostname = [0m[2m[32m"github.example.com"[0m
 
 When many repositories share one self-hosted host, name it once in user config with a pattern-keyed [2m[projects][0m entry instead of repeating this block in each repo. A repository's own [2m[forge][0m still wins, field by field.
 

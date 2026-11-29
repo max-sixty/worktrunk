@@ -12,14 +12,13 @@ use super::line::{BreakPolicy, StyledLine, StyledString};
 
 /// Highlight a code block in `language`, one styled line per source line.
 ///
-/// Code segments are [`BreakPolicy::Verbatim`] and comments
-/// [`BreakPolicy::Comment`], as the highlighter's own tokens say. `console` is
-/// a shell session: lines starting with `$ ` are commands, highlighted as bash
+/// Code, comments included, is [`BreakPolicy::Verbatim`]. `console` is a
+/// shell session: lines starting with `$ ` are commands, highlighted as bash
 /// with the prompt dropped so a reader can paste them, and a command continues
-/// onto the next line after a trailing backslash. Every other line is the
-/// commands' output, there to be read: dim [`BreakPolicy::Text`], as is a
-/// block with no language or `text`. Other languages with no highlighter are
-/// dim and verbatim.
+/// onto the next line after a trailing backslash; a line starting with `#` is
+/// a comment among them. Every other line is the commands' output, there to
+/// be read: dim [`BreakPolicy::Text`], as is a block with no language or
+/// `text`. Other languages with no highlighter are dim and verbatim.
 pub fn highlight_code(language: &str, code: &str) -> Vec<StyledLine> {
     match language {
         "toml" => highlight_synoptic(code, "toml"),
@@ -57,6 +56,9 @@ fn highlight_console(code: &str) -> Vec<StyledLine> {
                     command.push(lines[i]);
                 }
                 highlighted.extend(highlight_bash(&command.join("\n")));
+            }
+            None if lines[i].trim_start().starts_with('#') => {
+                highlighted.extend(highlight_bash(lines[i]));
             }
             None => highlighted.push(dim_line(lines[i], BreakPolicy::Text)),
         }
@@ -239,9 +241,8 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
         )
         .expect("highlighting valid UTF-8 should not fail");
 
-    // Code is verbatim; a comment's text may wrap (see `LineFit::Reflow`).
     let mut lines = vec![StyledLine::new()];
-    let mut push = |text: &str, style: Style, breaks: BreakPolicy| {
+    let mut push = |text: &str, style: Style| {
         for (i, part) in text.split('\n').enumerate() {
             if i > 0 {
                 lines.push(StyledLine::new());
@@ -251,10 +252,8 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
             }
             let line = lines.last_mut().expect("lines starts non-empty");
             match line.segments.last_mut() {
-                Some(last) if last.style == Some(style) && last.breaks == breaks => {
-                    last.text.push_str(part)
-                }
-                _ => line.push(StyledString::styled(part, style).breaking(breaks)),
+                Some(last) if last.style == Some(style) => last.text.push_str(part),
+                _ => line.push(StyledString::styled(part, style).breaking(BreakPolicy::Verbatim)),
             }
         }
     };
@@ -263,7 +262,6 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
     // `{{ }}` renders as a string whether it sits inside one or stands bare.
     let mut pending_highlight: Option<usize> = None;
     let mut active_style: Option<Style> = None;
-    let mut in_comment = false;
     let mut ate_tpl_boundary = false;
 
     for event in highlights {
@@ -286,34 +284,26 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
                 let is_placeholder = text == tpl_close || text == tpl_open;
                 if let Some(idx) = pending_highlight.take()
                     && let Some(name) = highlight_names.get(idx)
+                    && let Some(style) = bash_token_style(name)
+                    && !is_placeholder
                 {
-                    in_comment = *name == "comment";
-                    if let Some(style) = bash_token_style(name)
-                        && !is_placeholder
-                    {
-                        active_style = Some(style);
-                    }
+                    active_style = Some(style);
                 }
                 let base = active_style.unwrap_or(dim);
-                let breaks = if in_comment {
-                    BreakPolicy::Comment
-                } else {
-                    BreakPolicy::Verbatim
-                };
 
                 while !text.is_empty() {
                     let open = text.find(&tpl_open).map(|at| (at, true));
                     let close = text.find(&tpl_close).map(|at| (at, false));
                     let Some((at, is_open)) = [open, close].into_iter().flatten().min() else {
-                        push(text, base, breaks);
+                        push(text, base);
                         break;
                     };
-                    push(&text[..at], base, breaks);
+                    push(&text[..at], base);
                     if is_open {
-                        push("{{", string_style, breaks);
+                        push("{{", string_style);
                         text = &text[at + tpl_open.len()..];
                     } else {
-                        push("}}", string_style, breaks);
+                        push("}}", string_style);
                         text = &text[at + tpl_close.len()..];
                         match text.strip_prefix(' ') {
                             Some(rest) => text = rest,
@@ -328,7 +318,6 @@ pub(super) fn highlight_bash(content: &str) -> Vec<StyledLine> {
             HighlightEvent::HighlightEnd => {
                 pending_highlight = None;
                 active_style = None;
-                in_comment = false;
             }
         }
     }
@@ -414,12 +403,9 @@ fn highlight_synoptic(content: &str, extension: &str) -> Vec<StyledLine> {
                     && kind.as_deref() == Some("string")
                     && followed_by_colon(y, i);
                 let style = kind.as_deref().filter(|_| !key).and_then(token_style);
-                let breaks = match kind.as_deref() {
-                    Some("comment") => BreakPolicy::Comment,
-                    _ => BreakPolicy::Verbatim,
-                };
                 styled.push(
-                    StyledString::styled(text.as_str(), style.unwrap_or(dim)).breaking(breaks),
+                    StyledString::styled(text.as_str(), style.unwrap_or(dim))
+                        .breaking(BreakPolicy::Verbatim),
                 );
             }
             styled

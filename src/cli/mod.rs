@@ -410,25 +410,9 @@ pub(crate) struct SwitchArgs {
     /// to an existing worktree.
     ///
     /// A variable inside a shell body is substituted before that shell parses
-    /// it, so a path with spaces splits into several arguments. Pass it as a
-    /// separate argument instead — `sh` binds the first one to `$0`, so the
-    /// path arrives as `$1`:
-    ///
-    /// ```sh
-    /// wt switch feature -x sh -- -c 'cd "$1" && npm test' sh '{{ worktree_path }}'
-    /// ```
-    ///
-    /// Especially useful with shell aliases:
-    ///
-    /// ```sh
-    /// alias wsc='wt switch --create -x claude'
-    /// wsc feature-branch -- 'Fix GH #322'
-    /// ```
-    ///
-    /// Then `wsc feature-branch` creates the worktree and launches Claude
-    /// Code. Arguments after `--` are passed to the command, so
-    /// `wsc feature -- 'Fix GH #322'` runs `claude 'Fix GH #322'`,
-    /// starting Claude with a prompt.
+    /// it, so a path with spaces splits into several arguments; pass it as a
+    /// separate argument instead. Arguments after `--` are passed to the
+    /// command. See "Running a program after switching" below for both.
     ///
     /// Template example: `-x code -- '{{ worktree_path }}'` opens VS Code
     /// at the worktree, `-x tmux -- new -s '{{ branch | sanitize }}'` starts
@@ -659,7 +643,8 @@ $ wt switch -                      # Previous worktree (like cd -)
 $ wt switch --create new-feature   # Create new branch and worktree
 $ wt switch --create hotfix --base production
 $ wt switch pr:123                 # Switch to PR #123's branch
-$ wt switch https://github.com/owner/repo/pull/123   # ...or paste the PR's URL
+# ...or paste the PR's URL
+$ wt switch https://github.com/owner/repo/pull/123
 ```
 
 ## Creating a branch
@@ -681,7 +666,8 @@ If the branch already has a worktree, `wt switch` changes directories to it. Oth
 5. Spawns [post-start](/hook/#hook-types) and [post-switch hooks](/hook/#hook-types) in the background
 
 ```console
-$ wt switch feature                        # Existing branch → creates worktree
+# Existing branch → creates worktree
+$ wt switch feature
 $ wt switch --create feature               # New branch and worktree
 $ wt switch --create fix --base release    # New branch from release
 $ wt switch --create temp --no-hooks       # Skip hooks
@@ -784,8 +770,10 @@ The `pr:<number>` / `mr:<number>` shortcut and the PR/MR's web URL both resolve 
 $ wt switch pr:101                                  # GitHub PR #101
 $ wt switch https://github.com/owner/repo/pull/101  # ...the same PR, by URL
 $ wt switch mr:101                                  # GitLab MR !101
-$ wt switch https://gitlab.com/owner/repo/-/merge_requests/101  # ...the same MR, by URL
-$ wt switch --prs                                   # Browse open PRs/MRs in the picker
+# ...the same MR, by URL
+$ wt switch https://gitlab.com/owner/repo/-/merge_requests/101
+# Browse open PRs/MRs in the picker
+$ wt switch --prs
 ```
 
 Both work anywhere a branch is accepted, including `--base`. The `--create` flag cannot be used with a PR/MR reference since the branch already exists.
@@ -795,6 +783,23 @@ If the PR or MR is on a fork, the local branch uses its branch name directly, so
 The `--prs` flag adds the repository's open PRs (GitHub) or MRs (GitLab) that aren't already in the interactive picker. Selecting one switches to it as `pr:<number>` / `mr:<number>` would.
 
 Requires `gh` (GitHub), `glab` (GitLab), or an equivalent CLI installed and authenticated; see [forge platform](/config/#forge-platform) for Gitea, Azure DevOps, and other supported platforms.
+
+## Running a program after switching
+
+`--execute` (`-x`) runs one program in the worktree after switching. A variable inside a shell body is substituted before that shell parses it, so a path with spaces splits into several arguments. Pass it as a separate argument instead — `sh` binds the first one to `$0`, so the path arrives as `$1`:
+
+```sh
+wt switch feature -x sh -- -c 'cd "$1" && npm test' sh '{{ worktree_path }}'
+```
+
+`-x` is especially useful with shell aliases:
+
+```sh
+alias wsc='wt switch --create -x claude'
+wsc feature-branch -- 'Fix GH #322'
+```
+
+Then `wsc feature-branch` creates the worktree and launches Claude Code. Arguments after `--` are passed to the command, so `wsc feature -- 'Fix GH #322'` runs `claude 'Fix GH #322'`, starting Claude with a prompt.
 
 ## When wt switch fails
 
@@ -2203,17 +2208,21 @@ Persistent flag values for `wt list`. Override on command line as needed.
 
 ```toml
 [list]
-summary = false    # Enable LLM branch summaries (requires [commit.generation])
+# Enable LLM branch summaries (requires [commit.generation])
+summary = false
 
 full = false       # Show CI status and LLM summaries (--full)
 branches = false   # Include branches without worktrees (--branches)
 remotes = false    # Include remote-only branches (--remotes)
 
-json-schema = 2    # JSON output schema: 2 (envelope, default) or 1 (bare array)
+# JSON output schema: 2 (envelope, default) or 1 (bare array)
+json-schema = 2
 
-columns = ["branch", "status", "ci", "path"]   # Columns to show, in order — built-ins or custom headers (omit for the default set)
+# Columns to show, in order — built-ins or custom headers (omit for the default set)
+columns = ["branch", "status", "ci", "path"]
 
-timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables
+# Wall-clock budget for the entire collect phase; 0 disables
+timeout-ms = 0
 ```
 
 `columns` selects and orders the columns the `wt list` table and the `wt switch`
@@ -2259,8 +2268,9 @@ renders each row's cell.
 [list.custom-columns.Ticket]
 template = "{{ vars.ticket }}"   # Required; the result is the cell text
 width = 20                       # Optional max display width (default: 40)
-priority = 9                     # Optional drop order when the terminal narrows;
-                                 # lower = kept longer (default: 9, the URL band)
+# Optional drop order when the terminal narrows; lower = kept longer
+# (default: 9, the URL band)
+priority = 9
 ```
 
 Templates may reference `{{ branch }}`, `{{ worktree_path }}`,
@@ -2297,7 +2307,8 @@ Shared by `wt step commit`, `wt step squash`, and `wt merge`.
 
 ```toml
 [commit]
-stage = "all"      # What to stage before commit: "all", "tracked", or "none"
+# What to stage before commit: "all", "tracked", or "none"
+stage = "all"
 ```
 
 ### Merge
@@ -2306,12 +2317,14 @@ Most flags are on by default. Set to false to change default behavior.
 
 ```toml
 [merge]
-squash = true      # Squash commits into one (--no-squash to preserve history)
+# Squash commits into one (--no-squash to preserve history)
+squash = true
 commit = true      # Commit uncommitted changes first (--no-commit to skip)
 rebase = true      # Rebase onto target before merge (--no-rebase to skip)
 remove = true      # Remove worktree after merge (--no-remove to keep)
 verify = true      # Run hooks (--no-hooks to skip)
-ff = true          # Fast-forward merge (--no-ff to create a merge commit instead)
+# Fast-forward merge (--no-ff to create a merge commit instead)
+ff = true
 ```
 
 ### Remove
@@ -2320,7 +2333,8 @@ Persistent flag values for `wt remove`. Override on command line as needed.
 
 ```toml
 [remove]
-delete-branch = true   # Delete branch after removal (--no-delete-branch to keep)
+# Delete branch after removal (--no-delete-branch to keep)
+delete-branch = true
 ```
 
 ### Switch
@@ -2330,8 +2344,10 @@ delete-branch = true   # Delete branch after removal (--no-delete-branch to keep
 cd = true          # Change directory after switching (--no-cd to skip)
 
 [switch.picker]
-pager = "delta --paging=never"   # Example: override git's core.pager for diff preview
-preview = true                   # Show the preview panel on open (Alt-p toggles)
+# Example: override git's core.pager for diff preview
+pager = "delta --paging=never"
+# Show the preview panel on open (Alt-p toggles)
+preview = true
 ```
 
 ### Step
@@ -2398,8 +2414,10 @@ Entries in `approvals.toml` match the same way, so a hand-written pattern entry 
 
 ```toml
 [projects."git.company.example/*"]
-forge.platform = "gitlab"                    # or "github", "gitea" (experimental), "azure-devops" (experimental)
-forge.hostname = "api.git.company.example"   # API host, when the remote's own host isn't it
+# or "github", "gitea" (experimental), "azure-devops" (experimental)
+forge.platform = "gitlab"
+# API host, when the remote's own host isn't it
+forge.hostname = "api.git.company.example"
 ```
 
 A repository's own `[forge]` block still wins over any entry here, field by field.
@@ -2585,8 +2603,10 @@ The forge is read from the remote's hostname: any host carrying `github`, `gitla
 
 ```toml
 [forge]
-platform = "github"  # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
-hostname = "github.example.com"  # Example: API host (GHE / self-hosted GitLab)
+# or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
+platform = "github"
+# Example: API host (GHE / self-hosted GitLab)
+hostname = "github.example.com"
 ```
 
 When many repositories share one self-hosted host, name it once in user config with a [pattern-keyed `[projects]` entry](/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins, field by field.

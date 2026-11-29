@@ -84,16 +84,7 @@ Usage: [1m[36mwt switch[0m [36m[OPTIONS][0m [36m[BRANCH][0m [1m[36m[--
 
           Supports ]8;;https://worktrunk.dev/hook/#template-variables\[4mhook template variables]8;;\[0m ([1m{{ branch }}[0m, [1m{{ worktree_path }}[0m, etc.) and filters. [1m{{ base }}[0m and [1m{{ base_worktree_path }}[0m describe the source: the selected base with [1m--create[0m, or the invoking worktree when switching to an existing worktree.[0m
 
-          A variable inside a shell body is substituted before that shell parses it, so a path with spaces splits into several arguments. Pass it as a separate argument instead — [1msh[0m binds the first one to [1m$0[0m, so the path arrives as [1m$1[0m:[0m
-
-            [1m[1mwt switch feature -x sh -- -c 'cd "$1" && npm test' sh '{{ worktree_path }}'[0m
-
-          Especially useful with shell aliases:[0m
-
-            [1m[1malias wsc='wt switch --create -x claude'[0m
-            [1mwsc feature-branch -- 'Fix GH #322'[0m
-
-          Then [1mwsc feature-branch[0m creates the worktree and launches Claude Code. Arguments after [1m--[0m are passed to the command, so [1mwsc feature -- 'Fix GH #322'[0m runs [1mclaude 'Fix GH #322'[0m, starting Claude with a prompt.[0m
+          A variable inside a shell body is substituted before that shell parses it, so a path with spaces splits into several arguments; pass it as a separate argument instead. Arguments after [1m--[0m are passed to the command. See "Running a program after switching" below for both.[0m
 
           Template example: [1m-x code -- '{{ worktree_path }}'[0m opens VS Code at the worktree, [1m-x tmux -- new -s '{{ branch | sanitize }}'[0m starts a tmux session named after the branch.[0m
 
@@ -151,12 +142,13 @@ Worktrees are addressed by branch name; paths are computed from a configurable t
 
 [1m[32mExamples[0m
 
-[107m [0m [2m[34mwt[0m[2m switch feature-auth           [0m[2m# Switch to worktree[0m
-[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m-[0m[2m                      [0m[2m# Previous worktree (like cd -)[0m
-[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m new-feature   [0m[2m# Create new branch and worktree[0m
+[107m [0m [2m[34mwt[0m[2m switch feature-auth           # Switch to worktree[0m
+[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m-[0m[2m                      # Previous worktree (like cd -)[0m
+[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m new-feature   # Create new branch and worktree[0m
 [107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m hotfix [0m[2m[36m--base[0m[2m production[0m
-[107m [0m [2m[34mwt[0m[2m switch pr:123                 [0m[2m# Switch to PR #123's branch[0m
-[107m [0m [2m[34mwt[0m[2m switch https://github.com/owner/repo/pull/123   [0m[2m# ...or paste the PR's URL[0m
+[107m [0m [2m[34mwt[0m[2m switch pr:123                 # Switch to PR #123's branch[0m
+[107m [0m [2m# ...or paste the PR's URL[0m
+[107m [0m [2m[34mwt[0m[2m switch https://github.com/owner/repo/pull/123[0m
 
 [1m[32mCreating a branch[0m
 
@@ -176,18 +168,19 @@ If the branch already has a worktree, [2mwt switch[0m changes directories to i
 4. Runs pre-start hooks, blocking until complete
 5. Spawns post-start and post-switch hooks in the background
 
-[107m [0m [2m[34mwt[0m[2m switch feature                        [0m[2m# Existing branch → creates worktree[0m
-[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m feature               [0m[2m# New branch and worktree[0m
-[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m fix [0m[2m[36m--base[0m[2m release    [0m[2m# New branch from release[0m
-[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m temp [0m[2m[36m--no-hooks[0m[2m       [0m[2m# Skip hooks[0m
+[107m [0m [2m# Existing branch → creates worktree[0m
+[107m [0m [2m[34mwt[0m[2m switch feature[0m
+[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m feature               # New branch and worktree[0m
+[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m fix [0m[2m[36m--base[0m[2m release    # New branch from release[0m
+[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m temp [0m[2m[36m--no-hooks[0m[2m       # Skip hooks[0m
 
 [32mCustom path [experimental][0m
 
 [2m--path[0m places one worktree outside the [2mworktree-path[0m template, keeping the branch name intact:
 
 [107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m feature/JIRA-1234 [0m[2m[36m--path[0m[2m ../dark-mode[0m
-[107m [0m [2m[34mwt[0m[2m switch ../dark-mode                   [0m[2m# Switch by path...[0m
-[107m [0m [2m[34mwt[0m[2m switch feature/JIRA-1234              [0m[2m# ...or by branch[0m
+[107m [0m [2m[34mwt[0m[2m switch ../dark-mode                   # Switch by path...[0m
+[107m [0m [2m[34mwt[0m[2m switch feature/JIRA-1234              # ...or by branch[0m
 
 Other commands reach it by branch or path as usual. [2mwt list[0m marks it [2m⚐[0m, since it isn't at the path its branch implies, and [2mwt step relocate[0m offers to move it back to the template path.
 
@@ -205,12 +198,12 @@ Worktrees are addressed by branch name, and every argument that takes one also a
  [2mpr:{N}[0m   GitHub PR #N's branch         
  [2mmr:{N}[0m   GitLab MR !N's branch         
 
-[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m-[0m[2m                           [0m[2m# Back to previous[0m
-[107m [0m [2m[34mwt[0m[2m switch ^                           [0m[2m# Default branch worktree[0m
-[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m fix [0m[2m[36m--base=@[0m[2m       [0m[2m# Branch from current HEAD[0m
-[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m fix [0m[2m[36m--base=pr:123[0m[2m  [0m[2m# Branch from PR #123's head[0m
-[107m [0m [2m[34mwt[0m[2m switch pr:123                      [0m[2m# PR #123's branch[0m
-[107m [0m [2m[34mwt[0m[2m switch mr:101                      [0m[2m# MR !101's branch[0m
+[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m-[0m[2m                           # Back to previous[0m
+[107m [0m [2m[34mwt[0m[2m switch ^                           # Default branch worktree[0m
+[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m fix [0m[2m[36m--base=@[0m[2m       # Branch from current HEAD[0m
+[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m fix [0m[2m[36m--base=pr:123[0m[2m  # Branch from PR #123's head[0m
+[107m [0m [2m[34mwt[0m[2m switch pr:123                      # PR #123's branch[0m
+[107m [0m [2m[34mwt[0m[2m switch mr:101                      # MR !101's branch[0m
 
 Shortcuts also apply to [2m--base[0m.
 
@@ -267,11 +260,13 @@ The comparison base is the merge-base with the default branch, or with its upstr
 
 The [2mpr:<number>[0m / [2mmr:<number>[0m shortcut and the PR/MR's web URL both resolve to its branch. For same-repo PRs/MRs, worktrunk switches to the branch directly. For fork PRs/MRs, it fetches the ref ([2mrefs/pull/N/head[0m or [2mrefs/merge-requests/N/head[0m) and configures [2mpushRemote[0m to the fork URL.
 
-[107m [0m [2m[34mwt[0m[2m switch pr:101                                  [0m[2m# GitHub PR #101[0m
-[107m [0m [2m[34mwt[0m[2m switch https://github.com/owner/repo/pull/101  [0m[2m# ...the same PR, by URL[0m
-[107m [0m [2m[34mwt[0m[2m switch mr:101                                  [0m[2m# GitLab MR !101[0m
-[107m [0m [2m[34mwt[0m[2m switch https://gitlab.com/owner/repo/-/merge_requests/101  [0m[2m# ...the same MR, by URL[0m
-[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--prs[0m[2m                                   [0m[2m# Browse open PRs/MRs in the picker[0m
+[107m [0m [2m[34mwt[0m[2m switch pr:101                                  # GitHub PR #101[0m
+[107m [0m [2m[34mwt[0m[2m switch https://github.com/owner/repo/pull/101  # ...the same PR, by URL[0m
+[107m [0m [2m[34mwt[0m[2m switch mr:101                                  # GitLab MR !101[0m
+[107m [0m [2m# ...the same MR, by URL[0m
+[107m [0m [2m[34mwt[0m[2m switch https://gitlab.com/owner/repo/-/merge_requests/101[0m
+[107m [0m [2m# Browse open PRs/MRs in the picker[0m
+[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--prs[0m
 
 Both work anywhere a branch is accepted, including [2m--base[0m. The [2m--create[0m flag cannot be used with a PR/MR reference since the branch already exists.
 
@@ -280,6 +275,19 @@ If the PR or MR is on a fork, the local branch uses its branch name directly, so
 The [2m--prs[0m flag adds the repository's open PRs (GitHub) or MRs (GitLab) that aren't already in the interactive picker. Selecting one switches to it as [2mpr:<number>[0m / [2mmr:<number>[0m would.
 
 Requires [2mgh[0m (GitHub), [2mglab[0m (GitLab), or an equivalent CLI installed and authenticated; see forge platform for Gitea, Azure DevOps, and other supported platforms.
+
+[1m[32mRunning a program after switching[0m
+
+[2m--execute[0m ([2m-x[0m) runs one program in the worktree after switching. A variable inside a shell body is substituted before that shell parses it, so a path with spaces splits into several arguments. Pass it as a separate argument instead — [2msh[0m binds the first one to [2m$0[0m, so the path arrives as [2m$1[0m:
+
+[107m [0m [2m[34mwt[0m[2m switch feature [0m[2m[36m-x[0m[2m sh [0m[2m[36m--[0m[2m [0m[2m[36m-c[0m[2m [0m[2m[32m'cd "$1" && npm test'[0m[2m sh [0m[2m[32m'{{ worktree_path }}'[0m
+
+[2m-x[0m is especially useful with shell aliases:
+
+[107m [0m [2m[34malias[0m[2m wsc=[0m[2m[32m'wt switch --create -x claude'[0m
+[107m [0m [2m[34mwsc[0m[2m feature-branch [0m[2m[36m--[0m[2m [0m[2m[32m'Fix GH #322'[0m
+
+Then [2mwsc feature-branch[0m creates the worktree and launches Claude Code. Arguments after [2m--[0m are passed to the command, so [2mwsc feature -- 'Fix GH #322'[0m runs [2mclaude 'Fix GH #322'[0m, starting Claude with a prompt.
 
 [1m[32mWhen wt switch fails[0m
 

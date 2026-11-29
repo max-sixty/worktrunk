@@ -112,7 +112,8 @@ Approved commands are saved to [2m~/.config/worktrunk/approvals.toml[0m. Re-ap
 [107m [0m [2m{[0m
 [107m [0m [2m  [0m[2m"state"[0m[2m: [0m[2m[32m"approval_required"[0m[2m,[0m
 [107m [0m [2m  [0m[2m"commands"[0m[2m: [[0m
-[107m [0m [2m    {[0m[2m"phase"[0m[2m: [0m[2m[32m"post-start"[0m[2m, [0m[2m"name"[0m[2m: [0m[2m[32m"dev"[0m[2m, [0m[2m"template"[0m[2m: [0m[2m[32m"npm run dev"[0m[2m, [0m[2m"approved"[0m[2m: [0m[2m[33mfalse[0m[2m},[0m
+[107m [0m [2m    {[0m[2m"phase"[0m[2m: [0m[2m[32m"post-start"[0m[2m, [0m[2m"name"[0m[2m: [0m[2m[32m"dev"[0m[2m, [0m[2m"template"[0m[2m: [0m[2m[32m"npm run dev"[0m[2m,[0m
+[107m [0m [2m     [0m[2m"approved"[0m[2m: [0m[2m[33mfalse[0m[2m},[0m
 [107m [0m [2m    {[0m[2m"phase"[0m[2m: [0m[2m[32m"pre-merge"[0m[2m, [0m[2m"template"[0m[2m: [0m[2m[32m"cargo test"[0m[2m, [0m[2m"approved"[0m[2m: [0m[2m[33mtrue[0m[2m}[0m
 [107m [0m [2m  ],[0m
 [107m [0m [2m  [0m[2m"stale"[0m[2m: [[0m[2m[32m"some removed command"[0m[2m][0m

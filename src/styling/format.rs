@@ -15,24 +15,20 @@ use anstyle::Style;
 use super::highlighting::highlight_bash;
 use super::line::{BreakPolicy, StyledLine, StyledString, truncate_visible};
 use super::terminal_width;
-use super::wrap::{LongWords, advance, wrap_hanging, wrap_spans, wrap_styled_line};
+use super::wrap::{advance, wrap_hanging, wrap_styled_line};
 
 /// How a code line wider than its space is fitted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LineFit {
-    /// Leave every line whole: code a reader checks character for character,
-    /// such as an approval preview or a config file.
+    /// Leave code whole, every line as written: a reader copies it or checks
+    /// it character for character. A line that is text to read, such as
+    /// command output or a block with no language (all its segments
+    /// [`BreakPolicy::Text`]), wraps behind a dim `↪` at its indent.
     Keep,
     /// Truncate with an ellipsis, keeping columns aligned. Captured `wt list`
     /// tables take this: they illustrate output, and wrapping would shear
     /// their columns apart.
     Chop,
-    /// Help examples. Code stays whole; a comment's text wraps onto lines
-    /// that repeat its marker at its column, which still paste as comments;
-    /// and lines that are text to read (command output, a plain block) wrap
-    /// behind a dim `↪`. What is which comes from each segment's
-    /// [`BreakPolicy`], set by the highlighter.
-    Reflow,
 }
 
 /// Width overhead added by format_with_gutter()
@@ -85,10 +81,16 @@ pub fn format_with_gutter(content: &str, max_width: Option<usize>) -> String {
 /// Fit code lines to `width` columns as `fit` says.
 pub fn fit_code_lines(lines: Vec<StyledLine>, width: usize, fit: LineFit) -> Vec<StyledLine> {
     match fit {
-        LineFit::Keep => lines,
-        LineFit::Reflow => lines
+        LineFit::Keep => lines
             .into_iter()
-            .flat_map(|line| reflow_line(line, width))
+            .flat_map(|line| {
+                let text = line.segments.iter().all(|s| s.breaks == BreakPolicy::Text);
+                if !text || advance(0, &line.plain_text()) <= width {
+                    return vec![line];
+                }
+                let mark = StyledString::styled("↪ ", Style::new().dimmed());
+                wrap_hanging(&line.segments, width, &StyledLine::new(), Some(mark))
+            })
             .collect(),
         LineFit::Chop => {
             let dim = Style::new().dimmed();
@@ -110,51 +112,6 @@ pub fn fit_code_lines(lines: Vec<StyledLine>, width: usize, fit: LineFit) -> Vec
                 .collect()
         }
     }
-}
-
-/// Fit one line of a help example; see [`LineFit::Reflow`]. A comment wraps
-/// at its own column when that leaves a third of the width, else at the
-/// line's indent. A line that fits comes back unchanged.
-fn reflow_line(line: StyledLine, width: usize) -> Vec<StyledLine> {
-    if advance(0, &line.plain_text()) <= width {
-        return vec![line];
-    }
-    let dim = Style::new().dimmed();
-    let wrapped = if line.segments.iter().all(|s| s.breaks == BreakPolicy::Text) {
-        let mark = StyledString::styled("↪ ", dim);
-        wrap_hanging(&line.segments, width, &StyledLine::new(), Some(mark))
-    } else if let Some(at) = line
-        .segments
-        .iter()
-        .position(|s| s.breaks == BreakPolicy::Comment)
-    {
-        let code = StyledLine {
-            segments: line.segments[..at].to_vec(),
-        };
-        let comment = &line.segments[at..];
-        // The marker is the comment's leading `#`s and the space after them.
-        let text: String = comment.iter().map(|s| s.text.as_str()).collect();
-        let hashes = text.len() - text.trim_start_matches('#').len();
-        let marker_len = hashes + (text[hashes..].len() - text[hashes..].trim_start().len());
-        let plain = code.plain_text();
-        let column = advance(0, &plain);
-        let mut rest = StyledLine::new();
-        if width.saturating_sub(column) >= width.div_ceil(3) {
-            rest.push_raw(" ".repeat(column));
-        } else {
-            rest.push_raw(&plain[..plain.len() - plain.trim_start().len()]);
-        }
-        rest.push(
-            StyledString::new(&text[..marker_len], comment[0].style).breaking(BreakPolicy::Comment),
-        );
-        wrap_spans(comment, width, &code, &rest, LongWords::Keep)
-    } else {
-        return vec![line];
-    };
-    if wrapped.len() == 1 {
-        return vec![line];
-    }
-    wrapped
 }
 
 /// The house gutter: the colored bar and a space.
@@ -280,24 +237,16 @@ mod tests {
         );
     }
 
-    /// A comment after code wraps at its own column, tabs counted to their
-    /// stops, each continuation repeating the marker; the code stays whole.
+    /// Comments are code too: a shebang's flags and a trailing comment stay
+    /// on their lines, since rewriting either can change what a copy does.
     #[test]
-    #[cfg(feature = "syntax-highlighting")]
-    fn test_reflow_wraps_a_comment_at_its_column() {
-        let lines = fit_code_lines(
-            highlight_bash("\tx=1 # one two three four five"),
-            24,
-            LineFit::Reflow,
-        );
+    fn test_comments_stay_whole() {
+        let script = "#!/bin/bash -eu\n\tx=1 # one two three four five";
+        let lines = fit_code_lines(highlight_bash(script), 15, LineFit::Keep);
         let plain: Vec<String> = lines.iter().map(StyledLine::plain_text).collect();
         assert_eq!(
             plain,
-            [
-                "\tx=1 # one two",
-                "            # three four",
-                "            # five"
-            ]
+            ["#!/bin/bash -eu", "\tx=1 # one two three four five"]
         );
     }
 

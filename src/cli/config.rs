@@ -545,7 +545,12 @@ Requires `claude` CLI. Both removals run every time, tolerating only the "alread
         after_long_help = r#"Writes the statusline configuration to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json` when set), setting:
 
 ```json
-{"statusLine":{"type":"command","command":"wt list statusline --format=claude-code"}}
+{
+  "statusLine": {
+    "type": "command",
+    "command": "wt list statusline --format=claude-code"
+  }
+}
 ```
 
 Preserves existing settings. Creates the config directory and `settings.json` if needed.
@@ -804,7 +809,8 @@ Approved commands are saved to `~/.config/worktrunk/approvals.toml`. Re-approval
 {
   "state": "approval_required",
   "commands": [
-    {"phase": "post-start", "name": "dev", "template": "npm run dev", "approved": false},
+    {"phase": "post-start", "name": "dev", "template": "npm run dev",
+     "approved": false},
     {"phase": "pre-merge", "template": "cargo test", "approved": true}
   ],
   "stale": ["some removed command"]

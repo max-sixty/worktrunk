@@ -1,12 +1,17 @@
 # # Project Configuration
 #
-# Project configuration lets teams share repository-specific settings — hooks, dev server URLs, and other defaults. The file lives in `.config/wt.toml` and is typically checked into version control.
+# Project configuration lets teams share repository-specific settings —
+# hooks, dev server URLs, and other defaults. The file lives in
+# `.config/wt.toml` and is typically checked into version control.
 #
-# To create a starter file with commented-out examples, run `wt config create --project`.
+# To create a starter file with commented-out examples, run `wt config
+# create --project`.
 #
 # ## Project hooks
 #
-# Project hooks apply to this repository only. See `wt hook` (https://worktrunk.dev/hook/) for hook types, execution order, and examples.
+# Project hooks apply to this repository only. See `wt hook`
+# (https://worktrunk.dev/hook/) for hook types, execution order, and
+# examples.
 #
 # pre-start = "npm ci"
 # post-start = "npm run dev"
@@ -21,17 +26,27 @@
 #
 # ## Forge platform
 #
-# The forge is read from the remote's hostname: any host carrying `github`, `gitlab`, or `gitea` anywhere in it, plus the Azure DevOps service domains. Name the forge explicitly for a host carrying none of those, such as a Forgejo instance at `forge.example.com`:
+# The forge is read from the remote's hostname: any host carrying `github`,
+# `gitlab`, or `gitea` anywhere in it, plus the Azure DevOps service
+# domains. Name the forge explicitly for a host carrying none of those, such
+# as a Forgejo instance at `forge.example.com`:
 #
 # [forge]
-# platform = "github"  # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
-# hostname = "github.example.com"  # Example: API host (GHE / self-hosted GitLab)
+# # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
+# platform = "github"
+# # Example: API host (GHE / self-hosted GitLab)
+# hostname = "github.example.com"
 #
-# When many repositories share one self-hosted host, name it once in user config with a pattern-keyed `[projects]` entry (https://worktrunk.dev/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins, field by field.
+# When many repositories share one self-hosted host, name it once in user
+# config with a pattern-keyed `[projects]` entry
+# (https://worktrunk.dev/config/#user-project-specific-settings) instead of
+# repeating this block in each repo. A repository's own `[forge]` still
+# wins, field by field.
 #
 # ## Commit-message append
 #
-# `template-append` adds project-wide conventions to the LLM commit and squash prompts, shared so every teammate's LLM sees the same style guide:
+# `template-append` adds project-wide conventions to the LLM commit and
+# squash prompts, shared so every teammate's LLM sees the same style guide:
 #
 # [commit.generation]
 # template-append = """
@@ -39,7 +54,13 @@
 # - Reference the relevant issue ID in the body
 # """
 #
-# The first time the fragment is used (and whenever it changes), `wt` prompts the user to approve it — the same one-shot gate as project-defined hooks. Only `template-append` is honored from the project file; the LLM command and the main prompt template stay in user config (https://worktrunk.dev/config/). See the LLM commits guide (https://worktrunk.dev/llm-commits/#appending-to-the-prompt) for how the fragment renders.
+# The first time the fragment is used (and whenever it changes), `wt`
+# prompts the user to approve it — the same one-shot gate as project-defined
+# hooks. Only `template-append` is honored from the project file; the LLM
+# command and the main prompt template stay in user config
+# (https://worktrunk.dev/config/). See the LLM commits guide
+# (https://worktrunk.dev/llm-commits/#appending-to-the-prompt) for how the
+# fragment renders.
 #
 # ## Copy-ignored excludes
 #
@@ -48,14 +69,20 @@
 # [step.copy-ignored]
 # exclude = [".cache/", ".turbo/"]
 #
-# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.
+# Built-in excludes (VCS metadata and tool-state directories) always apply;
+# the `wt step copy-ignored` docs
+# (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config
+# and project config exclusions are combined.
 #
 # ## Project aliases
 #
-# Command templates that run as `wt <name>`. See the Extending Worktrunk guide (https://worktrunk.dev/extending/#aliases) for usage and flags.
+# Command templates that run as `wt <name>`. See the Extending Worktrunk
+# guide (https://worktrunk.dev/extending/#aliases) for usage and flags.
 #
 # [aliases]
 # deploy = "make deploy BRANCH={{ branch }}"
 # url = "echo http://localhost:{{ branch | hash_port }}"
 #
-# Aliases defined here are shared with teammates. For personal aliases, use the user config (https://worktrunk.dev/config/#user-aliases) `[aliases]` section instead.
+# Aliases defined here are shared with teammates. For personal aliases, use
+# the user config (https://worktrunk.dev/config/#user-aliases) `[aliases]`
+# section instead.

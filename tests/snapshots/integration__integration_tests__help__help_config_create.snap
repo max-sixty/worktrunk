@@ -78,11 +78,13 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 
 [107m [0m [2m# # User Configuration[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Create with `wt config create`. Values shown are defaults unless noted otherwise.[0m
+[107m [0m [2m# Create with `wt config create`. Values shown are defaults unless noted[0m
+[107m [0m [2m# otherwise.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# Location:[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# - macOS/Linux: `~/.config/worktrunk/config.toml` (or `$XDG_CONFIG_HOME` if set)[0m
+[107m [0m [2m# - macOS/Linux: `~/.config/worktrunk/config.toml` (or `$XDG_CONFIG_HOME` if[0m
+[107m [0m [2m#   set)[0m
 [107m [0m [2m# - Windows: `%APPDATA%\worktrunk\config.toml`[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Worktree path template[0m
@@ -91,16 +93,25 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# **Available template variables:**[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# - `{{ repo_path }}` — absolute path to the repository root (e.g., `/Users/me/code/myproject`. Or for bare repos, the bare directory itself)[0m
+[107m [0m [2m# - `{{ repo_path }}` — absolute path to the repository root (e.g.,[0m
+[107m [0m [2m#   `/Users/me/code/myproject`. Or for bare repos, the bare directory[0m
+[107m [0m [2m#   itself)[0m
 [107m [0m [2m# - `{{ repo }}` — repository directory name (e.g., `myproject`)[0m
-[107m [0m [2m# - `{{ owner }}` — primary remote owner path (may include subgroups like `group/subgroup`)[0m
-[107m [0m [2m# - `{{ remote_repo }}` — repository name in the primary remote URL, without `.git` (e.g., `myproject`); differs from `{{ repo }}`, the directory on disk, when a clone was renamed[0m
+[107m [0m [2m# - `{{ owner }}` — primary remote owner path (may include subgroups like[0m
+[107m [0m [2m#   `group/subgroup`)[0m
+[107m [0m [2m# - `{{ remote_repo }}` — repository name in the primary remote URL, without[0m
+[107m [0m [2m#   `.git` (e.g., `myproject`); differs from `{{ repo }}`, the directory on[0m
+[107m [0m [2m#   disk, when a clone was renamed[0m
 [107m [0m [2m# - `{{ branch }}` — raw branch name (e.g., `feature/auth`)[0m
-[107m [0m [2m# - `{{ branch | sanitize }}` — filesystem-safe: `/` and `\` become `-` (e.g., `feature-auth`)[0m
-[107m [0m [2m# - `{{ branch | sanitize_db }}` — database-safe: lowercase, underscores, hash suffix (e.g., `feature_auth_x7k`)[0m
-[107m [0m [2m# - `{{ branch | codename(2) }}` — deterministic friendly name from a ~1.26M-combo pool (e.g., `malleable-opah`)[0m
+[107m [0m [2m# - `{{ branch | sanitize }}` — filesystem-safe: `/` and `\` become `-`[0m
+[107m [0m [2m#   (e.g., `feature-auth`)[0m
+[107m [0m [2m# - `{{ branch | sanitize_db }}` — database-safe: lowercase, underscores,[0m
+[107m [0m [2m#   hash suffix (e.g., `feature_auth_x7k`)[0m
+[107m [0m [2m# - `{{ branch | codename(2) }}` — deterministic friendly name from a[0m
+[107m [0m [2m#   ~1.26M-combo pool (e.g., `malleable-opah`)[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# This is a smaller set than the variables hooks and aliases get (https://worktrunk.dev/hook/#template-variables).[0m
+[107m [0m [2m# This is a smaller set than the variables hooks and aliases get[0m
+[107m [0m [2m# (https://worktrunk.dev/hook/#template-variables).[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# **Examples** for repo at `~/code/myproject`, branch `feature/auth`:[0m
 [107m [0m [2m#[0m
@@ -116,7 +127,8 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# worktree-path = "{{ repo_path }}/../{{ repo }}.{{ branch | codename(2) }}"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Friendly names with branch identity in a parent directory (`~/code/worktrees/feature-auth/malleable-opah`):[0m
+[107m [0m [2m# Friendly names with branch identity in a parent directory[0m
+[107m [0m [2m# (`~/code/worktrees/feature-auth/malleable-opah`):[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# worktree-path = "{{ repo_path }}/../worktrees/{{ branch | sanitize }}/{{ branch | codename(2) }}"[0m
 [107m [0m [2m#[0m
@@ -128,15 +140,18 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# worktree-path = "~/development/{{ owner }}/{{ repo }}/{{ branch }}"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Bare repository cloned to `~/code/myproject/.git` (`~/code/myproject/feature-auth`):[0m
+[107m [0m [2m# Bare repository cloned to `~/code/myproject/.git`[0m
+[107m [0m [2m# (`~/code/myproject/feature-auth`):[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# worktree-path = "{{ repo_path }}/../{{ branch | sanitize }}"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# `~` expands to the home directory. Relative paths resolve from `repo_path`.[0m
+[107m [0m [2m# `~` expands to the home directory. Relative paths resolve from[0m
+[107m [0m [2m# `repo_path`.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## LLM commit messages[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Generate commit messages automatically during merge. Requires an external CLI tool.[0m
+[107m [0m [2m# Generate commit messages automatically during merge. Requires an external[0m
+[107m [0m [2m# CLI tool.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### Claude Code[0m
 [107m [0m [2m#[0m
@@ -145,11 +160,12 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# ### Codex[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Create `~/.codex/worktrunk-commit-instructions.txt` containing just `.` (no newline). Accepting Worktrunk's first-run Codex setup creates the file for you.[0m
+[107m [0m [2m# Create `~/.codex/worktrunk-commit-instructions.txt` containing just `.`[0m
+[107m [0m [2m# (no newline). Accepting Worktrunk's first-run Codex setup creates the file[0m
+[107m [0m [2m# for you.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [commit.generation][0m
-[107m [0m [2m# command = "codex exec -m gpt-6-luna -c model_reasoning_effort='none' -c project_doc_max_bytes=0 -c skills.max_context_tokens=1 -c agents.enabled=false -c features.goals=false -c web_search=disabled -c 'model_instructions_file=\"~/.codex/worktrunk-commit-instructions.txt\"' -c features.shell_tool=false -c features.unified_exec=false -c features.apps=false -c features.plugins=false --ephemeral --sandbox=read-only --json - | jq -sr '[.[] | select(.item.type? == \"agent_message\")] |[0m
-[107m [0m [2m# last.item.text'"[0m
+[107m [0m [2m# command = "codex exec -m gpt-6-luna -c model_reasoning_effort='none' -c project_doc_max_bytes=0 -c skills.max_context_tokens=1 -c agents.enabled=false -c features.goals=false -c web_search=disabled -c 'model_instructions_file=\"~/.codex/worktrunk-commit-instructions.txt\"' -c features.shell_tool=false -c features.unified_exec=false -c features.apps=false -c features.plugins=false --ephemeral --sandbox=read-only --json - | jq -sr '[.[] | select(.item.type? == \"agent_message\")] | last.item.text'"[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### OpenCode[0m
 [107m [0m [2m#[0m
@@ -161,7 +177,9 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# [commit.generation][0m
 [107m [0m [2m# command = "pi -p --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-context-files --model anthropic/claude-haiku-5-5 --thinking off"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# See LLM commits docs (https://worktrunk.dev/llm-commits/) for setup and Custom prompt templates (#custom-prompt-templates) for template customization.[0m
+[107m [0m [2m# See LLM commits docs (https://worktrunk.dev/llm-commits/) for setup and[0m
+[107m [0m [2m# Custom prompt templates (#custom-prompt-templates) for template[0m
+[107m [0m [2m# customization.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Command config[0m
 [107m [0m [2m#[0m
@@ -170,35 +188,42 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# Persistent flag values for `wt list`. Override on command line as needed.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [list][0m
-[107m [0m [2m# summary = false    # Enable LLM branch summaries (requires [commit.generation])[0m
+[107m [0m [2m# # Enable LLM branch summaries (requires [commit.generation])[0m
+[107m [0m [2m# summary = false[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# full = false       # Show CI status and LLM summaries (--full)[0m
 [107m [0m [2m# branches = false   # Include branches without worktrees (--branches)[0m
 [107m [0m [2m# remotes = false    # Include remote-only branches (--remotes)[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# json-schema = 2    # JSON output schema: 2 (envelope, default) or 1 (bare array)[0m
+[107m [0m [2m# # JSON output schema: 2 (envelope, default) or 1 (bare array)[0m
+[107m [0m [2m# json-schema = 2[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# columns = ["branch", "status", "ci", "path"]   # Columns to show, in order — built-ins or custom headers (omit for the default set)[0m
+[107m [0m [2m# # Columns to show, in order — built-ins or custom headers (omit for the default set)[0m
+[107m [0m [2m# columns = ["branch", "status", "ci", "path"][0m
 [107m [0m [2m#[0m
-[107m [0m [2m# timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables[0m
+[107m [0m [2m# # Wall-clock budget for the entire collect phase; 0 disables[0m
+[107m [0m [2m# timeout-ms = 0[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# `columns` selects and orders the columns the `wt list` table and the `wt switch`[0m
-[107m [0m [2m# picker render; `--format json` ignores it and always emits every field. Omit it[0m
-[107m [0m [2m# for the default set. It is meant to drive a per-invocation[0m
-[107m [0m [2m# alias (https://worktrunk.dev/extending/#aliases) (`wt --config-set 'list.columns=[…]' list`),[0m
-[107m [0m [2m# giving a named view without disturbing the default `wt list`. A static setting[0m
-[107m [0m [2m# works but pins one layout over a table that otherwise adapts to `--full` and[0m
-[107m [0m [2m# terminal width.[0m
+[107m [0m [2m# `columns` selects and orders the columns the `wt list` table and the `wt[0m
+[107m [0m [2m# switch` picker render; `--format json` ignores it and always emits every[0m
+[107m [0m [2m# field. Omit it for the default set. It is meant to drive a per-invocation[0m
+[107m [0m [2m# alias (https://worktrunk.dev/extending/#aliases) (`wt --config-set[0m
+[107m [0m [2m# 'list.columns=[…]' list`), giving a named view without disturbing the[0m
+[107m [0m [2m# default `wt list`. A static setting works but pins one layout over a table[0m
+[107m [0m [2m# that otherwise adapts to `--full` and terminal width.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# Valid built-in names:[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# - `branch` — The branch name[0m
 [107m [0m [2m# - `status` — Git status symbols, plus any user-defined status[0m
-[107m [0m [2m# - `working-diff` — Uncommitted line changes against `HEAD`, including untracked files (header `@±`)[0m
-[107m [0m [2m# - `ahead-behind` — Commits ahead of and behind the default branch (header `^↕`)[0m
+[107m [0m [2m# - `working-diff` — Uncommitted line changes against `HEAD`, including[0m
+[107m [0m [2m#   untracked files (header `@±`)[0m
+[107m [0m [2m# - `ahead-behind` — Commits ahead of and behind the default branch (header[0m
+[107m [0m [2m#   `^↕`)[0m
 [107m [0m [2m# - `branch-diff` — Line changes against the default branch (header `^…±`)[0m
 [107m [0m [2m# - `summary` — An LLM-generated summary of the branch[0m
-[107m [0m [2m# - `upstream` — Commits ahead of and behind the upstream tracking branch (header `Remote⇅`)[0m
+[107m [0m [2m# - `upstream` — Commits ahead of and behind the upstream tracking branch[0m
+[107m [0m [2m#   (header `Remote⇅`)[0m
 [107m [0m [2m# - `ci` — CI status of the head commit[0m
 [107m [0m [2m# - `path` — The worktree's path[0m
 [107m [0m [2m# - `url` — Dev-server URL from the `[list] url` template[0m
@@ -206,42 +231,46 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# - `age` — Time since the last commit[0m
 [107m [0m [2m# - `message` — The head commit's subject[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# A selection mixes built-ins with custom columns (#custom-columns), each named[0m
-[107m [0m [2m# by its `[list.custom-columns]` header (`columns = ["branch", "Ticket", "ci"]`),[0m
-[107m [0m [2m# and is exhaustive: only the listed columns render. Omit `columns` to keep the[0m
-[107m [0m [2m# default set, where custom columns append automatically.[0m
+[107m [0m [2m# A selection mixes built-ins with custom columns (#custom-columns), each[0m
+[107m [0m [2m# named by its `[list.custom-columns]` header (`columns = ["branch",[0m
+[107m [0m [2m# "Ticket", "ci"]`), and is exhaustive: only the listed columns render. Omit[0m
+[107m [0m [2m# `columns` to keep the default set, where custom columns append[0m
+[107m [0m [2m# automatically.[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Listing a column forces it on, space permitting: `ci` shows without `--full`. A[0m
-[107m [0m [2m# column whose data source is missing still stays hidden — `summary` needs an LLM[0m
-[107m [0m [2m# command (`[commit.generation]`), `url` needs a `[list] url` template.[0m
+[107m [0m [2m# Listing a column forces it on, space permitting: `ci` shows without[0m
+[107m [0m [2m# `--full`. A column whose data source is missing still stays hidden —[0m
+[107m [0m [2m# `summary` needs an LLM command (`[commit.generation]`), `url` needs a[0m
+[107m [0m [2m# `[list] url` template.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# #### Custom columns [experimental][0m
 [107m [0m [2m#[0m
 [107m [0m [2m# Custom columns add per-branch context to the `wt list` table. Each[0m
-[107m [0m [2m# `[list.custom-columns]` entry is a column: the key is the header, the template[0m
-[107m [0m [2m# renders each row's cell.[0m
+[107m [0m [2m# `[list.custom-columns]` entry is a column: the key is the header, the[0m
+[107m [0m [2m# template renders each row's cell.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [list.custom-columns.Ticket][0m
 [107m [0m [2m# template = "{{ vars.ticket }}"   # Required; the result is the cell text[0m
 [107m [0m [2m# width = 20                       # Optional max display width (default: 40)[0m
-[107m [0m [2m# priority = 9                     # Optional drop order when the terminal narrows;[0m
-[107m [0m [2m#                                  # lower = kept longer (default: 9, the URL band)[0m
+[107m [0m [2m# # Optional drop order when the terminal narrows; lower = kept longer[0m
+[107m [0m [2m# # (default: 9, the URL band)[0m
+[107m [0m [2m# priority = 9[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Templates may reference `{{ branch }}`, `{{ worktree_path }}`,[0m
-[107m [0m [2m# `{{ worktree_name }}` (empty for branch-only rows), and two per-branch[0m
+[107m [0m [2m# Templates may reference `{{ branch }}`, `{{ worktree_path }}`, `{{[0m
+[107m [0m [2m# worktree_name }}` (empty for branch-only rows), and two per-branch[0m
 [107m [0m [2m# namespaces:[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# - `{{ vars.* }}` — values stored with[0m
-[107m [0m [2m#   `wt config state vars set` (https://worktrunk.dev/config/#wt-config-state-vars).[0m
-[107m [0m [2m# - `{{ git.branch.* }}` — the branch's own git config under `branch.<name>.*`,[0m
-[107m [0m [2m#   read straight from `git config` (e.g. `{{ git.branch.jira }}` for a key you[0m
-[107m [0m [2m#   set yourself, or the git-native `description`). Git lowercases config variable[0m
-[107m [0m [2m#   names, so `branch.<name>.nvciShelf` reads as `{{ git.branch.nvcishelf }}`.[0m
+[107m [0m [2m# - `{{ vars.* }}` — values stored with `wt config state vars set`[0m
+[107m [0m [2m#   (https://worktrunk.dev/config/#wt-config-state-vars).[0m
+[107m [0m [2m# - `{{ git.branch.* }}` — the branch's own git config under[0m
+[107m [0m [2m#   `branch.<name>.*`, read straight from `git config` (e.g. `{{[0m
+[107m [0m [2m#   git.branch.jira }}` for a key you set yourself, or the git-native[0m
+[107m [0m [2m#   `description`). Git lowercases config variable names, so[0m
+[107m [0m [2m#   `branch.<name>.nvciShelf` reads as `{{ git.branch.nvcishelf }}`.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# All standard filters work (`sanitize`, `hash_port`, `codename`, …). A row[0m
 [107m [0m [2m# where the template renders empty (e.g. a branch without the key) shows an[0m
-[107m [0m [2m# empty cell; a column that is empty for every row is dropped from the table.[0m
-[107m [0m [2m# `wt list --format json` includes the rendered values under[0m
+[107m [0m [2m# empty cell; a column that is empty for every row is dropped from the[0m
+[107m [0m [2m# table. `wt list --format json` includes the rendered values under[0m
 [107m [0m [2m# `items[].display.columns` in schema 2, or under `columns` in schema 1.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# A `Jira` column reading a key kept in git config, and a `Summary` column[0m
@@ -258,26 +287,31 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# Shared by `wt step commit`, `wt step squash`, and `wt merge`.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [commit][0m
-[107m [0m [2m# stage = "all"      # What to stage before commit: "all", "tracked", or "none"[0m
+[107m [0m [2m# # What to stage before commit: "all", "tracked", or "none"[0m
+[107m [0m [2m# stage = "all"[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### Merge[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# Most flags are on by default. Set to false to change default behavior.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [merge][0m
-[107m [0m [2m# squash = true      # Squash commits into one (--no-squash to preserve history)[0m
+[107m [0m [2m# # Squash commits into one (--no-squash to preserve history)[0m
+[107m [0m [2m# squash = true[0m
 [107m [0m [2m# commit = true      # Commit uncommitted changes first (--no-commit to skip)[0m
 [107m [0m [2m# rebase = true      # Rebase onto target before merge (--no-rebase to skip)[0m
 [107m [0m [2m# remove = true      # Remove worktree after merge (--no-remove to keep)[0m
 [107m [0m [2m# verify = true      # Run hooks (--no-hooks to skip)[0m
-[107m [0m [2m# ff = true          # Fast-forward merge (--no-ff to create a merge commit instead)[0m
+[107m [0m [2m# # Fast-forward merge (--no-ff to create a merge commit instead)[0m
+[107m [0m [2m# ff = true[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### Remove[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Persistent flag values for `wt remove`. Override on command line as needed.[0m
+[107m [0m [2m# Persistent flag values for `wt remove`. Override on command line as[0m
+[107m [0m [2m# needed.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [remove][0m
-[107m [0m [2m# delete-branch = true   # Delete branch after removal (--no-delete-branch to keep)[0m
+[107m [0m [2m# # Delete branch after removal (--no-delete-branch to keep)[0m
+[107m [0m [2m# delete-branch = true[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### Switch[0m
 [107m [0m [2m#[0m
@@ -285,33 +319,52 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# cd = true          # Change directory after switching (--no-cd to skip)[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [switch.picker][0m
-[107m [0m [2m# pager = "delta --paging=never"   # Example: override git's core.pager for diff preview[0m
-[107m [0m [2m# preview = true                   # Show the preview panel on open (Alt-p toggles)[0m
+[107m [0m [2m# # Example: override git's core.pager for diff preview[0m
+[107m [0m [2m# pager = "delta --paging=never"[0m
+[107m [0m [2m# # Show the preview panel on open (Alt-p toggles)[0m
+[107m [0m [2m# preview = true[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### Step[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [step.copy-ignored][0m
 [107m [0m [2m# exclude = []   # Additional excludes (e.g., [".cache/", ".turbo/"])[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.[0m
+[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply;[0m
+[107m [0m [2m# the `wt step copy-ignored` docs[0m
+[107m [0m [2m# (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config[0m
+[107m [0m [2m# and project config exclusions are combined.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### User aliases[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Command templates that run as `wt <name>`. See the Extending Worktrunk guide (https://worktrunk.dev/extending/#aliases) for usage and flags.[0m
+[107m [0m [2m# Command templates that run as `wt <name>`. See the Extending Worktrunk[0m
+[107m [0m [2m# guide (https://worktrunk.dev/extending/#aliases) for usage and flags.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [aliases][0m
 [107m [0m [2m# greet = "echo Hello from {{ branch }}"[0m
 [107m [0m [2m# url = "echo http://localhost:{{ branch | hash_port }}"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Aliases defined here apply to all projects. For project-specific aliases, use the project config (https://worktrunk.dev/config/#project-aliases) `[aliases]` section instead.[0m
+[107m [0m [2m# Aliases defined here apply to all projects. For project-specific aliases,[0m
+[107m [0m [2m# use the project config (https://worktrunk.dev/config/#project-aliases)[0m
+[107m [0m [2m# `[aliases]` section instead.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### User project-specific settings[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# User config can include a `[projects]` table for project-specific settings — worktree layout, setting overrides, anything else — separate from the project config (https://worktrunk.dev/config/#project-configuration) shared with teammates.[0m
+[107m [0m [2m# User config can include a `[projects]` table for project-specific settings[0m
+[107m [0m [2m# — worktree layout, setting overrides, anything else — separate from the[0m
+[107m [0m [2m# project config (https://worktrunk.dev/config/#project-configuration)[0m
+[107m [0m [2m# shared with teammates.[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Entries are keyed by project identifier — `<host>/<owner>/<repo>` derived from the primary remote URL (no `.git` suffix; an explicit port other than SSH's default 22 stays with the host, as in `gitlab.example.com:2222/team/project`), or the canonical repo path when there is no remote. Run `wt config show` inside the repo to see the identifier for the current project; it appears in the `PROJECT CONFIG` section as `Identifier: …`.[0m
+[107m [0m [2m# Entries are keyed by project identifier — `<host>/<owner>/<repo>` derived[0m
+[107m [0m [2m# from the primary remote URL (no `.git` suffix; an explicit port other than[0m
+[107m [0m [2m# SSH's default 22 stays with the host, as in[0m
+[107m [0m [2m# `gitlab.example.com:2222/team/project`), or the canonical repo path when[0m
+[107m [0m [2m# there is no remote. Run `wt config show` inside the repo to see the[0m
+[107m [0m [2m# identifier for the current project; it appears in the `PROJECT CONFIG`[0m
+[107m [0m [2m# section as `Identifier: …`.[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Scalar values (like `worktree-path`) replace the global value; everything else (hooks, aliases, etc.) appends, global first. See how the layers rank (https://worktrunk.dev/config/#precedence).[0m
+[107m [0m [2m# Scalar values (like `worktree-path`) replace the global value; everything[0m
+[107m [0m [2m# else (hooks, aliases, etc.) appends, global first. See how the layers rank[0m
+[107m [0m [2m# (https://worktrunk.dev/config/#precedence).[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [projects."github.com/user/repo"][0m
 [107m [0m [2m# worktree-path = ".worktrees/{{ branch | sanitize }}"[0m
@@ -324,7 +377,9 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# #### Matching several repositories with one entry[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# A key containing `*` matches any run of characters, `/` included, so one entry covers a whole host or namespace — including nested groups. `*` is the only wildcard; every other character, `.` among them, is literal.[0m
+[107m [0m [2m# A key containing `*` matches any run of characters, `/` included, so one[0m
+[107m [0m [2m# entry covers a whole host or namespace — including nested groups. `*` is[0m
+[107m [0m [2m# the only wildcard; every other character, `.` among them, is literal.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# # Every repository on a self-hosted forge whose hostname carries no brand[0m
 [107m [0m [2m# [projects."git.company.example/*"][0m
@@ -334,22 +389,39 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# [projects."git.company.example/platform/*"][0m
 [107m [0m [2m# worktree-path = ".worktrees/{{ branch | sanitize }}"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Every matching entry applies, least- to most-specific, following the rule above: a more specific entry — `git.company.example/platform/*` over `git.company.example/*` — wins where both set the same setting, while hooks and aliases from every matching entry all run, least-specific first. A literal key is the most specific of all; specificity is the count of non-`*` characters in the key. End a host-wide key with `/*` — a bare `git.company.example*` also covers hosts whose names merely start[0m
-[107m [0m [2m# with that string. A remote on a non-default SSH port carries the port in its identifier, so its host-wide key is `git.company.example:2222/*`.[0m
+[107m [0m [2m# Every matching entry applies, least- to most-specific, following the rule[0m
+[107m [0m [2m# above: a more specific entry — `git.company.example/platform/*` over[0m
+[107m [0m [2m# `git.company.example/*` — wins where both set the same setting, while[0m
+[107m [0m [2m# hooks and aliases from every matching entry all run, least-specific first.[0m
+[107m [0m [2m# A literal key is the most specific of all; specificity is the count of[0m
+[107m [0m [2m# non-`*` characters in the key. End a host-wide key with `/*` — a bare[0m
+[107m [0m [2m# `git.company.example*` also covers hosts whose names merely start with[0m
+[107m [0m [2m# that string. A remote on a non-default SSH port carries the port in its[0m
+[107m [0m [2m# identifier, so its host-wide key is `git.company.example:2222/*`.[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Entries in `approvals.toml` match the same way, so a hand-written pattern entry approves its commands for every repository it covers.[0m
+[107m [0m [2m# Entries in `approvals.toml` match the same way, so a hand-written pattern[0m
+[107m [0m [2m# entry approves its commands for every repository it covers.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# #### Forge platform and hostname[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# `forge` names the forge for the matched repositories — the user-level counterpart of the project config's forge platform (https://worktrunk.dev/config/#forge-platform) block, for a self-hosted host whose name carries no `github`, `gitlab`, or `gitea` for detection to read.[0m
+[107m [0m [2m# `forge` names the forge for the matched repositories — the user-level[0m
+[107m [0m [2m# counterpart of the project config's forge platform[0m
+[107m [0m [2m# (https://worktrunk.dev/config/#forge-platform) block, for a self-hosted[0m
+[107m [0m [2m# host whose name carries no `github`, `gitlab`, or `gitea` for detection to[0m
+[107m [0m [2m# read.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [projects."git.company.example/*"][0m
-[107m [0m [2m# forge.platform = "gitlab"                    # or "github", "gitea" (experimental), "azure-devops" (experimental)[0m
-[107m [0m [2m# forge.hostname = "api.git.company.example"   # API host, when the remote's own host isn't it[0m
+[107m [0m [2m# # or "github", "gitea" (experimental), "azure-devops" (experimental)[0m
+[107m [0m [2m# forge.platform = "gitlab"[0m
+[107m [0m [2m# # API host, when the remote's own host isn't it[0m
+[107m [0m [2m# forge.hostname = "api.git.company.example"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# A repository's own `[forge]` block still wins over any entry here, field by field.[0m
+[107m [0m [2m# A repository's own `[forge]` block still wins over any entry here, field[0m
+[107m [0m [2m# by field.[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Hooks support all three hook forms (https://worktrunk.dev/hook/#hook-forms). A table runs multiple commands concurrently; an array-of-tables pipeline runs steps in sequence:[0m
+[107m [0m [2m# Hooks support all three hook forms[0m
+[107m [0m [2m# (https://worktrunk.dev/hook/#hook-forms). A table runs multiple commands[0m
+[107m [0m [2m# concurrently; an array-of-tables pipeline runs steps in sequence:[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# # Single command[0m
 [107m [0m [2m# [projects."github.com/user/repo"][0m
@@ -379,7 +451,9 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# - `{{ git_diff }}`, `{{ git_diff_stat }}` — diff content[0m
 [107m [0m [2m# - `{{ branch }}`, `{{ repo }}` — context[0m
 [107m [0m [2m# - `{{ recent_commits }}` — recent commit messages[0m
-[107m [0m [2m# - `{{ user_guidance }}`, `{{ project_guidance }}` — rendered append fragments (see Appending to the prompt (https://worktrunk.dev/config/#appending-to-the-prompt))[0m
+[107m [0m [2m# - `{{ user_guidance }}`, `{{ project_guidance }}` — rendered append[0m
+[107m [0m [2m#   fragments (see Appending to the prompt[0m
+[107m [0m [2m#   (https://worktrunk.dev/config/#appending-to-the-prompt))[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# Default template:[0m
 [107m [0m [2m#[0m
@@ -430,7 +504,8 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# Available variables (in addition to commit template variables):[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# - `{{ commit_details }}` — list of commits being squashed; each renders as its subject and exposes `.subject` / `.body`[0m
+[107m [0m [2m# - `{{ commit_details }}` — list of commits being squashed; each renders as[0m
+[107m [0m [2m#   its subject and exposes `.subject` / `.body`[0m
 [107m [0m [2m# - `{{ target_branch }}` — merge target branch[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# Default template:[0m
@@ -477,18 +552,24 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# #### Appending to the prompt[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# `template-append` adds personal conventions to the commit and squash prompts without restating the whole template:[0m
+[107m [0m [2m# `template-append` adds personal conventions to the commit and squash[0m
+[107m [0m [2m# prompts without restating the whole template:[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [commit.generation][0m
 [107m [0m [2m# template-append = """[0m
 [107m [0m [2m# - Explain the rationale in the body, not just the change[0m
 [107m [0m [2m# """[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# See the LLM commits guide (https://worktrunk.dev/llm-commits/#appending-to-the-prompt) for how the fragment renders and its project-config counterpart.[0m
+[107m [0m [2m# See the LLM commits guide[0m
+[107m [0m [2m# (https://worktrunk.dev/llm-commits/#appending-to-the-prompt) for how the[0m
+[107m [0m [2m# fragment renders and its project-config counterpart.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## User hooks[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# See `wt hook` (https://worktrunk.dev/hook/) for hook types, execution order, template variables, and examples. User hooks apply to all projects; project hooks (https://worktrunk.dev/config/#project-hooks) apply only to that repository.[0m
+[107m [0m [2m# See `wt hook` (https://worktrunk.dev/hook/) for hook types, execution[0m
+[107m [0m [2m# order, template variables, and examples. User hooks apply to all projects;[0m
+[107m [0m [2m# project hooks (https://worktrunk.dev/config/#project-hooks) apply only to[0m
+[107m [0m [2m# that repository.[0m
 
 [1m[32mProject config[0m
 
@@ -496,13 +577,18 @@ With [2m--project[0m, creates [2m.config/wt.toml[0m in the current repositor
 
 [107m [0m [2m# # Project Configuration[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Project configuration lets teams share repository-specific settings — hooks, dev server URLs, and other defaults. The file lives in `.config/wt.toml` and is typically checked into version control.[0m
+[107m [0m [2m# Project configuration lets teams share repository-specific settings —[0m
+[107m [0m [2m# hooks, dev server URLs, and other defaults. The file lives in[0m
+[107m [0m [2m# `.config/wt.toml` and is typically checked into version control.[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# To create a starter file with commented-out examples, run `wt config create --project`.[0m
+[107m [0m [2m# To create a starter file with commented-out examples, run `wt config[0m
+[107m [0m [2m# create --project`.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Project hooks[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Project hooks apply to this repository only. See `wt hook` (https://worktrunk.dev/hook/) for hook types, execution order, and examples.[0m
+[107m [0m [2m# Project hooks apply to this repository only. See `wt hook`[0m
+[107m [0m [2m# (https://worktrunk.dev/hook/) for hook types, execution order, and[0m
+[107m [0m [2m# examples.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# pre-start = "npm ci"[0m
 [107m [0m [2m# post-start = "npm run dev"[0m
@@ -517,17 +603,27 @@ With [2m--project[0m, creates [2m.config/wt.toml[0m in the current repositor
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Forge platform[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# The forge is read from the remote's hostname: any host carrying `github`, `gitlab`, or `gitea` anywhere in it, plus the Azure DevOps service domains. Name the forge explicitly for a host carrying none of those, such as a Forgejo instance at `forge.example.com`:[0m
+[107m [0m [2m# The forge is read from the remote's hostname: any host carrying `github`,[0m
+[107m [0m [2m# `gitlab`, or `gitea` anywhere in it, plus the Azure DevOps service[0m
+[107m [0m [2m# domains. Name the forge explicitly for a host carrying none of those, such[0m
+[107m [0m [2m# as a Forgejo instance at `forge.example.com`:[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [forge][0m
-[107m [0m [2m# platform = "github"  # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)[0m
-[107m [0m [2m# hostname = "github.example.com"  # Example: API host (GHE / self-hosted GitLab)[0m
+[107m [0m [2m# # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)[0m
+[107m [0m [2m# platform = "github"[0m
+[107m [0m [2m# # Example: API host (GHE / self-hosted GitLab)[0m
+[107m [0m [2m# hostname = "github.example.com"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# When many repositories share one self-hosted host, name it once in user config with a pattern-keyed `[projects]` entry (https://worktrunk.dev/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins, field by field.[0m
+[107m [0m [2m# When many repositories share one self-hosted host, name it once in user[0m
+[107m [0m [2m# config with a pattern-keyed `[projects]` entry[0m
+[107m [0m [2m# (https://worktrunk.dev/config/#user-project-specific-settings) instead of[0m
+[107m [0m [2m# repeating this block in each repo. A repository's own `[forge]` still[0m
+[107m [0m [2m# wins, field by field.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Commit-message append[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# `template-append` adds project-wide conventions to the LLM commit and squash prompts, shared so every teammate's LLM sees the same style guide:[0m
+[107m [0m [2m# `template-append` adds project-wide conventions to the LLM commit and[0m
+[107m [0m [2m# squash prompts, shared so every teammate's LLM sees the same style guide:[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [commit.generation][0m
 [107m [0m [2m# template-append = """[0m
@@ -535,7 +631,13 @@ With [2m--project[0m, creates [2m.config/wt.toml[0m in the current repositor
 [107m [0m [2m# - Reference the relevant issue ID in the body[0m
 [107m [0m [2m# """[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# The first time the fragment is used (and whenever it changes), `wt` prompts the user to approve it — the same one-shot gate as project-defined hooks. Only `template-append` is honored from the project file; the LLM command and the main prompt template stay in user config (https://worktrunk.dev/config/). See the LLM commits guide (https://worktrunk.dev/llm-commits/#appending-to-the-prompt) for how the fragment renders.[0m
+[107m [0m [2m# The first time the fragment is used (and whenever it changes), `wt`[0m
+[107m [0m [2m# prompts the user to approve it — the same one-shot gate as project-defined[0m
+[107m [0m [2m# hooks. Only `template-append` is honored from the project file; the LLM[0m
+[107m [0m [2m# command and the main prompt template stay in user config[0m
+[107m [0m [2m# (https://worktrunk.dev/config/). See the LLM commits guide[0m
+[107m [0m [2m# (https://worktrunk.dev/llm-commits/#appending-to-the-prompt) for how the[0m
+[107m [0m [2m# fragment renders.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Copy-ignored excludes[0m
 [107m [0m [2m#[0m
@@ -544,16 +646,22 @@ With [2m--project[0m, creates [2m.config/wt.toml[0m in the current repositor
 [107m [0m [2m# [step.copy-ignored][0m
 [107m [0m [2m# exclude = [".cache/", ".turbo/"][0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.[0m
+[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply;[0m
+[107m [0m [2m# the `wt step copy-ignored` docs[0m
+[107m [0m [2m# (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config[0m
+[107m [0m [2m# and project config exclusions are combined.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Project aliases[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Command templates that run as `wt <name>`. See the Extending Worktrunk guide (https://worktrunk.dev/extending/#aliases) for usage and flags.[0m
+[107m [0m [2m# Command templates that run as `wt <name>`. See the Extending Worktrunk[0m
+[107m [0m [2m# guide (https://worktrunk.dev/extending/#aliases) for usage and flags.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [aliases][0m
 [107m [0m [2m# deploy = "make deploy BRANCH={{ branch }}"[0m
 [107m [0m [2m# url = "echo http://localhost:{{ branch | hash_port }}"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Aliases defined here are shared with teammates. For personal aliases, use the user config (https://worktrunk.dev/config/#user-aliases) `[aliases]` section instead.[0m
+[107m [0m [2m# Aliases defined here are shared with teammates. For personal aliases, use[0m
+[107m [0m [2m# the user config (https://worktrunk.dev/config/#user-aliases) `[aliases]`[0m
+[107m [0m [2m# section instead.[0m
 
 ----- stderr -----

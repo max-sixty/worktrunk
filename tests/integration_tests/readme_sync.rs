@@ -1086,26 +1086,41 @@ fn sync_readme_markers(
 /// is designed as a great explainer for configuration options, containing prose
 /// explanations and TOML code blocks showing example values.
 ///
-/// The generated file (`dev/config.example.toml`) is the entire source with every line
-/// `# ` prefixed and code fence markers stripped. This creates a fully-commented config
-/// file that serves as inline documentation. Code blocks show default values (single `#`
-/// prefix in the output); users uncomment the relevant `key = value` line to customize.
+/// The generated file is the entire source with every line `# ` prefixed and
+/// code fence markers stripped. This creates a fully-commented config file
+/// that serves as inline documentation. Code blocks show default values
+/// (single `#` prefix in the output); users uncomment the relevant
+/// `key = value` line to customize.
 ///
 /// # Transform Rules
 ///
 /// 1. Code fence markers (```` ``` ````, ```` ```toml ````) → stripped entirely
 /// 2. Markdown links → converted to plain URLs (config files aren't rendered as markdown)
-/// 3. All other lines → prefixed with `# `
-/// 4. Trailing empty comment lines → trimmed
+/// 3. Code block lines, headings and table rows → prefixed with `# `, verbatim
+/// 4. Paragraphs and list items → filled to [`CONFIG_EXAMPLE_WIDTH`] columns,
+///    `# ` included, a list item's continuation hanging under its text
+/// 5. Trailing empty comment lines → trimmed
 fn transform_config_source_to_toml(source: &str) -> String {
+    static LIST_ITEM: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|\d+[.)]) +").unwrap());
+
     let mut result = Vec::new();
     let mut in_code_block = false;
+    // The open paragraph or list item: its first line's prefix, its
+    // continuation prefix, and its words.
+    let mut block: Option<(String, String, Vec<String>)> = None;
+    let flush = |block: &mut Option<(String, String, Vec<String>)>, result: &mut Vec<String>| {
+        if let Some((first, rest, words)) = block.take() {
+            result.extend(fill_comment(&first, &rest, &words));
+        }
+    };
 
     for line in source.lines() {
         let trimmed = line.trim();
 
         // Strip code fence markers
         if trimmed.starts_with("```") {
+            flush(&mut block, &mut result);
             in_code_block = !in_code_block;
             continue;
         }
@@ -1115,13 +1130,29 @@ fn transform_config_source_to_toml(source: &str) -> String {
         // [Link text](https://...) → Link text (https://...)
         let line = convert_markdown_links_for_config(line);
 
-        // Comment all lines
-        if line.is_empty() {
+        if in_code_block || trimmed.starts_with('#') || trimmed.starts_with('|') {
+            flush(&mut block, &mut result);
+            result.push(format!("# {line}").trim_end().to_string());
+        } else if trimmed.is_empty() {
+            flush(&mut block, &mut result);
             result.push(String::from("#"));
+        } else if let Some(marker) = LIST_ITEM.find(&line) {
+            flush(&mut block, &mut result);
+            let words = line[marker.end()..].split_whitespace().map(String::from);
+            block = Some((
+                format!("# {}", marker.as_str()),
+                format!("# {}", " ".repeat(marker.as_str().chars().count())),
+                words.collect(),
+            ));
         } else {
-            result.push(format!("# {}", line));
+            let words = line.split_whitespace().map(String::from);
+            match &mut block {
+                Some((_, _, open)) => open.extend(words),
+                None => block = Some(("# ".into(), "# ".into(), words.collect())),
+            }
         }
     }
+    flush(&mut block, &mut result);
 
     // Clean up: remove trailing empty comment lines
     while result.last().is_some_and(|l| l == "#" || l.is_empty()) {
@@ -1139,6 +1170,30 @@ fn transform_config_source_to_toml(source: &str) -> String {
     result
 }
 
+/// The widest a line of a generated config example gets, `# ` included,
+/// unless one word is wider.
+const CONFIG_EXAMPLE_WIDTH: usize = 76;
+
+/// Fill `words` into comment lines no wider than [`CONFIG_EXAMPLE_WIDTH`],
+/// the first after `first` and the rest after `rest`.
+fn fill_comment(first: &str, rest: &str, words: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = first.to_string();
+    let mut empty = true;
+    for word in words {
+        if !empty && line.chars().count() + 1 + word.chars().count() > CONFIG_EXAMPLE_WIDTH {
+            lines.push(std::mem::replace(&mut line, rest.to_string()));
+            empty = true;
+        }
+        if !empty {
+            line.push(' ');
+        }
+        line.push_str(word);
+        empty = false;
+    }
+    lines.push(line.trim_end().to_string());
+    lines
+}
 /// Convert markdown links to plain text with URL in parentheses.
 ///
 /// Config files aren't rendered as markdown, so links need to be readable as plain text.
