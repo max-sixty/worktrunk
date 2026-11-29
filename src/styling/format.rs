@@ -15,7 +15,7 @@ use anstyle::Style;
 use super::highlighting::highlight_bash;
 use super::line::{BreakPolicy, StyledLine, StyledString, truncate_visible};
 use super::terminal_width;
-use super::wrap::{advance, wrap_hanging, wrap_styled_line};
+use super::wrap::{LongWords, advance, wrap_hanging, wrap_spans, wrap_styled_line};
 
 /// How a code line wider than its space is fitted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,7 +23,10 @@ pub enum LineFit {
     /// Leave code whole, every line as written: a reader copies it or checks
     /// it character for character. A line that is text to read, such as
     /// command output or a block with no language (all its segments
-    /// [`BreakPolicy::Text`]), wraps behind a dim `↪` at its indent.
+    /// [`BreakPolicy::Text`]), wraps behind a dim `↪` at its indent. A
+    /// comment after code wraps at its own column, each line starting `# `,
+    /// when that column leaves a third of the width; a comment on a line of
+    /// its own stays whole, since it may be a directive or a setting.
     Keep,
     /// Truncate with an ellipsis, keeping columns aligned. Captured `wt list`
     /// tables take this: they illustrate output, and wrapping would shear
@@ -84,12 +87,29 @@ pub fn fit_code_lines(lines: Vec<StyledLine>, width: usize, fit: LineFit) -> Vec
         LineFit::Keep => lines
             .into_iter()
             .flat_map(|line| {
-                let text = line.segments.iter().all(|s| s.breaks == BreakPolicy::Text);
-                if !text || advance(0, &line.plain_text()) <= width {
+                if advance(0, &line.plain_text()) <= width {
                     return vec![line];
                 }
-                let mark = StyledString::styled("↪ ", Style::new().dimmed());
-                wrap_hanging(&line.segments, width, &StyledLine::new(), Some(mark))
+                if line.segments.iter().all(|s| s.breaks == BreakPolicy::Text) {
+                    let mark = StyledString::styled("↪ ", Style::new().dimmed());
+                    return wrap_hanging(&line.segments, width, &StyledLine::new(), Some(mark));
+                }
+                let at = line
+                    .segments
+                    .iter()
+                    .position(|s| s.breaks == BreakPolicy::Comment);
+                let Some(at) = at else { return vec![line] };
+                let code = StyledLine {
+                    segments: line.segments[..at].to_vec(),
+                };
+                let column = advance(0, &code.plain_text());
+                if code.plain_text().trim().is_empty() || (width - column.min(width)) * 3 < width {
+                    return vec![line];
+                }
+                let mut rest = StyledLine::new();
+                rest.push_raw(" ".repeat(column));
+                rest.push(StyledString::new("# ", line.segments[at].style));
+                wrap_spans(&line.segments[at..], width, &code, &rest, LongWords::Keep)
             })
             .collect(),
         LineFit::Chop => {
@@ -237,16 +257,35 @@ mod tests {
         );
     }
 
-    /// Comments are code too: a shebang's flags and a trailing comment stay
-    /// on their lines, since rewriting either can change what a copy does.
+    /// A comment on a line of its own stays whole, whatever it holds: a
+    /// shebang's flags or a setting someone uncomments must survive a copy.
+    /// A comment after code wraps at its own column, each line starting
+    /// `# `, unless that column leaves under a third of the width.
     #[test]
-    fn test_comments_stay_whole() {
-        let script = "#!/bin/bash -eu\n\tx=1 # one two three four five";
-        let lines = fit_code_lines(highlight_bash(script), 15, LineFit::Keep);
-        let plain: Vec<String> = lines.iter().map(StyledLine::plain_text).collect();
+    #[cfg(feature = "syntax-highlighting")]
+    fn test_only_trailing_comments_wrap() {
+        let fit = |script: &str, width: usize| -> Vec<String> {
+            fit_code_lines(highlight_bash(script), width, LineFit::Keep)
+                .iter()
+                .map(StyledLine::plain_text)
+                .collect()
+        };
+        assert_eq!(fit("#!/bin/bash -eu", 10), ["#!/bin/bash -eu"]);
         assert_eq!(
-            plain,
-            ["#!/bin/bash -eu", "\tx=1 # one two three four five"]
+            fit("# command = \"claude -p --model=haiku\"", 20),
+            ["# command = \"claude -p --model=haiku\""]
+        );
+        assert_eq!(
+            fit("\tx=1 # one two three four five", 24),
+            [
+                "\tx=1 # one two",
+                "            # three four",
+                "            # five"
+            ]
+        );
+        assert_eq!(
+            fit("wt remove --force # delete it", 24),
+            ["wt remove --force # delete it"]
         );
     }
 

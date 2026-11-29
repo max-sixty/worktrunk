@@ -191,7 +191,8 @@ remotes = false    # Include remote-only branches (--remotes)
 # JSON output schema: 2 (envelope, default) or 1 (bare array)
 json-schema = 2
 
-# Columns to show, in order — built-ins or custom headers (omit for the default set)
+# Columns to show, in order: built-ins or custom headers (omit for the
+# default set)
 columns = ["branch", "status", "ci", "path"]
 
 # Wall-clock budget for the entire collect phase; 0 disables

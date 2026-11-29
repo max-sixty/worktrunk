@@ -175,7 +175,8 @@ Undefined variables error — use conditionals or defaults for optional behavior
 ```toml
 # .config/wt.toml
 [pre-start]
-# Rebase onto upstream if tracking a remote branch (e.g., wt switch --create feature --base origin/feature)
+# Rebase onto upstream when tracking a remote branch, as after
+# `wt switch --create feature --base origin/feature`
 sync = "{% if upstream %}git fetch && git rebase {{ upstream }}{% endif %}"
 ```
 
@@ -236,7 +237,8 @@ The `hash` filter is the bare 3-character base36 digest, useful for composing yo
 
 ```toml
 # ~/.config/worktrunk/config.toml
-# Truncated branch slug + hash: collisions remain disambiguated even when prefixes match
+# Truncated branch slug + hash: names stay distinct even when the
+# branches share a prefix
 worktree-path = "/tmp/{{ (branch | sanitize)[:20] }}_{{ branch | sanitize | hash }}"
 ```
 

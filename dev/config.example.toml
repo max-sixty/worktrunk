@@ -120,7 +120,8 @@
 # # JSON output schema: 2 (envelope, default) or 1 (bare array)
 # json-schema = 2
 #
-# # Columns to show, in order — built-ins or custom headers (omit for the default set)
+# # Columns to show, in order: built-ins or custom headers (omit for the
+# # default set)
 # columns = ["branch", "status", "ci", "path"]
 #
 # # Wall-clock budget for the entire collect phase; 0 disables
@@ -177,15 +178,15 @@
 # # (default: 9, the URL band)
 # priority = 9
 #
-# Templates may reference `{{ branch }}`, `{{ worktree_path }}`, `{{
-# worktree_name }}` (empty for branch-only rows), and two per-branch
+# Templates may reference `{{ branch }}`, `{{ worktree_path }}`,
+# `{{ worktree_name }}` (empty for branch-only rows), and two per-branch
 # namespaces:
 #
 # - `{{ vars.* }}` — values stored with `wt config state vars set`
 #   (https://worktrunk.dev/config/#wt-config-state-vars).
 # - `{{ git.branch.* }}` — the branch's own git config under
-#   `branch.<name>.*`, read straight from `git config` (e.g. `{{
-#   git.branch.jira }}` for a key you set yourself, or the git-native
+#   `branch.<name>.*`, read straight from `git config` (e.g.
+#   `{{ git.branch.jira }}` for a key you set yourself, or the git-native
 #   `description`). Git lowercases config variable names, so
 #   `branch.<name>.nvciShelf` reads as `{{ git.branch.nvcishelf }}`.
 #

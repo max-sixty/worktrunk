@@ -79,9 +79,11 @@ pub enum BreakPolicy {
     Text,
     /// Inline code: only at whitespace.
     Code,
-    /// A line of code, comments included: never, so it can be copied as
-    /// written.
+    /// A line of code: never, so it can be copied as written.
     Verbatim,
+    /// A comment in a line of code: like text, but only a comment that
+    /// follows code wraps (see `LineFit::Keep`).
+    Comment,
 }
 
 /// A piece of text with an optional style

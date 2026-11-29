@@ -235,8 +235,7 @@ Options:
 
           A variable inside a shell body is substituted before that shell parses it, so a path with
           spaces splits into several arguments; pass it as a separate argument instead. Arguments
-          after -- are passed to the command. See "Running a program after switching" below for
-          both.
+          after -- are passed to the command. "Running a program after switching" shows both.
 
           Template example: -x code -- '{{ worktree_path }}' opens VS Code at the worktree, -x tmux
           -- new -s '{{ branch | sanitize }}' starts a tmux session named after the branch.

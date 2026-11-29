@@ -81,10 +81,10 @@ Usage: [1m[36mwt[0m [36m[OPTIONS][0m [36m[COMMAND][0m
 
 Getting started
 
-[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m feature    # Create worktree and branch[0m
-[107m [0m [2m[34mwt[0m[2m switch feature             # Switch to worktree[0m
-[107m [0m [2m[34mwt[0m[2m list                       # Show all worktrees[0m
-[107m [0m [2m[34mwt[0m[2m remove                     # Remove worktree; delete branch if merged[0m
+[107m [0m [2m[34mwt[0m[2m switch [0m[2m[36m--create[0m[2m feature    [0m[2m# Create worktree and branch[0m
+[107m [0m [2m[34mwt[0m[2m switch feature             [0m[2m# Switch to worktree[0m
+[107m [0m [2m[34mwt[0m[2m list                       [0m[2m# Show all worktrees[0m
+[107m [0m [2m[34mwt[0m[2m remove                     [0m[2m# Remove worktree; delete branch if merged[0m
 
 Run [2mwt config shell install[0m to set up directory switching.
 Run [2mwt config create[0m to customize worktree locations.

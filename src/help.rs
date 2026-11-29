@@ -336,15 +336,7 @@ fn help_reference_inner(command_path: &[&str], width: Option<usize>) -> String {
     // stands in for it and the reference ends there. (Removing it outright
     // would change the reference: clap lays out `--help` like `-h` for a
     // command with no long text.)
-    let cmd = cli::build_command_with(|mut cmd, _| {
-        if cmd.get_after_help().is_some() {
-            cmd = cmd.after_help(MARKER);
-        }
-        if cmd.get_after_long_help().is_some() {
-            cmd = cmd.after_long_help(MARKER);
-        }
-        cmd
-    });
+    let cmd = cli::build_command_with(|cmd, _| mark_after_help(cmd, |_| MARKER.to_string()));
     let mut cmd = crate::completion::inject_hook_subcommands(cmd).term_width(width.unwrap_or(0));
     match cmd.try_get_matches_from_mut(args) {
         Err(err)
@@ -359,6 +351,19 @@ fn help_reference_inner(command_path: &[&str], width: Option<usize>) -> String {
         }
         _ => String::new(),
     }
+}
+
+/// Put `marker(kind)` in place of a command's authored after-help, `s` for
+/// `after_help` and `l` for `after_long_help`, so clap's rendered help can be
+/// split there.
+fn mark_after_help(mut cmd: clap::Command, marker: impl Fn(char) -> String) -> clap::Command {
+    if cmd.get_after_help().is_some() {
+        cmd = cmd.after_help(marker('s'));
+    }
+    if cmd.get_after_long_help().is_some() {
+        cmd = cmd.after_long_help(marker('l'));
+    }
+    cmd
 }
 
 /// What the help path lays out itself for one command: the title clap's
@@ -421,14 +426,8 @@ fn help_command(width: Option<usize>) -> (clap::Command, Vec<MarkedCommand>) {
         if command.long_about.is_some() {
             cmd = cmd.before_long_help(marker('L'));
         }
-        if command.after_help.is_some() {
-            cmd = cmd.after_help(marker('s'));
-        }
-        if command.after_long_help.is_some() {
-            cmd = cmd.after_long_help(marker('l'));
-        }
         marked.push(command);
-        cmd
+        mark_after_help(cmd, marker)
     });
     let cmd = cmd.term_width(width.unwrap_or(0));
     (cmd, marked)

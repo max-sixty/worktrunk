@@ -412,7 +412,7 @@ pub(crate) struct SwitchArgs {
     /// A variable inside a shell body is substituted before that shell parses
     /// it, so a path with spaces splits into several arguments; pass it as a
     /// separate argument instead. Arguments after `--` are passed to the
-    /// command. See "Running a program after switching" below for both.
+    /// command. "Running a program after switching" shows both.
     ///
     /// Template example: `-x code -- '{{ worktree_path }}'` opens VS Code
     /// at the worktree, `-x tmux -- new -s '{{ branch | sanitize }}'` starts
@@ -1825,7 +1825,8 @@ Undefined variables error — use conditionals or defaults for optional behavior
 ```toml
 # .config/wt.toml
 [pre-start]
-# Rebase onto upstream if tracking a remote branch (e.g., wt switch --create feature --base origin/feature)
+# Rebase onto upstream when tracking a remote branch, as after
+# `wt switch --create feature --base origin/feature`
 sync = "{% if upstream %}git fetch && git rebase {{ upstream }}{% endif %}"
 ```
 
@@ -1886,7 +1887,8 @@ The `hash` filter is the bare 3-character base36 digest, useful for composing yo
 
 ```toml
 # ~/.config/worktrunk/config.toml
-# Truncated branch slug + hash: collisions remain disambiguated even when prefixes match
+# Truncated branch slug + hash: names stay distinct even when the
+# branches share a prefix
 worktree-path = "/tmp/{{ (branch | sanitize)[:20] }}_{{ branch | sanitize | hash }}"
 ```
 
@@ -2218,7 +2220,8 @@ remotes = false    # Include remote-only branches (--remotes)
 # JSON output schema: 2 (envelope, default) or 1 (bare array)
 json-schema = 2
 
-# Columns to show, in order — built-ins or custom headers (omit for the default set)
+# Columns to show, in order: built-ins or custom headers (omit for the
+# default set)
 columns = ["branch", "status", "ci", "path"]
 
 # Wall-clock budget for the entire collect phase; 0 disables

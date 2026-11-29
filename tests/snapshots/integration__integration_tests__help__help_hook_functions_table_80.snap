@@ -2,14 +2,12 @@
 source: tests/integration_tests/help.rs
 expression: table
 ---
-             Function                          Example              Description 
- ──────────────────────────────── ───────────────────────────────── ─────────── 
- worktree_path_of_branch(branch)  {{ worktree_path_of_branch(       Look up the 
-                                  "main") }}                        path of a   
-                                                                    branch's    
-                                                                    worktree    
- expected_worktree_path_of_       {{ expected_worktree_path_of_     Where wt    
- branch(branch)                   branch("feature") }}              switch      
-                                                                    expects the 
-                                                                    branch's    
-                                                                    worktree
+                 Function                     Example          Description      
+ ──────────────────────────────────────── ──────────────── ──────────────────── 
+ worktree_path_of_branch(branch)          {{ worktree_     Look up the path of  
+                                          path_of_branch(  a branch's worktree  
+                                          "main") }}                            
+ expected_worktree_path_of_branch(branch) {{ expected_     Where wt switch      
+                                          worktree_path_   expects the branch's 
+                                          of_branch(       worktree             
+                                          "feature") }}

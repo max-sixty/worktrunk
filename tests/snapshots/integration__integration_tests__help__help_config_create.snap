@@ -198,7 +198,8 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# # JSON output schema: 2 (envelope, default) or 1 (bare array)[0m
 [107m [0m [2m# json-schema = 2[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# # Columns to show, in order — built-ins or custom headers (omit for the default set)[0m
+[107m [0m [2m# # Columns to show, in order: built-ins or custom headers (omit for the[0m
+[107m [0m [2m# # default set)[0m
 [107m [0m [2m# columns = ["branch", "status", "ci", "path"][0m
 [107m [0m [2m#[0m
 [107m [0m [2m# # Wall-clock budget for the entire collect phase; 0 disables[0m
@@ -255,15 +256,15 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# # (default: 9, the URL band)[0m
 [107m [0m [2m# priority = 9[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Templates may reference `{{ branch }}`, `{{ worktree_path }}`, `{{[0m
-[107m [0m [2m# worktree_name }}` (empty for branch-only rows), and two per-branch[0m
+[107m [0m [2m# Templates may reference `{{ branch }}`, `{{ worktree_path }}`,[0m
+[107m [0m [2m# `{{ worktree_name }}` (empty for branch-only rows), and two per-branch[0m
 [107m [0m [2m# namespaces:[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# - `{{ vars.* }}` — values stored with `wt config state vars set`[0m
 [107m [0m [2m#   (https://worktrunk.dev/config/#wt-config-state-vars).[0m
 [107m [0m [2m# - `{{ git.branch.* }}` — the branch's own git config under[0m
-[107m [0m [2m#   `branch.<name>.*`, read straight from `git config` (e.g. `{{[0m
-[107m [0m [2m#   git.branch.jira }}` for a key you set yourself, or the git-native[0m
+[107m [0m [2m#   `branch.<name>.*`, read straight from `git config` (e.g.[0m
+[107m [0m [2m#   `{{ git.branch.jira }}` for a key you set yourself, or the git-native[0m
 [107m [0m [2m#   `description`). Git lowercases config variable names, so[0m
 [107m [0m [2m#   `branch.<name>.nvciShelf` reads as `{{ git.branch.nvcishelf }}`.[0m
 [107m [0m [2m#[0m

@@ -1175,25 +1175,28 @@ fn transform_config_source_to_toml(source: &str) -> String {
 const CONFIG_EXAMPLE_WIDTH: usize = 76;
 
 /// Fill `words` into comment lines no wider than [`CONFIG_EXAMPLE_WIDTH`],
-/// the first after `first` and the rest after `rest`.
+/// the first after `first` and the rest after `rest`, with the shared
+/// wrapper, which keeps a `{{ … }}` expression together.
 fn fill_comment(first: &str, rest: &str, words: &[String]) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = first.to_string();
-    let mut empty = true;
-    for word in words {
-        if !empty && line.chars().count() + 1 + word.chars().count() > CONFIG_EXAMPLE_WIDTH {
-            lines.push(std::mem::replace(&mut line, rest.to_string()));
-            empty = true;
-        }
-        if !empty {
-            line.push(' ');
-        }
-        line.push_str(word);
-        empty = false;
-    }
-    lines.push(line.trim_end().to_string());
-    lines
+    use worktrunk::styling::{LongWords, StyledLine, StyledString, wrap_spans};
+    let prefix = |text: &str| {
+        let mut line = StyledLine::new();
+        line.push_raw(text);
+        line
+    };
+    let text = [StyledString::raw(words.join(" "))];
+    wrap_spans(
+        &text,
+        CONFIG_EXAMPLE_WIDTH,
+        &prefix(first),
+        &prefix(rest),
+        LongWords::Keep,
+    )
+    .iter()
+    .map(|line| line.plain_text().trim_end().to_string())
+    .collect()
 }
+
 /// Convert markdown links to plain text with URL in parentheses.
 ///
 /// Config files aren't rendered as markdown, so links need to be readable as plain text.

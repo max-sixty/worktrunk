@@ -57,6 +57,20 @@ pub struct Prepared {
 struct Piece {
     word: Vec<Atom>,
     space: Vec<Atom>,
+    /// The word's and the space's columns, measured once when they hold no
+    /// tab, whose width depends on where it falls.
+    word_columns: Option<usize>,
+    space_columns: Option<usize>,
+}
+
+/// The columns `atoms` take at `column`, from `cached` when it's known.
+fn columns(atoms: &[Atom], cached: Option<usize>, column: usize) -> usize {
+    cached.unwrap_or_else(|| width_of(atoms, column))
+}
+
+/// The columns `atoms` take wherever they fall, unless a tab is among them.
+fn fixed_columns(atoms: &[Atom]) -> Option<usize> {
+    (!atoms.iter().any(|a| a.text.contains('\t'))).then(|| width_of(atoms, 0))
 }
 
 /// A run of one segment's text. An escape (a hyperlink boundary) takes no
@@ -65,6 +79,8 @@ struct Atom {
     text: String,
     style: Option<Style>,
     breaks: BreakPolicy,
+    /// The index of the segment it came from.
+    segment: usize,
 }
 
 /// Copies count their bytes as work, so a test catches text copied per piece.
@@ -86,6 +102,7 @@ impl Atom {
             text: text.to_string(),
             style: self.style,
             breaks: self.breaks,
+            segment: self.segment,
         }
     }
 }
@@ -95,11 +112,12 @@ impl Prepared {
         let mut plain = String::new();
         let mut atoms: Vec<(usize, Atom)> = Vec::new();
         let mut policies: Vec<(usize, usize, BreakPolicy)> = Vec::new();
-        for span in content {
+        for (segment, span) in content.iter().enumerate() {
             let atom = Atom {
                 text: span.text.clone(),
                 style: span.style,
                 breaks: span.breaks,
+                segment,
             };
             if !atom.is_escape() {
                 policies.push((plain.len(), plain.len() + span.text.len(), span.breaks));
@@ -138,15 +156,24 @@ impl Prepared {
             }
         }
 
-        let pieces = pieces.into_iter().map(split_trailing_space).collect();
+        let pieces = pieces
+            .into_iter()
+            .map(split_trailing_space)
+            .map(|mut piece| {
+                piece.word_columns = fixed_columns(&piece.word);
+                piece.space_columns = fixed_columns(&piece.space);
+                piece
+            })
+            .collect();
         Self { pieces }
     }
 
-    /// The width of the widest word, which layout breaks only by force.
-    pub fn widest_word(&self) -> usize {
+    /// The width of the widest word no wider than `limit`.
+    pub fn widest_word_within(&self, limit: usize) -> usize {
         self.pieces
             .iter()
             .map(|p| width_of(&p.word, 0))
+            .filter(|&w| w <= limit)
             .max()
             .unwrap_or(0)
     }
@@ -163,20 +190,55 @@ impl Prepared {
         rest: &StyledLine,
         long_words: LongWords,
     ) -> Vec<StyledLine> {
+        self.run(width, first, rest, long_words, true).0
+    }
+
+    /// What [`Prepared::layout`] would produce at `width`, counted rather
+    /// than built, for a table to compare widths.
+    pub fn measure(&self, width: usize, long_words: LongWords) -> Measure {
+        let none = StyledLine::new();
+        self.run(width, &none, &none, long_words, false).1
+    }
+
+    /// The layout, built into lines when `build`, and always counted.
+    fn run(
+        &self,
+        width: usize,
+        first: &StyledLine,
+        rest: &StyledLine,
+        long_words: LongWords,
+        build: bool,
+    ) -> (Vec<StyledLine>, Measure) {
         let rest_width = prefix_width(rest);
         let mut lines = Vec::new();
-        let mut line = first.clone();
+        let mut line = if build {
+            first.clone()
+        } else {
+            StyledLine::new()
+        };
         let mut column = prefix_width(first);
         let mut has_word = false;
         let mut pending: &[Atom] = &[];
+        let mut pending_columns = Some(0);
+        let mut measure = Measure::default();
+        let mut last_code_segment: Option<usize> = None;
         // The opener of a hyperlink the text has opened and not yet closed.
         let mut open: Option<String> = None;
+        let break_line = |lines: &mut Vec<StyledLine>,
+                          line: &mut StyledLine,
+                          open: &Option<String>,
+                          measure: &mut Measure| {
+            measure.lines += 1;
+            if build {
+                next_line(lines, line, rest, open);
+            }
+        };
 
         let line_room = width.saturating_sub(rest_width);
         for piece in &self.pieces {
             count_work(1);
-            let space_width = width_of(pending, column);
-            let word_width = width_of(&piece.word, column + space_width);
+            let space_width = columns(pending, pending_columns, column);
+            let word_width = columns(&piece.word, piece.word_columns, column + space_width);
             // A word too wide for any line breaks wherever it starts, so it
             // starts on this line when a chunk of it fits there.
             let fills = long_words == LongWords::Break
@@ -187,49 +249,83 @@ impl Prepared {
                 && column + space_width + word_width > width
                 && !fills
             {
-                next_line(&mut lines, &mut line, rest, &open);
+                let next = piece.word.iter().find(|a| !a.is_escape());
+                if next.is_some_and(|n| Some(n.segment) == last_code_segment) {
+                    measure.span_breaks += 1;
+                }
+                break_line(&mut lines, &mut line, &open, &mut measure);
                 column = rest_width;
                 has_word = false;
-            } else if has_word || lines.is_empty() {
-                for atom in pending {
-                    push_atom(&mut line, atom, &mut open);
+            } else if has_word || measure.lines == 0 {
+                if build {
+                    for atom in pending {
+                        push_atom(&mut line, atom, &mut open);
+                    }
                 }
                 column += space_width;
             }
             pending = &piece.space;
+            pending_columns = piece.space_columns;
             if piece.word.is_empty() {
                 continue;
             }
 
-            let mut word = piece.word.clone();
+            let mut tail: &[Atom] = &piece.word;
+            let mut tail_columns = piece.word_columns;
+            let chunks;
             if long_words == LongWords::Break
                 && line_room > 0
-                && column + width_of(&word, column) > width
+                && column + columns(tail, tail_columns, column) > width
             {
                 if column >= width {
-                    next_line(&mut lines, &mut line, rest, &open);
+                    break_line(&mut lines, &mut line, &open, &mut measure);
                     column = rest_width;
                 }
-                let mut chunks = break_word(&word, width - column, line_room);
-                word = chunks.pop().unwrap_or_default();
-                for chunk in chunks {
-                    for atom in &chunk {
-                        push_atom(&mut line, atom, &mut open);
+                chunks = break_word(tail, width - column, line_room);
+                let (last, cut) = chunks.split_last().expect("a word has a chunk");
+                measure.broken_words += usize::from(!cut.is_empty());
+                for chunk in cut {
+                    if build {
+                        for atom in chunk {
+                            push_atom(&mut line, atom, &mut open);
+                        }
                     }
-                    next_line(&mut lines, &mut line, rest, &open);
+                    break_line(&mut lines, &mut line, &open, &mut measure);
                     column = rest_width;
                 }
+                tail = last;
+                tail_columns = None;
             }
-            let word_width = width_of(&word, column);
-            for atom in &word {
-                push_atom(&mut line, atom, &mut open);
+            column += columns(tail, tail_columns, column);
+            if build {
+                for atom in tail {
+                    push_atom(&mut line, atom, &mut open);
+                }
             }
-            column += word_width;
             has_word = true;
+            last_code_segment = tail
+                .iter()
+                .rev()
+                .find(|a| !a.is_escape())
+                .filter(|a| a.breaks == BreakPolicy::Code)
+                .map(|a| a.segment);
         }
+        measure.lines += 1;
         lines.push(line);
-        lines
+        (lines, measure)
     }
+}
+
+/// A layout's line count, and how many breaks fell where a reader would
+/// rather they didn't.
+#[derive(Default)]
+pub struct Measure {
+    pub lines: usize,
+    /// Words cut by force, which only [`LongWords::Break`] does; a word
+    /// counts once however many cuts it takes.
+    pub broken_words: usize,
+    /// Breaks between two words of one inline code segment.
+    pub span_breaks: usize,
 }
 
 /// Wrap `content` to `width` columns; see [`Prepared::layout`].
@@ -472,7 +568,7 @@ fn break_opportunities(plain: &str, policies: &[(usize, usize, BreakPolicy)]) ->
                 .flatten()
                 .any(|c| c.width() == Some(2));
             match policies.get(segment).map_or(BreakPolicy::Text, |p| p.2) {
-                BreakPolicy::Text => space || ideographic,
+                BreakPolicy::Text | BreakPolicy::Comment => space || ideographic,
                 BreakPolicy::Code => space,
                 BreakPolicy::Verbatim => false,
             }
@@ -916,12 +1012,12 @@ mod tests {
             StyledString::raw("run "),
             StyledString::raw("wt config state marker").breaking(BreakPolicy::Code),
         ];
-        assert_eq!(Prepared::new(&spans).widest_word(), 6);
+        assert_eq!(Prepared::new(&spans).widest_word_within(usize::MAX), 6);
         // No line may end with `{{` or start with `}}`: a template is one word.
         let template = Prepared::new(&[
             StyledString::raw("{{ target_worktree_path }}").breaking(BreakPolicy::Code)
         ]);
-        assert_eq!(template.widest_word(), 26);
+        assert_eq!(template.widest_word_within(usize::MAX), 26);
     }
 
     /// A tab advances to the next 8-column stop and stays a tab; an indent of
