@@ -2321,3 +2321,144 @@ fn test_copy_ignored_background_priority_helper_is_traced(mut repo: TestRepo) {
         "the priority helper should appear in the -vv trace. trace.log: {trace}"
     );
 }
+
+// ============================================================================
+// --reflink-only flag
+// ============================================================================
+
+/// `--reflink-only` skips copying with a clear explanation and hint when the
+/// filesystem does not support copy-on-write reflinks.
+#[rstest]
+fn test_copy_ignored_reflink_only_skips_when_unsupported(mut repo: TestRepo) {
+    let feature_path = repo.add_worktree("feature");
+    fs::write(repo.root_path().join(".env"), "SECRET=value").unwrap();
+    fs::write(repo.root_path().join(".gitignore"), ".env\n").unwrap();
+
+    assert_cmd_snapshot!(pin_reflink(
+        make_snapshot_cmd(
+            &repo,
+            "step",
+            &["copy-ignored", "--reflink-only"],
+            Some(&feature_path),
+        ),
+        false,
+    ));
+    assert!(
+        !feature_path.join(".env").exists(),
+        "--reflink-only must not copy when reflinks are unsupported"
+    );
+}
+
+/// `--reflink-only --format=json` emits `reason: "reflink-only-unsupported"`
+/// with zeroed result counts on live runs and no counts on `--dry-run`.
+#[rstest]
+fn test_copy_ignored_reflink_only_json_reason_live_and_dry_run(mut repo: TestRepo) {
+    let feature_path = repo.add_worktree("feature");
+    fs::write(repo.root_path().join(".env"), "SECRET=value").unwrap();
+    fs::write(repo.root_path().join(".gitignore"), ".env\n").unwrap();
+
+    let live = pin_reflink(repo.wt_command(), false)
+        .args(["step", "copy-ignored", "--reflink-only", "--format=json"])
+        .current_dir(&feature_path)
+        .output()
+        .unwrap();
+    assert!(live.status.success());
+    let parsed: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&live.stdout)).expect("valid JSON");
+    assert_eq!(parsed["outcome"], "copied");
+    assert_eq!(parsed["dry_run"], false);
+    assert_eq!(parsed["reason"], "reflink-only-unsupported");
+    assert_eq!(parsed["entries"].as_array().unwrap().len(), 0);
+    for key in ["files", "bytes", "reflinked", "written"] {
+        assert_eq!(parsed[key], 0, "live skipped payload should zero {key}");
+    }
+
+    let plan = pin_reflink(repo.wt_command(), false)
+        .args([
+            "step",
+            "copy-ignored",
+            "--reflink-only",
+            "--dry-run",
+            "--format=json",
+        ])
+        .current_dir(&feature_path)
+        .output()
+        .unwrap();
+    assert!(plan.status.success());
+    let planned: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&plan.stdout)).expect("valid JSON");
+    assert_eq!(planned["outcome"], "planned");
+    assert_eq!(planned["dry_run"], true);
+    assert_eq!(planned["reason"], "reflink-only-unsupported");
+    assert_eq!(planned["entries"].as_array().unwrap().len(), 0);
+    for key in ["files", "bytes", "reflinked", "written"] {
+        assert!(planned[key].is_null(), "dry-run plan must not carry {key}");
+    }
+    assert!(!feature_path.join(".env").exists());
+}
+
+/// When reflinks are supported, `--reflink-only` copies matching files and
+/// directories normally.
+#[rstest]
+fn test_copy_ignored_reflink_only_copies_when_supported(mut repo: TestRepo) {
+    let feature_path = repo.add_worktree("feature");
+    fs::write(repo.root_path().join(".env"), "SECRET=value").unwrap();
+    fs::create_dir_all(repo.root_path().join("cache")).unwrap();
+    fs::write(repo.root_path().join("cache/blob"), "data").unwrap();
+    fs::write(repo.root_path().join(".gitignore"), ".env\ncache/\n").unwrap();
+
+    let output = pin_reflink(repo.wt_command(), true)
+        .args(["step", "copy-ignored", "--reflink-only", "--format=json"])
+        .current_dir(&feature_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "copy-ignored --reflink-only should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("valid JSON");
+    assert_eq!(parsed["outcome"], "copied");
+    assert_eq!(parsed["files"], 2);
+    assert_eq!(parsed["reflinked"], 2);
+    assert_eq!(parsed["written"], 0);
+    assert!(parsed["reason"].is_null());
+    assert!(feature_path.join(".env").exists());
+    assert!(feature_path.join("cache/blob").exists());
+}
+
+/// End-to-end without `WORKTRUNK_TEST_REFLINK`: exercises the real filesystem
+/// probe on the host runner and asserts the platform-independent invariant.
+#[rstest]
+fn test_copy_ignored_reflink_only_real_probe_invariant(mut repo: TestRepo) {
+    let feature_path = repo.add_worktree("feature");
+    fs::write(repo.root_path().join(".env"), "SECRET=value").unwrap();
+    fs::write(repo.root_path().join(".gitignore"), ".env\n").unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["step", "copy-ignored", "--reflink-only", "--format=json"])
+        .current_dir(&feature_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "real-probe --reflink-only should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("valid JSON");
+    assert_eq!(
+        parsed["written"], 0,
+        "--reflink-only must never write bytes"
+    );
+    if parsed["reason"] == "reflink-only-unsupported" {
+        assert_eq!(parsed["files"], 0);
+        assert!(!feature_path.join(".env").exists());
+    } else {
+        assert_eq!(parsed["files"], 1);
+        assert_eq!(parsed["reflinked"], 1);
+        assert!(feature_path.join(".env").exists());
+    }
+}
