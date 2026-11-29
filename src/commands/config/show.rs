@@ -117,6 +117,12 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
         ));
     }
 
+    // Render Antigravity status (only when agy CLI is available)
+    if super::antigravity::is_antigravity_available() {
+        show_output.push('\n');
+        render_antigravity_status(&mut show_output)?;
+    }
+
     // Render Gemini status (only when gemini CLI is available)
     if is_gemini_available() {
         show_output.push('\n');
@@ -436,6 +442,29 @@ fn file_plugin_status(
         )
     };
     format!("{}\n{status}\n", format_heading(heading, None))
+}
+
+/// Render ANTIGRAVITY section (plugin status).
+/// Caller must check `is_antigravity_available()` first.
+fn render_antigravity_status(out: &mut String) -> anyhow::Result<()> {
+    writeln!(out, "{}", format_heading("ANTIGRAVITY", None))?;
+
+    if super::antigravity::is_plugin_installed() == Some(true) {
+        writeln!(out, "{}", info_message("Plugin installed"))?;
+    } else {
+        writeln!(
+            out,
+            "{}",
+            state_with_advice(
+                "Plugin not installed",
+                Some(cformat!(
+                    "To install, run <underline>wt config plugins antigravity install</>"
+                ))
+            )
+        )?;
+    }
+
+    Ok(())
 }
 
 /// Check if Gemini CLI is available

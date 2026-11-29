@@ -88,6 +88,10 @@ exit_code: 0
 [2m○[22m Plugin not installed
 [2m↳[22m [2mTo install, run [4mwt config plugins pi install[24m[22m
 
+[36mANTIGRAVITY[39m
+[2m○[22m Plugin not installed
+[2m↳[22m [2mTo install, run [4mwt config plugins antigravity install[24m[22m
+
 [36mGEMINI CLI[39m
 [2m○[22m Extension not installed
 [2m↳[22m [2mTo install, run [4mgemini extensions install https://github.com/max-sixty/worktrunk[24m[22m

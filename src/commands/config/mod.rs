@@ -3,6 +3,7 @@
 //! Commands for managing user config, project config, state, and hints.
 
 mod alias;
+mod antigravity;
 mod approvals;
 mod codex;
 mod create;
@@ -17,6 +18,9 @@ mod update;
 
 // Re-export public functions
 pub use alias::{handle_alias_dry_run, handle_alias_show};
+pub use antigravity::{
+    handle_antigravity_hook, handle_antigravity_install, handle_antigravity_uninstall,
+};
 pub use approvals::{add_approvals, clear_approvals, list_approvals};
 pub use codex::{handle_codex_install, handle_codex_uninstall};
 pub use create::handle_config_create;
@@ -129,7 +133,7 @@ fn uninstall_file_plugin(name: &str, target: &std::path::Path, yes: bool) -> any
     Ok(())
 }
 
-/// Run a plugin-CLI command (`claude` / `codex`), surfacing a non-zero exit
+/// Run a plugin-CLI command (`agy` / `claude` / `codex`), surfacing a non-zero exit
 /// as a typed [`worktrunk::git::CommandError`].
 fn run_plugin_cli(program: &str, args: &[&str]) -> anyhow::Result<()> {
     use anyhow::Context;
@@ -183,12 +187,12 @@ fn listing_names(entries: &[serde_json::Value], field: &str, value: &str) -> Opt
 
 /// Run a removal whose goal is that the target is gone.
 ///
-/// `claude plugin uninstall`, and both harnesses' `plugin marketplace remove`,
-/// exit non-zero when the target is not there — the state the removal is
-/// trying to reach — so running `uninstall` twice would otherwise fail with
-/// nothing left to do. Asking `still_present` after the attempt tells that
-/// apart from a removal that genuinely failed, which still surfaces the
-/// harness's own stderr in the gutter.
+/// `claude plugin uninstall`, `agy plugin uninstall`, and the marketplace
+/// `remove` subcommands can exit non-zero when the target is not there — the
+/// state the removal is trying to reach — so running `uninstall` twice would
+/// otherwise fail with nothing left to do. Asking `still_present` after the
+/// attempt tells that apart from a removal that genuinely failed, which still
+/// surfaces the harness's own stderr in the gutter.
 ///
 /// Only a confident `Some(false)` drops the error. `None` — the harness would
 /// not list what it holds, or listed it in a shape this does not recognize —
