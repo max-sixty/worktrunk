@@ -679,7 +679,16 @@ fn fit_columns(cells: &[Vec<Prepared>], natural: &[usize], budget: usize) -> (Ve
         .unwrap_or_else(|| natural.iter().map(|&n| n.min(MIN_COLUMN)).collect());
     let lo_sum: usize = lo.iter().sum();
     if lo_sum >= budget {
-        return (lo, 0);
+        // The width is a hard limit: with too many columns for three each,
+        // the widest gives up a column at a time, down to one.
+        let mut widths = lo;
+        for _ in budget..lo_sum {
+            let widest = (0..columns)
+                .max_by_key(|&c| (widths[c], std::cmp::Reverse(c)))
+                .expect("a table has a column");
+            widths[widest] = widths[widest].saturating_sub(1).max(1);
+        }
+        return (widths, 0);
     }
     let hi: Vec<usize> = (0..columns)
         .map(|c| natural[c].min(budget - (lo_sum - lo[c])))
@@ -1232,6 +1241,27 @@ mod tests {
         assert_eq!(widths.iter().sum::<usize>(), 57);
         assert!(widths.iter().all(|&w| w > 3), "{widths:?}");
         assert!(layouts <= 2 * 57, "{layouts} layouts");
+    }
+
+    /// The pane's width is a hard limit: an 11-column benchmark table from a
+    /// PR body fits a 38-column pane, every column shown, by narrowing
+    /// columns below three where it must.
+    #[test]
+    fn test_table_never_exceeds_a_narrow_pane() {
+        let markdown = "| num_training_steps | batch_size | seq_len | is_cuda | is_half | Time per batch (eager - s) | Time per batch (sdpa - s) | Speedup (%) | Eager peak mem (MB) | sdpa peak mem (MB) | Mem saving (%) |\n|---|---|---|---|---|---|---|---|---|---|---|\n| 100 | 2 | 32 | True | True | 0.0314 | 0.024 | 30.2028 | 249.684 | 249.684 | 0.0 |\n| 100 | 2 | 256 | True | True | 0.03 | 0.024 | 26.7504 | 299.593 | 277.243 | 8.061 |";
+        let rendered = plain(&render_forge_markdown(markdown, Some(38)));
+        assert!(
+            rendered.lines().all(|line| line.chars().count() <= 38),
+            "{rendered}"
+        );
+        assert_eq!(
+            rendered
+                .lines()
+                .find(|l| l.contains('─'))
+                .map(|rule| rule.split_whitespace().count()),
+            Some(11),
+            "{rendered}"
+        );
     }
 
     /// A code name stays whole when every column's widest word fits side by

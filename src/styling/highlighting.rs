@@ -396,6 +396,25 @@ fn highlight_synoptic(content: &str, extension: &str) -> Vec<StyledLine> {
         })
         .collect();
 
+    // Synoptic reads a `#` inside a string as a comment. TOML's own lexer
+    // says where each comment starts; a comment runs to the end of its line.
+    let comment_starts: Vec<usize> = match extension {
+        "toml" => toml_parser::Source::new(content)
+            .lex()
+            .filter(|token| token.kind() == toml_parser::lexer::TokenKind::Comment)
+            .map(|token| token.span().start())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(content.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let in_comment = |y: usize, at: usize| {
+        comment_starts
+            .iter()
+            .any(|&start| start >= line_starts[y] && start <= at)
+    };
+
     let followed_by_colon = |y: usize, i: usize| {
         tokens[y][i + 1..]
             .iter()
@@ -410,15 +429,18 @@ fn highlight_synoptic(content: &str, extension: &str) -> Vec<StyledLine> {
         .enumerate()
         .map(|(y, line)| {
             let mut styled = StyledLine::new();
+            let mut at = line_starts[y];
             for (i, (text, kind)) in line.iter().enumerate() {
                 let key = extension == "json"
                     && kind.as_deref() == Some("string")
                     && followed_by_colon(y, i);
                 let style = kind.as_deref().filter(|_| !key).and_then(token_style);
-                let breaks = match kind.as_deref() {
-                    Some("comment") => BreakPolicy::Comment,
-                    _ => BreakPolicy::Verbatim,
+                let breaks = if in_comment(y, at) {
+                    BreakPolicy::Comment
+                } else {
+                    BreakPolicy::Verbatim
                 };
+                at += text.len();
                 styled.push(
                     StyledString::styled(text.as_str(), style.unwrap_or(dim)).breaking(breaks),
                 );
@@ -593,6 +615,28 @@ mod tests {
             .find(|s| s.text == "\"value\"")
             .unwrap();
         assert_eq!(value.style, token_style("string"));
+    }
+
+    /// A `#` inside a TOML string isn't a comment, so the editor recipe for
+    /// manual commit messages stays whole in `wt config show`; a real
+    /// trailing comment still wraps at its column.
+    #[test]
+    fn test_toml_hash_in_a_string_is_not_a_comment() {
+        let fit = |toml: &str, width: usize| -> Vec<String> {
+            crate::styling::fit_code_lines(highlight_synoptic(toml, "toml"), width, LineFit::Keep)
+                .iter()
+                .map(StyledLine::plain_text)
+                .collect()
+        };
+        let recipe = r#"command = '''f=$(mktemp); printf '\n\n' > "$f"; sed 's/^/# /' >> "$f"; ${EDITOR:-vi} "$f" < /dev/tty > /dev/tty; grep -v '^#' "$f"'''"#;
+        assert_eq!(fit(recipe, 100), [recipe]);
+        let multiline =
+            "command = '''\nsed 's/^/# /' some long text that runs well past the width\n'''";
+        assert_eq!(fit(multiline, 30), multiline.lines().collect::<Vec<_>>());
+        assert_eq!(
+            fit("x = 1    # one two three four", 22),
+            ["x = 1    # one two", "         # three four"]
+        );
     }
 
     /// TOML keeps its tabs, which synoptic would expand.

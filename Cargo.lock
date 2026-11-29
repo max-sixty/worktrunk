@@ -4655,6 +4655,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit 0.25.5+spec-1.1.0",
+ "toml_parser",
  "tracing",
  "tracing-log",
  "tracing-subscriber",
