@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build-docs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     steps:
       - name: 📂 Checkout code
@@ -34,7 +34,7 @@ jobs:
 
   deploy-docs:
     needs: build-docs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     # Don't attempt to publish if on a fork
     if: ${{ github.repository_owner == 'max-sixty' }}

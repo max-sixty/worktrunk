@@ -58,7 +58,7 @@ concurrency:
 jobs:
   # Run 'dist plan' (or host) to determine what tasks we need to do
   plan:
-    runs-on: "ubuntu-24.04"
+    runs-on: "ubuntu-26.04"
     outputs:
       val: ${{ steps.plan.outputs.manifest }}
       tag: ${{ !github.event.pull_request && github.ref_name || '' }}
@@ -259,7 +259,7 @@ jobs:
     needs:
       - plan
       - build-local-artifacts
-    runs-on: "ubuntu-24.04"
+    runs-on: "ubuntu-26.04"
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BUILD_MANIFEST_NAME: target/distrib/global-dist-manifest.json
@@ -310,7 +310,7 @@ jobs:
     if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    runs-on: "ubuntu-24.04"
+    runs-on: "ubuntu-26.04"
     # id-token and attestations are for the packslip step below.
     # Gate OIDC on admin-controlled tags, alongside the other release jobs.
     environment: release
@@ -424,7 +424,7 @@ jobs:
     needs:
       - plan
       - host
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: release
     permissions:
       contents: read
@@ -446,7 +446,7 @@ jobs:
     needs:
       - plan
       - host
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: release
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     env:
@@ -469,7 +469,7 @@ jobs:
     needs:
       - plan
       - host
-    runs-on: "ubuntu-24.04"
+    runs-on: "ubuntu-26.04"
     environment: release
     env:
       GITHUB_USER: "worktrunk-bot"
@@ -500,7 +500,7 @@ jobs:
     needs:
       - plan
       - host
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: release
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     steps:
@@ -533,7 +533,7 @@ jobs:
       - plan
       - host
     if: ${{ always() && needs.plan.result == 'success' && (needs.plan.outputs.publishing != 'true' || needs.host.result == 'success') && !fromJson(needs.plan.outputs.val).announcement_is_prerelease }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -574,7 +574,7 @@ jobs:
       - plan
       - build-pypi-wheels
     if: ${{ needs.plan.outputs.publishing == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: release
     permissions:
       id-token: write
@@ -599,7 +599,7 @@ jobs:
     # still allowing individual publish jobs to skip themselves (for prereleases).
     # "host" however must run to completion, no skipping allowed!
     if: ${{ always() && needs.host.result == 'success' && (needs.publish-cargo.result == 'success' || needs.publish-cargo.result == 'skipped') && (needs.publish-winget.result == 'success' || needs.publish-winget.result == 'skipped') && (needs.publish-homebrew.result == 'success' || needs.publish-homebrew.result == 'skipped') && (needs.publish-aur.result == 'success' || needs.publish-aur.result == 'skipped') }}
-    runs-on: "ubuntu-24.04"
+    runs-on: "ubuntu-26.04"
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
