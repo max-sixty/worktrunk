@@ -32,7 +32,7 @@ env:
 
 jobs:
   benchmarks:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
     - name: 📂 Checkout code
       uses: actions/checkout@v7
@@ -92,7 +92,7 @@ jobs:
   append-gist:
     needs: benchmarks
     if: github.repository_owner == 'max-sixty' && github.event_name == 'schedule'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment:
       name: tend
       # A secret scope, not a deploy target — see .github/AGENTS.md.
@@ -142,7 +142,7 @@ jobs:
       - benchmarks
       - append-gist
     if: always() && contains(needs.*.result, 'failure') && github.repository_owner == 'max-sixty' && github.event_name == 'schedule'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment:
       name: tend
       # A secret scope, not a deploy target — see .github/AGENTS.md.
