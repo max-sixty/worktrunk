@@ -5,7 +5,6 @@ info:
   args:
     - step
     - copy-ignored
-    - "--reflink-only"
   env:
     APPDATA: "[TEST_CONFIG_HOME]"
     CLAUDE_CONFIG_DIR: "[TEST_CLAUDE_CONFIG]"
@@ -63,5 +62,5 @@ exit_code: 0
 ----- stdout -----
 
 ----- stderr -----
-[2m○[22m Nothing copied — [1m--reflink-only[22m was passed but copy-on-write reflinks are not supported here
-[2m↳[22m [2mDrop [4m--reflink-only[24m to copy in full instead[22m
+[2m○[22m Nothing copied — [1mstep.copy-ignored.reflink-only[22m is enabled but copy-on-write reflinks are not supported here
+[2m↳[22m [2mTo copy in full instead, run [4mwt step copy-ignored --config-set step.copy-ignored.reflink-only=false[24m[22m

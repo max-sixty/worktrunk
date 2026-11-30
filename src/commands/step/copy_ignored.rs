@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use color_print::cformat;
 use worktrunk::copy::{
-    CopyMode, copy_dir_recursive_with_mode, copy_leaf_with_mode, ensure_path_within_root,
-    supports_reflink,
+    CopyMode, check_reflink_support_readonly, copy_dir_recursive_with_mode, copy_leaf_with_mode,
+    ensure_path_within_root, supports_reflink,
 };
 use worktrunk::git::{Repository, path_dir_name};
 use worktrunk::path::format_path_for_display;
@@ -53,7 +53,6 @@ pub fn step_copy_ignored(
     dry_run: bool,
     force: bool,
     require_include: bool,
-    reflink_only: bool,
     format: crate::cli::SwitchFormat,
 ) -> anyhow::Result<()> {
     // Self-lower only when we're running inside a background hook pipeline
@@ -67,6 +66,7 @@ pub fn step_copy_ignored(
     let json_mode = format == crate::cli::SwitchFormat::Json;
     let repo = Repository::current()?;
     let copy_ignored_config = resolve_copy_ignored_config(&repo)?;
+    let reflink_only = copy_ignored_config.reflink_only();
 
     // Resolve source and destination worktree paths
     let (source_path, source_context) = match from {
@@ -150,11 +150,21 @@ pub fn step_copy_ignored(
         return Ok(());
     }
 
-    // `--reflink-only` gate: skip copying when the source and destination
-    // cannot share extents via copy-on-write reflinks (e.g. ext4, NTFS, or
-    // across mounts). Checked before discovery so `git ls-files --ignored`
-    // is skipped when nothing will copy.
-    if reflink_only && !supports_reflink(&source_path, &dest_path)? {
+    // `step.copy-ignored.reflink-only` gate: skip copying when the source and
+    // destination cannot share extents via copy-on-write reflinks (e.g. ext4,
+    // NTFS, or across mounts). Checked before discovery so `git ls-files
+    // --ignored` is skipped when nothing will copy. On `--dry-run`, only
+    // read-only checks run so dry-run never creates or removes probe files.
+    let reflink_unsupported = if reflink_only {
+        if dry_run {
+            check_reflink_support_readonly(&source_path, &dest_path) == Some(false)
+        } else {
+            !supports_reflink(&source_path, &dest_path)?
+        }
+    } else {
+        false
+    };
+    if reflink_unsupported {
         if json_mode {
             let mut payload = serde_json::json!({
                 "outcome": if dry_run { "planned" } else { "copied" },
@@ -172,13 +182,13 @@ pub fn step_copy_ignored(
             eprintln!(
                 "{}",
                 info_message(cformat!(
-                    "Nothing copied — <bold>--reflink-only</> was passed but copy-on-write reflinks are not supported here"
+                    "Nothing copied — <bold>step.copy-ignored.reflink-only</> is enabled but copy-on-write reflinks are not supported here"
                 ))
             );
             eprintln!(
                 "{}",
                 hint_message(cformat!(
-                    "Drop <underline>--reflink-only</> to copy in full instead"
+                    "To copy in full instead, run <underline>wt step copy-ignored --config-set step.copy-ignored.reflink-only=false</>"
                 ))
             );
         }

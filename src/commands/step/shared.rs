@@ -78,9 +78,14 @@ fn default_copy_ignored_excludes() -> Vec<String> {
 
 /// Resolve the full copy-ignored config by merging built-in defaults, project
 /// config (`.config/wt.toml`), and user config (global + per-project overrides).
+///
+/// `exclude` lists are unioned across all layers. For `reflink-only`, user
+/// config (including per-project entries, `WORKTRUNK_*` env vars, and
+/// `--config-set`) overrides project config, defaulting to `false`.
 pub(super) fn resolve_copy_ignored_config(repo: &Repository) -> anyhow::Result<CopyIgnoredConfig> {
     let mut config = CopyIgnoredConfig {
         exclude: default_copy_ignored_excludes(),
+        reflink_only: None,
     };
     let user_config = repo.user_config();
     // No `.context()`: `project_config()` already wraps the load failure with

@@ -395,12 +395,15 @@ url = "http://localhost:{{ branch | hash_port }}"
         let contents = r#"
 [step.copy-ignored]
 exclude = [".conductor/", ".entire/"]
+reflink-only = true
 "#;
         let config: ProjectConfig = toml::from_str(contents).unwrap();
+        let copy_ignored = config.copy_ignored().unwrap();
         assert_eq!(
-            config.copy_ignored().unwrap().exclude,
+            copy_ignored.exclude,
             vec![".conductor/".to_string(), ".entire/".to_string()]
         );
+        assert!(copy_ignored.reflink_only());
     }
 
     // ============================================================================

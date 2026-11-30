@@ -96,8 +96,8 @@ fn classify_copy(fallback: Option<u64>) -> DataCopy {
 
 /// Whether an I/O error from `reflink_copy::reflink` means copy-on-write
 /// cloning is unavailable between these paths (unsupported filesystem,
-/// cross-device mount, or container-blocked `FICLONE`), as opposed to an
-/// operational error like an unwritable destination (`EACCES`).
+/// cross-device mount, btrfs `nodatacow`, or container-blocked `FICLONE`), as
+/// opposed to an operational error like an unwritable destination (`EACCES`).
 fn is_reflink_unsupported(err: &io::Error) -> bool {
     if matches!(
         err.kind(),
@@ -105,10 +105,23 @@ fn is_reflink_unsupported(err: &io::Error) -> bool {
     ) {
         return true;
     }
-    // Some filesystems and sandboxes answer FICLONE with EPERM rather than
-    // EOPNOTSUPP (#4433). Keep EACCES (unwritable destination) an error.
+    // Some filesystems and sandboxes answer FICLONE with EPERM or ENOTTY
+    // rather than EOPNOTSUPP (#4433). Keep EACCES (unwritable destination)
+    // an error.
     #[cfg(unix)]
-    if err.raw_os_error() == Some(rustix::io::Errno::PERM.raw_os_error()) {
+    if matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == rustix::io::Errno::PERM.raw_os_error()
+                || code == rustix::io::Errno::NOTTY.raw_os_error()
+    ) {
+        return true;
+    }
+    // On Windows, NTFS and FAT32 answer FSCTL_GET_INTEGRITY_INFORMATION and
+    // FSCTL_DUPLICATE_EXTENTS_TO_FILE with ERROR_INVALID_FUNCTION (1), which
+    // std maps to ErrorKind::Uncategorized rather than Unsupported.
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(1) {
         return true;
     }
     false
@@ -116,20 +129,11 @@ fn is_reflink_unsupported(err: &io::Error) -> bool {
 
 /// The decision half of [`probe_reflink`], split out so unit tests pin every
 /// error classification independently of the host filesystem.
-fn classify_reflink_probe(result: io::Result<()>) -> io::Result<bool> {
+fn classify_reflink_probe<T>(result: io::Result<T>) -> io::Result<bool> {
     match result {
-        Ok(()) => Ok(true),
+        Ok(_) => Ok(true),
         Err(e) if is_reflink_unsupported(&e) => Ok(false),
         Err(e) => Err(e),
-    }
-}
-
-/// Remove a temporary probe path on drop, ignoring `NotFound`.
-struct RemoveOnDrop(PathBuf);
-
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -148,14 +152,13 @@ fn probe_reflink_io(src_dir: &Path, dest_dir: &Path) -> io::Result<bool> {
     // Close the write handle before cloning so Windows/NFS don't see a live writer.
     let src_probe = src_tmp.into_temp_path();
 
-    let mut dest_name = src_probe
-        .file_name()
-        .unwrap_or_else(|| std::ffi::OsStr::new(".wt-reflink-probe.tmp"))
-        .to_os_string();
-    dest_name.push(".dst");
-    let dest_probe = RemoveOnDrop(dest_dir.join(dest_name));
-
-    classify_reflink_probe(reflink_copy::reflink(&src_probe, &dest_probe.0))
+    let result = tempfile::Builder::new()
+        .prefix(".wt-reflink-probe.")
+        .suffix(".dst.tmp")
+        .make_in(dest_dir, |dest_probe| {
+            reflink_copy::reflink(&src_probe, dest_probe)
+        });
+    classify_reflink_probe(result)
 }
 
 fn probe_reflink(src_dir: &Path, dest_dir: &Path) -> anyhow::Result<bool> {
@@ -168,19 +171,58 @@ fn probe_reflink(src_dir: &Path, dest_dir: &Path) -> anyhow::Result<bool> {
     })
 }
 
+/// Linux filesystem types that never support `ioctl(FICLONE)`.
+///
+/// Other filesystems (btrfs, XFS, bcachefs, NFSv4.2, overlayfs, FUSE, ...) may
+/// or may not support cloning depending on mount or mkfs options, so they stay
+/// undecided here and fall through to the write probe on live runs.
+#[cfg(target_os = "linux")]
+fn linux_fs_lacks_reflink(fs_type: rustix::fs::FsWord) -> bool {
+    const EXT_SUPER_MAGIC: rustix::fs::FsWord = 0xEF53; // ext2/ext3/ext4
+    const TMPFS_MAGIC: rustix::fs::FsWord = 0x0102_1994;
+    matches!(fs_type, EXT_SUPER_MAGIC | TMPFS_MAGIC)
+}
+
 /// Check whether copy-on-write reflinks are supported between `src_dir` and
-/// `dest_dir` (same reflink-capable filesystem, e.g. APFS, btrfs, XFS, ReFS).
-pub fn supports_reflink(src_dir: &Path, dest_dir: &Path) -> anyhow::Result<bool> {
+/// `dest_dir` without creating or modifying any files.
+///
+/// Returns `Some(true)` or `Some(false)` when a read-only check decides
+/// support (the `WORKTRUNK_TEST_REFLINK` test override, Windows volume flags,
+/// Linux filesystems known never to support `FICLONE`, or macOS cross-device
+/// mounts), and `None` when only an actual clone attempt can tell.
+pub fn check_reflink_support_readonly(src_dir: &Path, dest_dir: &Path) -> Option<bool> {
     if let Some(forced) = *FORCED_DATA_COPY {
-        return Ok(matches!(forced, DataCopy::Reflinked));
+        return Some(matches!(forced, DataCopy::Reflinked));
     }
     #[cfg(windows)]
     match reflink_copy::check_reflink_support(src_dir, dest_dir) {
-        Ok(reflink_copy::ReflinkSupport::Supported) => return Ok(true),
-        Ok(reflink_copy::ReflinkSupport::NotSupported) => return Ok(false),
+        Ok(reflink_copy::ReflinkSupport::Supported) => return Some(true),
+        Ok(reflink_copy::ReflinkSupport::NotSupported) => return Some(false),
         Ok(reflink_copy::ReflinkSupport::Unknown) | Err(_) => {}
     }
-    probe_reflink(src_dir, dest_dir)
+    #[cfg(target_os = "linux")]
+    if let (Ok(src_fs), Ok(dest_fs)) = (rustix::fs::statfs(src_dir), rustix::fs::statfs(dest_dir))
+        && (linux_fs_lacks_reflink(src_fs.f_type) || linux_fs_lacks_reflink(dest_fs.f_type))
+    {
+        return Some(false);
+    }
+    #[cfg(target_os = "macos")]
+    if let (Ok(src_meta), Ok(dest_meta)) = (fs::metadata(src_dir), fs::metadata(dest_dir)) {
+        use std::os::unix::fs::MetadataExt;
+        if src_meta.dev() != dest_meta.dev() {
+            return Some(false);
+        }
+    }
+    None
+}
+
+/// Check whether copy-on-write reflinks are supported between `src_dir` and
+/// `dest_dir` (same reflink-capable filesystem, e.g. APFS, btrfs, XFS, ReFS).
+pub fn supports_reflink(src_dir: &Path, dest_dir: &Path) -> anyhow::Result<bool> {
+    match check_reflink_support_readonly(src_dir, dest_dir) {
+        Some(supported) => Ok(supported),
+        None => probe_reflink(src_dir, dest_dir),
+    }
 }
 
 /// `reflink_copy::reflink_or_copy`, also falling back to a byte copy when the
@@ -199,6 +241,14 @@ fn reflink_or_copy(src: &Path, dest: &Path) -> io::Result<Option<u64>> {
     })
 }
 
+/// The parent directory of `path`, substituting `.` for a bare filename whose
+/// `Path::parent` is `Some("")` (which no directory call accepts).
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 /// Byte-copy `src` to `dest` without ever replacing something already there,
 /// failing with `AlreadyExists` if `dest` is occupied, and give it the source's
 /// permissions.
@@ -211,15 +261,10 @@ fn reflink_or_copy(src: &Path, dest: &Path) -> io::Result<Option<u64>> {
 fn copy_to_new_file(src: &Path, dest: &Path) -> io::Result<u64> {
     let mut reader = fs::File::open(src)?;
     let permissions = reader.metadata()?.permissions();
-    // A bare filename's parent is `Some("")`, which no directory call accepts.
-    let dir = dest
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::Builder::new()
         .prefix(".wt-tmp.")
         .suffix(".tmp")
-        .tempfile_in(dir)?;
+        .tempfile_in(parent_dir(dest))?;
     let copied = io::copy(&mut reader, &mut temp)
         .and_then(|bytes| temp.as_file().set_permissions(permissions).map(|()| bytes));
     match copied {
@@ -309,7 +354,14 @@ pub fn copy_leaf(
 }
 
 /// Like [`copy_leaf`], honoring `mode` so [`CopyMode::ReflinkOnly`] never
-/// falls back to a byte copy on a nested non-reflink mount.
+/// falls back to a byte copy on a nested non-reflink mount or btrfs
+/// `nodatacow` file.
+///
+/// Under [`CopyMode::ReflinkOnly`], regular files whose clone fails with an
+/// unsupported error are skipped (`Ok(None)`) rather than aborting the batch.
+/// With `force`, the clone goes to a temporary file beside `dest` and replaces
+/// `dest` only after succeeding, so a skipped or failed clone leaves any
+/// existing destination intact.
 pub fn copy_leaf_with_mode(
     src: &Path,
     dest: &Path,
@@ -345,14 +397,15 @@ pub fn copy_leaf_with_mode(
         }
     };
 
-    // Only a destination we actually removed can be left as a hole, so that —
-    // not `force` — is what the late-window arms below guard on. A destination
-    // re-created by a racing writer lands on the `AlreadyExists` arm (regular
-    // files); for a symlink source `create_symlink` reports it as an error.
-    let dest_removed = force && remove_if_exists(dest)?;
-
     let is_symlink = src_meta.file_type().is_symlink();
     let bytes = src_meta.len();
+
+    // Only a destination we actually removed can be left as a hole, so that —
+    // not `force` — is what the late-window arms below guard on. Under
+    // `CopyMode::ReflinkOnly` for regular files, `force` clones into a temp
+    // file beside `dest` and renames it into place only after success, so
+    // `dest` is never deleted ahead of time.
+    let dest_removed = force && (is_symlink || mode == CopyMode::Auto) && remove_if_exists(dest)?;
 
     let data = if is_symlink {
         let target = match fs::read_link(src) {
@@ -370,35 +423,25 @@ pub fn copy_leaf_with_mode(
         };
         create_symlink(&target, src, dest)?;
         DataCopy::Neither
-    } else {
-        let copy_result = match mode {
-            CopyMode::Auto => reflink_or_copy(src, dest),
-            CopyMode::ReflinkOnly => match *FORCED_DATA_COPY {
-                Some(DataCopy::Reflinked) => reflink_or_copy(src, dest),
-                _ => reflink_copy::reflink(src, dest).map(|()| None),
-            },
+    } else if mode == CopyMode::ReflinkOnly {
+        let copied = match *FORCED_DATA_COPY {
+            Some(DataCopy::Reflinked) => {
+                reflink_only_copy_file(src, dest, &src_meta, force, |s, d| {
+                    reflink_or_copy(s, d).map(|_| ())
+                })?
+            }
+            _ => reflink_only_copy_file(src, dest, &src_meta, force, |s, d| {
+                reflink_copy::reflink(s, d)
+            })?,
         };
-        match copy_result {
+        let Some(data) = copied else {
+            return Ok(None);
+        };
+        data
+    } else {
+        match reflink_or_copy(src, dest) {
             Ok(fallback) => {
-                // Preserve file permissions (especially the execute bit) —
-                // needed on Linux, skipped on macOS.
-                //
-                // On btrfs/XFS, reflink (FICLONE ioctl) clones data extents
-                // only — the destination gets umask-based permissions, losing
-                // execute bits. std::fs::copy's fallback preserves permissions
-                // via fchmod, creating an asymmetry in reflink_or_copy.
-                //
-                // On macOS/APFS, clonefile() already preserves the source's
-                // mode bits, so this chmod is redundant — skip it to save a
-                // syscall per file.
-                //
-                // Refs: ioctl_ficlonerange(2), LWN Articles/331808
-                #[cfg(all(unix, not(target_os = "macos")))]
-                {
-                    fs::set_permissions(dest, src_meta.permissions())
-                        .context("setting destination file permissions")?;
-                }
-                preserve_modified(dest, &src_meta);
+                finalize_copied_file(dest, &src_meta)?;
                 FORCED_DATA_COPY.unwrap_or(classify_copy(fallback))
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -424,6 +467,100 @@ pub fn copy_leaf_with_mode(
         }
     };
     Ok(Some((bytes, data)))
+}
+
+/// Apply source permissions (on non-macOS Unix) and modification time to a
+/// newly created destination file.
+fn finalize_copied_file(path: &Path, src_meta: &fs::Metadata) -> anyhow::Result<()> {
+    // Preserve file permissions (especially the execute bit) — needed on Linux,
+    // skipped on macOS.
+    //
+    // On btrfs/XFS, reflink (FICLONE ioctl) clones data extents only — the
+    // destination gets umask-based permissions, losing execute bits.
+    // std::fs::copy's fallback preserves permissions via fchmod, creating an
+    // asymmetry in reflink_or_copy.
+    //
+    // On macOS/APFS, clonefile() already preserves the source's mode bits, so
+    // this chmod is redundant — skip it to save a syscall per file.
+    //
+    // Refs: ioctl_ficlonerange(2), LWN Articles/331808
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        fs::set_permissions(path, src_meta.permissions())
+            .context("setting destination file permissions")?;
+    }
+    preserve_modified(path, src_meta);
+    Ok(())
+}
+
+/// Copy a regular file under [`CopyMode::ReflinkOnly`].
+///
+/// Without `force`, clones directly into `dest` and skips on `AlreadyExists`.
+/// With `force`, clones into a sibling temp file and replaces `dest` only after
+/// the clone and metadata updates succeed, so a skipped or failed clone leaves
+/// any existing `dest` untouched. Unsupported clone errors (e.g. a nested
+/// non-reflink mount or a btrfs `nodatacow` file) skip the file (`Ok(None)`)
+/// instead of aborting the batch; operational errors still return `Err`.
+fn reflink_only_copy_file(
+    src: &Path,
+    dest: &Path,
+    src_meta: &fs::Metadata,
+    force: bool,
+    mut clone_fn: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> anyhow::Result<Option<DataCopy>> {
+    let copy_error = |e: io::Error| {
+        anyhow::Error::from(e).context(format!(
+            "copying {} to {}",
+            format_path_for_display(src),
+            format_path_for_display(dest)
+        ))
+    };
+
+    let result = if force {
+        tempfile::Builder::new()
+            .prefix(".wt-tmp.")
+            .suffix(".tmp")
+            .make_in(parent_dir(dest), |tmp| clone_fn(src, tmp))
+            .map(|staged| Some(staged.into_temp_path()))
+    } else {
+        clone_fn(src, dest).map(|()| None)
+    };
+
+    match result {
+        Ok(staged) => {
+            let target = staged.as_deref().unwrap_or(dest);
+            finalize_copied_file(target, src_meta)?;
+            if let Some(temp_path) = staged {
+                temp_path.persist(dest).map_err(|e| copy_error(e.error))?;
+            }
+            Ok(Some(DataCopy::Reflinked))
+        }
+        Err(e) if !force && e.kind() == ErrorKind::AlreadyExists => {
+            tracing::debug!(
+                path = %dest.display(),
+                "skipping existing destination: {}",
+                dest.display()
+            );
+            Ok(None)
+        }
+        Err(e) if is_reflink_unsupported(&e) => {
+            tracing::debug!(
+                path = %src.display(),
+                "skipping file without reflink support: {} ({e})",
+                src.display()
+            );
+            Ok(None)
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            tracing::debug!(
+                path = %src.display(),
+                "skipping vanished source: {}",
+                src.display()
+            );
+            Ok(None)
+        }
+        Err(e) => Err(copy_error(e)),
+    }
 }
 
 /// Give a copied file the source's modification time, best-effort: the contents
@@ -1135,17 +1272,47 @@ mod tests {
     #[test]
     fn test_classify_reflink_probe_maps_expected_errors() {
         assert!(classify_reflink_probe(Ok(())).unwrap());
-        assert!(!classify_reflink_probe(Err(io::Error::from(ErrorKind::Unsupported))).unwrap());
-        assert!(!classify_reflink_probe(Err(io::Error::from(ErrorKind::CrossesDevices))).unwrap());
-        assert!(!classify_reflink_probe(Err(io::Error::from(ErrorKind::InvalidInput))).unwrap());
+        assert!(
+            !classify_reflink_probe::<()>(Err(io::Error::from(ErrorKind::Unsupported))).unwrap()
+        );
+        assert!(
+            !classify_reflink_probe::<()>(Err(io::Error::from(ErrorKind::CrossesDevices))).unwrap()
+        );
+        assert!(
+            !classify_reflink_probe::<()>(Err(io::Error::from(ErrorKind::InvalidInput))).unwrap()
+        );
         #[cfg(unix)]
         {
             let eperm = io::Error::from_raw_os_error(rustix::io::Errno::PERM.raw_os_error());
-            assert!(!classify_reflink_probe(Err(eperm)).unwrap());
+            assert!(!classify_reflink_probe::<()>(Err(eperm)).unwrap());
+            let enotty = io::Error::from_raw_os_error(rustix::io::Errno::NOTTY.raw_os_error());
+            assert!(!classify_reflink_probe::<()>(Err(enotty)).unwrap());
             let eacces = io::Error::from_raw_os_error(rustix::io::Errno::ACCESS.raw_os_error());
-            assert!(classify_reflink_probe(Err(eacces)).is_err());
+            assert!(classify_reflink_probe::<()>(Err(eacces)).is_err());
         }
-        assert!(classify_reflink_probe(Err(io::Error::other("io failure"))).is_err());
+        #[cfg(windows)]
+        {
+            // ERROR_INVALID_FUNCTION (1) is what NTFS/FAT32 return for unsupported FSCTLs.
+            assert!(!classify_reflink_probe::<()>(Err(io::Error::from_raw_os_error(1))).unwrap());
+            // ERROR_ACCESS_DENIED (5) must remain a real error.
+            assert!(classify_reflink_probe::<()>(Err(io::Error::from_raw_os_error(5))).is_err());
+        }
+        assert!(classify_reflink_probe::<()>(Err(io::Error::other("io failure"))).is_err());
+    }
+
+    #[test]
+    fn test_parent_dir_handles_bare_filename() {
+        assert_eq!(parent_dir(Path::new("file.txt")), Path::new("."));
+        assert_eq!(parent_dir(Path::new("dir/file.txt")), Path::new("dir"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_linux_fs_lacks_reflink_classifies_magic() {
+        assert!(linux_fs_lacks_reflink(0xEF53)); // ext2/ext3/ext4
+        assert!(linux_fs_lacks_reflink(0x0102_1994)); // tmpfs
+        assert!(!linux_fs_lacks_reflink(0x9123_683E)); // btrfs
+        assert!(!linux_fs_lacks_reflink(0x5846_5342)); // xfs
     }
 
     #[test]
@@ -1157,6 +1324,7 @@ mod tests {
         fs::create_dir_all(&dest_dir).unwrap();
 
         let supported = probe_reflink(&src_dir, &dest_dir).unwrap();
+        assert_eq!(supports_reflink(&src_dir, &dest_dir).unwrap(), supported);
         assert_eq!(fs::read_dir(&src_dir).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&dest_dir).unwrap().count(), 0);
 
@@ -1164,19 +1332,133 @@ mod tests {
         let dest_file = dest_dir.join("data.bin");
         fs::write(&src_file, b"hello").unwrap();
 
-        let res = copy_leaf_with_mode(&src_file, &dest_file, None, false, CopyMode::ReflinkOnly);
-        if supported {
-            let (bytes, kind) = res.unwrap().expect("file should be reflinked");
-            assert_eq!(bytes, 5);
-            assert_eq!(kind, DataCopy::Reflinked);
-            assert_eq!(fs::read(&dest_file).unwrap(), b"hello");
-        } else {
-            assert!(res.is_err(), "ReflinkOnly must not fall back to byte copy");
-            assert!(!dest_file.exists());
+        // Without force: either clones (on CoW fs) or skips cleanly without creating dest.
+        let res =
+            copy_leaf_with_mode(&src_file, &dest_file, None, false, CopyMode::ReflinkOnly).unwrap();
+        assert_eq!(res.is_some(), supported);
+        assert_eq!(dest_file.exists(), supported);
+
+        // With force over an existing file: either replaces atomically or skips leaving original intact.
+        let existing_dest = dest_dir.join("existing.bin");
+        fs::write(&existing_dest, b"original").unwrap();
+        let forced =
+            copy_leaf_with_mode(&src_file, &existing_dest, None, true, CopyMode::ReflinkOnly)
+                .unwrap();
+        assert_eq!(forced.is_some(), supported);
+        let content = fs::read(&existing_dest).unwrap();
+        assert_eq!(content == b"hello", supported);
+        assert_eq!(content == b"original", !supported);
+
+        // Missing directories bypass the read-only fast path and surface the probe error.
+        let missing = dir.path().join("does-not-exist");
+        assert_eq!(check_reflink_support_readonly(&missing, &missing), None);
+        let err = supports_reflink(&missing, &missing).unwrap_err();
+        assert!(err.to_string().contains("probing reflink support"));
+    }
+
+    #[test]
+    fn test_reflink_only_copy_file_handles_force_skips_and_errors() {
+        let dir = crate::testing::test_tempdir();
+        let src = dir.path().join("src");
+        fs::write(&src, b"new content").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&src, fs::Permissions::from_mode(0o751)).unwrap();
+        }
+        let src_meta = src.symlink_metadata().unwrap();
+
+        // Non-force happy path clones directly into dest and preserves permissions.
+        let out_direct = dir.path().join("direct");
+        fs::create_dir(&out_direct).unwrap();
+        let dest_direct = out_direct.join("dest");
+        let res = reflink_only_copy_file(&src, &dest_direct, &src_meta, false, |s, d| {
+            fs::copy(s, d).map(|_| ())
+        })
+        .unwrap();
+        assert_eq!(res, Some(DataCopy::Reflinked));
+        assert_eq!(fs::read(&dest_direct).unwrap(), b"new content");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&dest_direct).unwrap().permissions().mode() & 0o777,
+                0o751
+            );
         }
 
-        let missing = dir.path().join("does-not-exist");
-        let err = probe_reflink(&missing, &dest_dir).unwrap_err();
-        assert!(err.to_string().contains("probing reflink support"));
+        // Force happy path stages beside dest, replaces existing content atomically,
+        // and leaves no temp files behind.
+        let out_force = dir.path().join("force");
+        fs::create_dir(&out_force).unwrap();
+        let dest_force = out_force.join("dest");
+        fs::write(&dest_force, b"old content").unwrap();
+        let res = reflink_only_copy_file(&src, &dest_force, &src_meta, true, |s, d| {
+            fs::copy(s, d).map(|_| ())
+        })
+        .unwrap();
+        assert_eq!(res, Some(DataCopy::Reflinked));
+        assert_eq!(fs::read(&dest_force).unwrap(), b"new content");
+        assert_eq!(fs::read_dir(&out_force).unwrap().count(), 1);
+
+        // Force + per-file unsupported (e.g. btrfs nodatacow EINVAL or nested mount EXDEV):
+        // skips cleanly, preserves existing destination, leaves no temp files.
+        fs::write(&dest_force, b"keep me").unwrap();
+        for kind in [ErrorKind::InvalidInput, ErrorKind::CrossesDevices] {
+            let res = reflink_only_copy_file(&src, &dest_force, &src_meta, true, |_, _| {
+                Err(io::Error::from(kind))
+            })
+            .unwrap();
+            assert_eq!(res, None);
+            assert_eq!(fs::read(&dest_force).unwrap(), b"keep me");
+            assert_eq!(fs::read_dir(&out_force).unwrap().count(), 1);
+        }
+
+        // Non-force + unsupported skips cleanly without creating dest.
+        let dest_absent = out_direct.join("never-created");
+        let res = reflink_only_copy_file(&src, &dest_absent, &src_meta, false, |_, _| {
+            Err(io::Error::from(ErrorKind::Unsupported))
+        })
+        .unwrap();
+        assert_eq!(res, None);
+        assert!(!dest_absent.exists());
+
+        // Non-force + AlreadyExists skips cleanly.
+        let res = reflink_only_copy_file(&src, &dest_direct, &src_meta, false, |_, _| {
+            Err(io::Error::from(ErrorKind::AlreadyExists))
+        })
+        .unwrap();
+        assert_eq!(res, None);
+
+        // Vanished source (NotFound) skips cleanly in both non-force and force modes,
+        // never deleting an existing destination.
+        let res = reflink_only_copy_file(&src, &dest_force, &src_meta, true, |_, _| {
+            Err(io::Error::from(ErrorKind::NotFound))
+        })
+        .unwrap();
+        assert_eq!(res, None);
+        assert_eq!(fs::read(&dest_force).unwrap(), b"keep me");
+
+        // Operational error (EACCES) surfaces as Err AND still leaves dest intact under force.
+        let err = reflink_only_copy_file(&src, &dest_force, &src_meta, true, |_, _| {
+            Err(io::Error::from(ErrorKind::PermissionDenied))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("copying"));
+        assert_eq!(fs::read(&dest_force).unwrap(), b"keep me");
+        assert_eq!(fs::read_dir(&out_force).unwrap().count(), 1);
+
+        // Persist error under force (dest is a directory) surfaces as Err and cleans up the temp file.
+        let out_persist_err = dir.path().join("persist-err");
+        fs::create_dir(&out_persist_err).unwrap();
+        let dest_dir = out_persist_err.join("dest-dir");
+        fs::create_dir(&dest_dir).unwrap();
+        let err = reflink_only_copy_file(&src, &dest_dir, &src_meta, true, |s, d| {
+            fs::copy(s, d).map(|_| ())
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("copying"));
+        assert!(dest_dir.is_dir());
+        assert_eq!(fs::read_dir(&out_persist_err).unwrap().count(), 1);
     }
 }

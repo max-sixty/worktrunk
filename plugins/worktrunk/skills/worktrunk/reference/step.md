@@ -509,10 +509,18 @@ Files are reflinked where the filesystem supports it: APFS (macOS), btrfs and XF
 | `cp -R` (full copy) | 2m | 14GB |
 | `cp -Rc` / `wt step copy-ignored` | 20s | ~0 |
 
-On ext4 and NTFS, which have no reflink, every file is copied in full; the summary says `(reflinked, no extra disk)` or `(full copy)`. Pass `--reflink-only` to skip copying on filesystems without reflinks (or across devices), so a shared hook can clone caches on APFS, btrfs, and XFS without writing a full copy on ext4 or NTFS:
+On ext4 and NTFS, which have no reflink, every file is copied in full; the summary says `(reflinked, no extra disk)` or `(full copy)`. To skip copying on filesystems without reflinks (or across devices), set `reflink-only = true` in user config, per-project overrides, or `.config/wt.toml` — so a shared `post-start` hook can clone caches on APFS, btrfs, and XFS without writing a full copy on ext4 or NTFS:
+
+```toml
+# ~/.config/worktrunk/config.toml (or .config/wt.toml)
+[step.copy-ignored]
+reflink-only = true
+```
+
+Override for a single run with `--config-set`:
 
 ```console
-$ wt step copy-ignored --reflink-only
+$ wt step copy-ignored --config-set step.copy-ignored.reflink-only=true
 ```
 
 Reflinks are per file (like `cp -Rc`), so copy time scales with file count.
@@ -576,9 +584,6 @@ Options:
 
       --require-include
           Require .worktreeinclude to copy anything
-
-      --reflink-only
-          Skip copying when copy-on-write reflinks are not supported
 
   -h, --help
           Print help (see a summary with '-h')
