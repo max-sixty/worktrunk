@@ -46,7 +46,6 @@
 
         # Filter source to include Cargo files, askama templates, compile-time
         # data, and the agent skills the package installs.
-        # Gemini's loader requires its manifest at the repo root (see #2807).
         # The benchmark fixture definition stays extensionless so Cargo does not
         # auto-discover it as a bench target.
         src = pkgs.lib.cleanSourceWith {
@@ -59,7 +58,6 @@
             || (pkgs.lib.hasInfix "/dev/" p)
             || (baseNameOf (dirOf p) == "dev")
             || (pkgs.lib.hasInfix "/skills/" p)
-            || (baseNameOf p == "gemini-extension.json")
             || (baseNameOf p == "imported-fixture");
         };
 
