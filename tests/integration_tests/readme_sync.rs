@@ -2213,8 +2213,8 @@ fn test_skill_fragments_follow_github_slugs() {
 /// core-plugins), so a symlink anywhere in the tree — a `skills` link at the
 /// top or one nested under `reference/` — ships no content, and a symlink
 /// also materializes as a plain text file on Windows checkouts.
-/// Repo-root `skills/` stays the authored home: Gemini reads it directly, and
-/// the earlier sync stages write into it.
+/// Repo-root `skills/` stays the authored home: `.well-known/agent-skills/`
+/// links into it, and the earlier sync stages write into it.
 fn sync_plugin_skills_mirror(project_root: &Path) -> (Vec<String>, Vec<String>) {
     let mut errors = Vec::new();
     let mut updated_files = Vec::new();
