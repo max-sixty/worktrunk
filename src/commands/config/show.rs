@@ -123,12 +123,6 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
         render_antigravity_status(&mut show_output)?;
     }
 
-    // Render Gemini status (only when gemini CLI is available)
-    if is_gemini_available() {
-        show_output.push('\n');
-        render_gemini_status(&mut show_output)?;
-    }
-
     // Run full diagnostic checks if requested (includes slow network calls)
     if full {
         show_output.push('\n');
@@ -459,52 +453,6 @@ fn render_antigravity_status(out: &mut String) -> anyhow::Result<()> {
                 "Plugin not installed",
                 Some(cformat!(
                     "To install, run <underline>wt config plugins antigravity install</>"
-                ))
-            )
-        )?;
-    }
-
-    Ok(())
-}
-
-/// Check if Gemini CLI is available
-fn is_gemini_available() -> bool {
-    // Allow tests to override detection
-    if let Ok(val) = std::env::var("WORKTRUNK_TEST_GEMINI_INSTALLED") {
-        return val == "1";
-    }
-    which::which("gemini").is_ok()
-}
-
-/// Whether Gemini CLI lists the worktrunk extension, or `None` where its
-/// answer cannot be read.
-///
-/// `gemini extensions list -o json` prints a bare array of extension objects
-/// carrying the `name` the install was made under. The question goes to
-/// Gemini for the reason [`super::harness_listing`] gives: the alternative is
-/// reading `~/.gemini/extensions/`, whose layout is Gemini's to change, and a
-/// layout that changed would read here as an extension that was never
-/// installed.
-fn is_gemini_extension_installed() -> Option<bool> {
-    let listed = super::harness_listing("gemini", &["extensions", "list", "-o", "json"])?;
-    super::listing_names(listed.as_array()?, "name", "worktrunk")
-}
-
-/// Render GEMINI CLI section (extension status).
-/// Caller must check `is_gemini_available()` first.
-fn render_gemini_status(out: &mut String) -> anyhow::Result<()> {
-    writeln!(out, "{}", format_heading("GEMINI CLI", None))?;
-
-    if is_gemini_extension_installed() == Some(true) {
-        writeln!(out, "{}", info_message("Extension installed"))?;
-    } else {
-        writeln!(
-            out,
-            "{}",
-            state_with_advice(
-                "Extension not installed",
-                Some(cformat!(
-                    "To install, run <underline>gemini extensions install https://github.com/max-sixty/worktrunk</>"
                 ))
             )
         )?;

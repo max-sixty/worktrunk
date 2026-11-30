@@ -9,7 +9,7 @@ use worktrunk::styling::{eprintln, info_message, progress_message, success_messa
 use crate::output::print_json;
 use crate::output::prompt::{PromptResponse, prompt_yes_no_preview};
 
-const PLUGIN_SOURCE: &str = "https://github.com/max-sixty/worktrunk/tree/main/plugins/worktrunk";
+const PLUGIN_SOURCE: &str = "https://github.com/max-sixty/worktrunk";
 const PLUGIN_NAME: &str = "worktrunk";
 
 /// Check if the Antigravity CLI (`agy`) is available.
