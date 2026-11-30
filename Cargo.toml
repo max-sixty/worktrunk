@@ -398,7 +398,7 @@ regex = "1.12.3"
 vt100 = "0.18.1"
 wt-perf = { path = "tests/helpers/wt-perf" }
 similar = "3.1.1"
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.63", default-features = false }
 
 [[bench]]
 name = "alias"
