@@ -211,7 +211,7 @@ pub(super) fn seed_skipped_task_defaults(item: &mut ListItem, kind: TaskKind) {
             if let Some(data) = item.worktree_data_mut() {
                 // `Some(None)` = "task did not run, fall back to the
                 // committed-HEAD merge-tree check" — matches the semantics
-                // of a clean working tree under `--full`.
+                // of a clean working tree.
                 data.has_working_tree_conflicts = Some(None);
             }
         }
