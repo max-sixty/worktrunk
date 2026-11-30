@@ -452,9 +452,10 @@ fn compute_is_ancestor(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
 ///
 /// Measures against [`TaskContext::comparison_base`] — the upstream-aware
 /// default-branch tip — so a stale local default doesn't inflate the diff.
-/// The merged-tree measure agrees with the `⊂` integration probe, so a
-/// squash-merged branch reads as adding nothing rather than as its full
-/// three-dot diff; see [`Repository::merge_add_diff_stats_by_sha`].
+/// The merged-tree measure is what the `⊂` integration probe's clean-merge
+/// check reduces to a boolean, so a squash-merged branch that still merges
+/// cleanly reads as adding nothing rather than as its full three-dot diff;
+/// see [`Repository::merge_add_diff_stats_by_sha`] for where the two differ.
 fn compute_branch_diff(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
     // When no comparison base resolves, return empty diff (cells show empty)
     let Some(base) = ctx.comparison_base() else {
