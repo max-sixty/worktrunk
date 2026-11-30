@@ -274,20 +274,22 @@ impl Repository {
     /// Run `git merge-tree --write-tree <a> <b>`, memoizing the outcome in the
     /// in-memory [`RepoCache::merge_tree`](super::RepoCache::merge_tree) cache.
     ///
-    /// `git merge-tree` is the costliest operation in `wt list`, and the two
-    /// integration probes ask it the same question per row:
-    /// [`Self::run_merge_tree`] wants the conflict bit (for the `WouldConflict`
-    /// column) and [`Self::would_merge_add_to_target`] wants the resulting tree
-    /// (for the integration column) — both run `merge-tree --write-tree
-    /// <target> <branch>`. Their persistent caches (`merge-tree-conflicts` vs
-    /// `merge-add-probe`) are keyed separately, so on a cold run neither sees
-    /// the other and the subprocess fires twice. The shared entry lock
-    /// collapses both — and any cross-row repeat of the same pair — to a single
-    /// spawn, mirroring [`Self::merge_base_by_sha`].
+    /// `git merge-tree` is the costliest operation in `wt list`, and three
+    /// callers ask it the same question per row: [`Self::run_merge_tree`]
+    /// wants the conflict bit (for the `WouldConflict` column),
+    /// [`Self::would_merge_add_to_target`] wants the resulting tree (for the
+    /// integration column), and [`Self::merge_add_diff_stats_by_sha`] diffs
+    /// that tree against the target (for the `^…±` column) — all run
+    /// `merge-tree --write-tree <target> <branch>`. Their persistent caches
+    /// (`merge-tree-conflicts`, `merge-add-probe`, `merge-add-stats`) are
+    /// keyed separately, so on a cold run none sees the others and the
+    /// subprocess would fire once per caller. The shared entry lock collapses
+    /// them — and any cross-row repeat of the same pair — to a single spawn,
+    /// mirroring [`Self::merge_base_by_sha`].
     pub(super) fn merge_tree_outcome(&self, a: &str, b: &str) -> anyhow::Result<MergeTreeOutcome> {
         use dashmap::mapref::entry::Entry;
 
-        // Keyed in call order, not normalized: both dedup call sites pass
+        // Keyed in call order, not normalized: every dedup call site passes
         // `(target, branch)`, so they already share a key, and the cached
         // outcome (a conflict flag, or the order-independent clean-merge tree)
         // doesn't depend on argument order — a symmetric key would buy nothing.

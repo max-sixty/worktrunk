@@ -699,10 +699,13 @@ impl Repository {
     /// `git merge-tree --write-tree <target> <branch>` produces.
     ///
     /// This is the quantity the integration probe reduces to a boolean
-    /// (`would_merge_add`), so `wt list`'s `^…±` column and the `⊂` symbol
-    /// read the same thing: a branch whose changes already reached the target
-    /// by squash merge reports nothing, where the three-dot diff from the
-    /// merge-base reports everything the branch wrote. The merge resolves the
+    /// (`would_merge_add`): a branch whose changes already reached the target
+    /// by squash merge, and still merge cleanly, reports nothing, where the
+    /// three-dot diff from the merge-base reports everything the branch wrote.
+    /// `wt list`'s `^…±` column and `⊂` symbol agree only on that clean-merge
+    /// case against the primary target: `⊂` can also come from a patch-id
+    /// match or the secondary target, and a conflicting merge falls back to the
+    /// three-dot diff below. The merge resolves the
     /// branch against the target's current content, so counts can also differ
     /// from the three-dot diff on a branch the target has since overlapped.
     ///
