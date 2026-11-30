@@ -263,9 +263,21 @@ impl Repository {
         }
 
         // Cache miss — create an ephemeral commit so merge-tree can resolve
-        // the merge-base. The commit is unreferenced and will be GC'd.
-        let head_commit =
-            self.run_command(&["commit-tree", tree_sha, "-p", branch_head_sha, "-m", ""])?;
+        // the merge-base. The commit is unreferenced and will be GC'd, so its
+        // identity is a fixed placeholder: `commit-tree` otherwise fails in a
+        // repo with no `user.name`/`user.email` it can find or auto-detect.
+        let head_commit = self.run_command(&[
+            "-c",
+            "user.name=worktrunk",
+            "-c",
+            "user.email=worktrunk@localhost",
+            "commit-tree",
+            tree_sha,
+            "-p",
+            branch_head_sha,
+            "-m",
+            "",
+        ])?;
         let head_commit = head_commit.trim();
 
         self.run_merge_tree(base_sha, head_commit, base_sha, &cache_head)
@@ -274,16 +286,18 @@ impl Repository {
     /// Run `git merge-tree --write-tree <a> <b>`, memoizing the outcome in the
     /// in-memory [`RepoCache::merge_tree`](super::RepoCache::merge_tree) cache.
     ///
-    /// `git merge-tree` is the costliest operation in `wt list`, and the two
-    /// integration probes ask it the same question per row:
-    /// [`Self::run_merge_tree`] wants the conflict bit (for the `WouldConflict`
-    /// column) and [`Self::would_merge_add_to_target`] wants the resulting tree
-    /// (for the integration column) — both run `merge-tree --write-tree
-    /// <target> <branch>`. Their persistent caches (`merge-tree-conflicts` vs
-    /// `merge-add-probe`) are keyed separately, so on a cold run neither sees
-    /// the other and the subprocess fires twice. The shared entry lock
-    /// collapses both — and any cross-row repeat of the same pair — to a single
-    /// spawn, mirroring [`Self::merge_base_by_sha`].
+    /// `git merge-tree` is the costliest operation in `wt list`, and three
+    /// callers ask it the same question per row: [`Self::run_merge_tree`]
+    /// wants the conflict bit (for the `WouldConflict` column),
+    /// [`Self::would_merge_add_to_target`] wants the resulting tree (for the
+    /// integration column), and [`Self::merge_add_diff_stats_by_sha`] diffs
+    /// that tree against the target (for the `^…±` column) — all run
+    /// `merge-tree --write-tree <target> <branch>`. Their persistent caches
+    /// (`merge-tree-conflicts`, `merge-add-probe`, `merge-add-stats`) are
+    /// keyed separately, so on a cold run none sees the others and the
+    /// subprocess would fire once per caller. The shared entry lock collapses
+    /// them — and any cross-row repeat of the same pair — to a single spawn,
+    /// mirroring [`Self::merge_base_by_sha`].
     pub(super) fn merge_tree_outcome(&self, a: &str, b: &str) -> anyhow::Result<MergeTreeOutcome> {
         self.merge_tree_outcome_for_cache(a, b, a, b)
     }
@@ -300,7 +314,7 @@ impl Repository {
     ) -> anyhow::Result<MergeTreeOutcome> {
         use dashmap::mapref::entry::Entry;
 
-        // Keyed in call order, not normalized: both dedup call sites pass
+        // Keyed in call order, not normalized: every dedup call site passes
         // `(target, branch)`, so they already share a key, and the cached
         // outcome (a conflict flag, or the order-independent clean-merge tree)
         // doesn't depend on argument order — a symmetric key would buy nothing.
@@ -1381,6 +1395,33 @@ mod merge_tree_error_tests {
             cmd_err.command_string(),
             "git merge-tree --write-tree HEAD HEAD"
         );
+    }
+
+    /// The dirty-worktree conflict probe commits the working tree with
+    /// `commit-tree`, which needs an identity. A repo with none (no
+    /// `user.name`/`user.email`, auto-detection disabled) must still get an
+    /// answer rather than a failed `wt list` task.
+    #[test]
+    fn working_tree_conflict_probe_needs_no_user_identity() {
+        let test = TestRepo::with_initial_commit();
+        let root = test.root_path();
+        std::fs::write(root.join("f.txt"), "a\n").unwrap();
+        test.run_git(&["add", "f.txt"]);
+        test.run_git(&["commit", "-m", "base"]);
+        let head_sha = test.git_output(&["rev-parse", "HEAD"]);
+        std::fs::write(root.join("f.txt"), "b\n").unwrap();
+        test.run_git(&["add", "f.txt"]);
+        let tree_sha = test.git_output(&["write-tree"]);
+
+        test.run_git(&["config", "--unset-all", "user.name"]);
+        test.run_git(&["config", "--unset-all", "user.email"]);
+        test.run_git(&["config", "user.useConfigOnly", "true"]);
+
+        let repo = Repository::at(root).unwrap();
+        let conflicts = repo
+            .has_merge_conflicts_by_tree_with_base_sha(&head_sha, &head_sha, &tree_sha)
+            .unwrap();
+        assert!(!conflicts);
     }
 }
 

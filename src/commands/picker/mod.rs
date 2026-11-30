@@ -1878,7 +1878,8 @@ pub fn handle_picker(
     // `^…±` (BranchDiff) is a default `wt list` column, so the picker surfaces
     // it too; it's local git keyed by a persistent content-addressed cache, so
     // warm rows are instant and a cold row computes once in the background (its
-    // merge-base walk streams in behind the frame, never blocking the picker).
+    // merge-tree simulation and tree diff stream in behind the frame, never
+    // blocking the picker).
     // CiStatus is primed from the local cache so the first frame shows cached
     // status (see `populate_from_cache`), then fetched live and streamed in — the
     // same 30–60s-TTL cache plus live fetch as `wt list --full`. The picker's
