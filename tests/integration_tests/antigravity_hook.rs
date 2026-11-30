@@ -230,12 +230,13 @@ fn test_antigravity_hooks_json_commands_end_to_end(repo: TestRepo) {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
+        // The fallback case's `wt.sh` exits before reading stdin, so the
+        // child can close the pipe before this write lands. Exit status and
+        // stdout are asserted below either way.
+        match child.stdin.take().unwrap().write_all(payload.as_bytes()) {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            result => result.unwrap(),
+        }
         child.wait_with_output().unwrap()
     };
 
