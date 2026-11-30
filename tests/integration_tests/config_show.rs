@@ -6149,6 +6149,11 @@ fn test_plugin_layout_is_consolidated() {
     let codex_markers = json("plugins/worktrunk-markers/.codex-plugin/plugin.json");
     assert_eq!(antigravity["name"], "worktrunk");
     assert_eq!(antigravity["logo"], "assets/icon.png");
+    assert!(
+        root.join("plugins/worktrunk/.antigravity-plugin/README.md")
+            .is_file(),
+        "Antigravity Marketplace needs .antigravity-plugin/README.md so it does not display Claude's README"
+    );
     assert_eq!(claude["icon"], "./assets/icon.png");
     assert_eq!(codex["interface"]["logo"], "./assets/icon.png");
     assert_eq!(codex["interface"]["composerIcon"], "./assets/icon.png");
