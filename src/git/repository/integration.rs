@@ -263,9 +263,21 @@ impl Repository {
         }
 
         // Cache miss — create an ephemeral commit so merge-tree can resolve
-        // the merge-base. The commit is unreferenced and will be GC'd.
-        let head_commit =
-            self.run_command(&["commit-tree", tree_sha, "-p", branch_head_sha, "-m", ""])?;
+        // the merge-base. The commit is unreferenced and will be GC'd, so its
+        // identity is a fixed placeholder: `commit-tree` otherwise fails in a
+        // repo with no `user.name`/`user.email` it can find or auto-detect.
+        let head_commit = self.run_command(&[
+            "-c",
+            "user.name=worktrunk",
+            "-c",
+            "user.email=worktrunk@localhost",
+            "commit-tree",
+            tree_sha,
+            "-p",
+            branch_head_sha,
+            "-m",
+            "",
+        ])?;
         let head_commit = head_commit.trim();
 
         self.run_merge_tree(base_sha, head_commit, base_sha, &cache_head)
@@ -1304,6 +1316,33 @@ mod merge_tree_error_tests {
             cmd_err.command_string(),
             "git merge-tree --write-tree HEAD HEAD"
         );
+    }
+
+    /// The dirty-worktree conflict probe commits the working tree with
+    /// `commit-tree`, which needs an identity. A repo with none (no
+    /// `user.name`/`user.email`, auto-detection disabled) must still get an
+    /// answer rather than a failed `wt list` task.
+    #[test]
+    fn working_tree_conflict_probe_needs_no_user_identity() {
+        let test = TestRepo::with_initial_commit();
+        let root = test.root_path();
+        std::fs::write(root.join("f.txt"), "a\n").unwrap();
+        test.run_git(&["add", "f.txt"]);
+        test.run_git(&["commit", "-m", "base"]);
+        let head_sha = test.git_output(&["rev-parse", "HEAD"]);
+        std::fs::write(root.join("f.txt"), "b\n").unwrap();
+        test.run_git(&["add", "f.txt"]);
+        let tree_sha = test.git_output(&["write-tree"]);
+
+        test.run_git(&["config", "--unset-all", "user.name"]);
+        test.run_git(&["config", "--unset-all", "user.email"]);
+        test.run_git(&["config", "user.useConfigOnly", "true"]);
+
+        let repo = Repository::at(root).unwrap();
+        let conflicts = repo
+            .has_merge_conflicts_by_tree_with_base_sha(&head_sha, &head_sha, &tree_sha)
+            .unwrap();
+        assert!(!conflicts);
     }
 }
 
