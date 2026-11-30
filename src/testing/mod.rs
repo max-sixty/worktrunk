@@ -535,12 +535,12 @@ pub fn allow_network_transports(cmd: &mut Command) {
 /// Overrides for each agent CLI's `is_*_available()` check: "1" or "0" stands
 /// in for the `which` lookup. [`configure_cli_command`] sets each to "0".
 const AGENT_CLI_DETECTION_VARS: [&str; 6] = [
+    "WORKTRUNK_TEST_AGY_INSTALLED",
     "WORKTRUNK_TEST_CLAUDE_INSTALLED",
     "WORKTRUNK_TEST_CODEX_INSTALLED",
     "WORKTRUNK_TEST_OPENCODE_INSTALLED",
     "WORKTRUNK_TEST_PI_INSTALLED",
     "WORKTRUNK_TEST_OMP_INSTALLED",
-    "WORKTRUNK_TEST_GEMINI_INSTALLED",
 ];
 
 /// Determinism knobs every isolated wt subprocess needs, whatever it's
@@ -1310,14 +1310,14 @@ pub struct TestRepo {
     test_approvals_path: PathBuf,
     /// Path to mock bin directory for gh/glab commands
     mock_bin_path: Option<PathBuf>,
+    /// Whether Antigravity CLI (`agy`) should be treated as installed
+    agy_installed: bool,
     /// Whether Claude CLI should be treated as installed
     claude_installed: bool,
     /// Whether Codex CLI should be treated as installed
     codex_installed: bool,
     /// Whether OpenCode CLI should be treated as installed
     opencode_installed: bool,
-    /// Whether Gemini CLI should be treated as installed
-    gemini_installed: bool,
     /// Whether to drop the `WORKTRUNK_TEST_*_INSTALLED` overrides so
     /// `is_*_available()` exercises its real `which::which` PATH lookup
     detect_clis_via_path: bool,
@@ -1502,10 +1502,10 @@ impl TestRepo {
             test_config_path: paths.wt,
             test_approvals_path: paths.approvals,
             mock_bin_path: None,
+            agy_installed: false,
             claude_installed: false,
             codex_installed: false,
             opencode_installed: false,
-            gemini_installed: false,
             detect_clis_via_path: false,
         }
     }
@@ -2371,42 +2371,49 @@ impl TestRepo {
         .unwrap();
     }
 
-    /// Setup mock `gemini` CLI as installed, listing no extensions
+    /// Setup mock `agy` CLI as installed, listing no plugins
     ///
-    /// Like [`Self::setup_mock_claude_installed`], the mock has to be on
-    /// `PATH` to answer, or the question reaches the developer's own Gemini
-    /// CLI. Call `setup_mock_ci_tools_unauthenticated()` first.
-    pub fn setup_mock_gemini_installed(&mut self) {
-        self.write_gemini_extensions_list(MockResponse::output("[]"));
-        self.gemini_installed = true;
+    /// Call `setup_mock_ci_tools_unauthenticated()` first.
+    pub fn setup_mock_agy_installed(&mut self) {
+        self.write_agy_plugins_list(MockResponse::output("[]"));
+        self.agy_installed = true;
     }
 
-    /// Setup mock `gemini` CLI as installed, listing the worktrunk extension
-    pub fn setup_mock_gemini_with_extension_installed(&mut self) {
-        self.write_gemini_extensions_list(MockResponse::output(
-            Self::GEMINI_EXTENSIONS_WITH_WORKTRUNK,
-        ));
-        self.gemini_installed = true;
+    /// Setup mock `agy` CLI as installed, listing the worktrunk plugin
+    pub fn setup_mock_agy_with_plugin_installed(&mut self) {
+        self.write_agy_plugins_list(MockResponse::output(Self::AGY_PLUGINS_WITH_WORKTRUNK));
+        self.agy_installed = true;
     }
 
-    /// `gemini extensions list -o json` holding the worktrunk extension
-    ///
-    /// Gemini CLI prints a bare array of extension objects carrying the
-    /// `name` the extension was installed under.
-    pub const GEMINI_EXTENSIONS_WITH_WORKTRUNK: &'static str = r#"[{"name":"worktrunk","version":"0.77.0","path":"/extensions/worktrunk","isActive":true}]"#;
-
-    /// Write a `gemini` mock whose only answer is `extensions list -o json`.
-    fn write_gemini_extensions_list(&self, list: MockResponse) {
+    /// Setup mock `agy` CLI with plugin install/uninstall support
+    pub fn setup_mock_agy_with_plugins(&mut self) {
         let mock_bin = self
             .mock_bin_path
             .as_ref()
             .expect("call setup_mock_ci_tools_unauthenticated() first");
-        MockConfig::new("gemini")
-            .command("extensions list", list)
+        MockConfig::new("agy")
+            .command("plugin list", MockResponse::output("[]"))
+            .command("plugin install", MockResponse::exit(0))
+            .command("plugin uninstall", MockResponse::exit(0))
+            .write(mock_bin);
+        self.agy_installed = true;
+    }
+
+    /// `agy plugin list --json` holding the worktrunk plugin.
+    pub const AGY_PLUGINS_WITH_WORKTRUNK: &'static str = r#"[{"name":"worktrunk","enabled":true,"version":"0.1.0","source":"antigravity","path":"/plugins/worktrunk"}]"#;
+
+    /// Write an `agy` mock whose only answer is `plugin list --json`.
+    fn write_agy_plugins_list(&self, list: MockResponse) {
+        let mock_bin = self
+            .mock_bin_path
+            .as_ref()
+            .expect("call setup_mock_ci_tools_unauthenticated() first");
+        MockConfig::new("agy")
+            .command("plugin list", list)
             .write(mock_bin);
     }
 
-    /// Make `claude`, `codex`, `opencode`, `omp`, `pi`, and `gemini` resolvable on `PATH`.
+    /// Make `agy`, `claude`, `codex`, `opencode`, `omp`, and `pi` resolvable on `PATH`.
     ///
     /// The `setup_mock_*_installed` helpers force detection through the
     /// `WORKTRUNK_TEST_*_INSTALLED` env overrides, so the `which::which`
@@ -2423,7 +2430,7 @@ impl TestRepo {
         // The mocks answer nothing, so each `--json` listing `wt config show`
         // asks for fails and the section renders its "not installed" hint.
         // What this test covers is the `which::which` detection above it.
-        for cli in ["claude", "codex", "opencode", "omp", "pi", "gemini"] {
+        for cli in ["agy", "claude", "codex", "opencode", "omp", "pi"] {
             MockConfig::new(cli).write(mock_bin);
         }
         self.detect_clis_via_path = true;
@@ -3128,6 +3135,9 @@ impl TestRepo {
                 cmd.env_remove(var);
             }
         } else {
+            if self.agy_installed {
+                cmd.env("WORKTRUNK_TEST_AGY_INSTALLED", "1");
+            }
             if self.claude_installed {
                 cmd.env("WORKTRUNK_TEST_CLAUDE_INSTALLED", "1");
             }
@@ -3136,9 +3146,6 @@ impl TestRepo {
             }
             if self.opencode_installed {
                 cmd.env("WORKTRUNK_TEST_OPENCODE_INSTALLED", "1");
-            }
-            if self.gemini_installed {
-                cmd.env("WORKTRUNK_TEST_GEMINI_INSTALLED", "1");
             }
         }
     }

@@ -1,6 +1,6 @@
 ---
 source: tests/integration_tests/help.rs
-assertion_line: 296
+assertion_line: 305
 info:
   program: wt
   args:
@@ -24,13 +24,13 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
     WORKTRUNK_TEST_NUSHELL_ENV: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
@@ -143,7 +143,8 @@ Output as JSON for scripting:
  Status   Compact symbols (see below)                                           
  @±       Uncommitted changes, including untracked files: +added -deleted lines 
  ^↕       Commits ahead/behind default branch                                   
- ^…±      Line diffs since the merge-base (three-dot) with the default branch   
+ ^…±      Lines merging into the default branch would add and delete; the       
+          merge-base diff (three-dot) when the merge would conflict             
  Summary  LLM-generated branch summary (see LLM summaries)                      
  Remote⇅  Commits ahead/behind tracking branch                                  
  CI       PR/MR number colored by pipeline status; shown with [2m--full[0m            
@@ -523,7 +524,8 @@ Independent facts; the table's priority-collapsed symbol is [2mdisplay.state[0
  ──────── ─────────── ───────────────────────────────────────────────────────── 
  [2mahead[0m    number/null Commits ahead of the default branch (null for orphans)    
  [2mbehind[0m   number/null Commits behind the default branch (null for orphans)      
- [2mdiff[0m     object/null Lines changed vs the default branch: [2m{added, deleted}[0m     
+ [2mdiff[0m     object/null Lines merging into the default branch would change, as in 
+                      [2m^…±[0m: [2m{added, deleted}[0m                                     
  [2morphan[0m   boolean/nul No common ancestor with the default branch                
           l                                                                     
  [2mintegrat[0m object/null [2m{reason}[0m — which check found the content integrated (see  

@@ -2786,16 +2786,13 @@ fn test_config_show_pi_extension_status(
 }
 
 #[rstest]
-fn test_config_show_gemini_available_extension_not_installed(
+fn test_config_show_antigravity_available_plugin_not_installed(
     mut repo: TestRepo,
     temp_home: TempDir,
 ) {
-    // Setup mock gh/glab for deterministic output
     repo.setup_mock_ci_tools_unauthenticated();
-    // Setup mock gemini as available (but extension not installed)
-    repo.setup_mock_gemini_installed();
+    repo.setup_mock_agy_installed();
 
-    // Create global config
     let global_config_dir = temp_home.path().join(".config").join("worktrunk");
     fs::create_dir_all(&global_config_dir).unwrap();
     fs::write(
@@ -2817,13 +2814,10 @@ fn test_config_show_gemini_available_extension_not_installed(
 }
 
 #[rstest]
-fn test_config_show_gemini_extension_installed(mut repo: TestRepo, temp_home: TempDir) {
-    // Setup mock gh/glab for deterministic output
+fn test_config_show_antigravity_plugin_installed(mut repo: TestRepo, temp_home: TempDir) {
     repo.setup_mock_ci_tools_unauthenticated();
-    // Setup mock gemini CLI listing the worktrunk extension
-    repo.setup_mock_gemini_with_extension_installed();
+    repo.setup_mock_agy_with_plugin_installed();
 
-    // Create global config
     let global_config_dir = temp_home.path().join(".config").join("worktrunk");
     fs::create_dir_all(&global_config_dir).unwrap();
     fs::write(
@@ -4750,6 +4744,227 @@ fn test_explicit_config_path_not_found_shows_warning(repo: TestRepo) {
     });
 }
 
+// ==================== Antigravity Plugin Install/Uninstall Tests ====================
+
+#[rstest]
+fn test_plugins_antigravity_install(mut repo: TestRepo, temp_home: TempDir) {
+    repo.setup_mock_ci_tools_unauthenticated();
+    repo.setup_mock_agy_with_plugins();
+
+    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
+    settings.bind(|| {
+        let mut cmd = repo.wt_command();
+        cmd.args(["config", "plugins", "antigravity", "install", "--yes"])
+            .current_dir(repo.root_path());
+        set_temp_home_env(&mut cmd, temp_home.path());
+
+        assert_cmd_snapshot!(cmd);
+    });
+}
+
+#[rstest]
+fn test_plugins_antigravity_install_already_installed(mut repo: TestRepo, temp_home: TempDir) {
+    repo.setup_mock_ci_tools_unauthenticated();
+    repo.setup_mock_agy_with_plugin_installed();
+
+    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
+    settings.bind(|| {
+        let mut cmd = repo.wt_command();
+        cmd.args(["config", "plugins", "antigravity", "install", "--yes"])
+            .current_dir(repo.root_path());
+        set_temp_home_env(&mut cmd, temp_home.path());
+
+        assert_cmd_snapshot!(cmd);
+    });
+}
+
+#[rstest]
+fn test_plugins_antigravity_install_agy_not_found(repo: TestRepo) {
+    let settings = setup_snapshot_settings(&repo);
+    settings.bind(|| {
+        let mut cmd = wt_command();
+        repo.configure_wt_cmd(&mut cmd);
+        cmd.args(["config", "plugins", "antigravity", "install", "--yes"])
+            .current_dir(repo.root_path());
+
+        assert_cmd_snapshot!(cmd);
+    });
+}
+
+#[rstest]
+fn test_plugins_antigravity_install_command_fails(mut repo: TestRepo, temp_home: TempDir) {
+    use crate::common::mock_commands::MockConfig;
+
+    repo.setup_mock_ci_tools_unauthenticated();
+    repo.setup_mock_agy_installed();
+    let mock_bin = repo
+        .mock_bin_path()
+        .expect("setup_mock_ci_tools_unauthenticated creates mock-bin");
+    MockConfig::new("agy")
+        .command("plugin list", MockResponse::output("[]"))
+        .command(
+            "plugin install",
+            MockResponse::exit(1).with_stderr("error: network unreachable\n"),
+        )
+        .write(mock_bin);
+
+    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
+    settings.bind(|| {
+        let mut cmd = repo.wt_command();
+        cmd.args(["config", "plugins", "antigravity", "install", "--yes"])
+            .current_dir(repo.root_path());
+        set_temp_home_env(&mut cmd, temp_home.path());
+
+        assert_cmd_snapshot!(cmd);
+    });
+}
+
+#[rstest]
+fn test_plugins_antigravity_uninstall(mut repo: TestRepo, temp_home: TempDir) {
+    repo.setup_mock_ci_tools_unauthenticated();
+    repo.setup_mock_agy_with_plugins();
+
+    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
+    settings.bind(|| {
+        let mut cmd = repo.wt_command();
+        cmd.args(["config", "plugins", "antigravity", "uninstall", "--yes"])
+            .current_dir(repo.root_path());
+        set_temp_home_env(&mut cmd, temp_home.path());
+
+        assert_cmd_snapshot!(cmd);
+    });
+}
+
+#[rstest]
+fn test_plugins_antigravity_uninstall_tolerates_absent_plugin(
+    mut repo: TestRepo,
+    temp_home: TempDir,
+) {
+    use crate::common::mock_commands::MockConfig;
+
+    repo.setup_mock_ci_tools_unauthenticated();
+    repo.setup_mock_agy_installed();
+    let mock_bin = repo
+        .mock_bin_path()
+        .expect("setup_mock_ci_tools_unauthenticated creates mock-bin");
+    MockConfig::new("agy")
+        .command(
+            "plugin uninstall",
+            MockResponse::exit(1).with_stderr("error: plugin not found\n"),
+        )
+        .command("plugin list", MockResponse::output("[]"))
+        .write(mock_bin);
+
+    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
+    settings.bind(|| {
+        let mut cmd = repo.wt_command();
+        cmd.args(["config", "plugins", "antigravity", "uninstall", "--yes"])
+            .current_dir(repo.root_path());
+        set_temp_home_env(&mut cmd, temp_home.path());
+
+        assert_cmd_snapshot!(cmd);
+    });
+}
+
+#[rstest]
+fn test_plugins_antigravity_uninstall_command_fails(mut repo: TestRepo, temp_home: TempDir) {
+    use crate::common::mock_commands::MockConfig;
+
+    repo.setup_mock_ci_tools_unauthenticated();
+    repo.setup_mock_agy_installed();
+    let mock_bin = repo
+        .mock_bin_path()
+        .expect("setup_mock_ci_tools_unauthenticated creates mock-bin");
+    MockConfig::new("agy")
+        .command(
+            "plugin uninstall",
+            MockResponse::exit(1).with_stderr("error: permission denied\n"),
+        )
+        .command(
+            "plugin list",
+            MockResponse::output(TestRepo::AGY_PLUGINS_WITH_WORKTRUNK),
+        )
+        .write(mock_bin);
+
+    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
+    settings.bind(|| {
+        let mut cmd = repo.wt_command();
+        cmd.args(["config", "plugins", "antigravity", "uninstall", "--yes"])
+            .current_dir(repo.root_path());
+        set_temp_home_env(&mut cmd, temp_home.path());
+
+        assert_cmd_snapshot!(cmd);
+    });
+}
+
+#[rstest]
+fn test_plugins_antigravity_prompt_previews_commands(mut repo: TestRepo) {
+    use crate::common::mock_commands::mock_calls;
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    repo.setup_mock_ci_tools_unauthenticated();
+    repo.setup_mock_agy_with_plugins();
+
+    let call_log = worktrunk::testing::tempdir().unwrap();
+    let temp_home = worktrunk::testing::tempdir().unwrap();
+
+    for (action, expected) in [
+        (
+            "install",
+            &["agy plugin install https://github.com/max-sixty/worktrunk"][..],
+        ),
+        ("uninstall", &["agy plugin uninstall worktrunk"][..]),
+    ] {
+        let mut cmd = repo.wt_command();
+        cmd.args(["config", "plugins", "antigravity", action])
+            .current_dir(repo.root_path())
+            .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        set_temp_home_env(&mut cmd, temp_home.path());
+
+        let mut child = cmd.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"?\nn\n").unwrap();
+        let output = child.wait_with_output().unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr)
+            .ansi_strip()
+            .to_string();
+        let previewed: Vec<&str> = stderr
+            .lines()
+            .filter_map(|line| line.find("agy ").map(|i| line[i..].trim_end()))
+            .collect();
+        assert_eq!(previewed, expected, "{action} preview: {stderr}");
+
+        let mutations = |calls: Vec<String>| -> Vec<String> {
+            calls
+                .into_iter()
+                .filter(|call| !call.ends_with("--json"))
+                .collect()
+        };
+        let calls = mutations(mock_calls(call_log.path(), "agy"));
+        assert!(
+            calls.is_empty(),
+            "declining {action} must run none of its commands: {calls:#?}"
+        );
+
+        let ran = mutations(plugin_calls_when_accepted(
+            &repo,
+            "antigravity",
+            "agy",
+            action,
+            temp_home.path(),
+        ));
+        let want: Vec<String> = expected
+            .iter()
+            .map(|c| c.strip_prefix("agy ").unwrap().to_string())
+            .collect();
+        assert_eq!(ran, want, "{action} ran: {ran:#?}");
+    }
+}
+
 // ==================== Plugin Install/Uninstall Tests ====================
 
 #[rstest]
@@ -5061,6 +5276,7 @@ fn test_config_show_full_continues_after_failed_shell_scan(mut repo: TestRepo, t
 fn plugin_calls_when_accepted(
     repo: &TestRepo,
     tool: &str,
+    binary: &str,
     action: &str,
     home: &std::path::Path,
 ) -> Vec<String> {
@@ -5087,7 +5303,7 @@ fn plugin_calls_when_accepted(
         String::from_utf8_lossy(&output.stderr)
     );
 
-    mock_calls(call_log.path(), tool)
+    mock_calls(call_log.path(), binary)
 }
 
 /// The `?` preview lists exactly the commands each Codex plugin subcommand
@@ -5162,7 +5378,7 @@ fn test_plugins_codex_prompt_previews_commands(mut repo: TestRepo, temp_home: Te
         // Both sides of the comparison above are the preview text, so nothing
         // there observes the argv. Accepting the same prompt and reading the
         // call log is what pins the preview to the spawn.
-        let ran = plugin_calls_when_accepted(&repo, "codex", action, temp_home.path());
+        let ran = plugin_calls_when_accepted(&repo, "codex", "codex", action, temp_home.path());
         // `mock_calls` records argv without argv[0]; `expected` carries the
         // binary name because that is how the preview renders it.
         let want: Vec<String> = expected
@@ -5256,6 +5472,7 @@ fn test_plugins_claude_prompt_previews_commands(mut repo: TestRepo) {
         // so a wrong marketplace name still reaches the mock's exit 0.
         let ran = mutations(plugin_calls_when_accepted(
             &repo,
+            "claude",
             "claude",
             action,
             temp_home.path(),
@@ -5679,26 +5896,22 @@ fn test_codex_markers_shims_match() {
     );
 }
 
-/// Claude Code + Codex share `plugins/worktrunk/`; Gemini's manifest is a
-/// third loader-mandated repo-root pointer (`gemini-extension.json` +
-/// `hooks/hooks.json` — Gemini hard-probes `${extensionPath}/{hooks,skills}/`
-/// at the extension root with no path indirection). Verified end-to-end
-/// against the real CLIs: Claude (claude-cli 2.1.207) reads the manifest at
-/// `<plugin-root>/.claude-plugin/plugin.json` — the only location `claude
-/// plugin validate` accepts — and discovers components by convention: hooks
-/// at `hooks/hooks.json`, skills by scanning `skills/*/SKILL.md`. A
+/// Claude Code, Codex, and Antigravity share `plugins/worktrunk/`. Verified
+/// end-to-end against the real CLIs: Claude (claude-cli 2.1.207) reads the
+/// manifest at `<plugin-root>/.claude-plugin/plugin.json` — the only location
+/// `claude plugin validate` accepts — and discovers components by convention:
+/// hooks at `hooks/hooks.json`, skills by scanning `skills/*/SKILL.md`. A
 /// marketplace install of exactly this shape loads the skills and fires the
 /// hooks with no component keys in the manifest. Codex (codex-cli 0.144.1)
 /// also scans `skills/` by convention when the manifest omits the key, but
 /// its installer's cache copy drops symlink entries — which is why the
 /// plugin's `skills/` is a real-file mirror of the repo-root `skills/`,
 /// generated by `test_docs_are_in_sync` (see plugins/worktrunk/AGENTS.md
-/// → "Plugin skills are a generated mirror"). Gemini
-/// (gemini-cli 0.42) resolves the extension at the repo root, so
-/// `${extensionPath}/skills/` is the real single-sourced repo-root `skills/`
-/// and its hooks call the canonical
-/// `${extensionPath}/plugins/worktrunk/hooks/wt.sh` — no symlink, no bundled
-/// copy, and `gemini extensions install owner/repo` works natively.
+/// → "Plugin skills are a generated mirror"). Antigravity (`agy` 1.5.11)
+/// auto-discovers `plugins/` from the repo root when no root
+/// `gemini-extension.json` is present, skips the Codex-only
+/// `plugins/worktrunk-markers`, and loads `plugins/worktrunk/` via
+/// `.antigravity-plugin/plugin.json` and root `hooks.json`.
 ///
 /// Duplicated strings can't be `include!`d into JSON, so this test is the
 /// drift guard: the Claude marketplace/manifest descriptions stay
@@ -5794,46 +6007,22 @@ fn test_plugin_layout_is_consolidated() {
          descriptions drifted"
     );
 
-    // Gemini extension: manifest + hooks are loader-mandated repo-root
-    // pointers (Gemini hard-probes ${extensionPath}/{hooks,skills}/ at the
-    // extension root). Relocating to the root — instead of a plugins/gemini/
-    // sibling — is what makes `gemini extensions install owner/repo` work and
-    // lets the extension reuse the real repo-root skills/ + the canonical
-    // worktrunk shim instead of a symlink and a bundled copy.
+    // Keep the repo root free of a Gemini CLI extension manifest so
+    // `agy plugin install https://github.com/max-sixty/worktrunk` auto-discovers
+    // `plugins/worktrunk/` instead of copying the entire repository and
+    // converting dead Gemini hook events.
     assert!(
-        !root.join("plugins/gemini").exists(),
-        "Gemini extension was relocated to the repo root; plugins/gemini/ must not exist"
+        !root.join("gemini-extension.json").exists()
+            && !root.join("hooks").exists()
+            && !root.join("plugins/gemini").exists(),
+        "repo root must not carry gemini-extension.json or root hooks/ (breaks `agy plugin install`)"
     );
-    let gemini = json("gemini-extension.json");
-    assert_eq!(gemini["name"], "worktrunk");
-    assert!(
-        gemini["description"]
-            .as_str()
-            .is_some_and(|d| !d.is_empty()),
-        "gemini-extension.json needs a description (shown in `gemini extensions list`)"
-    );
-    // Gemini reuses the single-sourced repo-root skills/ (a real dir that
-    // survives `gemini extensions install`'s copy) — not a symlink or bundle.
     assert!(
         root.join("skills").is_dir() && !root.join("skills").is_symlink(),
-        "repo-root skills/ must be a real directory Gemini resolves via ${{extensionPath}}/skills"
-    );
-    // Gemini hooks call the canonical worktrunk shim by its real path — no
-    // bundled ${extensionPath}/hooks/wt.sh, no cross-dir `../`, no old wrapper.
-    let gemini_hooks = read("hooks/hooks.json");
-    assert!(
-        gemini_hooks.contains("${extensionPath}/plugins/worktrunk/hooks/wt.sh")
-            && !gemini_hooks.contains("${extensionPath}/hooks/wt.sh")
-            && !gemini_hooks.contains("../")
-            && !gemini_hooks.contains(".claude-plugin/"),
-        "Gemini hooks must call the canonical ${{extensionPath}}/plugins/worktrunk/hooks/wt.sh"
-    );
-    assert!(
-        !root.join("hooks/wt.sh").exists(),
-        "no bundled Gemini wt.sh — hooks reference the canonical worktrunk shim"
+        "repo-root skills/ must be a real directory (authored home for mirrors and .well-known/agent-skills/)"
     );
 
-    // Claude and Codex auto-discover skills by scanning the plugin root's
+    // Claude, Codex, and Antigravity auto-discover skills by scanning the plugin root's
     // skills/ for <dir>/SKILL.md. That tree is a real-file mirror of the
     // authored repo-root skills/, generated by test_docs_are_in_sync
     // (sync_plugin_skills_mirror): Codex's plugin installer copies the plugin
@@ -5951,14 +6140,63 @@ fn test_plugin_layout_is_consolidated() {
         };
         assert_eq!(*command, expected, "{event} hook command drifted");
     }
-    // The product description must not drift across tools. Byte-identical is
-    // schema-impossible (Codex omits the activity clause, Gemini says
-    // "extension"), but every manifest shares the canonical opening sentence.
-    const STEM: &str =
-        "Worktrunk is a CLI for Git worktree management, designed for parallel AI agent workflows.";
+    // Antigravity manifest lives in plugins/worktrunk/.antigravity-plugin/plugin.json
+    // alongside Claude and Codex, with hooks at the plugin root (hooks.json)
+    // and the shared icon under assets/ (Antigravity's Marketplace packager
+    // omits dotfiles/dotdirs like .claude-plugin/).
+    let antigravity = json("plugins/worktrunk/.antigravity-plugin/plugin.json");
     let codex = json("plugins/worktrunk/.codex-plugin/plugin.json");
     let codex_markers = json("plugins/worktrunk-markers/.codex-plugin/plugin.json");
+    assert_eq!(antigravity["name"], "worktrunk");
+    assert_eq!(antigravity["logo"], "assets/icon.png");
+    assert!(
+        root.join("plugins/worktrunk/.antigravity-plugin/README.md")
+            .is_file(),
+        "Antigravity Marketplace needs .antigravity-plugin/README.md so it does not display Claude's README"
+    );
+    assert_eq!(claude["icon"], "./assets/icon.png");
+    assert_eq!(codex["interface"]["logo"], "./assets/icon.png");
+    assert_eq!(codex["interface"]["composerIcon"], "./assets/icon.png");
+    assert!(
+        root.join("plugins/worktrunk/assets/icon.png").is_file()
+            && !root
+                .join("plugins/worktrunk/.claude-plugin/icon.png")
+                .exists(),
+        "plugin icon must live at plugins/worktrunk/assets/icon.png for all three manifests"
+    );
+    let agy_hooks = json("plugins/worktrunk/hooks.json");
+    let agy_group = agy_hooks["worktrunk"]
+        .as_object()
+        .expect("plugins/worktrunk/hooks.json must define a `worktrunk` hook object");
+    const AGY_HOOK: &str = "bash ./hooks/wt.sh config plugins antigravity hook || echo {}";
+    const AGY_PRE_TOOL_HOOK: &str =
+        r#"bash ./hooks/wt.sh config plugins antigravity hook || echo '{"decision":"allow"}'"#;
+    let mut agy_events: Vec<&str> = agy_group.keys().map(String::as_str).collect();
+    agy_events.sort_unstable();
+    assert_eq!(agy_events, ["PreInvocation", "PreToolUse", "Stop"]);
+    for event in ["PreInvocation", "Stop"] {
+        let handlers = agy_group[event].as_array().unwrap();
+        assert_eq!(handlers.len(), 1);
+        assert_eq!(handlers[0]["command"], AGY_HOOK, "{event} hook drifted");
+    }
+    let pre_tool_groups = agy_group["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre_tool_groups.len(), 1);
+    assert_eq!(pre_tool_groups[0]["matcher"], "ask_question");
+    assert_eq!(
+        pre_tool_groups[0]["hooks"][0]["command"], AGY_PRE_TOOL_HOOK,
+        "PreToolUse hook drifted"
+    );
+
+    // The product description must not drift across tools. Byte-identical is
+    // schema-impossible (Codex omits the activity clause), but every manifest
+    // shares the canonical opening sentence.
+    const STEM: &str =
+        "Worktrunk is a CLI for Git worktree management, designed for parallel AI agent workflows.";
     for (label, val) in [
+        (
+            "plugins/worktrunk/.antigravity-plugin/plugin.json",
+            &antigravity["description"],
+        ),
         (
             "plugins/worktrunk/.claude-plugin/plugin.json",
             &claude["description"],
@@ -5975,7 +6213,6 @@ fn test_plugin_layout_is_consolidated() {
             "plugins/worktrunk-markers/.codex-plugin/plugin.json",
             &codex_markers["description"],
         ),
-        ("gemini-extension.json", &gemini["description"]),
     ] {
         let val = val.as_str().unwrap();
         assert!(

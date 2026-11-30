@@ -395,6 +395,22 @@ commands no longer in the project config (edited or removed since approval)."#
 // precedence.
 #[derive(Subcommand)]
 pub enum ConfigPluginsCommand {
+    /// Antigravity plugin
+    #[command(
+        after_long_help = r#"Installs a configuration skill — documentation Antigravity can read to help set up LLM commits, project hooks, and worktree paths — and activity-marker hooks that show 🤖/💬 in `wt list` across Antigravity App, CLI, and IDE.
+
+## Examples
+
+```console
+$ wt config plugins antigravity install
+$ wt config plugins antigravity uninstall
+```"#
+    )]
+    Antigravity {
+        #[command(subcommand)]
+        action: ConfigPluginsAntigravityCommand,
+    },
+
     /// Claude Code plugin
     #[command(after_long_help = r#"## Examples
 
@@ -508,6 +524,38 @@ replaces the agent directory."#
         #[command(subcommand)]
         action: ConfigPluginsPiCommand,
     },
+}
+
+// Ordering: action + inverse adjacent (install, uninstall).
+#[derive(Subcommand)]
+pub enum ConfigPluginsAntigravityCommand {
+    /// Install the Worktrunk plugin
+    #[command(
+        after_long_help = r#"Installs the Worktrunk plugin into Antigravity (shared across Antigravity App, CLI, and IDE). Equivalent to:
+
+```console
+$ agy plugin install https://github.com/max-sixty/worktrunk
+```
+
+Requires `agy` CLI. Skips gracefully if already installed."#
+    )]
+    Install,
+
+    /// Remove the Worktrunk plugin
+    #[command(
+        after_long_help = r#"Uninstalls the Worktrunk plugin from Antigravity. Equivalent to:
+
+```console
+$ agy plugin uninstall worktrunk
+```
+
+Requires `agy` CLI. Succeeds if the plugin is already absent."#
+    )]
+    Uninstall,
+
+    /// Internal: the plugin's hook command, reading Antigravity's hook payload from stdin
+    #[command(hide = true)]
+    Hook,
 }
 
 // Ordering: action + inverse adjacent (install, uninstall), then related
@@ -853,6 +901,7 @@ $ wt config alias dry-run deploy -- --env=staging
 
 ## Supported tools
 
+- **antigravity** — Antigravity plugin (activity tracking + Worktrunk configuration skill)
 - **claude** — Claude Code plugin (activity tracking + statusline)
 - **codex** — Codex plugin (activity tracking + Worktrunk configuration skill)
 - **omp** — oh-my-pi hook (activity tracking)
@@ -862,6 +911,7 @@ $ wt config alias dry-run deploy -- --env=staging
 ## Examples
 
 ```console
+$ wt config plugins antigravity install
 $ wt config plugins claude install
 $ wt config plugins codex install
 $ wt config plugins omp install

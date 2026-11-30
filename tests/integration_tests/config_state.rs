@@ -1134,8 +1134,8 @@ fn test_state_clear_marker_all_empty(repo: TestRepo) {
     assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"[2m○[22m No markers to clear");
 }
 
-/// `marker set`/`marker clear` run unconditionally from the Claude Code,
-/// Codex, and Gemini plugin hooks (`UserPromptSubmit`, `Stop`, `SessionEnd`,
+/// `marker set`/`marker clear` run unconditionally from the Codex, OpenCode,
+/// Pi, and oh-my-pi plugin hooks (`UserPromptSubmit`, `Stop`, `SessionEnd`,
 /// …), whether or not the session's directory is inside a git repository.
 /// Outside a repository, both must no-op silently — exit 0, nothing on
 /// stdout or stderr — rather than the pre-fix behavior of printing
