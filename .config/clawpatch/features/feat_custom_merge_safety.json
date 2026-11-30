@@ -25,7 +25,7 @@
     },
     {
       "path": "src/commands/worktree/hooks.rs",
-      "reason": "pre/post-merge hook invocation"
+      "reason": "post-remove hook context for removing the merged worktree"
     },
     {
       "path": "src/commands/worktree/push.rs",
@@ -34,8 +34,12 @@
   ],
   "contextFiles": [
     {
+      "path": "src/commands/hook_plan.rs",
+      "reason": "approval gate for merge hooks: approve_merge_plan freezes an ApprovedHookPlan"
+    },
+    {
       "path": "src/commands/command_approval.rs",
-      "reason": "approval gate for pre/post-merge hooks"
+      "reason": "approval for the commit-message template append"
     },
     {
       "path": "src/commands/command_executor.rs",
