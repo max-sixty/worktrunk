@@ -39,7 +39,7 @@
     },
     {
       "path": "src/commands/command_approval.rs",
-      "reason": "approval for the commit-message template append"
+      "reason": "approve_command_batch: the prompt and Approvals check behind the merge hook plan; also the commit-message template append"
     },
     {
       "path": "src/commands/command_executor.rs",
