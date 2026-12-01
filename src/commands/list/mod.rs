@@ -61,8 +61,12 @@
 //!   - Without untracked files: `git diff-index --shortstat --find-renames HEAD`
 //!   - With untracked files: `git ls-files --others`, a temporary index copy plus
 //!     `git add --intent-to-add`, and two `git diff-index --numstat -z --find-renames HEAD` calls
-//! - `git diff-tree -r --shortstat --find-renames <merge-base> <head>` - Branch line diffs
-//!   (uses tree objects)
+//! - `git merge-tree --write-tree <target> <head>` - Simulated merge into the default
+//!   branch, shared by the conflict probe, the integration probe and the branch line
+//!   diff (one spawn per pair; see `Repository::merge_tree_outcome`)
+//! - `git diff-tree -r --shortstat --find-renames <target> <merged-tree>` - Branch line
+//!   diffs: what merging would add. A conflicting merge falls back to
+//!   `<merge-base> <head>` (uses tree objects)
 //! - `git rev-parse <ref>` - Ref resolution (uses ref cache)
 //!
 //! Both line-diff columns use plumbing with rename detection on, so the user's diff
@@ -109,9 +113,9 @@
 //! `wt config state default-branch clear`.
 //!
 //! A collect also reads and writes the on-disk caches under `.git/wt/cache/`, so some of the
-//! per-worktree git commands above — the ahead/behind counts and the branch line diff — are
-//! what a *cold* cache costs, while `git status` and the working-tree diff run on every
-//! invocation regardless. The authoritative inventory — every directory, its key scheme, and
+//! per-worktree git commands above — the ahead/behind counts, the merge-tree simulation and the
+//! branch line diff — are what a *cold* cache costs, while `git status` and the working-tree
+//! diff run on every invocation regardless. The authoritative inventory — every directory, its key scheme, and
 //! when an entry goes stale — is the `## Caching` table in [`collect`]; don't restate it
 //! here. Clear those with `wt config state cache clear`.
 //!
@@ -126,7 +130,8 @@
 //! Bottlenecks:
 //! 1. `git status --porcelain` - Slowest when index is cold or many files changed
 //! 2. `git rev-list --count` - Slow without commit graph in repos with deep history
-//! 3. Working tree diff - Slow for large tracked diffs or cold pack files; untracked
+//! 3. `git merge-tree --write-tree` - The costliest single command on a cold cache
+//! 4. Working tree diff - Slow for large tracked diffs or cold pack files; untracked
 //!    paths also require enumeration, a temporary index write, and two numstat diffs
 //!
 //! Optimization tips:

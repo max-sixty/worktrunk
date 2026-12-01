@@ -22,8 +22,9 @@ use crate::cache;
 use crate::git::LineDiff;
 
 /// Maximum cached entries per task kind before the LRU sweep removes the
-/// oldest entries. 5000 entries × ~80 bytes ≈ 400 KB per kind — small
-/// enough to ignore, large enough to cover years of typical use.
+/// oldest entries. Each entry is its own small file, so a full kind occupies
+/// 5000 filesystem blocks (~20 MB at 4 KiB) — large enough to cover years of
+/// typical use.
 const MAX_ENTRIES_PER_KIND: usize = 5000;
 
 const KIND_MERGE_TREE_CONFLICTS: &str = "merge-tree-conflicts";

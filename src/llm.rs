@@ -560,9 +560,12 @@ enum TemplateType {
 ///
 /// Template variables available to both commit and squash templates:
 /// - `git_diff`: The diff to describe
+/// - `git_diff_stat`: Diffstat summary of the same changes
 /// - `branch`: Current branch name
 /// - `recent_commits`: Recent commit subjects for style reference
 /// - `repo`: Repository directory name
+/// - `user_guidance` / `project_guidance`: The rendered `template-append`
+///   fragments from user and project config, empty when absent
 ///
 /// Squash-specific variables (empty for regular commits):
 /// - `commit_details`: Commits being squashed. Each element renders as its
