@@ -324,9 +324,10 @@ Discovery shortcut: a recent green CI run on `main` flags cargo-install drift di
 ## Weekly Maintenance: Statusline Cache-Check
 
 Detect new in-process cache-miss duplicates introduced by recent changes by
-profiling a real `wt list statusline --format=claude-code` trace. The render
-runs on every Claude Code prompt redraw, so duplicate git subprocesses there
-compound into measurable fseventsd / IPC load.
+profiling a real `wt list statusline --format=claude-code` trace. Asynchronous
+statuslines such as Claude Code and tmux run the render repeatedly through a
+session, so duplicate git subprocesses there compound into measurable
+fseventsd / IPC load.
 
 ```bash
 # Run from any worktree of this repo. `jq -n` builds the stdin JSON so the
