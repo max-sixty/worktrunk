@@ -61,7 +61,7 @@ When shell integration isn't working, `wt switch` shows a warning explaining why
 **Fix**: Use `wt` without a path. For testing dev builds, set `WORKTRUNK_BIN`:
 
 ```bash
-export WORKTRUNK_BIN=./target/debug/wt
+export WORKTRUNK_BIN="$PWD/target/debug/wt"
 wt switch feature  # Now uses the dev build with shell integration
 ```
 
