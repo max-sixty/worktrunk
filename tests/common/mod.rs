@@ -216,16 +216,8 @@ impl Drop for SignalJob {
 /// performs PTY operations. It's idempotent within a thread (safe to call
 /// multiple times on the same thread).
 ///
-/// **Preferred usage**: Use the `pty_safe` rstest fixture instead of calling directly:
-/// ```ignore
-/// use rstest::rstest;
-/// use crate::common::pty_safe;
-///
-/// #[rstest]
-/// fn test_something(_pty_safe: ()) {
-///     // PTY operations here won't cause SIGTTIN/SIGTTOU stops
-/// }
-/// ```
+/// PTY tests get this through `native_pty_system` (and `open_pty`, which calls
+/// it) rather than calling it directly.
 #[cfg(unix)]
 pub fn ignore_tty_signals() {
     use std::cell::Cell;
@@ -246,27 +238,6 @@ pub fn ignore_tty_signals() {
             .expect("failed to block SIGTTIN/SIGTTOU signals");
         blocked.set(true);
     });
-}
-
-/// Rstest fixture that blocks SIGTTIN/SIGTTOU signals before each test.
-///
-/// Use this for any test that performs PTY operations to prevent the test
-/// from being stopped when running in background process groups (e.g., Codex).
-///
-/// # Example
-/// ```ignore
-/// use rstest::rstest;
-/// use crate::common::pty_safe;
-///
-/// #[rstest]
-/// fn test_pty_interaction(_pty_safe: ()) {
-///     // PTY operations here are safe from SIGTTIN/SIGTTOU stops
-/// }
-/// ```
-#[cfg(unix)]
-#[rstest::fixture]
-pub fn pty_safe() {
-    ignore_tty_signals();
 }
 
 // =============================================================================
@@ -524,33 +495,6 @@ pub fn merge_scenario(mut repo: TestRepo) -> (TestRepo, PathBuf) {
     std::fs::write(feature_wt.join("feature.txt"), "feature content").unwrap();
     repo.run_git_in(&feature_wt, &["add", "feature.txt"]);
     repo.run_git_in(&feature_wt, &["commit", "-m", "Add feature file"]);
-
-    (repo, feature_wt)
-}
-
-/// Merge test setup with multiple commits on feature branch.
-///
-/// Creates a repo with:
-/// - Primary worktree on main (unchanged)
-/// - A feature worktree with two commits: `file1.txt` and `file2.txt`
-///
-/// Returns `(repo, feature_worktree_path)`.
-///
-/// # Example
-/// ```ignore
-/// #[rstest]
-/// fn test_squash(merge_scenario_multi_commit: (TestRepo, PathBuf)) {
-///     let (repo, feature_wt) = merge_scenario_multi_commit;
-///     // feature_wt has two commits ready to squash-merge
-/// }
-/// ```
-#[rstest::fixture]
-pub fn merge_scenario_multi_commit(mut repo: TestRepo) -> (TestRepo, PathBuf) {
-    // Create a feature worktree and make multiple commits
-    // Primary stays on main - no need for separate main worktree
-    let feature_wt = repo.add_worktree("feature");
-    repo.commit_in_worktree(&feature_wt, "file1.txt", "content 1", "feat: add file 1");
-    repo.commit_in_worktree(&feature_wt, "file2.txt", "content 2", "feat: add file 2");
 
     (repo, feature_wt)
 }
@@ -1258,13 +1202,6 @@ fn setup_snapshot_settings_for_paths_with_home(
     add_project_id_filters(&mut settings);
 
     add_standard_env_redactions(&mut settings);
-
-    // Normalize timestamps in log filenames (format: YYYYMMDD-HHMMSS)
-    // Match: post-start-NAME-SHA-HHMMSS.log
-    settings.add_filter(
-        r"post-start-[^-]+-[0-9a-f]{7,40}-\d{6}\.log",
-        "post-start-[NAME]-[TIMESTAMP].log",
-    );
 
     add_remove_stats_byte_filter(&mut settings);
 
