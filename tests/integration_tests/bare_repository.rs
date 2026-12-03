@@ -1299,6 +1299,21 @@ fn test_bare_repo_object_store_config_deprecation_not_pointed_at_config_update()
         "deprecation in the object-store config must not point at `wt config update`, got: {stderr}"
     );
 
+    // `wt config show` still lists the deprecation, but points at the commit
+    // that fixes it rather than at `wt config update`.
+    let mut show = test.wt_command();
+    show.args(["config", "show"])
+        .current_dir(test.bare_repo_path());
+    let show_out = show.output().unwrap();
+    let show_stdout = String::from_utf8_lossy(&show_out.stdout);
+    assert!(show_out.status.success(), "stdout: {show_stdout}");
+    assert!(
+        show_stdout.contains("deprecated")
+            && show_stdout.contains("commit them to")
+            && !show_stdout.contains("wt config update"),
+        "expected `wt config show` to point at a commit on main, got: {show_stdout}"
+    );
+
     // And indeed `wt config update` has nothing to rewrite from here.
     let mut update = test.wt_command();
     update
