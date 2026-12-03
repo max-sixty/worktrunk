@@ -937,13 +937,13 @@ fn render_project_config(out: &mut String, repo: Option<&Repository>) -> anyhow:
                     // fix is a commit to the default branch's copy.
                     out.push_str(&worktrunk::config::format_deprecation_warnings(&info));
                     let branch = repo.default_branch().unwrap_or_default();
-                    writeln!(
+                    let _ = writeln!(
                         out,
                         "{}",
                         hint_message(cformat!(
                             "To apply these updates, commit them to <underline>.config/wt.toml</> on <underline>{branch}</>"
                         ))
-                    )?;
+                    );
                     let migrated = worktrunk::config::compute_migrated_content(&contents);
                     out.push_str(&worktrunk::config::format_migration_diff_block(
                         &contents, &migrated, "wt.toml",
