@@ -30,8 +30,8 @@
   ],
   "contextFiles": [
     {
-      "path": "src/commands/hook_commands.rs",
-      "reason": "hook command resolution that produces the names written to log paths"
+      "path": "src/commands/run_pipeline.rs",
+      "reason": "command_log_name and HookLog::hook call sites: the hook and command names written to log paths"
     }
   ],
   "tests": [
@@ -40,8 +40,8 @@
       "command": "cargo test --test integration user_hooks"
     },
     {
-      "path": "tests/integration_tests/hook_show.rs",
-      "command": "cargo test --test integration hook_show"
+      "path": "tests/integration_tests/config_state.rs",
+      "command": "cargo test --test integration config_state"
     }
   ],
   "tags": [
