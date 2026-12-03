@@ -123,13 +123,6 @@ pub struct ProjectForgeConfig {
     pub hostname: Option<String>,
 }
 
-impl ProjectListConfig {
-    /// Returns true if any list configuration is set.
-    pub fn is_configured(&self) -> bool {
-        self.url.is_some()
-    }
-}
-
 impl ProjectConfig {
     /// The configured forge platform, checking `[forge]` first then `[ci]`.
     pub fn forge_platform(&self) -> Option<&str> {
@@ -377,7 +370,6 @@ url = "http://localhost:{{ branch | hash_port }}"
             config.list.url.as_deref(),
             Some("http://localhost:{{ branch | hash_port }}")
         );
-        assert!(config.list.is_configured());
     }
 
     #[test]
@@ -387,7 +379,6 @@ url = "http://localhost:{{ branch | hash_port }}"
 "#;
         let config: ProjectConfig = toml::from_str(contents).unwrap();
         assert!(config.list.url.is_none());
-        assert!(!config.list.is_configured());
     }
 
     #[test]

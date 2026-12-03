@@ -305,8 +305,8 @@ fn merge_in(
     };
 
     // Quick check for command approval: will removal be attempted?
-    // The authoritative guard is prepare_merge_removal (shared with wt remove),
-    // but we need a lightweight answer here to decide whether to include
+    // The authoritative guards are in `finish_after_merge`, which shares
+    // `wt remove`'s checks, but we need a lightweight answer here to decide whether to include
     // pre-remove/post-remove hooks in the batch approval prompt.
     let on_target = current_branch == target_branch;
     let remove_requested = remove && !on_target;

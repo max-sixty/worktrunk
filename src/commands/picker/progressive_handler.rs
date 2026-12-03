@@ -139,7 +139,7 @@ pub(super) struct PickerHandler {
     pub(super) summary_hint: Option<String>,
     /// Pre-formatted warning lines stashed by `collect::collect` while skim
     /// owns the terminal. The picker drains and emits these to stderr after
-    /// `Skim::run_with` returns. Lines are kept in arrival order.
+    /// `Skim::run_with` returns. Distinct lines are kept in arrival order.
     pub(super) stashed_warnings: Arc<Mutex<Vec<String>>>,
     /// Items captured at `on_skeleton` and consumed at `on_collect_complete`
     /// to fan out the bulk preview pre-compute for items 1..N. Set once
