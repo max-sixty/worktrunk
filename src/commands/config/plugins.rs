@@ -194,8 +194,14 @@ enum ClaudeHook {
     PermissionRequest(PermissionRequest),
     Stop {},
     SessionEnd {},
-    WorktreeCreate { name: String },
-    WorktreeRemove { worktree_path: PathBuf },
+    WorktreeCreate {
+        name: String,
+        #[serde(default)]
+        cwd: PathBuf,
+    },
+    WorktreeRemove {
+        worktree_path: PathBuf,
+    },
 }
 
 /// The fields of a `PermissionRequest` payload the approval reads. Each
@@ -225,10 +231,13 @@ struct PermissionRequest {
 ///   worktree (see [`approves_enter_worktree`]) and otherwise marks the
 ///   session 💬 while the dialog waits. One hook does both because Claude Code
 ///   runs every matching hook in parallel.
-/// - `WorktreeCreate` runs `wt switch --create` and prints the new worktree's
-///   path, resolved through symlinks, which Claude Code reads as the hook's
-///   answer. A name whose branch already exists switches to it without
-///   `--create`, since Claude Code fires the hook again when
+/// - `WorktreeCreate` runs `wt switch --create` in the payload's `cwd`, the
+///   directory the session is working in, which a `cd` and `EnterWorktree`
+///   may have moved into another repository since launch (#4979), or in
+///   `CLAUDE_PROJECT_DIR` when that `cwd` is in no repository (#3453). It prints
+///   the new worktree's path, resolved through symlinks, which Claude Code
+///   reads as the hook's answer. A name whose branch already exists switches
+///   to it without `--create`, since Claude Code fires the hook again when
 ///   `claude --worktree <name>` reopens a kept worktree (#4486). A failure
 ///   exits nonzero with nothing on stdout (#3545).
 /// - `WorktreeRemove` resolves against the worktree path Claude Code hands
@@ -269,10 +278,17 @@ pub fn handle_claude_hook() -> anyhow::Result<()> {
             set_marker(&project_dir, Some("💬"));
             Ok(())
         }
-        ClaudeHook::WorktreeCreate { name } => {
+        ClaudeHook::WorktreeCreate { name, cwd } => {
+            // A payload `cwd` in no repository, such as after a shell `cd` out of
+            // it (#3453), or no `cwd` at all, falls back to the launch directory.
+            let dir = if !cwd.as_os_str().is_empty() && Repository::at(&cwd).is_ok() {
+                cwd
+            } else {
+                project_dir
+            };
             // A directory no repository resolves from falls through to
             // `--create`, which reports wt's own error.
-            let exists = Repository::at(&project_dir)
+            let exists = Repository::at(&dir)
                 .and_then(|repo| repo.branch(&name).exists_locally())
                 .unwrap_or(false);
             let mut args = vec!["switch"];
@@ -280,7 +296,7 @@ pub fn handle_claude_hook() -> anyhow::Result<()> {
                 args.push("--create");
             }
             args.extend([name.as_str(), "--no-cd", "--format=json"]);
-            let stdout = run_wt(Cmd::new(wt_binary()?).args(args).current_dir(&project_dir))?;
+            let stdout = run_wt(Cmd::new(wt_binary()?).args(args).current_dir(&dir))?;
             let created: serde_json::Value = serde_json::from_slice(&stdout)
                 .context("Failed to parse `wt switch --format=json` output")?;
             let path = created["path"]
