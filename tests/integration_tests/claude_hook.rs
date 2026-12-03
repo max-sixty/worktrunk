@@ -246,3 +246,26 @@ fn test_claude_hook_worktree_create_resolves_symlink(repo: TestRepo) {
     let expected = dunce::canonicalize(target.join("agent-task")).unwrap();
     assert_eq!(printed, expected);
 }
+
+/// `WorktreeCreate` creates in the repository of the payload's `cwd`, where
+/// the session is working, not in `CLAUDE_PROJECT_DIR`, where it launched: a
+/// session that launched elsewhere and entered one of this repository's
+/// worktrees creates beside it (#4979).
+#[rstest]
+fn test_claude_hook_worktree_create_follows_cwd(mut repo: TestRepo) {
+    let feature = repo.add_worktree("feature");
+    let launch = repo.home_path().join("launch");
+    std::fs::create_dir_all(&launch).unwrap();
+    let payload = serde_json::json!({
+        "hook_event_name": "WorktreeCreate",
+        "name": "agent-task",
+        "cwd": feature,
+    });
+
+    let created = run_hook(&repo, &feature, &launch, &payload.to_string());
+    assert!(created.status.success(), "{created:?}");
+    let path = stdout(&created);
+    let path = Path::new(path.trim_end());
+    assert!(path.join(".git").exists(), "no worktree at {path:?}");
+    assert!(path.ends_with("repo.agent-task"), "{path:?}");
+}
