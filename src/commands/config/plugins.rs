@@ -233,7 +233,8 @@ struct PermissionRequest {
 ///   runs every matching hook in parallel.
 /// - `WorktreeCreate` runs `wt switch --create` in the payload's `cwd`, the
 ///   directory the session is working in, which a `cd` and `EnterWorktree`
-///   may have moved into another repository since launch (#4979). It prints
+///   may have moved into another repository since launch (#4979), or in
+///   `CLAUDE_PROJECT_DIR` when that `cwd` is in no repository (#3453). It prints
 ///   the new worktree's path, resolved through symlinks, which Claude Code
 ///   reads as the hook's answer. A name whose branch already exists switches
 ///   to it without `--create`, since Claude Code fires the hook again when
@@ -278,11 +279,12 @@ pub fn handle_claude_hook() -> anyhow::Result<()> {
             Ok(())
         }
         ClaudeHook::WorktreeCreate { name, cwd } => {
-            // A payload without `cwd` falls back to the launch directory.
-            let dir = if cwd.as_os_str().is_empty() {
-                project_dir
-            } else {
+            // A payload `cwd` in no repository, such as after a shell `cd` out of
+            // it (#3453), or no `cwd` at all, falls back to the launch directory.
+            let dir = if !cwd.as_os_str().is_empty() && Repository::at(&cwd).is_ok() {
                 cwd
+            } else {
+                project_dir
             };
             // A directory no repository resolves from falls through to
             // `--create`, which reports wt's own error.
