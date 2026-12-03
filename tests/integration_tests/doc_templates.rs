@@ -297,6 +297,27 @@ fn test_doc_hash_port_filter(repo: TestRepo) {
     assert_eq!(result, result2, "hash_port should be deterministic");
 }
 
+#[rstest]
+#[case(Some("feature-auth"), "feature-auth")]
+#[case(None, "/tmp/checkout/worktrunk")]
+fn test_doc_dev_server_port(repo: TestRepo, #[case] branch: Option<&str>, #[case] port_key: &str) {
+    let repository = Repository::at(repo.root_path()).unwrap();
+    let mut vars = HashMap::from([("worktree_path", "/tmp/checkout/worktrunk")]);
+    if let Some(branch) = branch {
+        vars.insert("branch", branch);
+    }
+
+    let port = expand_template(
+        "{{ branch | default(worktree_path) | hash_port }}",
+        &vars,
+        ShellEscapeMode::Literal,
+        &repository,
+        "test",
+    )
+    .unwrap();
+    assert_eq!(port, hash_port(port_key).to_string());
+}
+
 // =============================================================================
 // Concatenation with hash_port (docs/src/content/docs/tips-patterns.md)
 // CRITICAL: These test the operator precedence issue from PR #373

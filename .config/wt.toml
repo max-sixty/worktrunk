@@ -17,7 +17,7 @@ docs-install = "npm --prefix docs install --prefer-offline --no-audit --no-fund"
 # drops `--force`. `ASTRO_DEV_BACKGROUND=1`, the variable Astro sets on that
 # respawned child, keeps the server in the foreground.
 [[post-start]]
-docs = "ASTRO_DEV_BACKGROUND=1 wt step tether -C docs -- npm run dev -- --host 127.0.0.1 --port {{ branch | hash_port }}"
+docs = "ASTRO_DEV_BACKGROUND=1 wt step tether -C docs -- npm run dev -- --host 127.0.0.1 --port {{ branch | default(worktree_path) | hash_port }}"
 
 [post-merge]
 clippy = "pre-commit run clippy --all-files || true"
