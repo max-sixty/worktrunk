@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use ignore::gitignore::GitignoreBuilder;
 use worktrunk::config::CopyIgnoredConfig;
-use worktrunk::git::Repository;
+use worktrunk::git::{Repository, git_path_from_bytes};
 use worktrunk::path::format_path_for_display;
 use worktrunk::shell_exec::Cmd;
 use worktrunk::styling::{format_bash_with_gutter, format_heading, format_with_gutter};
@@ -360,24 +360,12 @@ fn list_ignored_entries(
                 Some(relative) => (relative, true),
                 None => (entry, false),
             };
-            (worktree_path.join(path_from_git_bytes(relative)), is_dir)
+            Ok((worktree_path.join(git_path_from_bytes(relative)?), is_dir))
         })
-        .collect();
+        .collect::<std::io::Result<_>>()
+        .context("git ls-files returned a path that isn't valid on this platform")?;
 
     Ok(entries)
-}
-
-#[cfg(unix)]
-fn path_from_git_bytes(bytes: &[u8]) -> PathBuf {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
-
-    OsString::from_vec(bytes.to_vec()).into()
-}
-
-#[cfg(not(unix))]
-fn path_from_git_bytes(bytes: &[u8]) -> PathBuf {
-    String::from_utf8_lossy(bytes).into_owned().into()
 }
 
 #[cfg(test)]
