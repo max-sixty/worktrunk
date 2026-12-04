@@ -227,10 +227,10 @@ pub fn run_hook(
     let user_hooks = ctx.config.hooks(ctx.project_id().as_ref());
     let user_config = user_hooks.get(hook_type);
     let proj_config = project_config.as_ref().and_then(|c| c.hooks.get(hook_type));
-    // No hooks configured: warn and exit successfully. Running hooks that
-    // don't exist is a no-op, so scripts can invoke `wt hook <type>`
-    // unconditionally without special-casing empty configuration.
-    if user_config.is_none() && proj_config.is_none() {
+    // An unfiltered invocation can run unconditionally, even without hooks.
+    // Filtered invocations still need to distinguish a bare source from a
+    // missing named hook.
+    if name_filters.is_empty() && user_config.is_none() && proj_config.is_none() {
         eprintln!(
             "{}",
             warning_message(format!("No {hook_type} hooks configured"))
