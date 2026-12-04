@@ -1026,6 +1026,12 @@ fn test_list_full_commit_checks_pass_enterprise_hostname(
         gh_authed,
         "check-runs call: {call}"
     );
+    // The login check runs once per host, not once per branch looked up.
+    let logins = calls
+        .iter()
+        .filter(|call| call.starts_with("auth token"))
+        .count();
+    assert_eq!(logins, 1, "gh calls: {calls:#?}");
 }
 
 /// A branch whose head is on no remote gets no lookup by commit SHA: the
