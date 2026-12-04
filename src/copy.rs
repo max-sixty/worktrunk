@@ -536,27 +536,15 @@ fn reflink_only_copy_file(
             Ok(Some(DataCopy::Reflinked))
         }
         Err(e) if !force && e.kind() == ErrorKind::AlreadyExists => {
-            tracing::debug!(
-                path = %dest.display(),
-                "skipping existing destination: {}",
-                dest.display()
-            );
+            tracing::debug!(path = %dest.display(), "skipping existing destination: {}", dest.display());
             Ok(None)
         }
         Err(e) if is_reflink_unsupported(&e) => {
-            tracing::debug!(
-                path = %src.display(),
-                "skipping file without reflink support: {} ({e})",
-                src.display()
-            );
+            tracing::debug!(path = %src.display(), "skipping file without reflink support: {} ({e})", src.display());
             Ok(None)
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            tracing::debug!(
-                path = %src.display(),
-                "skipping vanished source: {}",
-                src.display()
-            );
+            tracing::debug!(path = %src.display(), "skipping vanished source: {}", src.display());
             Ok(None)
         }
         Err(e) => Err(copy_error(e)),
@@ -1349,11 +1337,18 @@ mod tests {
         assert_eq!(content == b"hello", supported);
         assert_eq!(content == b"original", !supported);
 
-        // Missing directories bypass the read-only fast path and surface the probe error.
+        // Missing directories surface the probe error. Elsewhere they also bypass
+        // the read-only fast path, but Windows' volume check classifies a missing
+        // path itself.
         let missing = dir.path().join("does-not-exist");
-        assert_eq!(check_reflink_support_readonly(&missing, &missing), None);
-        let err = supports_reflink(&missing, &missing).unwrap_err();
+        let err = probe_reflink(&missing, &missing).unwrap_err();
         assert!(err.to_string().contains("probing reflink support"));
+        #[cfg(not(windows))]
+        {
+            assert_eq!(check_reflink_support_readonly(&missing, &missing), None);
+            let err = supports_reflink(&missing, &missing).unwrap_err();
+            assert!(err.to_string().contains("probing reflink support"));
+        }
     }
 
     #[test]
