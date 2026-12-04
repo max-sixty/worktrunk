@@ -177,12 +177,13 @@ pub(crate) fn version_str() -> &'static str {
 
 /// Choose between the git-describe version and the cargo package version.
 ///
-/// Falls back to `cargo_version` when git describe is unavailable (`None`,
-/// from a non-git build) or idempotent (vergen's placeholder for a
-/// non-reproducible build).
+/// Falls back to `cargo_version` when git describe is absent (`None`, from a
+/// non-git build) or a vergen placeholder: `VERGEN_UNAVAILABLE` when a build
+/// with `VERGEN_IDEMPOTENT` has no git history, or `VERGEN_IDEMPOTENT_OUTPUT`
+/// from vergen before 10.1.
 fn resolve_version(git_version: Option<&str>, cargo_version: &str) -> String {
     match git_version {
-        Some(git_version) if !git_version.contains("IDEMPOTENT") => git_version.to_string(),
+        Some(git_version) if !git_version.starts_with("VERGEN_") => git_version.to_string(),
         _ => cargo_version.to_string(),
     }
 }
@@ -2732,6 +2733,16 @@ mod tests {
         // vergen emits an IDEMPOTENT placeholder for non-reproducible builds.
         assert_eq!(
             resolve_version(Some("VERGEN_IDEMPOTENT_OUTPUT"), "0.8.5"),
+            "0.8.5"
+        );
+    }
+
+    #[test]
+    fn resolve_version_falls_back_when_git_describe_unavailable() {
+        // vergen 10.1+ emits this placeholder when a `VERGEN_IDEMPOTENT` build
+        // has no git history (e.g. nixpkgs building from a source tarball).
+        assert_eq!(
+            resolve_version(Some("VERGEN_UNAVAILABLE"), "0.8.5"),
             "0.8.5"
         );
     }
