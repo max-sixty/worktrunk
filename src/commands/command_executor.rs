@@ -197,6 +197,10 @@ pub struct CommandContext<'a> {
     pub worktree_path: &'a Path,
     pub yes: bool,
     pub stdin: ForegroundStdin,
+    /// Template bindings applied after the base context is built: a manual
+    /// `wt hook <type>`'s `--KEY=VALUE` bindings and forwarded `args`. Kept
+    /// apart from `extra_vars` so a `--commit=…` binding can't change the
+    /// starting commit a hook log records.
     template_overrides: &'a [(&'a str, &'a str)],
 }
 
@@ -881,8 +885,8 @@ pub fn prepare_steps(
     base_context.insert("hook_type", hook_type.to_string());
     // `{{ args }}` is always available in hook scope. Default to an empty
     // JSON sequence (rendered via ShellArgs rehydration) so templates can
-    // use `{{ args }}` unconditionally. Manual `wt hook <type>` overrides
-    // via extra_vars earlier in the chain; internal invocations (merge,
+    // use `{{ args }}` unconditionally. Manual `wt hook <type>` sets it
+    // through `template_overrides` above; internal invocations (merge,
     // switch, etc.) leave the default in place.
     if base_context
         .get(worktrunk::config::ALIAS_ARGS_KEY)
