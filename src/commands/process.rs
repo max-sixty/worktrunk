@@ -1,6 +1,7 @@
 use anyhow::Context;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use worktrunk::git::{HookType, Repository};
@@ -83,7 +84,7 @@ impl HookLog {
     /// Builds the nested path under `{log_dir}/{sanitized-branch}/...` for
     /// per-branch variants. The `Shared` variant ignores `branch` and writes
     /// directly under `{log_dir}` as `internal-{op}.log`.
-    /// Parent directories must be created by the caller (see `create_detach_log`).
+    /// Parent directories are created by [`LogTarget::open`].
     pub fn path(&self, log_dir: &Path, branch: &str) -> PathBuf {
         match self {
             HookLog::Hook {
@@ -104,175 +105,86 @@ impl HookLog {
     }
 }
 
-/// Create the log directory and file for a detached process.
-///
-/// Returns `(log_path, log_file)`. Shared by `spawn_detached` and
-/// `spawn_detached_exec`.
-fn create_detach_log(
-    repo: &Repository,
-    branch: &str,
-    hook_log: &HookLog,
-) -> anyhow::Result<(PathBuf, fs::File)> {
-    let log_dir = repo.wt_logs_dir();
-    let relative_path = hook_log.path(Path::new(""), branch);
-    let log_path = log_dir.join(&relative_path);
-    let log_file =
-        worktrunk::utils::open_log_file(&log_dir, &relative_path, false).with_context(|| {
-            format!(
-                "Failed to create log file {}",
-                format_path_for_display(&log_path)
-            )
-        })?;
-
-    Ok((log_path, log_file))
+/// The log to open for one command, with the commit captured by its caller.
+pub(super) struct LogTarget<'a> {
+    pub kind: &'a HookLog,
+    pub branch: &'a str,
+    pub head: Option<&'a str>,
 }
 
-/// Sidecar written next to a per-branch hook log: `{path}.head`.
-///
-/// The log walker only collects `.log` files, so this name stays out of the
-/// listing. It holds the branch OID at the moment the log was created.
-pub(crate) fn log_head_sidecar(log_path: &Path) -> PathBuf {
-    sidecar_path(log_path, ".head")
-}
+impl LogTarget<'_> {
+    pub(super) fn path(&self, log_dir: &Path) -> PathBuf {
+        self.kind.path(log_dir, self.branch)
+    }
 
-/// Sidecar written next to a per-branch hook log: `{path}.incarnation`.
-///
-/// Holds the worktree id from [`worktree_incarnation`] at the moment the log
-/// was created. A later worktree of the same branch name does not rewrite it.
-pub(crate) fn log_incarnation_sidecar(log_path: &Path) -> PathBuf {
-    sidecar_path(log_path, ".incarnation")
-}
+    pub(super) fn open(&self, log_dir: &Path) -> io::Result<(PathBuf, fs::File)> {
+        let relative_path = self.path(Path::new(""));
+        let log_path = log_dir.join(&relative_path);
+        let log_file = worktrunk::utils::open_log_file(log_dir, &relative_path, false)?;
 
-fn sidecar_path(log_path: &Path, suffix: &str) -> PathBuf {
-    let mut name = log_path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
-fn record_sidecar(path: &Path, value: Option<&str>) -> std::io::Result<()> {
-    match value.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => std::fs::write(path, format!("{value}\n")),
-        None => match std::fs::remove_file(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        },
+        if !matches!(self.kind, HookLog::Shared(_)) {
+            record_log_head(&log_path, self.head);
+        }
+        Ok((log_path, log_file))
     }
 }
 
-fn record_sidecar_best_effort(path: &Path, value: Option<&str>, what: &str) {
-    if let Err(err) = record_sidecar(path, value) {
-        tracing::debug!("failed to record {what} {}: {err}", path.display());
+fn log_head_sidecar(log_path: &Path) -> PathBuf {
+    log_path.with_extension("log.head")
+}
+
+/// Refresh the sidecar when its log is truncated. A log with no captured OID
+/// clears the previous run's sidecar. Bookkeeping failures never skip a hook.
+fn record_log_head(log_path: &Path, head: Option<&str>) {
+    let path = log_head_sidecar(log_path);
+    if let Err(err) = update_log_head(&path, head) {
+        tracing::debug!("failed to record hook log head {}: {err}", path.display());
     }
 }
 
-/// Record `head` beside `log_path`, or remove a sidecar left by an earlier run.
-///
-/// A missing OID must not leave the previous run's file in place: the log is
-/// truncated on each run, and a stale sidecar would attribute the new output
-/// to the old commit.
-pub(crate) fn record_log_head(log_path: &Path, head: Option<&str>) -> std::io::Result<()> {
-    record_sidecar(&log_head_sidecar(log_path), head)
-}
-
-/// Record the OID, ignoring a failure. A missing sidecar reads back as
-/// `head: null`, and failing the spawn or the step would skip the hook itself.
-pub(crate) fn record_log_head_best_effort(log_path: &Path, head: Option<&str>) {
-    if let Err(err) = record_log_head(log_path, head) {
-        tracing::debug!(
-            "failed to record hook log head {}: {err}",
-            log_head_sidecar(log_path).display()
-        );
+fn update_log_head(path: &Path, head: Option<&str>) -> io::Result<()> {
+    if let Some(head) = head {
+        // Publish a complete OID at once. Replacing the directory entry also
+        // avoids opening a stale symlink or special file for writing.
+        let write = || -> io::Result<()> {
+            let mut file =
+                tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+            writeln!(file, "{head}")?;
+            file.persist(path)?;
+            Ok(())
+        };
+        if let Err(error) = write() {
+            // The log now belongs to this run. Clear older metadata if the
+            // replacement failed but the directory still allows removal.
+            if let Err(clear_error) = clear_log_head(path) {
+                tracing::debug!(
+                    "failed to clear hook log head {}: {clear_error}",
+                    path.display()
+                );
+            }
+            return Err(error);
+        }
+        Ok(())
+    } else {
+        clear_log_head(path)
     }
 }
 
-pub(crate) fn record_log_incarnation_best_effort(log_path: &Path, id: Option<&str>) {
-    record_sidecar_best_effort(
-        &log_incarnation_sidecar(log_path),
-        id,
-        "hook log incarnation",
-    );
+fn clear_log_head(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
-/// Branch-tip OID, only when `refs/heads/<branch>` still exists.
-///
-/// No fallback to the worktree HEAD: `post-remove` runs in the destination
-/// after the branch is gone, and that HEAD is a different commit.
-fn branch_ref_oid(repo: &Repository, branch: &str) -> Option<String> {
-    if branch.is_empty() || branch == "HEAD" || branch == "detached" {
+pub(super) fn read_log_head(log_path: &Path) -> Option<String> {
+    let path = log_head_sidecar(log_path);
+    if !fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
     }
-    let spec = format!("refs/heads/{branch}");
-    repo.run_command(&["rev-parse", "--verify", "--end-of-options", &spec])
-        .ok()
-        .map(|oid| oid.trim().to_string())
-        .filter(|oid| !oid.is_empty())
-}
-
-fn read_sidecar(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let text = text.trim();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text.to_string())
-    }
-}
-
-pub(crate) fn read_log_head(log_path: &Path) -> Option<String> {
-    read_sidecar(&log_head_sidecar(log_path))
-}
-
-pub(crate) fn read_log_incarnation(log_path: &Path) -> Option<String> {
-    read_sidecar(&log_incarnation_sidecar(log_path))
-}
-
-/// Id of this worktree's life, stored as `wt-incarnation` in its git directory.
-///
-/// The same path returns the same id. Removing the worktree deletes the file
-/// with the git directory, and the next checkout of that branch name mints
-/// another one, including when both checkouts point at the same commit.
-///
-/// Minting happens when a hook log is written. Planning a removal only reads
-/// the file, so a dry run does not create one.
-pub(crate) fn worktree_incarnation(repo: &Repository, worktree_path: &Path) -> Option<String> {
-    let dir = repo.worktree_at(worktree_path).git_dir().ok()?;
-    read_or_mint_incarnation(&dir.join("wt-incarnation"))
-}
-
-/// `wt-incarnation` if a hook already wrote one. Does not create the file.
-pub(crate) fn read_worktree_incarnation(repo: &Repository, worktree_path: &Path) -> Option<String> {
-    let dir = repo.worktree_at(worktree_path).git_dir().ok()?;
-    read_sidecar(&dir.join("wt-incarnation"))
-}
-
-/// Id to store beside a hook log.
-///
-/// A removal pipeline passes the id it read while the worktree still existed,
-/// including `None` when that checkout never minted one. Any other run,
-/// including a manual `wt hook post-remove` in a live worktree, reads or mints
-/// the id of `worktree_path`.
-pub(crate) fn hook_log_incarnation(
-    repo: &Repository,
-    worktree_path: &Path,
-    from_removal: bool,
-    removed_incarnation: Option<&str>,
-) -> Option<String> {
-    if from_removal {
-        removed_incarnation.map(str::to_owned)
-    } else {
-        worktree_incarnation(repo, worktree_path)
-    }
-}
-
-fn read_or_mint_incarnation(path: &Path) -> Option<String> {
-    if let Some(id) = read_sidecar(path) {
-        return Some(id);
-    }
-    let id = format!("{:032x}", fastrand::u128(..));
-    // A lost race or an unwritable git dir both re-read. The winner's id is
-    // kept; a failed write with nothing on disk leaves the log `null`.
-    let _ = worktrunk::utils::write_new_atomically(path, &format!("{id}\n"));
-    read_sidecar(path)
+    let text = fs::read_to_string(path).ok()?;
+    let head = text.trim();
+    (!head.is_empty()).then(|| head.to_owned())
 }
 
 /// Spawn a detached background process with output redirected to a log file.
@@ -286,11 +198,12 @@ fn read_or_mint_incarnation(path: &Path) -> Option<String> {
 /// compete with user-visible work; user hooks run at normal priority.
 ///
 /// Logs are centralized in the main worktree's `.git/wt/logs/` directory.
-pub fn spawn_detached(
+pub(crate) fn spawn_detached(
     repo: &Repository,
     worktree_path: &Path,
     args: &[OsString],
     branch: &str,
+    head: Option<&str>,
     hook_log: &HookLog,
 ) -> anyhow::Result<PathBuf> {
     let shell = worktrunk::shell_exec::ShellConfig::get()?;
@@ -300,32 +213,18 @@ pub fn spawn_detached(
         .map(OsString::from)
         .chain(args.iter().cloned())
         .collect();
-    let (head, incarnation) = if matches!(hook_log, HookLog::Shared(_)) {
-        (None, None)
-    } else {
-        (
-            branch_ref_oid(repo, branch),
-            // Internal removal logs run in the destination. The removed
-            // checkout's id belongs on the post-remove hook pipeline, which
-            // receives it from the plan. Minting one here would write into
-            // the destination's git directory.
-            None::<String>,
-        )
-    };
-    let log_path = spawn_detached_exec(
+    spawn_detached_exec(
         repo,
         worktree_path,
         &shell.executable,
         &args,
-        branch,
-        hook_log,
+        LogTarget {
+            kind: hook_log,
+            branch,
+            head,
+        },
         &[],
-    )?;
-    if !matches!(hook_log, HookLog::Shared(_)) {
-        record_log_head_best_effort(&log_path, head.as_deref());
-        record_log_incarnation_best_effort(&log_path, incarnation.as_deref());
-    }
-    Ok(log_path)
+    )
 }
 
 /// Spawn a detached background process by executing a binary directly.
@@ -342,16 +241,21 @@ pub fn spawn_detached(
 /// [`worktrunk::priority::FOREGROUND_ENV_VAR`] =
 /// [`worktrunk::priority::BACKGROUND_HOOK_VALUE`] so nested `wt` invocations
 /// can tell they're running inside a background hook.
-pub fn spawn_detached_exec(
+pub(super) fn spawn_detached_exec(
     repo: &Repository,
     worktree_path: &Path,
     program: &Path,
     args: &[impl AsRef<OsStr>],
-    branch: &str,
-    hook_log: &HookLog,
+    log: LogTarget<'_>,
     stdin_bytes: &[u8],
 ) -> anyhow::Result<std::path::PathBuf> {
-    let (log_path, log_file) = create_detach_log(repo, branch, hook_log)?;
+    let log_dir = repo.wt_logs_dir();
+    let (log_path, log_file) = log.open(&log_dir).with_context(|| {
+        format!(
+            "Failed to create log file {}",
+            format_path_for_display(&log.path(&log_dir))
+        )
+    })?;
 
     tracing::debug!(
         program = %program.display(),
@@ -362,14 +266,14 @@ pub fn spawn_detached_exec(
     );
 
     // See [`worktrunk::priority`] for the priority-lowering rationale.
-    let low_priority = matches!(hook_log, HookLog::Internal(_) | HookLog::Shared(_));
+    let low_priority = matches!(log.kind, HookLog::Internal(_) | HookLog::Shared(_));
     // Detached children run in a `wt`-chosen directory and outlive this
     // process, so they never keep an inherited `GIT_DIR`.
     let mut cmd = worktrunk::priority::command(program, low_priority)
         .args(args)
         .current_dir(worktree_path)
         .scrub_git_discovery_env();
-    if matches!(hook_log, HookLog::Hook { .. }) {
+    if matches!(log.kind, HookLog::Hook { .. }) {
         cmd = cmd.env(
             worktrunk::priority::FOREGROUND_ENV_VAR,
             worktrunk::priority::BACKGROUND_HOOK_VALUE,
@@ -476,6 +380,7 @@ pub fn sweep_trash(repo: &Repository) {
                 &repo.wt_dir(),
                 &build_drain_trash_command(executable, repo),
                 "",
+                None,
                 &HookLog::Shared(InternalOp::TrashSweep),
             )
         });
@@ -654,130 +559,26 @@ mod tests {
     }
 
     #[test]
-    fn record_log_head_writes_and_clears() {
+    fn log_head_is_replaced_and_cleared_with_the_log() {
         let dir = worktrunk::testing::test_tempdir();
-        let log = dir.path().join("hook.log");
-        std::fs::write(&log, "output").unwrap();
+        let kind = HookLog::Internal(InternalOp::Remove);
+        let log = |head| {
+            LogTarget {
+                kind: &kind,
+                branch: "main",
+                head,
+            }
+            .open(dir.path())
+            .unwrap()
+            .0
+        };
 
-        record_log_head(&log, Some("abc\n")).unwrap();
-        assert_eq!(read_log_head(&log).as_deref(), Some("abc"));
-
-        record_log_head(&log, None).unwrap();
-        assert_eq!(read_log_head(&log), None);
-        record_log_head(&log, None).unwrap();
-    }
-
-    #[test]
-    fn branch_ref_oid_is_that_branch_tip() {
-        let test = worktrunk::testing::TestRepo::with_initial_commit();
-        let main = test.head_sha();
-        test.run_git(&["checkout", "-b", "feature"]);
-        test.commit("feature");
-        let feature = test.head_sha();
-        test.run_git(&["checkout", "main"]);
-
-        let repo = worktrunk::git::Repository::at(test.root_path()).unwrap();
+        let path = log(Some("first"));
+        assert_eq!(read_log_head(&path).as_deref(), Some("first"));
         assert_eq!(
-            branch_ref_oid(&repo, "feature").as_deref(),
-            Some(feature.as_str())
+            read_log_head(&log(Some("second"))).as_deref(),
+            Some("second")
         );
-        assert_ne!(
-            branch_ref_oid(&repo, "feature").as_deref(),
-            Some(main.as_str())
-        );
-        assert_eq!(branch_ref_oid(&repo, "missing"), None);
-        assert_eq!(branch_ref_oid(&repo, "HEAD"), None);
-        assert_eq!(branch_ref_oid(&repo, "detached"), None);
-    }
-
-    /// A sidecar that exists but holds no OID reads as `null`, the same as a
-    /// missing one. The JSON entry must not surface a stale or empty `head`.
-    #[test]
-    fn read_log_head_is_none_for_an_empty_sidecar() {
-        let dir = worktrunk::testing::test_tempdir();
-        let log = dir.path().join("hook.log");
-        std::fs::write(&log, "output").unwrap();
-        std::fs::write(log_head_sidecar(&log), "").unwrap();
-
-        assert_eq!(read_log_head(&log), None);
-
-        std::fs::write(log_head_sidecar(&log), "  \n").unwrap();
-        assert_eq!(read_log_head(&log), None, "whitespace-only is empty too");
-    }
-
-    /// A sidecar write that fails is logged, not returned: the caller is about
-    /// to run a hook, and skipping it over bookkeeping would be the wrong
-    /// trade. A directory where the sidecar should be makes the write fail.
-    #[test]
-    fn record_log_head_best_effort_swallows_a_failed_write() {
-        let dir = worktrunk::testing::test_tempdir();
-        let log = dir.path().join("hook.log");
-        std::fs::write(&log, "output").unwrap();
-        std::fs::create_dir(log_head_sidecar(&log)).unwrap();
-
-        record_log_head_best_effort(&log, Some("abc"));
-
-        // The hook log itself is untouched, and `head` reads as null.
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), "output");
-        assert_eq!(read_log_head(&log), None);
-        assert!(log_head_sidecar(&log).is_dir());
-    }
-
-    /// The same worktree keeps one id. A second checkout of the name, even at
-    /// the same commit, does not.
-    #[test]
-    fn worktree_incarnation_changes_when_the_worktree_is_replaced() {
-        let test = worktrunk::testing::TestRepo::with_initial_commit();
-        let repo = worktrunk::git::Repository::at(test.root_path()).unwrap();
-        let first = worktree_incarnation(&repo, test.root_path()).unwrap();
-        assert_eq!(
-            worktree_incarnation(&repo, test.root_path()).as_deref(),
-            Some(first.as_str())
-        );
-
-        let path = test.root_path().parent().unwrap().join("repo.feature");
-        test.run_git(&["worktree", "add", "-b", "feature", path.to_str().unwrap()]);
-        let feature = worktree_incarnation(&repo, &path).unwrap();
-        assert_ne!(feature, first);
-
-        test.run_git(&["worktree", "remove", "--force", path.to_str().unwrap()]);
-        test.run_git(&["branch", "-D", "feature"]);
-        test.run_git(&["worktree", "add", "-b", "feature", path.to_str().unwrap()]);
-        let again = worktree_incarnation(&repo, &path).unwrap();
-        assert_ne!(again, feature);
-        assert_eq!(
-            test.git_output(&["rev-parse", "feature"]),
-            test.git_output(&["rev-parse", "main"])
-        );
-    }
-
-    /// Planning reads an id a hook already wrote and does not create one.
-    /// A removal log uses that captured value instead of the destination.
-    #[test]
-    fn removal_uses_the_id_it_read_and_does_not_mint() {
-        let test = worktrunk::testing::TestRepo::with_initial_commit();
-        let repo = worktrunk::git::Repository::at(test.root_path()).unwrap();
-        let path = test.root_path().parent().unwrap().join("repo.feature");
-        test.run_git(&["worktree", "add", "-b", "feature", path.to_str().unwrap()]);
-
-        assert_eq!(read_worktree_incarnation(&repo, &path), None);
-        let git_dir = repo.worktree_at(&path).git_dir().unwrap();
-        assert!(!git_dir.join("wt-incarnation").exists());
-
-        let id = worktree_incarnation(&repo, &path).unwrap();
-        assert_eq!(
-            read_worktree_incarnation(&repo, &path).as_deref(),
-            Some(id.as_str())
-        );
-
-        assert_eq!(
-            hook_log_incarnation(&repo, test.root_path(), true, Some(&id)).as_deref(),
-            Some(id.as_str())
-        );
-        assert_eq!(
-            hook_log_incarnation(&repo, test.root_path(), true, None),
-            None
-        );
-        assert!(!repo.wt_dir().join("incarnations").exists());
+        assert_eq!(read_log_head(&log(None)), None);
     }
 }

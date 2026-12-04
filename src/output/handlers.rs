@@ -160,6 +160,7 @@ fn spawn_background_removal(
     main_path: &Path,
     removal: &BackgroundRemoval<'_>,
     log_label: &str,
+    removed_commit: Option<&str>,
     fallback_mode: BackgroundFallbackMode,
 ) -> CommandResult<BranchFate> {
     let spawn = |remove_command: &[OsString], operation: InternalOp| {
@@ -168,6 +169,7 @@ fn spawn_background_removal(
             main_path,
             remove_command,
             log_label,
+            removed_commit,
             &HookLog::Internal(operation),
         )
         .map(|_| ())
@@ -1257,7 +1259,6 @@ fn handle_remove_output_inner(
             integration_reason,
             force_worktree,
             removed_commit,
-            removed_incarnation,
             branch_checked_out_at,
         } => handle_removed_worktree_output(
             WorktreeRemovalContext {
@@ -1270,7 +1271,6 @@ fn handle_remove_output_inner(
                 integration_reason: *integration_reason,
                 force_worktree: *force_worktree,
                 removed_commit: removed_commit.as_deref(),
-                removed_incarnation: removed_incarnation.clone(),
                 branch_checked_out_at: branch_checked_out_at.as_ref(),
                 hook_plan,
                 execution,
@@ -1532,7 +1532,6 @@ fn spawn_hooks_after_remove(
     // `post-remove` is *about* the removed worktree (gone by now); it was
     // selected and frozen into `hook_plan` at the gate, anchored at the removed
     // worktree path. `remove_ctx` (rooted at `ctx.main_path`) only renders.
-    let pending_before = announcer.pending_len();
     register_planned(
         announcer,
         ctx.hook_plan,
@@ -1542,7 +1541,6 @@ fn spawn_hooks_after_remove(
         &extra_vars,
         display_path,
     )?;
-    announcer.assign_removed_incarnation(pending_before, ctx.removed_incarnation.clone());
 
     // Post-switch: only when the user actually changed directory. Anchored at
     // the destination worktree (where the user landed) at the gate.
@@ -1802,9 +1800,6 @@ struct WorktreeRemovalContext<'a> {
     integration_reason: Option<IntegrationReason>,
     force_worktree: bool,
     removed_commit: Option<&'a str>,
-    /// `wt-incarnation` read while the worktree existed. Owned because the
-    /// plan's value has to outlive the match that borrowed it.
-    removed_incarnation: Option<String>,
     /// A surviving checkout of this branch, when one exists. `Some` means the
     /// branch was retained rather than deleted; see [`SharedBranchCheckout`].
     branch_checked_out_at: Option<&'a SharedBranchCheckout>,
@@ -1967,6 +1962,7 @@ fn handle_detached_removed_worktree_output(
                 planner_expected_retention: true,
             },
             "detached",
+            ctx.removed_commit,
             ctx.background_fallback(),
         )
     };
@@ -2084,6 +2080,7 @@ fn handle_named_removed_worktree_background(
             planner_expected_retention,
         },
         branch_name,
+        ctx.removed_commit,
         ctx.background_fallback(),
     );
 

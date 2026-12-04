@@ -19,7 +19,6 @@ expression: "String::from_utf8_lossy(&output.stdout)"
       "modified_at": "<TIMESTAMP>",
       "branch": "main",
       "head": null,
-      "incarnation": null,
       "source": "user",
       "hook_type": "post-start",
       "name": "server"

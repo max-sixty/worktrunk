@@ -17,7 +17,7 @@
 //!    the finish sequence.
 //!
 //! The capture-before-removal ordering is enforced inside this function:
-//! `feature_commit` is read via `git rev-parse HEAD` before the removal branch
+//! `feature_commit` is read from HEAD before the removal branch
 //! runs, so post-merge hooks see the right SHA even after the worktree is
 //! gone.
 
@@ -101,10 +101,7 @@ pub fn finish_after_merge(
     // subprocess when nothing reads the result (`--no-remove --no-hooks`).
     let mut feature_vars = TemplateVars::new().with_active_worktree(&env.worktree_path);
     let feature_commit = if verify || remove {
-        repo.current_worktree()
-            .run_command(&["rev-parse", "HEAD"])
-            .ok()
-            .map(|s| s.trim().to_string())
+        repo.current_worktree().head_sha()?
     } else {
         None
     };
@@ -196,8 +193,6 @@ pub fn finish_after_merge(
         // No config snapshot: `pre-remove` / `post-remove` were selected and
         // frozen into `plan` at the gate (anchored at `feature_path`), so the
         // executor needs no config — it runs only the frozen `plan`.
-        let removed_incarnation =
-            crate::commands::process::read_worktree_incarnation(repo, &worktree_root);
         let remove_result = RemovalPlan::Worktree {
             main_path: destination_path.clone(),
             worktree_path: worktree_root,
@@ -208,7 +203,6 @@ pub fn finish_after_merge(
             integration_reason,
             force_worktree: false,
             removed_commit: feature_commit.clone(),
-            removed_incarnation,
             branch_checked_out_at,
         };
         // The fate is dropped: merge's own reporting (`removed` in the JSON

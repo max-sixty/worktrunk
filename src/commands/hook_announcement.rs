@@ -234,6 +234,7 @@ mod tests {
             name: name.map(String::from),
             template: template.to_string(),
             context: worktrunk::config::TemplateContext::default(),
+            hook_head: None,
             template_name: label.clone(),
             label,
         }

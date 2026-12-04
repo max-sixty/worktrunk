@@ -438,13 +438,7 @@ impl RepositoryCliExt for Repository {
 
         // Capture commit SHA before removal for post-remove hook template variables.
         // This ensures {{ commit }} references the removed worktree's state.
-        let removed_commit = target_wt
-            .run_command(&["rev-parse", "HEAD"])
-            .ok()
-            .map(|s| s.trim().to_string());
-        // Read only. Post-remove logs are written after this git directory is
-        // gone, and a dry-run plan must not create the file.
-        let removed_incarnation = super::process::read_worktree_incarnation(self, &worktree_path);
+        let removed_commit = target_wt.head_sha()?;
 
         // No `.config/wt.toml` snapshot: `pre-remove` / `post-remove` were
         // selected and frozen into the `ApprovedHookPlan` at the gate
@@ -460,7 +454,6 @@ impl RepositoryCliExt for Repository {
             integration_reason,
             force_worktree,
             removed_commit,
-            removed_incarnation,
             branch_checked_out_at,
         })
     }

@@ -143,6 +143,7 @@ fn is_command_log_file(name: &str) -> bool {
 
 /// A hook-output log file discovered by walking the per-branch subtree.
 struct HookOutputEntry {
+    path: PathBuf,
     /// Path relative to `wt_logs_dir()`, used for display and JSON output.
     /// Always forward-slashed for cross-platform stability.
     relative_display: String,
@@ -190,6 +191,7 @@ fn walk_branch_dir(
             let relative = path.strip_prefix(log_dir).unwrap_or(&path);
             out.push(HookOutputEntry {
                 relative_display: relative.to_slash_lossy().into_owned(),
+                path,
                 metadata,
             });
         }
@@ -353,8 +355,7 @@ struct LogRow {
     /// Path relative to `wt_logs_dir()` (forward-slashed), for compact display.
     /// For top-level shared files this is just the filename.
     display_name: String,
-    /// Absolute path (forward-slashed), for consumers that want to open the file directly.
-    path: String,
+    path: PathBuf,
     size: u64,
     modified_at: Option<u64>,
     /// Structured hook-output segments — present for entries under branch subtrees,
@@ -384,7 +385,7 @@ impl LogRow {
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "file": self.display_name,
-            "path": self.path,
+            "path": self.path.to_slash_lossy(),
             "size": self.size,
             "modified_at": self.modified_at,
         })
@@ -400,13 +401,7 @@ impl LogRow {
             map.insert("branch".into(), branch.into());
             map.insert(
                 "head".into(),
-                crate::commands::process::read_log_head(Path::new(&self.path))
-                    .map_or(serde_json::Value::Null, Into::into),
-            );
-            map.insert(
-                "incarnation".into(),
-                crate::commands::process::read_log_incarnation(Path::new(&self.path))
-                    .map_or(serde_json::Value::Null, Into::into),
+                crate::commands::process::read_log_head(&self.path).into(),
             );
             map.insert("source".into(), s.source.clone().into());
             map.insert(
@@ -424,7 +419,7 @@ impl LogRow {
 /// Build a `LogRow` for a top-level shared file.
 fn top_level_log_row(entry: &std::fs::DirEntry) -> LogRow {
     let name = entry.file_name().to_string_lossy().into_owned();
-    let path = entry.path().to_slash_lossy().into_owned();
+    let path = entry.path();
     let meta = entry.metadata().ok();
     let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let modified_at = meta
@@ -441,7 +436,7 @@ fn top_level_log_row(entry: &std::fs::DirEntry) -> LogRow {
 }
 
 /// Build a `LogRow` for a hook-output file (display uses relative path).
-fn hook_output_log_row(log_dir: &Path, entry: &HookOutputEntry) -> LogRow {
+fn hook_output_log_row(entry: &HookOutputEntry) -> LogRow {
     let size = entry.metadata.len();
     let modified_at = entry
         .metadata
@@ -449,13 +444,9 @@ fn hook_output_log_row(log_dir: &Path, entry: &HookOutputEntry) -> LogRow {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs());
-    let path = log_dir
-        .join(&entry.relative_display)
-        .to_slash_lossy()
-        .into_owned();
     LogRow {
         display_name: entry.relative_display.clone(),
-        path,
+        path: entry.path.clone(),
         size,
         modified_at,
         hook_structure: parse_hook_structure(&entry.relative_display),
@@ -529,7 +520,7 @@ fn partition_log_files_json(
     // Hook output comes from walking the branch subtrees.
     let hook_rows: Vec<LogRow> = walk_hook_output_files(&log_dir)?
         .iter()
-        .map(|e| hook_output_log_row(&log_dir, e))
+        .map(hook_output_log_row)
         .collect();
     let branch_by_dir = branch_by_log_dir(repo)?;
 
@@ -645,7 +636,7 @@ fn render_hook_output_section(out: &mut String, repo: &Repository) -> anyhow::Re
 
     let rows: Vec<LogRow> = walk_hook_output_files(&log_dir)?
         .iter()
-        .map(|e| hook_output_log_row(&log_dir, e))
+        .map(hook_output_log_row)
         .collect();
     render_log_table(out, &rows)?;
     Ok(())
@@ -667,11 +658,8 @@ pub(super) fn render_all_log_sections(out: &mut String, repo: &Repository) -> an
 ///
 /// JSON output emits three arrays keyed by category, each entry carrying
 /// `file`, `path`, `size`, and `modified_at`. Hook-output entries additionally
-/// expose `branch`, `head`, `incarnation`, `source`, `hook_type`, and `name`
-/// so consumers can filter with `jq` rather than parsing the slash-delimited
-/// `file` path. `head` is the full OID the branch pointed at when that log was
-/// written, or `null` when the log has no recorded OID. `incarnation` is the
-/// worktree id from that same moment.
+/// expose `branch`, `head`, `source`, `hook_type`, and `name`.
+/// `head` is the recorded starting commit OID, or `null` if no OID was recorded.
 pub fn handle_logs_list(format: SwitchFormat) -> anyhow::Result<()> {
     let repo = Repository::current()?;
 

@@ -267,7 +267,7 @@ pub fn run_hook(
         bindings.extend(explicit_vars.iter().cloned());
     }
 
-    let custom_vars_refs: Vec<(&str, &str)> = bindings
+    let mut custom_vars_refs: Vec<(&str, &str)> = bindings
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
@@ -279,10 +279,10 @@ pub fn run_hook(
     // `run_alias` at `src/commands/alias.rs`.
     let args_json = serde_json::to_string(&args).context("Failed to encode forwarded args")?;
     let template_vars = build_manual_hook_template_vars(&ctx, hook_type);
-    let mut extra_vars = template_vars.as_extra_vars();
-    extra_vars.extend(custom_vars_refs.iter().copied());
+    let extra_vars = template_vars.as_extra_vars();
     // Empty sequence when nothing was forwarded.
-    extra_vars.push((ALIAS_ARGS_KEY, &args_json));
+    custom_vars_refs.push((ALIAS_ARGS_KEY, &args_json));
+    let ctx = ctx.with_template_overrides(&custom_vars_refs);
 
     if dry_run {
         let steps = prepare_and_check(
