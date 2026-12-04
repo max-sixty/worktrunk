@@ -88,7 +88,7 @@ use super::command_executor::{
     execute_pipeline_foreground, hook_error_wrapper, prepare_steps,
 };
 use super::hook_announcement::{SourcedStep, format_pipeline_summary};
-use crate::commands::process::{HookLog, spawn_detached_exec};
+use crate::commands::process::{HookLog, LogTarget, spawn_detached_exec};
 use crate::output::DirectivePassthrough;
 
 use super::hook_filter::{ParsedFilter, selected_hook_configs};
@@ -594,14 +594,24 @@ fn spawn_hook_pipeline_quiet(repo: &Repository, pipeline: PendingPipeline) -> an
 
     let hook_log = HookLog::hook(source, hook_type, "runner");
     let log_label = format!("{hook_type} {source} runner");
+    // The runner and its steps share the commit captured at preparation.
+    let head = spec
+        .steps
+        .iter()
+        .flat_map(|step| step.commands())
+        .next()
+        .and_then(|cmd| cmd.hook_head.as_deref());
 
     if let Err(err) = spawn_detached_exec(
         repo,
         &spec.worktree_path,
         &wt_bin,
         &["hook", "run-pipeline"],
-        &spec.branch,
-        &hook_log,
+        LogTarget {
+            kind: &hook_log,
+            branch: &spec.branch,
+            head,
+        },
         &spec_json,
     ) {
         eprintln!(

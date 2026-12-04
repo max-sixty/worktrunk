@@ -2228,6 +2228,7 @@ fn test_state_get_json_with_logs(repo: TestRepo) {
               "size": "<SIZE>",
               "modified_at": "<MTIME>",
               "branch": null,
+              "head": null,
               "source": "internal",
               "hook_type": null,
               "name": "remove"
@@ -2238,6 +2239,7 @@ fn test_state_get_json_with_logs(repo: TestRepo) {
               "size": "<SIZE>",
               "modified_at": "<MTIME>",
               "branch": "feature",
+              "head": null,
               "source": "user",
               "hook_type": "post-start",
               "name": "npm"
@@ -3133,6 +3135,228 @@ fn test_logs_get_json_internal_op_structure(repo: TestRepo) {
     assert_eq!(hook["hook_type"], serde_json::Value::Null);
     assert_eq!(hook["name"], "remove");
     assert_eq!(hook["branch"], "feature");
+    assert_eq!(hook["head"], serde_json::Value::Null);
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+fn test_logs_get_json_reads_head_from_native_path(repo: TestRepo) {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let log_dir = repo.root_path().join(".git/wt/logs");
+    let relative =
+        Path::new("main/user/post-start").join(OsString::from_vec(b"raw-\xff.log".to_vec()));
+    write_log_at(&log_dir, &relative, "output");
+    let head = repo.head_sha();
+    std::fs::write(log_dir.join(&relative).with_extension("log.head"), &head).unwrap();
+
+    let logs = read_json_logs(&repo);
+    assert_eq!(logs["hook_output"][0]["head"], head);
+}
+
+/// The runner and both kinds of step retain the hook's starting commit.
+#[rstest]
+#[case::branch_with_tag(false, None)]
+#[case::detached(true, None)]
+#[case::commit_override(false, Some("template-override"))]
+fn test_background_hook_records_starting_oid(
+    mut repo: TestRepo,
+    #[case] detached: bool,
+    #[case] commit_override: Option<&str>,
+) {
+    let worktree = repo.add_feature();
+    let head = repo.git_output(&["rev-parse", "refs/heads/feature"]);
+    let main = repo.head_sha();
+    assert_ne!(head, main);
+    let (log_label, branch) = if detached {
+        repo.detach_head_in_worktree("feature");
+        ("HEAD", serde_json::Value::Null)
+    } else {
+        // Bare rev-parse would resolve this annotated tag over the branch.
+        repo.run_git(&["tag", "-a", "feature", "-m", "shadow branch", &main]);
+        ("feature", serde_json::json!("feature"))
+    };
+    repo.write_test_config(
+        r#"post-start = [
+    "git commit --allow-empty -m advance",
+    { recorded = "echo {{ commit }}", also = "echo {{ commit }}" },
+]"#,
+    );
+    let mut command = repo.wt_command();
+    command
+        .current_dir(&worktree)
+        .args(["hook", "post-start", "--yes"]);
+    if let Some(value) = commit_override {
+        command.arg(format!("--commit={value}"));
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let log_dir = crate::common::resolve_git_common_dir(repo.root_path()).join("wt/logs");
+    for name in ["recorded", "also"] {
+        let path = log_dir.join(hook_log_rel_path(log_label, "user", "post-start", name));
+        crate::common::wait_for_file_content(&path);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().trim(),
+            commit_override.unwrap_or(&head)
+        );
+    }
+    assert_ne!(repo.head_sha_in(&worktree), head);
+
+    let logs = read_json_logs(&repo);
+    let entries = logs["hook_output"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "{entries:?}");
+    for entry in entries {
+        assert_eq!(entry["head"], head, "{entry}");
+        assert_eq!(entry["branch"], branch, "{entry}");
+    }
+}
+
+/// Sidecar failures in either process are diagnosed and the hook still runs.
+#[rstest]
+fn test_hook_log_sidecar_failure_still_runs_the_hook(repo: TestRepo) {
+    repo.write_test_config(r#"post-start = "echo recorded""#);
+    let log_dir = crate::common::resolve_git_common_dir(repo.root_path())
+        .join("wt/logs/main/user/post-start");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    std::fs::create_dir(log_dir.join("runner.log.head")).unwrap();
+    std::fs::create_dir(log_dir.join("cmd-0.log.head")).unwrap();
+
+    let output = repo
+        .wt_command()
+        .env("RUST_LOG", "debug")
+        .args(["hook", "post-start", "--yes"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("failed to record hook log head"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("runner.log.head"), "{stderr}");
+
+    let step_log = log_dir.join("cmd-0.log");
+    crate::common::wait_for_file_content(&step_log);
+    assert_eq!(
+        std::fs::read_to_string(&step_log).unwrap().trim(),
+        "recorded"
+    );
+    let runner = std::fs::read_to_string(log_dir.join("runner.log")).unwrap();
+    assert!(
+        runner.contains("failed to record hook log head"),
+        "{runner}"
+    );
+    assert!(runner.contains("cmd-0.log.head"), "{runner}");
+
+    let logs = read_json_logs(&repo);
+    let entries = logs["hook_output"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    for entry in entries {
+        assert_eq!(entry.get("head"), Some(&serde_json::Value::Null), "{entry}");
+    }
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+fn test_removal_logs_record_the_removed_commit(mut repo: TestRepo, #[case] detached: bool) {
+    repo.write_test_config(r#"post-remove = "echo {{ commit }}""#);
+    let worktree = repo.add_feature();
+    let head = repo.git_output(&["rev-parse", "refs/heads/feature"]);
+    assert_ne!(head, repo.head_sha());
+    let (remove_arg, hook_label, internal_label) = if detached {
+        repo.detach_head_in_worktree("feature");
+        (worktree.to_str().unwrap(), "HEAD", "detached")
+    } else {
+        ("feature", "feature", "feature")
+    };
+    let output = repo
+        .wt_command()
+        .args(["remove", remove_arg, "--yes", "--force-delete"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let step = hook_log_rel_path(hook_label, "user", "post-remove", "cmd-0");
+    let step_log = crate::common::resolve_git_common_dir(repo.root_path())
+        .join("wt/logs")
+        .join(&step);
+    crate::common::wait_for_file_content(&step_log);
+    assert_eq!(std::fs::read_to_string(&step_log).unwrap().trim(), head);
+
+    let logs = read_json_logs(&repo);
+    let entries = logs["hook_output"].as_array().unwrap();
+    for path in [
+        step,
+        hook_log_rel_path(hook_label, "user", "post-remove", "runner"),
+        internal_log_rel_path(internal_label, "remove"),
+    ] {
+        let file = rel_display(&path);
+        let entry = entries
+            .iter()
+            .find(|entry| entry["file"] == file)
+            .unwrap_or_else(|| panic!("missing {file}: {entries:?}"));
+        assert_eq!(entry["head"], head, "{entry}");
+        assert_eq!(entry["branch"], serde_json::Value::Null, "{entry}");
+    }
+}
+
+fn read_json_logs(repo: &TestRepo) -> serde_json::Value {
+    let output = wt_state_cmd(repo, "logs", "get", &["--format=json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// A runner log that cannot be opened fails the pipeline's spawn, and the
+/// hook never runs. That failure is reported on stderr rather than swallowed:
+/// a hook the user configured silently not running is the worst outcome.
+/// A directory where the log file belongs makes the open fail.
+#[rstest]
+fn test_background_hook_spawn_failure_is_reported(repo: TestRepo) {
+    repo.write_test_config(r#"post-start = "echo never-runs""#);
+    let runner_log_dir = crate::common::resolve_git_common_dir(repo.root_path())
+        .join("wt/logs")
+        .join(worktrunk::path::sanitize_for_filename("main"))
+        .join("user")
+        .join("post-start");
+    std::fs::create_dir_all(&runner_log_dir).unwrap();
+    // The leaf, where the open lands. `prepare_log_file` checks only ancestors.
+    std::fs::create_dir(runner_log_dir.join("runner.log")).unwrap();
+
+    let mut cmd = repo.wt_command();
+    cmd.args(["hook", "post-start", "--yes"]);
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        stderr.contains("Failed to spawn pipeline"),
+        "the spawn failure must reach stderr; stderr:\n{stderr}"
+    );
+    // The runner log could not open, so there is no sidecar and no step log.
+    assert!(
+        !runner_log_dir.join("cmd-0.log").exists(),
+        "the hook step must not have run"
+    );
+    assert!(
+        !runner_log_dir.join("runner.log.head").exists(),
+        "no OID is recorded when the log cannot be opened"
+    );
 }
 
 /// `branch` is the real branch name, not the sanitized log directory, so

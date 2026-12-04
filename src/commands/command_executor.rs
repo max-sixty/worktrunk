@@ -41,6 +41,9 @@ pub struct PreparedCommand {
     /// Template variables, frozen at preparation. Serialized to JSON only at
     /// the process boundary (the background pipeline spec).
     pub context: TemplateContext,
+    /// The hook's starting commit before CLI template overrides apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_head: Option<String>,
     /// Hook identity from [`HookSource::hook_label`], or the alias name.
     pub template_name: String,
     /// Label for the per-command announcement summary and render span.
@@ -194,6 +197,7 @@ pub struct CommandContext<'a> {
     pub worktree_path: &'a Path,
     pub yes: bool,
     pub stdin: ForegroundStdin,
+    template_overrides: &'a [(&'a str, &'a str)],
 }
 
 impl<'a> CommandContext<'a> {
@@ -211,7 +215,13 @@ impl<'a> CommandContext<'a> {
             worktree_path,
             yes,
             stdin: ForegroundStdin::Inherit,
+            template_overrides: &[],
         }
+    }
+
+    pub(super) fn with_template_overrides(mut self, overrides: &'a [(&'a str, &'a str)]) -> Self {
+        self.template_overrides = overrides;
+        self
     }
 
     /// Set input ownership when the caller runs this pipeline concurrently.
@@ -341,14 +351,19 @@ pub fn build_hook_context(
     // Detached HEAD (`ctx.branch == None`) must read HEAD from
     // `ctx.worktree_path`, not the running worktree: `wt step for-each`
     // iterates over sibling worktrees, and a sibling on detached HEAD has a
-    // different HEAD than the worktree `wt` runs in. Branched contexts go
-    // through `rev-parse <branch>`, which is repo-wide.
+    // different HEAD than the worktree `wt` runs in. Use the full local ref
+    // for a named branch so a tag with the same name cannot shadow it.
     if scope.wants("commit") || scope.wants("short_commit") {
         let _span = Span::new("var_commit");
         let commit = match ctx.branch {
             Some(branch) => ctx
                 .repo
-                .run_command(&["rev-parse", "--verify", "--end-of-options", branch])
+                .run_command(&[
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("refs/heads/{branch}"),
+                ])
                 .ok()
                 .map(|s| s.trim().to_owned()),
             None => ctx
@@ -854,6 +869,13 @@ pub fn prepare_steps(
 ) -> anyhow::Result<PreparedPipeline> {
     // Built once per pipeline — build_hook_context spawns git subprocesses.
     let mut base_context = build_hook_context(ctx, extra_vars, VarScope::All)?;
+    let hook_head = base_context
+        .get("commit")
+        .filter(|head| !head.is_empty())
+        .map(str::to_owned);
+    for &(key, value) in ctx.template_overrides {
+        base_context.insert(key, value);
+    }
 
     // hook_type is always available as a template variable
     base_context.insert("hook_type", hook_type.to_string());
@@ -882,6 +904,7 @@ pub fn prepare_steps(
             name: cmd.name.clone(),
             template: cmd.template.clone(),
             context: cmd_context,
+            hook_head: hook_head.clone(),
             template_name,
             label: source.command_label(cmd.name.as_deref()),
         })
@@ -899,6 +922,7 @@ mod tests {
             name: name.map(String::from),
             template: "echo test".to_string(),
             context: TemplateContext::default(),
+            hook_head: None,
             template_name: label.clone(),
             label,
         }
