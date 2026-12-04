@@ -387,8 +387,7 @@
         "no_added_changes",
         "trees_match",
         "merge_adds_nothing",
-        "patch_id_match",
-        "commits_match"
+        "patch_id_match"
       ],
       "type": "string"
     },

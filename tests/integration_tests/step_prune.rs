@@ -1088,26 +1088,21 @@ fn test_prune_rebase_merged_keeps_partially_landed(mut repo: TestRepo) {
 
     let rebased = repo.add_worktree("feature-rebased");
     for file in ["a.txt", "b.txt"] {
-        std::fs::write(rebased.join(file), "feature\n").unwrap();
-        repo.run_git_in(&rebased, &["add", file]);
-        repo.run_git_in(&rebased, &["commit", "-m", &format!("Add {file}")]);
+        repo.commit_in_worktree(&rebased, file, "feature\n", &format!("Add {file}"));
     }
     let partial = repo.add_worktree("feature-partial");
     for file in ["c.txt", "d.txt"] {
-        std::fs::write(partial.join(file), "feature\n").unwrap();
-        repo.run_git_in(&partial, &["add", file]);
-        repo.run_git_in(&partial, &["commit", "-m", &format!("Add {file}")]);
+        repo.commit_in_worktree(&partial, file, "feature\n", &format!("Add {file}"));
     }
 
     // Main moves on, lands all of feature-rebased and only the first commit
     // of feature-partial, then edits a file each branch added.
-    std::fs::write(repo.root_path().join("other.txt"), "other work\n").unwrap();
-    repo.run_git(&["add", "other.txt"]);
-    repo.run_git(&["commit", "-m", "Other work"]);
+    let root = repo.root_path().to_path_buf();
+    repo.commit_in_worktree(&root, "other.txt", "other work\n", "Other work");
     repo.run_git(&["cherry-pick", "main..feature-rebased"]);
     repo.run_git(&["cherry-pick", "feature-partial~1"]);
     for file in ["a.txt", "c.txt"] {
-        std::fs::write(repo.root_path().join(file), "feature\nmore on main\n").unwrap();
+        std::fs::write(root.join(file), "feature\nmore on main\n").unwrap();
     }
     repo.run_git(&["add", "a.txt", "c.txt"]);
     repo.run_git(&["commit", "-m", "Advance same files on main"]);

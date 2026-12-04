@@ -1,6 +1,5 @@
 ---
 source: tests/integration_tests/help.rs
-assertion_line: 305
 info:
   program: wt
   args:
@@ -645,10 +644,9 @@ cheapest-first and the first match wins. See Default branch for symbols.
  [2m"merge_adds_no[0m The branch has changes, but merging them leaves the default     
  [2mthing"[0m         branch's tree unchanged (e.g. a squash merge where the target   
                 advanced on other files)                                        
- [2m"patch_id_matc[0m The branch's squashed diff matches a single commit on the       
- [2mh"[0m             default branch (e.g. a GitHub/GitLab squash merge)              
- [2m"commits_match[0m Every branch commit matches its own commit on the default       
- [2m"[0m              branch by patch-id (e.g. a GitHub/Bitbucket rebase merge)       
+ [2m"patch_id_matc[0m The branch's diff matches one default-branch commit (squash),   
+ [2mh"[0m             or each branch commit matches a distinct default-branch commit  
+                (rebase)                                                        
 
 [32mreview states[0m
 

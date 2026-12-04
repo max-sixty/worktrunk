@@ -96,112 +96,48 @@ pub struct BranchDiffSpec {
 /// Encapsulates the two-step sequence: first try `merge-tree --write-tree` to
 /// check if merging would add anything, then fall back to patch-id matching
 /// when merge-tree conflicts.
-///
-/// Persisted in the `merge-add-probe` cache. No field has `#[serde(default)]`:
-/// an entry written before a field existed fails to deserialize and reads as a
-/// miss, so a new check recomputes old cached negatives instead of trusting
-/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeProbeResult {
     /// Whether merging the branch into target would change the target's tree.
     /// Always `true` when merge-tree conflicts (conservative).
     pub would_merge_add: bool,
-    /// Whether patch-id matching found the branch's squashed diff in a target commit.
+    /// Whether patch-id matching found the branch's changes on target — either
+    /// as a single squash-merge commit or commit by commit (rebase merge).
     /// Only `true` when merge-tree conflicted AND patch-id found a match.
     pub is_patch_id_match: bool,
-    /// Whether every commit on the branch has a distinct target commit with the
-    /// same patch-id (a rebase merge). Only `true` when merge-tree conflicted.
-    pub is_commits_match: bool,
 }
 
-/// What the patch-id fallback found for one branch against one target. See
-/// [`Repository::patch_id_integration`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct PatchIdIntegration {
-    /// The branch's combined diff matches a single target commit (a squash merge).
-    squash: bool,
-    /// Every branch commit matches a distinct target commit (a rebase merge).
-    commits: bool,
-}
-
-/// A commit with its author identity, `<author time>\t<author email>`, from
-/// [`Repository::authored_commits`].
+/// How many non-merge target commits the patch-id fallback is willing to walk
+/// before giving up.
 ///
-/// A rebase, a cherry-pick and a forge's rebase merge all keep the author, so
-/// a landed commit shares its original's identity. That makes the identity a
-/// cheap filter for which target commits to diff, never evidence of a match:
-/// an amended commit keeps it too.
-struct AuthoredCommit {
-    sha: String,
-    author: String,
-}
-
-/// The target commits worth diffing for the per-commit patch-id check past
-/// [`PATCH_ID_SCAN_MAX_COMMITS`]: those sharing an author identity with a
-/// branch commit. `None` when some branch commit's identity is absent from
-/// the target, so no target commit can be its rebased copy, or when more than
-/// [`PATCH_ID_SCAN_MAX_COMMITS`] commits qualify.
-fn same_author_candidates<'a>(
-    own: &[AuthoredCommit],
-    target: &'a [AuthoredCommit],
-) -> Option<Vec<&'a str>> {
-    let authors: HashSet<&str> = own.iter().map(|c| c.author.as_str()).collect();
-    let landed: HashSet<&str> = target.iter().map(|c| c.author.as_str()).collect();
-    if !authors.is_subset(&landed) {
-        return None;
-    }
-    let candidates: Vec<&str> = target
-        .iter()
-        .filter(|c| authors.contains(c.author.as_str()))
-        .map(|c| c.sha.as_str())
-        .collect();
-    (candidates.len() <= PATCH_ID_SCAN_MAX_COMMITS).then_some(candidates)
-}
-
-/// How many target commits the patch-id fallback is willing to diff.
-///
-/// [`Repository::patch_id_integration`] runs `git diff-tree --stdin -p | git
-/// patch-id` over target commits — one patch per commit. Within this many
-/// commits since the merge base, it diffs all of them, as the squash check
-/// needs. Past it, the squash check gives up, and the per-commit check diffs
-/// only the target commits sharing an author identity with a branch commit,
-/// at most this many. The range itself is unbounded: on a fast-moving repo an
-/// old branch can sit tens of thousands of commits behind the tip, and
-/// diffing all of it would dominate `wt list`, `wt remove`, and
-/// `wt step prune` (the latter goes visibly silent waiting for it).
+/// [`Repository::is_merged_via_patch_id`] runs
+/// `git rev-list --max-count --no-merges {merge-base}..{target}` once to both
+/// enforce this bound and produce the SHA list piped into
+/// `git diff-tree --stdin -p | git patch-id`. `{merge-base}..{target}` itself
+/// is unbounded: on a fast-moving repo an old branch can sit tens of thousands
+/// of commits behind the tip, and a single such check then dominates `wt list`,
+/// `wt remove`, and `wt step prune` (the latter goes visibly silent waiting for
+/// it).
 ///
 /// `500` is conservative because count is only a rough proxy for cost — the
-/// per-commit work scales with `changed_files × changed_lines`, so a few
-/// hundred lockfile-bump or large-refactor squashes can be slower than a few
-/// thousand tiny commits. Working back from "keep one check under a few
-/// seconds" on a heavy monorepo (~50-100 KB patches), 500 holds. On a typical
-/// repo (~5-20 KB patches), 500 is well under a second. Branches squash-merged
-/// within a normal review-and-cleanup cycle sit well inside this.
+/// per-commit work scales with `changed_files × changed_lines`, and a
+/// multi-commit branch can also append up to as many branch commits to the
+/// same pipe (worst case ~2× the diff work). Working back from "keep one check
+/// under a few seconds" on a heavy monorepo (~50-100 KB patches), 500 holds.
+/// On a typical repo (~5-20 KB patches), 500 is well under a second. Branches
+/// merged within a normal review-and-cleanup cycle sit well inside this.
 ///
 /// # Limitation
 ///
-/// A branch that was squash-merged but whose merge point now sits more than
-/// `PATCH_ID_SCAN_MAX_COMMITS` commits behind the default-branch tip is
-/// reported as *not* integrated, as is a rebase-merged one that far behind
-/// whose landed commits lost their author time, or one more than
-/// [`PATCH_ID_WALK_MAX_COMMITS`] behind. This is the safe direction — the
+/// A branch that was squash- or rebase-merged whose merge point now sits more
+/// than `PATCH_ID_SCAN_MAX_COMMITS` non-merge commits behind the default-branch
+/// tip is reported as *not* integrated. This is the safe direction — the
 /// branch is kept rather than wrongly deleted — and `wt remove -D` still
 /// removes it. The fallback also only runs when `git merge-tree` itself
 /// conflicts (the same files were modified again after the merge), so the
 /// affected set is already narrow. There is no config knob; bump this
 /// constant if the trade-off needs tuning.
 const PATCH_ID_SCAN_MAX_COMMITS: usize = 500;
-
-/// How many target commits the patch-id fallback walks before giving up on a
-/// branch altogether.
-///
-/// The walk reads commit headers only: it counts `merge_base..target` against
-/// [`PATCH_ID_SCAN_MAX_COMMITS`] and lists each commit's author identity for
-/// [`same_author_candidates`]. Git walks the whole range either way, as for
-/// the `git rev-list --count` this walk replaced; the cap bounds the headers
-/// formatted and the candidates scanned. `10_000` keeps that well under a
-/// second on a large repo.
-const PATCH_ID_WALK_MAX_COMMITS: usize = 10_000;
 
 /// Outcome of `git merge-tree --write-tree`, classified by exit code.
 ///
@@ -473,20 +409,20 @@ impl Repository {
     /// Detect squash and rebase merges via patch-id matching.
     ///
     /// Two checks share one `diff-tree --stdin -p | patch-id` pass over the
-    /// target's commits since the merge base:
+    /// target's non-merge commits since the merge base:
     ///
-    /// - **Squash** ([`IntegrationReason::PatchIdMatch`]): the combined diff of
-    ///   the whole branch (`diff-tree -p merge-base branch`) has the same
-    ///   patch-id as a single target commit.
-    /// - **Commits** ([`IntegrationReason::CommitsMatch`]): every commit of the
-    ///   branch has the same patch-id as a target commit — a rebase merge
-    ///   (GitHub "Rebase and merge", Bitbucket "Rebase, fast-forward") or
-    ///   cherry-picks, which land the branch's commits under new SHAs. The match
-    ///   is a multiset: each target commit vouches for one branch commit, so a
-    ///   branch that repeats a patch needs the target to repeat it too. A branch
-    ///   with a commit that yields no patch-id never matches: an empty commit,
-    ///   or a merge, for which `diff-tree --stdin` emits no patch (its conflict
-    ///   resolution could hold content that no patch-id covers).
+    /// - **Squash**: the combined diff of the whole branch
+    ///   (`diff-tree -p merge-base branch`) has the same patch-id as a single
+    ///   target commit.
+    /// - **Per-commit**: every commit of the branch has the same patch-id as a
+    ///   distinct target commit — a rebase merge (GitHub "Rebase and merge",
+    ///   Bitbucket "Rebase, fast-forward") or cherry-picks, which land the
+    ///   branch's commits under new SHAs. The match is a multiset: each target
+    ///   commit vouches for one branch commit, so a branch that repeats a patch
+    ///   needs the target to repeat it too. A branch with a commit that yields
+    ///   no patch-id never matches: an empty commit, or a merge, for which
+    ///   `diff-tree --stdin` emits no patch (its conflict resolution could hold
+    ///   content that no patch-id covers).
     ///
     /// Both sides of each comparison generate their diffs with `git diff-tree`
     /// (plumbing), so the patch-ids are immune to the user's `diff.*` git
@@ -494,96 +430,82 @@ impl Repository {
     ///
     /// Only runs when `merge-tree` conflicts (both sides modified the same files),
     /// since `MergeAddsNothing` handles the non-conflict case. Cost scales with the
-    /// number of target commits diffed (`git diff-tree`): past
-    /// [`PATCH_ID_SCAN_MAX_COMMITS`] commits since the merge base, the squash
-    /// check gives up and the per-commit check diffs only the target commits
-    /// sharing an author identity with a branch commit; past
-    /// [`PATCH_ID_WALK_MAX_COMMITS`], both give up.
+    /// number of commits on target since the merge-base (`git diff-tree`), so it is
+    /// capped at [`PATCH_ID_SCAN_MAX_COMMITS`].
     ///
-    /// Returns neither match when the target history is too deep to scan
-    /// (conservative). A failing git command propagates as `Err`; the caller
+    /// Returns `Ok(true)` if either check finds a match on target, `Ok(false)`
+    /// otherwise (including when the target history is too deep to scan —
+    /// conservative). A failing git command propagates as `Err`; the caller
     /// treats that as no match.
-    fn patch_id_integration(
-        &self,
-        branch: &str,
-        target: &str,
-    ) -> anyhow::Result<PatchIdIntegration> {
+    fn is_merged_via_patch_id(&self, branch: &str, target: &str) -> anyhow::Result<bool> {
         let Some(merge_base) = self.merge_base(target, branch)? else {
-            return Ok(PatchIdIntegration::default());
+            return Ok(false);
         };
 
-        // Bound the target-side history walk. The patch-id scan diffs commits
-        // landed on the default branch since this branch diverged; on a
-        // fast-moving repo with an old branch that is tens of thousands of
-        // commits, turning one integration check into seconds (or tens of
-        // seconds) of work — visible as `wt step prune` / `wt list` going
-        // silent. A header-only walk (no diffs) counts the range and reads
-        // each commit's author identity; bail above the walk cap. See the
-        // limitation note on [`PATCH_ID_SCAN_MAX_COMMITS`].
-        let target_commits = self.authored_commits(
+        // Bound the target-side history walk. `--max-count` reads at most one
+        // commit past the cap, so this single commit-graph walk both enforces
+        // the cap and yields the target SHA list for `diff-tree --stdin` below.
+        // `--no-merges` drops merge commits up front: `diff-tree --stdin` emits
+        // no patch for a merge, so merges can never match and shouldn't count
+        // against the cap.
+        let target_commits = self.run_command(&[
+            "rev-list",
+            &format!("--max-count={}", PATCH_ID_SCAN_MAX_COMMITS + 1),
+            "--no-merges",
             &format!("{merge_base}..{target}"),
-            PATCH_ID_WALK_MAX_COMMITS + 1,
-        )?;
-        if target_commits.len() > PATCH_ID_WALK_MAX_COMMITS {
+        ])?;
+        let target_commit_count = target_commits.lines().filter(|l| !l.is_empty()).count();
+        if target_commit_count > PATCH_ID_SCAN_MAX_COMMITS {
             tracing::debug!(
                 merge_base = %merge_base,
                 target = %target,
-                "skipping patch-id checks: {merge_base}..{target} exceeds {PATCH_ID_WALK_MAX_COMMITS} commits"
+                "skipping patch-id check: {merge_base}..{target} exceeds cap of {PATCH_ID_SCAN_MAX_COMMITS} non-merge commits"
             );
-            return Ok(PatchIdIntegration::default());
+            return Ok(false);
         }
-        let branch_commits = self.patch_id_branch_commits(
-            &merge_base,
-            branch,
-            target_commits.len().min(PATCH_ID_SCAN_MAX_COMMITS),
-        )?;
-
-        // Which target commits to diff: all of them within the scan cap, as
-        // the squash check needs. Past it the squash check gives up, and the
-        // per-commit check diffs only the target commits that share an author
-        // identity with a branch commit.
-        let full_scan = target_commits.len() <= PATCH_ID_SCAN_MAX_COMMITS;
-        let candidates: Vec<&str> = if full_scan {
-            target_commits.iter().map(|c| c.sha.as_str()).collect()
-        } else if let Some(candidates) = branch_commits
-            .as_deref()
-            .and_then(|own| same_author_candidates(own, &target_commits))
-        {
-            candidates
-        } else {
-            return Ok(PatchIdIntegration::default());
-        };
 
         // Compute the squashed patch-id (combined diff of all branch changes).
-        let squash_pids = if full_scan {
-            self.patch_ids_from(
-                &PlumbingDiff::Tree.args(&["--patch", &merge_base, branch, "--"]),
-                None,
-            )?
-        } else {
-            String::new()
-        };
+        let squash_pids = self.patch_ids_from(
+            &PlumbingDiff::Tree.args(&["--patch", &merge_base, branch, "--"]),
+            None,
+        )?;
         let squash_pid = squash_pids.split_whitespace().next();
 
-        // Get the candidates' patch-ids in one pass. The diffs are generated
-        // by `git diff-tree` — plumbing, like the branch side — never
-        // `git log -p` (porcelain). Both sides must use the same generator:
-        // `git patch-id --verbatim` hashes context lines, and `log -p` honors
-        // `diff.context` / `diff.algorithm` from the user's git config while
-        // `diff-tree` ignores them, so a mismatched pair never agrees on a
-        // byte-identical change. `diff-tree --stdin` reads the commit list on
-        // stdin and emits one diff per commit.
-        //
-        // The branch's own commits ride the same pipe, after the target's, so
-        // the per-commit check spawns no process of its own.
-        let own: HashSet<&str> = branch_commits
-            .iter()
-            .flatten()
-            .map(|c| c.sha.as_str())
+        // List the branch's own commits for per-commit matching. No
+        // `--no-merges`: a merge commit on the branch yields no patch-id from
+        // `diff-tree --stdin` and fails the check so its conflict resolution
+        // can't go unchecked. Skip per-commit matching when the branch has 0–1
+        // commits (a 1-commit branch's diff is already `squash_pid`) or more
+        // commits than target has since the merge base (each branch commit
+        // needs a distinct twin).
+        let branch_commits_raw = self.run_command(&[
+            "rev-list",
+            &format!("--max-count={}", target_commit_count + 1),
+            &format!("{merge_base}..{branch}"),
+        ])?;
+        let branch_shas: Vec<&str> = branch_commits_raw
+            .lines()
+            .filter(|l| !l.is_empty())
             .collect();
-        let own_in_order = branch_commits.iter().flatten().map(|c| c.sha.as_str());
-        let mut to_diff = String::new();
-        for commit in candidates.iter().copied().chain(own_in_order) {
+        let own_commits: &[&str] =
+            if branch_shas.len() >= 2 && branch_shas.len() <= target_commit_count {
+                &branch_shas
+            } else {
+                &[]
+            };
+
+        // Get target (and, for multi-commit branches, per-commit branch)
+        // patch-ids in one pass. The diffs are generated by `git diff-tree` —
+        // plumbing, like the squash diff — never `git log -p` (porcelain). Both
+        // sides must use the same generator: `git patch-id --verbatim` hashes
+        // context lines, and `log -p` honors `diff.context` / `diff.algorithm`
+        // from the user's git config while `diff-tree` ignores them, so a
+        // mismatched pair never agrees on a byte-identical change. The branch's
+        // commits ride the same stdin pipe after the target's so per-commit
+        // matching spawns no extra diff process.
+        let own: HashSet<&str> = own_commits.iter().copied().collect();
+        let mut to_diff = target_commits;
+        for commit in own_commits {
             to_diff.push_str(commit);
             to_diff.push('\n');
         }
@@ -600,23 +522,26 @@ impl Repository {
         let mut branch_pids: HashMap<&str, &str> = HashMap::new();
         for line in pids.lines() {
             let mut fields = line.split_whitespace();
-            let (Some(pid), Some(commit)) = (fields.next(), fields.next()) else {
-                continue;
-            };
-            if own.contains(commit) {
-                branch_pids.insert(commit, pid);
-            } else {
-                *target_pids.entry(pid).or_default() += 1;
+            if let (Some(pid), Some(commit)) = (fields.next(), fields.next()) {
+                if own.contains(commit) {
+                    branch_pids.insert(commit, pid);
+                } else {
+                    *target_pids.entry(pid).or_default() += 1;
+                }
             }
         }
 
-        let squash = squash_pid.is_some_and(|pid| target_pids.contains_key(pid));
-        let commits = branch_commits.as_deref().is_some_and(|own_commits| {
-            own_commits.iter().all(|commit| {
-                // Each target commit vouches for one branch commit. A branch
-                // commit without a patch-id (an empty commit) has no twin.
+        if squash_pid.is_some_and(|pid| target_pids.contains_key(pid)) {
+            return Ok(true);
+        }
+
+        // Per-commit multiset match: each target commit vouches for one branch
+        // commit. A branch commit without a patch-id (empty or merge commit)
+        // has no twin.
+        Ok(!own_commits.is_empty()
+            && own_commits.iter().all(|commit| {
                 let twins = branch_pids
-                    .get(commit.sha.as_str())
+                    .get(commit)
                     .and_then(|pid| target_pids.get_mut(pid));
                 match twins {
                     Some(remaining) if *remaining > 0 => {
@@ -625,57 +550,7 @@ impl Repository {
                     }
                     _ => false,
                 }
-            })
-        });
-        Ok(PatchIdIntegration { squash, commits })
-    }
-
-    /// The branch's own commits (`merge_base..branch`) for the per-commit
-    /// patch-id check, or `None` when it has none or more than `limit`: more
-    /// than the target has since the merge base can't each have a distinct
-    /// twin, and more than [`PATCH_ID_SCAN_MAX_COMMITS`] would cost too much
-    /// to diff.
-    fn patch_id_branch_commits(
-        &self,
-        merge_base: &str,
-        branch: &str,
-        limit: usize,
-    ) -> anyhow::Result<Option<Vec<AuthoredCommit>>> {
-        // One commit past the limit is enough to tell that it is exceeded.
-        let commits = self.authored_commits(&format!("{merge_base}..{branch}"), limit + 1)?;
-        if commits.is_empty() || commits.len() > limit {
-            return Ok(None);
-        }
-        Ok(Some(commits))
-    }
-
-    /// Walk `range` newest first, reading commit headers only (no diffs), and
-    /// return at most `max_count` commits with their author identities.
-    fn authored_commits(
-        &self,
-        range: &str,
-        max_count: usize,
-    ) -> anyhow::Result<Vec<AuthoredCommit>> {
-        let output = self.run_command(&[
-            "rev-list",
-            &format!("--max-count={max_count}"),
-            "--no-commit-header",
-            "--format=%H%x09%at%x09%ae",
-            range,
-        ])?;
-        Ok(output
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(|line| {
-                // The SHA leads the line, so a malformed identity can only
-                // cost a candidate, never drop a commit.
-                let (sha, author) = line.split_once('\t').unwrap_or((line, ""));
-                AuthoredCommit {
-                    sha: sha.to_string(),
-                    author: author.to_string(),
-                }
-            })
-            .collect())
+            }))
     }
 
     /// Pipe the output of `git <args>` directly into `git patch-id --verbatim`
@@ -745,7 +620,6 @@ impl Repository {
             let result = MergeProbeResult {
                 would_merge_add: true,
                 is_patch_id_match: false,
-                is_commits_match: false,
             };
             super::sha_cache::put_merge_add_probe(self, branch_sha, target_sha, result);
             return Ok(result);
@@ -756,19 +630,17 @@ impl Repository {
             Some(would_add) => MergeProbeResult {
                 would_merge_add: would_add,
                 is_patch_id_match: false,
-                is_commits_match: false,
             },
             None => {
                 // merge-tree conflicted — try patch-id fallback.
                 // Patch-id errors are non-fatal: if we can't compute patch-ids,
                 // conservatively report no match (branch appears not integrated).
-                let found = self
-                    .patch_id_integration(branch_sha, target_sha)
-                    .unwrap_or_default();
+                let matched = self
+                    .is_merged_via_patch_id(branch_sha, target_sha)
+                    .unwrap_or(false);
                 MergeProbeResult {
                     would_merge_add: true,
-                    is_patch_id_match: found.squash,
-                    is_commits_match: found.commits,
+                    is_patch_id_match: matched,
                 }
             }
         };
@@ -1357,14 +1229,9 @@ mod patch_id_tests {
         let feature = rev_parse(&repo, "refs/heads/feature");
         let target = rev_parse(&repo, "refs/heads/target");
 
-        let found = repo.patch_id_integration(&feature, &target).unwrap();
         assert!(
-            found.squash,
+            repo.is_merged_via_patch_id(&feature, &target).unwrap(),
             "squash commit's patch-id matches feature's; should be detected within the cap"
-        );
-        assert!(
-            found.commits,
-            "a one-commit branch's only commit is the squash commit's twin"
         );
     }
 
@@ -1373,19 +1240,16 @@ mod patch_id_tests {
         let test = TestRepo::new();
         // base..target = 1 (squash) + PATCH_ID_SCAN_MAX_COMMITS pads — one
         // over the cap. The squash is still in the range; we just refuse to
-        // diff that far. Asserting `false` while the under-cap case asserts
-        // `true` pins the difference to the cap, not the topology. The
-        // per-commit check misses too: the squash commit's author time
-        // differs from the feature commit's, so it is no candidate.
+        // walk that far. Asserting `false` while the under-cap case asserts
+        // `true` pins the difference to the cap, not the topology.
         build(&test, PATCH_ID_SCAN_MAX_COMMITS);
         let repo = Repository::at(test.root_path()).unwrap();
         let feature = rev_parse(&repo, "refs/heads/feature");
         let target = rev_parse(&repo, "refs/heads/target");
 
-        assert_eq!(
-            repo.patch_id_integration(&feature, &target).unwrap(),
-            PatchIdIntegration::default(),
-            "should bail (no match) when base..target exceeds {PATCH_ID_SCAN_MAX_COMMITS}"
+        assert!(
+            !repo.is_merged_via_patch_id(&feature, &target).unwrap(),
+            "should bail (return false) when base..target exceeds {PATCH_ID_SCAN_MAX_COMMITS}"
         );
     }
 
@@ -1503,11 +1367,9 @@ mod patch_id_tests {
         assert_eq!(reason("carried"), Some(IntegrationReason::PatchIdMatch));
     }
 
-    /// Write `content` to `file` and commit it on the current branch.
+    /// Write `content` to `file`, commit it on the current branch, and return its SHA.
     fn commit_file(test: &TestRepo, file: &str, content: &str, message: &str) -> String {
-        std::fs::write(test.path().join(file), content).unwrap();
-        test.run_git(&["add", file]);
-        test.run_git(&["commit", "--message", message]);
+        test.commit_in_worktree(test.path(), file, content, message);
         test.git_output(&["rev-parse", "HEAD"])
     }
 
@@ -1537,10 +1399,10 @@ mod patch_id_tests {
         commit_file(test, "a", "A2\n", "re-edit a");
     }
 
-    fn patch_id_integration(test: &TestRepo, branch: &str, target: &str) -> PatchIdIntegration {
+    fn is_merged_via_patch_id(test: &TestRepo, branch: &str, target: &str) -> bool {
         let branch = test.git_output(&["rev-parse", branch]);
         let target = test.git_output(&["rev-parse", target]);
-        test.repo.patch_id_integration(&branch, &target).unwrap()
+        test.repo.is_merged_via_patch_id(&branch, &target).unwrap()
     }
 
     /// The Bitbucket "Rebase, fast-forward" / GitHub "Rebase and merge" case:
@@ -1563,18 +1425,12 @@ mod patch_id_tests {
                 .unwrap(),
             "fixture must make merge-tree conflict"
         );
-        assert_eq!(
-            patch_id_integration(&test, "feature", "main"),
-            PatchIdIntegration {
-                squash: false,
-                commits: true
-            }
-        );
+        assert!(is_merged_via_patch_id(&test, "feature", "main"));
         let snapshot = test.repo.capture_refs().unwrap();
         let signals = compute_integration_lazy(&test.repo, &snapshot, "feature", "main").unwrap();
         assert_eq!(
             check_integration(&signals),
-            Some(IntegrationReason::CommitsMatch)
+            Some(IntegrationReason::PatchIdMatch)
         );
     }
 
@@ -1587,23 +1443,25 @@ mod patch_id_tests {
         let first = commit_file(&test, "a", "A1\n", "change a");
         commit_file(&test, "b", "B1\n", "change b");
         rebase_merge_then_reedit(&test, &[&first]);
-        assert!(!patch_id_integration(&test, "feature", "main").commits);
+        assert!(!is_merged_via_patch_id(&test, "feature", "main"));
     }
 
     /// The match is a multiset: each `main` commit vouches for one branch
-    /// commit. Branch `+X, -X, +X` against `main` `+X, -X` has one `+X`
-    /// without a twin; a second `+X` on `main` supplies it.
+    /// commit. Branch `[a, +X, -X, +X]` against `main` `[a, +X, -X]` has no
+    /// single-commit squash match and one `+X` without a twin; a second `+X`
+    /// on `main` supplies it.
     #[test]
     fn twin_counts_as_one_match() {
         let test = rebase_fixture();
+        let first = commit_file(&test, "a", "A1\n", "change a");
         let add = commit_file(&test, "b", "b\nX\n", "add X");
         let remove = commit_file(&test, "b", "b\n", "remove X");
         let add_again = commit_file(&test, "b", "b\nX\n", "add X again");
-        rebase_merge_then_reedit(&test, &[&add, &remove]);
-        assert!(!patch_id_integration(&test, "feature", "main").commits);
+        rebase_merge_then_reedit(&test, &[&first, &add, &remove]);
+        assert!(!is_merged_via_patch_id(&test, "feature", "main"));
 
         test.run_git(&["cherry-pick", &add_again]);
-        assert!(patch_id_integration(&test, "feature", "main").commits);
+        assert!(is_merged_via_patch_id(&test, "feature", "main"));
     }
 
     /// A merge on the branch refuses the check even though every non-merge
@@ -1619,7 +1477,7 @@ mod patch_id_tests {
         test.run_git(&["merge", "--no-edit", "main"]);
         let second = commit_file(&test, "b", "B1\n", "change b");
         rebase_merge_then_reedit(&test, &[&first, &second]);
-        assert!(!patch_id_integration(&test, "feature", "main").commits);
+        assert!(!is_merged_via_patch_id(&test, "feature", "main"));
     }
 
     /// An empty commit yields no patch-id, so nothing can vouch for it.
@@ -1627,9 +1485,10 @@ mod patch_id_tests {
     fn rejects_branch_with_empty_commit() {
         let test = rebase_fixture();
         let first = commit_file(&test, "a", "A1\n", "change a");
+        let second = commit_file(&test, "b", "B1\n", "change b");
         test.run_git(&["commit", "--allow-empty", "--message", "empty"]);
-        rebase_merge_then_reedit(&test, &[&first]);
-        assert!(!patch_id_integration(&test, "feature", "main").commits);
+        rebase_merge_then_reedit(&test, &[&first, &second]);
+        assert!(!is_merged_via_patch_id(&test, "feature", "main"));
     }
 
     /// Reverting the landed commits, with no later edit to those lines,
@@ -1645,218 +1504,12 @@ mod patch_id_tests {
         commit_file(&test, "c", "C\n", "unrelated main work");
         test.run_git(&["cherry-pick", &first, &second]);
         test.run_git(&["revert", "--no-edit", "HEAD", "HEAD~1"]);
-        assert!(patch_id_integration(&test, "feature", "main").commits);
+        assert!(is_merged_via_patch_id(&test, "feature", "main"));
 
         let snapshot = test.repo.capture_refs().unwrap();
         let signals = compute_integration_lazy(&test.repo, &snapshot, "feature", "main").unwrap();
         assert_eq!(signals.would_merge_add, Some(true));
         assert_eq!(check_integration(&signals), None);
-    }
-
-    /// Patch-ids ignore the commit message, so a commit reworded on landing
-    /// still has its twin.
-    #[test]
-    fn detects_reworded_commit() {
-        let test = rebase_fixture();
-        let first = commit_file(&test, "a", "A1\n", "change a");
-        let second = commit_file(&test, "b", "B1\n", "change b");
-        rebase_merge_then_reedit(&test, &[&first]);
-        test.run_git(&["cherry-pick", "--no-commit", &second]);
-        test.run_git(&["commit", "--message", "change b, reworded"]);
-        assert!(patch_id_integration(&test, "feature", "main").commits);
-    }
-
-    /// The per-commit check is immune to the user's `diff.*` config for the
-    /// same reason as the squash check: both sides of each comparison come from
-    /// one `diff-tree` pipe (see `detects_squash_merge_under_nondefault_diff_config`).
-    #[test]
-    fn detects_rebase_merge_under_nondefault_diff_config() {
-        let test = TestRepo::new();
-        test.run_git(&["config", "diff.context", "25"]);
-        test.run_git(&["config", "diff.algorithm", "histogram"]);
-
-        let base: String = (1..=60).map(|i| format!("l{i}\n")).collect();
-        commit_file(&test, "file", &base, "base");
-        test.run_git(&["switch", "--create", "feature"]);
-        let with_first = base.replace("l20\n", "FIRST\n");
-        let first = commit_file(&test, "file", &with_first, "first");
-        let with_both = with_first.replace("l40\n", "SECOND\n");
-        let second = commit_file(&test, "file", &with_both, "second");
-
-        test.run_git(&["switch", "main"]);
-        commit_file(&test, "other", "other\n", "unrelated main work");
-        test.run_git(&["cherry-pick", &first]);
-        test.run_git(&["cherry-pick", &second]);
-        commit_file(
-            &test,
-            "file",
-            &with_both.replace("FIRST\n", "PADDED\n"),
-            "follow-up on same line",
-        );
-
-        let snapshot = test.repo.capture_refs().unwrap();
-        let signals = compute_integration_lazy(&test.repo, &snapshot, "feature", "main").unwrap();
-        assert_eq!(
-            check_integration(&signals),
-            Some(IntegrationReason::CommitsMatch),
-            "rebase merge must be detected via patch-id regardless of diff.* config"
-        );
-    }
-
-    /// Append one `git fast-import` commit to `s`.
-    fn fast_import_commit(
-        s: &mut String,
-        mark: usize,
-        branch: &str,
-        from: Option<usize>,
-        (author, committer): (u64, u64),
-        changes: &[(&str, usize)],
-    ) {
-        writeln!(
-            s,
-            "commit refs/heads/{branch}\nmark :{mark}\nauthor T <t@x> {author} +0000\ncommitter T <t@x> {committer} +0000\ndata 0"
-        )
-        .unwrap();
-        if let Some(from) = from {
-            writeln!(s, "from :{from}").unwrap();
-        }
-        for (path, blob) in changes {
-            writeln!(s, "M 100644 :{blob} {path}").unwrap();
-        }
-        s.push('\n');
-    }
-
-    /// Build, via one `git fast-import` stream, a two-commit `feature` and
-    /// the `targets` (any of `kept`, `reset`, `amended`), each a rebase merge
-    /// of `feature` followed by `n_padding` empty commits:
-    ///
-    /// ```text
-    /// base ─── feature                    (a: A → A1, then b: B → B1)
-    ///   ├───── kept ──── pad1 … padN      (both replayed, author identity kept)
-    ///   ├───── reset ─── pad1 … padN      (both replayed, author time reset)
-    ///   └───── amended ─ pad1 … padN      (identity kept, but b: B → B2)
-    /// ```
-    ///
-    /// Each replayed commit gets a new committer time, so it has a new SHA.
-    fn build_rebase_merged(test: &TestRepo, targets: &[&str], n_padding: usize) {
-        const T: u64 = 1_700_000_000;
-        let mut s = String::new();
-        for (mark, data) in [(1, "A"), (2, "B"), (3, "A1"), (4, "B1"), (5, "B2")] {
-            writeln!(s, "blob\nmark :{mark}\ndata {}\n{data}", data.len()).unwrap();
-        }
-        let mut mark = 10;
-        fast_import_commit(&mut s, mark, "base", None, (T, T), &[("a", 1), ("b", 2)]);
-        let base = mark;
-        mark += 1;
-        fast_import_commit(
-            &mut s,
-            mark,
-            "feature",
-            Some(base),
-            (T + 100, T + 100),
-            &[("a", 3)],
-        );
-        mark += 1;
-        fast_import_commit(
-            &mut s,
-            mark,
-            "feature",
-            Some(mark - 1),
-            (T + 101, T + 101),
-            &[("b", 4)],
-        );
-        for &target in targets {
-            let (first_author, second_author, second_blob) = match target {
-                "kept" => (T + 100, T + 101, 4),
-                "reset" => (T + 200, T + 201, 4),
-                "amended" => (T + 100, T + 101, 5),
-                _ => unreachable!("unknown target {target}"),
-            };
-            mark += 1;
-            fast_import_commit(
-                &mut s,
-                mark,
-                target,
-                Some(base),
-                (first_author, T + 200),
-                &[("a", 3)],
-            );
-            mark += 1;
-            fast_import_commit(
-                &mut s,
-                mark,
-                target,
-                Some(mark - 1),
-                (second_author, T + 201),
-                &[("b", second_blob)],
-            );
-            for i in 0..n_padding as u64 {
-                mark += 1;
-                fast_import_commit(
-                    &mut s,
-                    mark,
-                    target,
-                    Some(mark - 1),
-                    (T + 1000 + i, T + 1000 + i),
-                    &[],
-                );
-            }
-        }
-        let output = test
-            .git_command()
-            .args(["fast-import", "--quiet"])
-            .stdin_bytes(s.into_bytes())
-            .run()
-            .expect("fast-import spawn");
-        assert!(
-            output.status.success(),
-            "fast-import failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    /// Past the scan cap, only target commits sharing a branch commit's author
-    /// identity are diffed. A forge's rebase merge keeps the identity and is
-    /// found; one that reset the author time is missed, the safe direction,
-    /// though within the cap the full scan finds it. The identity selects but
-    /// never decides: an amended commit keeps it and still has no twin.
-    #[test]
-    fn past_scan_cap_selects_candidates_by_author_identity() {
-        let past = TestRepo::new();
-        build_rebase_merged(
-            &past,
-            &["kept", "reset", "amended"],
-            PATCH_ID_SCAN_MAX_COMMITS,
-        );
-        let found = |target: &str| patch_id_integration(&past, "feature", target);
-        assert_eq!(
-            found("kept"),
-            PatchIdIntegration {
-                squash: false,
-                commits: true
-            }
-        );
-        assert!(!found("reset").commits);
-        assert!(!found("amended").commits);
-
-        let under = TestRepo::new();
-        build_rebase_merged(&under, &["reset"], 0);
-        assert!(patch_id_integration(&under, "feature", "reset").commits);
-    }
-
-    /// The walk cap bounds how far back the per-commit check looks: a rebase
-    /// merge [`PATCH_ID_WALK_MAX_COMMITS`] commits back is found, one commit
-    /// further back is not.
-    #[test]
-    fn walk_cap_bounds_the_rebase_merge_check() {
-        let test = TestRepo::new();
-        build_rebase_merged(&test, &["kept"], PATCH_ID_WALK_MAX_COMMITS - 2);
-        assert!(patch_id_integration(&test, "feature", "kept").commits);
-
-        let tree = test.git_output(&["rev-parse", "kept^{tree}"]);
-        let over = test.git_output(&["commit-tree", &tree, "-p", "kept", "-m", "pad"]);
-        test.run_git(&["update-ref", "refs/heads/over", &over]);
-        assert!(!patch_id_integration(&test, "feature", "over").commits);
     }
 }
 

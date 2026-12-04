@@ -4841,25 +4841,25 @@ fn test_list_branch_diff_is_empty_for_squash_merged_branch(repo: TestRepo) {
     );
 }
 
-/// A rebase-merged branch reports `commits_match` once main edits a file the
+/// A rebase-merged branch reports `patch_id_match` once main edits a file the
 /// branch added (merge-tree conflicts, and no single main commit holds the
 /// branch's whole diff).
 #[rstest]
-fn test_list_json_rebase_merged_reports_commits_match(repo: TestRepo) {
+fn test_list_json_rebase_merged_reports_patch_id_match(repo: TestRepo) {
+    let root = repo.root_path().to_path_buf();
     repo.run_git(&["checkout", "-b", "feature-list-rebased"]);
     for file in ["a.txt", "b.txt"] {
-        std::fs::write(repo.root_path().join(file), "feature\n").unwrap();
-        repo.run_git(&["add", file]);
-        repo.run_git(&["commit", "-m", &format!("Add {file}")]);
+        repo.commit_in_worktree(&root, file, "feature\n", &format!("Add {file}"));
     }
     repo.run_git(&["checkout", "main"]);
-    std::fs::write(repo.root_path().join("other.txt"), "other work\n").unwrap();
-    repo.run_git(&["add", "other.txt"]);
-    repo.run_git(&["commit", "-m", "Other work"]);
+    repo.commit_in_worktree(&root, "other.txt", "other work\n", "Other work");
     repo.run_git(&["cherry-pick", "main..feature-list-rebased"]);
-    std::fs::write(repo.root_path().join("a.txt"), "feature\nmore on main\n").unwrap();
-    repo.run_git(&["add", "a.txt"]);
-    repo.run_git(&["commit", "-m", "Advance same file on main"]);
+    repo.commit_in_worktree(
+        &root,
+        "a.txt",
+        "feature\nmore on main\n",
+        "Advance same file on main",
+    );
 
     let output = repo
         .wt_command()
@@ -4876,7 +4876,7 @@ fn test_list_json_rebase_merged_reports_commits_match(repo: TestRepo) {
         .find(|item| item["branch"] == "feature-list-rebased")
         .expect("feature-list-rebased should appear in wt list output");
     assert_eq!(
-        feature["default_branch"]["integration"]["reason"], "commits_match",
+        feature["default_branch"]["integration"]["reason"], "patch_id_match",
         "entry: {feature}"
     );
     assert_eq!(
