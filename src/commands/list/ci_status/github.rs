@@ -2,6 +2,9 @@
 //!
 //! Detects CI status from GitHub PRs and workflow runs using the `gh` CLI.
 
+use std::sync::LazyLock;
+
+use dashmap::DashMap;
 use serde::Deserialize;
 use worktrunk::git::remote_ref::github;
 use worktrunk::git::{GitRemoteUrl, Repository, parse_owner_repo};
@@ -15,6 +18,11 @@ use super::{
 // so feeding it to the cache the picker's `comments` tab reads spares that tab
 // its own `gh pr view --json comments` fetch. See `prime_comments_cache`.
 use crate::commands::picker::preview_cache::{self, CommentEntry};
+
+/// The `--hostname` for each remote host's check-runs call, asked once per
+/// process: answering it spawns `gh auth token`, and every branch without a PR
+/// on the same remote would otherwise ask again.
+static API_HOSTNAME: LazyLock<DashMap<String, Option<String>>> = LazyLock::new(DashMap::new);
 
 /// Detect GitHub PR CI status for a branch.
 ///
@@ -225,7 +233,10 @@ pub(super) fn detect_github_commit_checks(
     // (`git@github-personal:…`) has no login, so it keeps gh's default (#1790).
     let hostname = repo.forge_hostname().or_else(|| {
         let host = GitRemoteUrl::parse(&remote_url)?.host().to_string();
-        github::authed_enterprise_host(Some(&host))
+        API_HOSTNAME
+            .entry(host.clone())
+            .or_insert_with(|| github::authed_enterprise_host(Some(&host)))
+            .clone()
     });
 
     // Use GitHub's check-runs API to get all checks for this commit
