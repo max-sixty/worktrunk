@@ -361,9 +361,10 @@ fn compute_has_file_changes(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
 /// 1. `merge-tree --write-tree` — simulates merging branch into target. If the
 ///    result tree equals target's tree, the branch is integrated (`MergeAddsNothing`).
 /// 2. `patch-id` fallback — only when merge-tree conflicts (returns `None`).
-///    Computes the branch's entire diff as a single patch-id and checks if any
-///    target commit matches (`PatchIdMatch`). Detects squash merges where target
-///    later modified the same files.
+///    Matches either the branch's combined diff against a single target commit
+///    (squash merge) or every branch commit against a distinct target commit
+///    (rebase merge / cherry-picks), reporting `PatchIdMatch`. Detects squash
+///    and rebase merges where target later modified the same files.
 ///
 /// These are bundled in one task because patch-id only runs when merge-tree
 /// conflicts — it needs the merge-tree result first. Splitting them into separate
