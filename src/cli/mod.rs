@@ -2298,10 +2298,11 @@ preview = true                   # Show the preview panel on open (Alt-p toggles
 
 ```toml
 [step.copy-ignored]
-exclude = []   # Additional excludes (e.g., [".cache/", ".turbo/"])
+exclude = []           # Additional excludes (e.g., [".cache/", ".turbo/"])
+reflink-only = false   # Skip copying when copy-on-write reflinks are not supported
 ```
 
-Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.
+Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.
 
 ### User aliases
 
@@ -2567,14 +2568,15 @@ The first time the fragment is used (and whenever it changes), `wt` prompts the 
 
 ## Copy-ignored excludes
 
-Additional excludes for `wt step copy-ignored`:
+Additional excludes and copy-on-write settings for `wt step copy-ignored`:
 
 ```toml
 [step.copy-ignored]
 exclude = [".cache/", ".turbo/"]
+reflink-only = false   # Skip copying when copy-on-write reflinks are not supported
 ```
 
-Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.
+Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.
 
 ## Project aliases
 

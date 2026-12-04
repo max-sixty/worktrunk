@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use color_print::cformat;
-use worktrunk::copy::{copy_dir_recursive, copy_leaf, ensure_path_within_root};
+use worktrunk::copy::{
+    CopyMode, check_reflink_support_readonly, copy_dir_recursive_with_mode, copy_leaf_with_mode,
+    ensure_path_within_root, supports_reflink,
+};
 use worktrunk::git::{Repository, path_dir_name};
 use worktrunk::path::format_path_for_display;
 use worktrunk::progress::{Progress, format_bytes, format_reflink_paren};
@@ -63,6 +66,7 @@ pub fn step_copy_ignored(
     let json_mode = format == crate::cli::SwitchFormat::Json;
     let repo = Repository::current()?;
     let copy_ignored_config = resolve_copy_ignored_config(&repo)?;
+    let reflink_only = copy_ignored_config.reflink_only();
 
     // Resolve source and destination worktree paths
     let (source_path, source_context) = match from {
@@ -146,6 +150,51 @@ pub fn step_copy_ignored(
         return Ok(());
     }
 
+    // `step.copy-ignored.reflink-only` gate: skip copying when the source and
+    // destination cannot share extents via copy-on-write reflinks (e.g. ext4,
+    // NTFS, or across mounts). Checked before discovery so `git ls-files
+    // --ignored` is skipped when nothing will copy. On `--dry-run`, only
+    // read-only checks run so dry-run never creates or removes probe files.
+    let reflink_unsupported = if reflink_only {
+        if dry_run {
+            check_reflink_support_readonly(&source_path, &dest_path) == Some(false)
+        } else {
+            !supports_reflink(&source_path, &dest_path)?
+        }
+    } else {
+        false
+    };
+    if reflink_unsupported {
+        if json_mode {
+            let mut payload = serde_json::json!({
+                "outcome": if dry_run { "planned" } else { "copied" },
+                "dry_run": dry_run,
+                "from": source_path,
+                "to": dest_path,
+                "reason": "reflink-only-unsupported",
+                "entries": Vec::<serde_json::Value>::new(),
+            });
+            if !dry_run {
+                insert_empty_counts(&mut payload);
+            }
+            return print_json(&payload);
+        } else {
+            eprintln!(
+                "{}",
+                info_message(cformat!(
+                    "Nothing copied — <bold>step.copy-ignored.reflink-only</> is enabled but copy-on-write reflinks are not supported here"
+                ))
+            );
+            eprintln!(
+                "{}",
+                hint_message(cformat!(
+                    "To copy in full instead, run <underline>wt step copy-ignored --config-set step.copy-ignored.reflink-only=false</>"
+                ))
+            );
+        }
+        return Ok(());
+    }
+
     let entries_to_copy = list_and_filter_ignored_entries(
         &source_path,
         &source_context,
@@ -209,6 +258,12 @@ pub fn step_copy_ignored(
         Progress::start("Copying")
     };
 
+    let copy_mode = if reflink_only {
+        CopyMode::ReflinkOnly
+    } else {
+        CopyMode::Auto
+    };
+
     let copying = (|| -> anyhow::Result<()> {
         for (src_entry, is_dir) in &entries_to_copy {
             let relative = src_entry
@@ -218,11 +273,17 @@ pub fn step_copy_ignored(
 
             if *is_dir {
                 // A pure copy deletes no source, so the skip count has nothing to guard.
-                let _skipped =
-                    copy_dir_recursive(src_entry, &dest_entry, Some(&dest_path), force, &progress)
-                        .with_context(|| {
-                            format!("copying directory {}", format_path_for_display(relative))
-                        })?;
+                let _skipped = copy_dir_recursive_with_mode(
+                    src_entry,
+                    &dest_entry,
+                    Some(&dest_path),
+                    force,
+                    copy_mode,
+                    &progress,
+                )
+                .with_context(|| {
+                    format!("copying directory {}", format_path_for_display(relative))
+                })?;
             } else {
                 if let Some(parent) = dest_entry.parent() {
                     // Before creating anything: a symlinked directory in the
@@ -236,7 +297,7 @@ pub fn step_copy_ignored(
                     })?;
                 }
                 if let Some((bytes, data)) =
-                    copy_leaf(src_entry, &dest_entry, Some(&dest_path), force)?
+                    copy_leaf_with_mode(src_entry, &dest_entry, Some(&dest_path), force, copy_mode)?
                 {
                     progress.record(bytes, data);
                 }
