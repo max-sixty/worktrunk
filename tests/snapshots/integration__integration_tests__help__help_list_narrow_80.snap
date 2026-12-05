@@ -1,6 +1,5 @@
 ---
 source: tests/integration_tests/help.rs
-assertion_line: 305
 info:
   program: wt
   args:
@@ -59,6 +58,9 @@ Usage: [1m[36mwt list[0m [36m[OPTIONS][0m
           
           [default: table]
           [possible values: table, json]
+
+      [1m[36m--metadata-only[0m
+          Show only worktree identity fields (JSON only)
 
       [1m[36m--branches[0m
           Include branches without worktrees
@@ -342,6 +344,21 @@ Examples:
 [107m [0m [0m
 [107m [0m [2m# Stale CI (local changes not reflected in CI)[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--full[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.checks.stale) | .branch'[0m
+
+[32mLightweight worktree inventory[0m
+
+[2mwt list --format=json --metadata-only[0m provides candidates for pickers and
+other tools that need worktree locations without collecting status, divergence,
+or merge information. The output has an [2mitems[0m array of worktree rows.
+Each row contains [2mbranch[0m (null for a detached checkout) and a [2mworktree[0m
+object with [2mpath[0m, [2mmain[0m, and [2mcurrent[0m. The flags identify the primary
+worktree and the checkout the command ran from.
+
+The inventory has the same worktree order as the full listing. It always
+uses this shape, regardless of [2m[list] json-schema[0m and [2m[list] columns[0m.
+Branch-only rows are excluded.
+
+[32mFull JSON envelope[0m
 
 An envelope, trimmed to one item:
 

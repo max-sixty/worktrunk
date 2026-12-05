@@ -539,12 +539,16 @@ fn test_list_json_with_metadata(mut repo: TestRepo) {
     });
 }
 
-/// Schema 2 is the default: an envelope with repo facts and per-item
-/// orthogonal facts. Pins the full shape, including the absence rule (locked
-/// reason present, integration null vs absent).
 #[rstest]
 fn test_list_metadata_only_matches_full_worktree_identities(mut repo: TestRepo) {
     let current = setup_timestamped_worktrees(&mut repo);
+    let detached = repo.add_worktree("metadata-detached");
+    repo.git_command()
+        .current_dir(&detached)
+        .args(["switch", "--detach"])
+        .run()
+        .unwrap();
+
     let list = |metadata_only| {
         let mut cmd = repo.wt_command();
         cmd.current_dir(&current).args(["list", "--format=json"]);
@@ -578,9 +582,62 @@ fn test_list_metadata_only_matches_full_worktree_identities(mut repo: TestRepo) 
         })
         .collect();
     assert_eq!(expected[0]["branch"], "feature-current");
-    assert_eq!(list(true), serde_json::json!({ "items": expected }));
+    assert!(expected.iter().any(|item| item["branch"].is_null()));
+    let expected = serde_json::json!({ "items": expected });
+    assert_eq!(list(true), expected);
+
+    repo.write_test_config("[list]\njson-schema = 1\n");
+    assert_eq!(list(true), expected);
 }
 
+#[rstest]
+fn test_list_metadata_only_skips_status_and_ancestry(repo: TestRepo) {
+    use worktrunk::trace::{TraceEntryKind, emit::DIAGNOSTIC_CONTEXT, parse_lines};
+
+    let output = repo
+        .wt_command()
+        .args(["-vv", "list", "--format=json", "--metadata-only"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let trace = std::fs::read_to_string(repo.root_path().join(".git/wt/logs/trace.jsonl"))
+        .expect("-vv should write trace.jsonl");
+    let commands: Vec<_> = parse_lines(&trace)
+        .into_iter()
+        .filter(|entry| entry.context.as_deref() != Some(DIAGNOSTIC_CONTEXT))
+        .filter_map(|entry| match entry.kind {
+            TraceEntryKind::Command { command, .. } => Some(command),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        commands
+            .iter()
+            .any(|command| command.contains("worktree list")),
+        "{commands:?}"
+    );
+    assert!(
+        !commands
+            .iter()
+            .flat_map(|command| command.split_whitespace())
+            .any(|arg| {
+                matches!(
+                    arg,
+                    "status" | "merge-base" | "rev-list" | "merge-tree" | "diff-index"
+                )
+            }),
+        "metadata listing ran status or ancestry commands: {commands:?}"
+    );
+}
+
+/// Schema 2 is the default: an envelope with repo facts and per-item
+/// orthogonal facts. Pins the full shape, including the absence rule (locked
+/// reason present, integration null vs absent).
 #[rstest]
 fn test_list_json_schema_2_envelope(mut repo: TestRepo) {
     repo.add_worktree("feature-detached");

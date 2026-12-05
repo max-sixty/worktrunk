@@ -466,10 +466,9 @@ pub(crate) struct ListArgs {
     #[arg(long, value_enum, default_value = "table")]
     pub(crate) format: OutputFormat,
 
-    /// List worktree identities without collecting status
+    /// Show only worktree identity fields (JSON only)
     #[arg(
         long,
-        hide = true,
         conflicts_with_all = ["branches", "remotes", "full", "progressive", "no_progressive"]
     )]
     pub(crate) metadata_only: bool,
@@ -1018,6 +1017,21 @@ $ wt list --format=json | jq '.items[] | select(.upstream.ahead > 0) | {branch, 
 # Stale CI (local changes not reflected in CI)
 $ wt list --format=json --full | jq '.items[] | select(.checks.stale) | .branch'
 ```
+
+### Lightweight worktree inventory
+
+`wt list --format=json --metadata-only` provides candidates for pickers and
+other tools that need worktree locations without collecting status, divergence,
+or merge information. The output has an `items` array of worktree rows.
+Each row contains `branch` (null for a detached checkout) and a `worktree`
+object with `path`, `main`, and `current`. The flags identify the primary
+worktree and the checkout the command ran from.
+
+The inventory has the same worktree order as the full listing. It always
+uses this shape, regardless of `[list] json-schema` and `[list] columns`.
+Branch-only rows are excluded.
+
+### Full JSON envelope
 
 An envelope, trimmed to one item:
 
