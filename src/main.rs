@@ -655,10 +655,8 @@ fn handle_plugins_command(action: ConfigPluginsCommand, yes: bool) -> anyhow::Re
 }
 
 fn handle_list_command(args: ListArgs) -> anyhow::Result<()> {
-    if args.metadata_only
-        && (!matches!(args.format, OutputFormat::Json) || args.subcommand.is_some())
-    {
-        anyhow::bail!("--metadata-only requires wt list --format=json");
+    if args.metadata_only && !matches!(args.format, OutputFormat::Json) {
+        anyhow::bail!("--metadata-only requires --format=json");
     }
     match args.subcommand {
         Some(ListSubcommand::Statusline {

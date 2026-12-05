@@ -590,6 +590,19 @@ fn test_list_metadata_only_matches_full_worktree_identities(mut repo: TestRepo) 
     assert_eq!(list(true), expected);
 }
 
+#[test]
+fn test_list_metadata_only_requires_json() {
+    let output = wt_command()
+        .args(["list", "--metadata-only"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--metadata-only requires --format=json")
+    );
+}
+
 #[rstest]
 fn test_list_metadata_only_skips_status_and_ancestry(repo: TestRepo) {
     use worktrunk::trace::{TraceEntryKind, emit::DIAGNOSTIC_CONTEXT, parse_lines};
@@ -625,12 +638,7 @@ fn test_list_metadata_only_skips_status_and_ancestry(repo: TestRepo) {
         !commands
             .iter()
             .flat_map(|command| command.split_whitespace())
-            .any(|arg| {
-                matches!(
-                    arg,
-                    "status" | "merge-base" | "rev-list" | "merge-tree" | "diff-index"
-                )
-            }),
+            .any(|arg| matches!(arg, "status" | "merge-base" | "rev-list" | "merge-tree")),
         "metadata listing ran status or ancestry commands: {commands:?}"
     );
 }

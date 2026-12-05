@@ -299,21 +299,6 @@ Examples:
 [107m [0m [2m# Stale CI (local changes not reflected in CI)[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--full[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.checks.stale) | .branch'[0m
 
-[32mLightweight worktree inventory[0m
-
-[2mwt list --format=json --metadata-only[0m provides candidates for pickers and
-other tools that need worktree locations without collecting status, divergence,
-or merge information. The output has an [2mitems[0m array of worktree rows.
-Each row contains [2mbranch[0m (null for a detached checkout) and a [2mworktree[0m
-object with [2mpath[0m, [2mmain[0m, and [2mcurrent[0m. The flags identify the primary
-worktree and the checkout the command ran from.
-
-The inventory has the same worktree order as the full listing. It always
-uses this shape, regardless of [2m[list] json-schema[0m and [2m[list] columns[0m.
-Branch-only rows are excluded.
-
-[32mFull JSON envelope[0m
-
 An envelope, trimmed to one item:
 
 [107m [0m [2m{[0m
@@ -573,6 +558,19 @@ Presentation only — every value here renders facts that appear elsewhere in th
 [2m[list] json-schema = 1[0m selects the retired schema-1 format, a bare array of rows; https://github.com/max-sixty/worktrunk/blob/v0.83.0/docs/src/content/docs/list.md#schema-1 maps its fields to schema 2.
 
 Missing a field that would be generally useful? Open an issue at https://github.com/max-sixty/worktrunk.
+
+[32mLightweight worktree inventory[0m
+
+[2mwt list --format=json --metadata-only[0m provides candidates for pickers and
+other tools that need worktree locations without collecting status, divergence,
+or merge information. The output has an [2mitems[0m array of worktree rows.
+Each row contains [2mbranch[0m (null for a detached checkout) and a [2mworktree[0m
+object with [2mpath[0m, [2mmain[0m, and [2mcurrent[0m. The flags identify the primary
+worktree and the checkout the command ran from.
+
+The inventory has the same worktree order as the full listing. It always
+uses this shape, regardless of [2m[list] json-schema[0m and [2m[list] columns[0m.
+Branch-only rows are excluded.
 
 [1m[32mSee also[0m
 
