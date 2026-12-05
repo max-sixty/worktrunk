@@ -55,13 +55,11 @@ where
                 Ok((repo, true))
             }
             Some(Recovered::DirectoryRemoved { repo, worktree }) => {
-                eprintln!(
-                    "{}",
-                    crate::styling::info_message(format!(
-                        "Current directory was removed; running from worktree root @ {}",
-                        format_path_for_display(&worktree)
-                    ))
-                );
+                let worktree = format_path_for_display(&worktree);
+                let message = crate::styling::info_message(format!(
+                    "Current directory was removed; running from worktree root @ {worktree}"
+                ));
+                eprintln!("{message}");
                 Ok((repo, false))
             }
             None => Err(err),
@@ -457,19 +455,17 @@ mod tests {
         // The worktree stays; only the directory the shell was in goes.
         let deleted = wt_path.join("target").join("debug");
 
-        match recover_from_path(&deleted) {
-            Some(Recovered::DirectoryRemoved { repo, worktree }) => {
-                assert_eq!(worktree, wt_path);
-                assert_eq!(
-                    dunce::canonicalize(repo.current_worktree().root().unwrap()).unwrap(),
-                    wt_path
-                );
-            }
-            Some(Recovered::WorktreeRemoved(_)) => {
-                panic!("a live worktree was reported as removed")
-            }
-            None => panic!("recovery should find the live worktree"),
-        }
+        let recovered =
+            recover_from_path(&deleted).expect("recovery should find the live worktree");
+        assert!(
+            matches!(&recovered, Recovered::DirectoryRemoved { worktree, .. } if *worktree == wt_path),
+            "a live worktree must not be reported as removed"
+        );
+        let repo = recovered.into_repo();
+        assert_eq!(
+            dunce::canonicalize(repo.current_worktree().root().unwrap()).unwrap(),
+            wt_path
+        );
     }
 
     /// With a linked worktree nested inside the main worktree, the main
