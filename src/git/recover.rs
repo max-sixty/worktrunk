@@ -4,22 +4,30 @@
 //! terminal) while a shell is still in that directory, `Repository::current()` fails
 //! because git can't resolve the CWD. This module provides recovery by finding the
 //! parent repository from `$PWD` (which shells preserve after directory deletion).
+//!
+//! The same lookup also covers a deleted subdirectory of a worktree that still
+//! exists (`rm -rf target` from inside `target/debug`). That worktree is still
+//! the command's source: recovery reopens the repository at its root and
+//! reports no recovery, so `wt switch` runs pre-switch hooks and binds
+//! `{{ base }}` as usual.
 
 use std::path::{Path, PathBuf};
 
 use color_print::cformat;
 
-use crate::path::canonicalize_with_parents;
+use crate::path::{canonicalize_with_parents, format_path_for_display};
 use crate::styling::eprintln;
 
-use super::{Repository, is_bare_repo_dir};
+use super::{Repository, WorktreeInfo, is_bare_repo_dir};
 
 /// Try to get the current repository, recovering from a deleted CWD if possible.
 ///
-/// Returns `(Repository, recovered)` where `recovered` is `true` if the CWD was
-/// deleted and we recovered by finding the parent repository.
+/// Returns `(Repository, recovered)` where `recovered` is `true` if the
+/// worktree holding the CWD was deleted and we recovered by finding the parent
+/// repository. When only a directory inside a live worktree was deleted, the
+/// repository is reopened at that worktree's root and `recovered` is `false`.
 ///
-/// Prints an info message when recovery occurs.
+/// Prints an info message when either recovery occurs.
 pub fn current_or_recover() -> anyhow::Result<(Repository, bool)> {
     or_recover(Repository::current(), recover_from_deleted_cwd)
 }
@@ -34,20 +42,48 @@ fn or_recover<F>(
     recover: F,
 ) -> anyhow::Result<(Repository, bool)>
 where
-    F: FnOnce() -> Option<Repository>,
+    F: FnOnce() -> Option<Recovered>,
 {
     match current {
         Ok(repo) => Ok((repo, false)),
         Err(err) => match recover() {
-            Some(repo) => {
+            Some(Recovered::WorktreeRemoved(repo)) => {
                 eprintln!(
                     "{}",
                     crate::styling::info_message("Current worktree was removed, recovering...")
                 );
                 Ok((repo, true))
             }
+            Some(Recovered::DirectoryRemoved { repo, worktree }) => {
+                eprintln!(
+                    "{}",
+                    crate::styling::info_message(format!(
+                        "Current directory was removed; running from worktree root @ {}",
+                        format_path_for_display(&worktree)
+                    ))
+                );
+                Ok((repo, false))
+            }
             None => Err(err),
         },
+    }
+}
+
+/// What deleted-CWD recovery found.
+enum Recovered {
+    /// The worktree holding the CWD is gone; the repository is its owner,
+    /// opened from wherever the ancestor walk found it.
+    WorktreeRemoved(Repository),
+    /// Only a directory inside a live worktree is gone; the repository is
+    /// opened at that worktree's root, so it remains the current worktree.
+    DirectoryRemoved { repo: Repository, worktree: PathBuf },
+}
+
+impl Recovered {
+    fn into_repo(self) -> Repository {
+        match self {
+            Recovered::WorktreeRemoved(repo) | Recovered::DirectoryRemoved { repo, .. } => repo,
+        }
     }
 }
 
@@ -60,7 +96,7 @@ where
 pub fn cwd_removed_hint() -> Option<String> {
     let repo = Repository::current()
         .ok()
-        .or_else(recover_from_deleted_cwd)?;
+        .or_else(|| recover_from_deleted_cwd().map(Recovered::into_repo))?;
     Some(hint_for_repo(&repo))
 }
 
@@ -85,13 +121,13 @@ fn hint_for_repo(repo: &Repository) -> String {
 
 /// Attempt to recover a repository when the current directory has been deleted.
 ///
-/// Returns `Some(Repository)` if:
+/// Returns `Some` if:
 /// 1. `std::env::current_dir()` fails or returns a non-existent path (CWD is gone)
 /// 2. `$PWD` points to a path whose ancestor contains a git repository
-/// 3. The deleted path was actually a worktree of that repository
+/// 3. The deleted path was, or was inside, a worktree of that repository
 ///
 /// Returns `None` if CWD is fine or recovery fails at any step.
-fn recover_from_deleted_cwd() -> Option<Repository> {
+fn recover_from_deleted_cwd() -> Option<Recovered> {
     // If current_dir succeeds and the directory exists, nothing to recover from.
     // On Windows, current_dir() may succeed even after the directory is removed
     // (the process handle keeps it alive), so also check existence on disk.
@@ -111,11 +147,11 @@ fn recover_from_deleted_cwd() -> Option<Repository> {
 ///
 /// Walks up from `deleted_path` checking each existing ancestor (and its immediate
 /// children) for git repositories. Each candidate repo is validated with
-/// `was_worktree_of` to ensure the deleted path actually belonged to it.
+/// `classify` to ensure the deleted path actually belonged to it.
 ///
 /// This handles both sibling layouts (worktree next to repo) and nested layouts
 /// (worktree inside repo) without needing to know the template structure.
-fn recover_from_path(deleted_path: &Path) -> Option<Repository> {
+fn recover_from_path(deleted_path: &Path) -> Option<Recovered> {
     let mut candidate = deleted_path.parent()?;
     loop {
         if candidate.is_dir() {
@@ -135,17 +171,17 @@ fn recover_from_path(deleted_path: &Path) -> Option<Repository> {
 }
 
 /// Look for a git repository at `dir` or its immediate children that recognizes
-/// `deleted_path` as a (former) worktree.
+/// `deleted_path` as (inside) one of its worktrees.
 ///
 /// Matches `.git` **directories** (main worktrees) and bare repositories, not
 /// `.git` files (which are linked worktrees — we need the repository that owns
 /// the worktree to recover).
-fn find_validated_repo_near(dir: &Path, deleted_path: &Path) -> Option<Repository> {
+fn find_validated_repo_near(dir: &Path, deleted_path: &Path) -> Option<Recovered> {
     // Check the directory itself first
     if let Some(repo) = try_repo_at(dir)
-        && was_worktree_of(&repo, deleted_path)
+        && let Some(recovered) = classify(repo, deleted_path)
     {
-        return Some(repo);
+        return Some(recovered);
     }
 
     // Check immediate children for either shape, which is where a sibling
@@ -157,9 +193,9 @@ fn find_validated_repo_near(dir: &Path, deleted_path: &Path) -> Option<Repositor
     for entry in entries.flatten() {
         if entry.file_type().ok().is_some_and(|ft| ft.is_dir())
             && let Some(repo) = try_repo_at(&entry.path())
-            && was_worktree_of(&repo, deleted_path)
+            && let Some(recovered) = classify(repo, deleted_path)
         {
-            return Some(repo);
+            return Some(recovered);
         }
     }
 
@@ -184,20 +220,40 @@ fn try_repo_at(dir: &Path) -> Option<Repository> {
     }
 }
 
-/// Check if the deleted path was a worktree of the given repository.
+/// Decide what `deleted_path` was to `repo`: inside a worktree that is gone,
+/// inside one that still exists, or neither (`None`).
+fn classify(repo: Repository, deleted_path: &Path) -> Option<Recovered> {
+    let wt = containing_worktree(&repo, deleted_path)?;
+    let worktree = wt.path.clone();
+    // A prunable entry whose directory was recreated is still a removed
+    // worktree: the directory exists but is no longer that checkout.
+    if !wt.is_prunable() && worktree.is_dir() {
+        let repo = Repository::at(&worktree).ok()?;
+        Some(Recovered::DirectoryRemoved { repo, worktree })
+    } else {
+        Some(Recovered::WorktreeRemoved(repo))
+    }
+}
+
+/// The worktree of `repo` that `deleted_path` is, or is inside.
 ///
 /// Uses `list_worktrees()` which includes prunable entries — a deleted worktree
 /// directory will show up as prunable, confirming it belonged to this repo.
 ///
 /// Also matches when `deleted_path` is a subdirectory of a worktree (the shell
-/// may have been deeper than the worktree root when it was removed).
-fn was_worktree_of(repo: &Repository, deleted_path: &Path) -> bool {
-    repo.list_worktrees().is_ok_and(|worktrees| {
-        worktrees.iter().any(|wt| {
+/// may have been deeper than the worktree root when it was removed). Where
+/// worktrees nest (`.worktrees/feature` inside the main worktree), the deepest
+/// match is the one that held the CWD.
+fn containing_worktree(repo: &Repository, deleted_path: &Path) -> Option<WorktreeInfo> {
+    repo.list_worktrees()
+        .ok()?
+        .iter()
+        .filter(|wt| {
             deleted_path.starts_with(&wt.path)
                 || (wt.is_prunable() && paths_match(&wt.path, deleted_path))
         })
-    })
+        .max_by_key(|wt| wt.path.components().count())
+        .cloned()
 }
 
 /// Compare worktree paths, accounting for the fact that the deleted path
@@ -294,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn test_was_worktree_of_finds_existing_worktree() {
+    fn test_containing_worktree_finds_existing_worktree() {
         let tmp = test_tempdir();
         let base = dunce::canonicalize(tmp.path()).unwrap();
         let test = TestRepo::at(&base.join("repo"));
@@ -307,14 +363,17 @@ mod tests {
             .run_command(&["worktree", "add", &wt_str, "-b", "feature"])
             .unwrap();
 
-        assert!(was_worktree_of(&test.repo, &wt_path));
+        assert_eq!(
+            containing_worktree(&test.repo, &wt_path).map(|wt| wt.path),
+            Some(wt_path)
+        );
     }
 
     #[test]
-    fn test_was_worktree_of_rejects_unknown_path() {
+    fn test_containing_worktree_rejects_unknown_path() {
         let test = TestRepo::with_initial_commit();
         let unknown = PathBuf::from("/nonexistent/unknown");
-        assert!(!was_worktree_of(&test.repo, &unknown));
+        assert!(containing_worktree(&test.repo, &unknown).is_none());
     }
 
     #[test]
@@ -330,10 +389,25 @@ mod tests {
         let test = TestRepo::new();
         let recovered_repo = test.repo.clone();
         let (_, recovered) = or_recover(Err(anyhow::anyhow!("CWD missing")), move || {
-            Some(recovered_repo)
+            Some(Recovered::WorktreeRemoved(recovered_repo))
         })
         .unwrap();
         assert!(recovered);
+    }
+
+    /// A deleted directory inside a live worktree leaves that worktree as the
+    /// command's source, so the caller must not treat it as recovered (which
+    /// would skip pre-switch hooks and blank `{{ base }}`).
+    #[test]
+    fn test_or_recover_directory_removed_is_not_recovered() {
+        let test = TestRepo::new();
+        let repo = test.repo.clone();
+        let worktree = test.path().to_path_buf();
+        let (_, recovered) = or_recover(Err(anyhow::anyhow!("CWD missing")), move || {
+            Some(Recovered::DirectoryRemoved { repo, worktree })
+        })
+        .unwrap();
+        assert!(!recovered);
     }
 
     #[test]
@@ -362,6 +436,64 @@ mod tests {
 
         // recover_from_path should find the parent repo
         assert!(recover_from_path(&wt_path).is_some());
+    }
+
+    /// Deleting a subdirectory of a linked worktree that still exists is not a
+    /// removed worktree: recovery reopens the repository at that worktree, so
+    /// it stays the current worktree.
+    #[test]
+    fn test_recover_from_path_subdir_of_live_worktree() {
+        let tmp = test_tempdir();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let test = TestRepo::at(&base.join("repo"));
+        test.commit("init");
+
+        let wt_path = base.join("feature-wt");
+        let wt_str = wt_path.to_string_lossy();
+        test.repo
+            .run_command(&["worktree", "add", &wt_str, "-b", "feature"])
+            .unwrap();
+
+        // The worktree stays; only the directory the shell was in goes.
+        let deleted = wt_path.join("target").join("debug");
+
+        match recover_from_path(&deleted) {
+            Some(Recovered::DirectoryRemoved { repo, worktree }) => {
+                assert_eq!(worktree, wt_path);
+                assert_eq!(
+                    dunce::canonicalize(repo.current_worktree().root().unwrap()).unwrap(),
+                    wt_path
+                );
+            }
+            Some(Recovered::WorktreeRemoved(_)) => {
+                panic!("a live worktree was reported as removed")
+            }
+            None => panic!("recovery should find the live worktree"),
+        }
+    }
+
+    /// With a linked worktree nested inside the main worktree, the main
+    /// worktree's path is also a prefix of the deleted path. The deepest match
+    /// is the worktree that held the CWD, and it is gone.
+    #[test]
+    fn test_recover_from_path_nested_worktree_is_removed() {
+        let tmp = test_tempdir();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let test = TestRepo::at(&base.join("myrepo"));
+        test.commit("init");
+
+        let wt_path = test.path().join(".worktrees").join("feature");
+        std::fs::create_dir_all(wt_path.parent().unwrap()).unwrap();
+        let wt_str = wt_path.to_string_lossy();
+        test.repo
+            .run_command(&["worktree", "add", &wt_str, "-b", "feature"])
+            .unwrap();
+        std::fs::remove_dir_all(&wt_path).unwrap();
+
+        assert!(matches!(
+            recover_from_path(&wt_path.join("src")),
+            Some(Recovered::WorktreeRemoved(_))
+        ));
     }
 
     #[test]
@@ -404,7 +536,7 @@ mod tests {
         std::fs::remove_dir_all(&wt_b).unwrap();
 
         // Recovery should find beta's repo, not alpha's
-        let recovered = recover_from_path(&wt_b).unwrap();
+        let recovered = recover_from_path(&wt_b).unwrap().into_repo();
         assert_eq!(
             dunce::canonicalize(recovered.repo_path().unwrap()).unwrap(),
             base.join("beta")
@@ -446,8 +578,9 @@ mod tests {
 
         std::fs::remove_dir_all(&wt_path).unwrap();
 
-        let recovered =
-            recover_from_path(&wt_path).expect("recovery should find the bare repository");
+        let recovered = recover_from_path(&wt_path)
+            .expect("recovery should find the bare repository")
+            .into_repo();
         assert_eq!(recovered.git_common_dir(), test.bare_repo_path());
     }
 
