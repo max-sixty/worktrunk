@@ -655,6 +655,9 @@ fn handle_plugins_command(action: ConfigPluginsCommand, yes: bool) -> anyhow::Re
 }
 
 fn handle_list_command(args: ListArgs) -> anyhow::Result<()> {
+    if args.metadata_only && !matches!(args.format, OutputFormat::Json) {
+        anyhow::bail!("--metadata-only requires --format=json");
+    }
     match args.subcommand {
         Some(ListSubcommand::Statusline {
             format,
@@ -679,6 +682,9 @@ fn handle_list_command(args: ListArgs) -> anyhow::Result<()> {
         }
         None => {
             let (repo, _recovered) = current_or_recover()?;
+            if args.metadata_only {
+                return commands::list::handle_list_metadata(&repo);
+            }
             handle_list(
                 repo,
                 args.format,

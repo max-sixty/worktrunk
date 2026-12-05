@@ -2298,7 +2298,7 @@ where
 ///
 /// `main_worktree_id` is `None` when the repo has no main worktree (a bare repo
 /// with no worktree on the default branch); the middle tier is then simply empty.
-fn sort_worktrees_with_cache<'a>(
+pub(super) fn sort_worktrees_with_cache<'a>(
     mut worktrees: Vec<(&'a WorktreeInfo, WorktreeRef)>,
     main_worktree_id: Option<&WorktreeId>,
     current_worktree_id: Option<&WorktreeId>,

@@ -494,6 +494,19 @@ Presentation only — every value here renders facts that appear elsewhere in th
 
 Missing a field that would be generally useful? [Open an issue](https://github.com/max-sixty/worktrunk/issues).
 
+### Lightweight worktree inventory
+
+`wt list --format=json --metadata-only` provides candidates for pickers and
+other tools that need worktree locations without collecting status, divergence,
+or merge information. The output has an `items` array of worktree rows.
+Each row contains `branch` (null for a detached checkout) and a `worktree`
+object with `path`, `main`, and `current`. The flags identify the primary
+worktree and the checkout the command ran from.
+
+The inventory has the same worktree order as the full listing. It always
+uses this shape, regardless of `[list] json-schema` and `[list] columns`.
+Branch-only rows are excluded.
+
 ## See also
 
 - [`wt switch`](/switch/) — Switch worktrees or open interactive picker
@@ -515,6 +528,9 @@ Options:
 
           [default: table]
           [possible values: table, json]
+
+      --metadata-only
+          Show only worktree identity fields (JSON only)
 
       --branches
           Include branches without worktrees

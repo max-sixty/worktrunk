@@ -466,6 +466,13 @@ pub(crate) struct ListArgs {
     #[arg(long, value_enum, default_value = "table")]
     pub(crate) format: OutputFormat,
 
+    /// Show only worktree identity fields (JSON only)
+    #[arg(
+        long,
+        conflicts_with_all = ["branches", "remotes", "full", "progressive", "no_progressive"]
+    )]
+    pub(crate) metadata_only: bool,
+
     /// Include branches without worktrees
     #[arg(long)]
     pub(crate) branches: bool,
@@ -1272,6 +1279,19 @@ Presentation only — every value here renders facts that appear elsewhere in th
 `[list] json-schema = 1` selects the retired schema-1 format, a bare array of rows; https://github.com/max-sixty/worktrunk/blob/v0.83.0/docs/src/content/docs/list.md#schema-1 maps its fields to schema 2.
 
 Missing a field that would be generally useful? Open an issue at https://github.com/max-sixty/worktrunk.
+
+### Lightweight worktree inventory
+
+`wt list --format=json --metadata-only` provides candidates for pickers and
+other tools that need worktree locations without collecting status, divergence,
+or merge information. The output has an `items` array of worktree rows.
+Each row contains `branch` (null for a detached checkout) and a `worktree`
+object with `path`, `main`, and `current`. The flags identify the primary
+worktree and the checkout the command ran from.
+
+The inventory has the same worktree order as the full listing. It always
+uses this shape, regardless of `[list] json-schema` and `[list] columns`.
+Branch-only rows are excluded.
 
 ## See also
 

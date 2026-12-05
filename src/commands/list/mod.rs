@@ -224,6 +224,55 @@ pub fn handle_list(
     Ok(())
 }
 
+pub(crate) fn handle_list_metadata(repo: &Repository) -> anyhow::Result<()> {
+    use std::path::Path;
+
+    use serde::Serialize;
+    use worktrunk::git::{NULL_OID, WorktreeId};
+
+    #[derive(Serialize)]
+    struct Inventory<'a> {
+        items: Vec<Item<'a>>,
+    }
+
+    #[derive(Serialize)]
+    struct Item<'a> {
+        branch: Option<&'a str>,
+        worktree: Worktree<'a>,
+    }
+
+    #[derive(Serialize)]
+    struct Worktree<'a> {
+        path: &'a Path,
+        main: bool,
+        current: bool,
+    }
+
+    let worktrees = repo.list_worktrees()?;
+    let subjects = worktrees.iter().map(|wt| (wt, wt.worktree_ref())).collect();
+    let primary = repo.primary_worktree()?.map(WorktreeId::new);
+    let current = repo.current_worktree().root().ok().map(WorktreeId::new);
+    let heads: Vec<_> = worktrees
+        .iter()
+        .map(|wt| wt.head.as_str())
+        .filter(|head| *head != NULL_OID)
+        .collect();
+    let commits = repo.commit_details_many(&heads).unwrap_or_default();
+    let items =
+        collect::sort_worktrees_with_cache(subjects, primary.as_ref(), current.as_ref(), &commits)
+            .into_iter()
+            .map(|(wt, subject)| Item {
+                branch: wt.branch.as_deref(),
+                worktree: Worktree {
+                    path: &wt.path,
+                    main: primary.as_ref() == Some(subject.id()),
+                    current: current.as_ref() == Some(subject.id()),
+                },
+            })
+            .collect();
+    print_json(&Inventory { items })
+}
+
 /// Resolve `[list] json-schema` (per-project resolved config) to 1 or 2.
 ///
 /// Unset defaults to schema 2; an out-of-range value warns and defaults to
