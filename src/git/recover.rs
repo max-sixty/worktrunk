@@ -232,12 +232,14 @@ fn try_repo_at(dir: &Path) -> Option<Repository> {
 fn classify(repo: Repository, deleted_path: &Path) -> Option<Recovered> {
     let wt = containing_worktree(&repo, deleted_path)?;
     let worktree = wt.path.clone();
-    // Git lists the main worktree first; a bare repository has none.
-    let is_main = repo
-        .list_worktrees()
-        .ok()
-        .and_then(|worktrees| worktrees.first())
-        .is_some_and(|main| !main.bare && main.path == worktree);
+    // Git lists the main worktree first. `list_worktrees` drops a bare
+    // repository's entry, so there the first entry is a linked worktree.
+    let is_main = !repo.is_bare().unwrap_or(false)
+        && repo
+            .list_worktrees()
+            .ok()
+            .and_then(|worktrees| worktrees.first())
+            .is_some_and(|main| main.path == worktree);
     // A prunable entry whose directory was recreated is still a removed
     // worktree: the directory exists but is no longer that checkout.
     if !is_main && !wt.is_prunable() && worktree.is_dir() {
@@ -620,6 +622,23 @@ mod tests {
             .expect("recovery should find the bare repository")
             .into_repo();
         assert_eq!(recovered.git_common_dir(), test.bare_repo_path());
+    }
+
+    /// A bare repository has no main worktree, so its first linked worktree
+    /// (usually the default branch's) recovers at its root like any other.
+    #[test]
+    fn test_recover_from_path_bare_repo_first_worktree_subdir_deleted() {
+        let test = BareRepoTest::new();
+        let wt_path = test.create_worktree("main", "main");
+        test.commit_in(&wt_path, "init");
+        let deleted = wt_path.join("target").join("debug");
+        std::fs::create_dir_all(&deleted).unwrap();
+        std::fs::remove_dir_all(&deleted).unwrap();
+
+        assert!(matches!(
+            recover_from_path(&deleted),
+            Some(Recovered::DirectoryRemoved { worktree, .. }) if worktree == wt_path
+        ));
     }
 
     #[test]
