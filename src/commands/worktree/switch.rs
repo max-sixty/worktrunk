@@ -703,6 +703,35 @@ fn resolve_ref_shortcut_target(
     resolve_remote_ref(repo, forge, number, create, url_host.as_deref()).map(Some)
 }
 
+/// `--base` matched nothing. The error names the default branch and the
+/// other local branches, so the retry can pass one of them or `^`.
+///
+/// A listing that itself fails still reports the missing name: the branch
+/// list is a hint, not the failure.
+fn unresolved_base(repo: &Repository, reference: String) -> GitError {
+    let local = repo.local_branches().ok();
+    let default_branch = repo.default_branch_hint().filter(|name| {
+        local
+            .as_ref()
+            .is_some_and(|branches| branches.iter().any(|branch| branch.name == *name))
+    });
+    let other_local_branches = local
+        .map(|branches| {
+            branches
+                .iter()
+                .map(|branch| branch.name.clone())
+                .filter(|name| Some(name) != default_branch.as_ref() && *name != reference)
+                .collect()
+        })
+        .unwrap_or_default();
+    GitError::ReferenceNotFound {
+        reference,
+        flag: Some("--base"),
+        default_branch,
+        other_local_branches,
+    }
+}
+
 /// Decide how a new worktree for `branch` gets created, validating
 /// `--create` and `--base`.
 ///
@@ -719,11 +748,7 @@ fn creation_method(
         Some(base_str) if create => {
             let (resolved, upstream) = resolve_base_ref(repo, base_str)?;
             if !repo.ref_exists(&resolved)? {
-                return Err(GitError::ReferenceNotFound {
-                    reference: resolved,
-                    flag: Some("--base"),
-                }
-                .into());
+                return Err(unresolved_base(repo, resolved).into());
             }
             (Some(resolved), upstream)
         }

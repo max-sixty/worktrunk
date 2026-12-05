@@ -489,10 +489,19 @@ pub enum GitError {
         name: String,
     },
     /// Reference not found where any commit-ish is accepted.
+    ///
+    /// `default_branch` and `other_local_branches` are set only by the
+    /// `--base` caller, which holds the repository. The other caller
+    /// (`require_target_ref`) leaves both empty, and the hint stays off.
     ReferenceNotFound {
         reference: String,
         /// The argument that supplied the reference, when it was an option.
         flag: Option<&'static str>,
+        /// The repository's default branch, when the caller knows it.
+        default_branch: Option<String>,
+        /// The other local branches, in inventory order, excluding the
+        /// default branch and `reference` itself.
+        other_local_branches: Vec<String>,
     },
     /// Persisted `worktrunk.default-branch` points at a branch that no longer
     /// resolves locally. Surfaced when a command would use the default branch
@@ -862,7 +871,9 @@ impl GitError {
             GitError::InvalidBranchName { name } => {
                 cformat!("Invalid branch name <bold>{name}</>")
             }
-            GitError::ReferenceNotFound { reference, flag } => {
+            GitError::ReferenceNotFound {
+                reference, flag, ..
+            } => {
                 let context = flag
                     .map(|flag| cformat!(" (<bold>{flag}</>)"))
                     .unwrap_or_default();
@@ -1217,9 +1228,22 @@ impl GitError {
                 write!(f, "{}\n{}", error_message(&title), hint_message(hint))
             }
 
-            GitError::InvalidBranchName { .. } | GitError::ReferenceNotFound { .. } => {
+            GitError::InvalidBranchName { .. } => {
                 let title = self.title();
                 write!(f, "{}", error_message(&title))
+            }
+
+            GitError::ReferenceNotFound {
+                default_branch,
+                other_local_branches,
+                ..
+            } => {
+                let title = self.title();
+                write!(f, "{}", error_message(&title))?;
+                if let Some(hint) = unresolved_ref_hint(default_branch, other_local_branches) {
+                    write!(f, "\n{}", hint_message(hint))?;
+                }
+                Ok(())
             }
 
             GitError::StaleDefaultBranch { .. } => {
@@ -1816,6 +1840,43 @@ impl GitError {
                 write!(f, "{}", error_message(message))
             }
         }
+    }
+}
+
+/// The hint under an unresolved commit-ish: the default branch, then the
+/// other local branches.
+///
+/// `None` when the caller supplied neither, which is every caller except
+/// `wt switch --base`. The missing name is already the title, so it is not
+/// repeated here.
+fn unresolved_ref_hint(
+    default_branch: &Option<String>,
+    other_local_branches: &[String],
+) -> Option<String> {
+    let default = default_branch
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .map(|name| cformat!("<bold>{name}</> (the default branch, also <underline>--base ^</>)"));
+    if default.is_none() && other_local_branches.is_empty() {
+        return None;
+    }
+    const MAX_SHOWN: usize = 8;
+    let shown = other_local_branches
+        .iter()
+        .take(MAX_SHOWN)
+        .map(|name| cformat!("<bold>{name}</>"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rest = other_local_branches.len().saturating_sub(MAX_SHOWN);
+    let others = if rest == 0 {
+        shown
+    } else {
+        format!("{shown}, and {rest} more")
+    };
+    match (default, others.is_empty()) {
+        (Some(default), true) => Some(cformat!("Local branches: {default}")),
+        (Some(default), false) => Some(cformat!("Local branches: {default}; also {others}")),
+        (None, _) => Some(cformat!("Local branches: {others}")),
     }
 }
 
