@@ -94,16 +94,10 @@ use crate::output::DirectivePassthrough;
 use super::hook_filter::{ParsedFilter, selected_hook_configs};
 use worktrunk::config::HookSource;
 
-/// Prepare hook steps from both user and project configs, preserving pipeline
-/// structure, and verify any name filter matched at least one command.
-/// Returns the steps (possibly empty if no hooks are configured).
-///
-/// Collects steps from user config first, then project config, applying the
-/// name filter to individual commands within each step. The filter supports
-/// source prefixes: `user:foo` or `project:foo` to run only from one source.
-///
-/// Shared by foreground, background registration, and dry-run so each path
-/// produces the same "no commands matched" error when a filter mismatches.
+/// Prepare selected hooks in user-then-project order, preserving pipeline structure.
+/// A bare source filter (`user:` or `project:`) selects all hooks from that
+/// source, including an empty set. A selection that names a hook and matches
+/// nothing is an error. Foreground, background, and dry-run share this rule.
 pub(crate) fn prepare_and_check(
     ctx: &CommandContext,
     user_config: Option<&CommandConfig>,
@@ -115,15 +109,10 @@ pub(crate) fn prepare_and_check(
     let selected = selected_hook_configs(user_config, project_config, name_filters);
     let result = prepare_selected(&selected, ctx, extra_vars, hook_type)?;
 
-    // Every surviving step keeps at least one command, so an empty result
-    // under a non-empty filter means nothing matched.
-    if !name_filters.is_empty() && result.is_empty() {
-        return Err(no_matching_commands_error(
-            hook_type,
-            name_filters,
-            user_config,
-            project_config,
-        ));
+    if result.is_empty()
+        && let Some(error) = missing_named_hook_error(name_filters, user_config, project_config)
+    {
+        return Err(error);
     }
 
     Ok(result)
@@ -148,61 +137,18 @@ pub(crate) fn prepare_selected(
     Ok(out)
 }
 
-/// Build the error for a filter that matched no commands.
-///
-/// A bare source filter (`user:` / `project:`) asks for every hook from one
-/// source rather than naming a command, so a miss means that source
-/// configures no hooks of this type — there is no name to have misspelled.
-/// That gets [`worktrunk::git::GitError::HookSourceNotConfigured`], pointing
-/// at the other source; a filter that did name a command gets
-/// [`worktrunk::git::GitError::HookCommandNotFound`], listing the available
-/// names across the filters' source scopes.
-fn no_matching_commands_error(
-    hook_type: HookType,
+/// Explain an empty selection only if the filter list contains a name.
+fn missing_named_hook_error(
     name_filters: &[String],
     user_config: Option<&CommandConfig>,
     project_config: Option<&CommandConfig>,
-) -> anyhow::Error {
-    // Show the combined filter string in the error
-    let filter_display = name_filters.join(", ");
-
-    let parsed_filters: Vec<ParsedFilter<'_>> = name_filters
+) -> Option<anyhow::Error> {
+    let parsed_filters: Vec<_> = name_filters
         .iter()
         .map(|f| ParsedFilter::parse(f))
         .collect();
-
-    let configured = |source: HookSource| {
-        let config = match source {
-            HookSource::User => user_config,
-            HookSource::Project => project_config,
-        };
-        config.is_some_and(|c| c.commands().next().is_some())
-    };
-    // Only when every filter is a bare source. A list that also names a
-    // command asked about that name, and answering about a source instead
-    // would leave the name unmentioned and offer an invocation nobody typed —
-    // so a mixed list falls through to `HookCommandNotFound`, which lists what
-    // is available across the scopes the filters named.
-    let all_bare = parsed_filters.iter().all(|f| f.name.is_empty());
-    if let Some(source) = all_bare
-        .then(|| {
-            parsed_filters
-                .iter()
-                .filter_map(|f| f.source)
-                .find(|source| !configured(*source))
-        })
-        .flatten()
-    {
-        let other = match source {
-            HookSource::User => HookSource::Project,
-            HookSource::Project => HookSource::User,
-        };
-        return worktrunk::git::GitError::HookSourceNotConfigured {
-            source: source.to_string(),
-            hook_type,
-            other_source: configured(other).then(|| other.to_string()),
-        }
-        .into();
+    if parsed_filters.iter().all(|f| f.name.is_empty()) {
+        return None;
     }
 
     let mut available = Vec::new();
@@ -224,11 +170,13 @@ fn no_matching_commands_error(
         }));
     }
 
-    worktrunk::git::GitError::HookCommandNotFound {
-        name: filter_display,
-        available,
-    }
-    .into()
+    Some(
+        worktrunk::git::GitError::HookCommandNotFound {
+            name: name_filters.join(", "),
+            available,
+        }
+        .into(),
+    )
 }
 
 /// Coordinates background hook announcements within a single `wt` command.
