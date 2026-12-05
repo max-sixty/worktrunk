@@ -995,6 +995,38 @@ fn test_switch_create_unresolved_base_names_origin_head(mut repo: TestRepo) {
     );
 }
 
+/// A default branch that exists only on one remote is still named.
+///
+/// `--base main` and `--base ^` both work when local `main` was deleted and
+/// `origin/main` plus `origin/HEAD` remain. The hint used to print nothing,
+/// because it required a local branch.
+#[rstest]
+fn test_switch_create_unresolved_base_names_remote_only_default(
+    #[from(repo_with_remote)] repo: TestRepo,
+) {
+    repo.run_git(&["checkout", "--detach"]);
+    repo.run_git(&["branch", "-D", "main"]);
+
+    let output = repo
+        .wt_command()
+        .args(["switch", "--create", "topic", "--base", "fork"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let plain = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .to_string();
+    let hint = plain
+        .lines()
+        .find(|line| line.contains("default branch"))
+        .unwrap_or_else(|| panic!("no default-branch hint in: {plain}"));
+    assert!(
+        hint.contains("The default branch is main"),
+        "hint must name the remote-only default branch: {hint}"
+    );
+}
+
 /// A path naming a directory that holds no worktree is reported as a directory,
 /// not as a missing branch — and, unlike a name that could be one, carries no
 /// `--create` suggestion, since git rejects a path spelling as a branch name.

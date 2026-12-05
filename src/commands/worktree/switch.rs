@@ -706,12 +706,16 @@ fn resolve_ref_shortcut_target(
 /// `--base` matched nothing. The error names the default branch, so the
 /// retry can pass it or `^`, and points at the command that lists the rest.
 ///
-/// A name that is not a local branch is left out: the hint would then name a
-/// branch `--base` cannot use. A lookup that itself fails still reports the
-/// missing name: the hint is not the failure.
+/// A name `--base` could not resolve is left out: the hint would then name a
+/// branch the retry cannot use. `--base` takes a local branch, or a branch on
+/// exactly one remote, the same rule `resolve_base_ref` applies. A lookup that
+/// itself fails still reports the missing name: the hint is not the failure.
 fn unresolved_base(repo: &Repository, reference: String) -> GitError {
     let default_branch = repo.default_branch_hint().filter(|name| {
-        name != &reference && repo.branch(name).exists_locally().unwrap_or(false)
+        let branch = repo.branch(name);
+        name != &reference
+            && (branch.exists_locally().unwrap_or(false)
+                || branch.remotes().is_ok_and(|remotes| remotes.len() == 1))
     });
     GitError::ReferenceNotFound {
         reference,
