@@ -543,6 +543,45 @@ fn test_list_json_with_metadata(mut repo: TestRepo) {
 /// orthogonal facts. Pins the full shape, including the absence rule (locked
 /// reason present, integration null vs absent).
 #[rstest]
+fn test_list_metadata_only_matches_full_worktree_identities(mut repo: TestRepo) {
+    let current = setup_timestamped_worktrees(&mut repo);
+    let list = |metadata_only| {
+        let mut cmd = repo.wt_command();
+        cmd.current_dir(&current).args(["list", "--format=json"]);
+        if metadata_only {
+            cmd.arg("--metadata-only");
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    let full = list(false);
+    let expected: Vec<_> = full["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row.get("worktree").is_some())
+        .map(|row| {
+            serde_json::json!({
+                "branch": row["branch"],
+                "worktree": {
+                    "path": row["worktree"]["path"],
+                    "main": row["worktree"]["main"],
+                    "current": row["worktree"]["current"],
+                },
+            })
+        })
+        .collect();
+    assert_eq!(expected[0]["branch"], "feature-current");
+    assert_eq!(list(true), serde_json::json!({ "items": expected }));
+}
+
+#[rstest]
 fn test_list_json_schema_2_envelope(mut repo: TestRepo) {
     repo.add_worktree("feature-detached");
     repo.add_worktree("locked-feature");

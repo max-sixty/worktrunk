@@ -466,6 +466,14 @@ pub(crate) struct ListArgs {
     #[arg(long, value_enum, default_value = "table")]
     pub(crate) format: OutputFormat,
 
+    /// List worktree identities without collecting status
+    #[arg(
+        long,
+        hide = true,
+        conflicts_with_all = ["branches", "remotes", "full", "progressive", "no_progressive"]
+    )]
+    pub(crate) metadata_only: bool,
+
     /// Include branches without worktrees
     #[arg(long)]
     pub(crate) branches: bool,

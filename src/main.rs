@@ -678,7 +678,13 @@ fn handle_list_command(args: ListArgs) -> anyhow::Result<()> {
             commands::statusline::run(effective_format)
         }
         None => {
+            if args.metadata_only && !matches!(args.format, OutputFormat::Json) {
+                anyhow::bail!("--metadata-only requires --format=json");
+            }
             let (repo, _recovered) = current_or_recover()?;
+            if args.metadata_only {
+                return commands::list::handle_list_metadata(&repo);
+            }
             handle_list(
                 repo,
                 args.format,
