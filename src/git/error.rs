@@ -1853,11 +1853,12 @@ fn unresolved_ref_hint(
     default_branch: &Option<String>,
     other_local_branches: &[String],
 ) -> Option<String> {
-    let default_branch = default_branch.as_deref().filter(|name| !name.is_empty())?;
-    let default =
-        cformat!("<bold>{default_branch}</> (the default branch, also <underline>--base ^</>)");
-    if other_local_branches.is_empty() {
-        return Some(cformat!("Local branches: {default}"));
+    let default = default_branch
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .map(|name| cformat!("<bold>{name}</> (the default branch, also <underline>--base ^</>)"));
+    if default.is_none() && other_local_branches.is_empty() {
+        return None;
     }
     const MAX_SHOWN: usize = 8;
     let shown = other_local_branches
@@ -1872,7 +1873,11 @@ fn unresolved_ref_hint(
     } else {
         format!("{shown}, and {rest} more")
     };
-    Some(cformat!("Local branches: {default}; also {others}"))
+    match (default, others.is_empty()) {
+        (Some(default), true) => Some(cformat!("Local branches: {default}")),
+        (Some(default), false) => Some(cformat!("Local branches: {default}; also {others}")),
+        (None, _) => Some(cformat!("Local branches: {others}")),
+    }
 }
 
 impl Diagnostic for GitError {

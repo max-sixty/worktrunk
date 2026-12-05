@@ -703,12 +703,6 @@ fn resolve_ref_shortcut_target(
     resolve_remote_ref(repo, forge, number, create, url_host.as_deref()).map(Some)
 }
 
-/// Decide how a new worktree for `branch` gets created, validating
-/// `--create` and `--base`.
-///
-/// Runs after the `pre-switch` hooks, which may fetch the ref `--base` names
-/// or the remote branch `--create` warns about shadowing.
-
 /// `--base` matched nothing. The error names the default branch and the
 /// other local branches, so the retry can pass one of them or `^`.
 ///
@@ -738,6 +732,11 @@ fn unresolved_base(repo: &Repository, reference: String) -> GitError {
     }
 }
 
+/// Decide how a new worktree for `branch` gets created, validating
+/// `--create` and `--base`.
+///
+/// Runs after the `pre-switch` hooks, which may fetch the ref `--base` names
+/// or the remote branch `--create` warns about shadowing.
 fn creation_method(
     repo: &Repository,
     branch: &str,
