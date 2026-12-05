@@ -5,11 +5,18 @@
 //! because git can't resolve the CWD. This module provides recovery by finding the
 //! parent repository from `$PWD` (which shells preserve after directory deletion).
 //!
-//! The same lookup also covers a deleted subdirectory of a worktree that still
-//! exists (`rm -rf target` from inside `target/debug`). That worktree is still
-//! the command's source: recovery reopens the repository at its root and
+//! The same lookup also covers a deleted subdirectory of a linked worktree that
+//! still exists (`rm -rf target` from inside `target/debug`). That worktree is
+//! still the command's source: recovery reopens the repository at its root and
 //! reports no recovery, so `wt switch` runs pre-switch hooks and binds
 //! `{{ base }}` as usual.
+//!
+//! A match on the live main worktree is ambiguous and keeps the removed-worktree
+//! path. `wt remove` and `git worktree remove` prune a linked worktree's admin
+//! entry with its directory, so in a nested layout (`.worktrees/<branch>` inside
+//! the main checkout) a removed worktree leaves only the main worktree as a
+//! prefix match — indistinguishable from a deleted directory of the main
+//! checkout itself.
 
 use std::path::{Path, PathBuf};
 
@@ -24,8 +31,9 @@ use super::{Repository, WorktreeInfo, is_bare_repo_dir};
 ///
 /// Returns `(Repository, recovered)` where `recovered` is `true` if the
 /// worktree holding the CWD was deleted and we recovered by finding the parent
-/// repository. When only a directory inside a live worktree was deleted, the
-/// repository is reopened at that worktree's root and `recovered` is `false`.
+/// repository. When only a directory inside a live linked worktree was deleted,
+/// the repository is reopened at that worktree's root and `recovered` is
+/// `false`.
 ///
 /// Prints an info message when either recovery occurs.
 pub fn current_or_recover() -> anyhow::Result<(Repository, bool)> {
@@ -72,8 +80,8 @@ enum Recovered {
     /// The worktree holding the CWD is gone; the repository is its owner,
     /// opened from wherever the ancestor walk found it.
     WorktreeRemoved(Repository),
-    /// Only a directory inside a live worktree is gone; the repository is
-    /// opened at that worktree's root, so it remains the current worktree.
+    /// Only a directory inside a live linked worktree is gone; the repository
+    /// is opened at that worktree's root, so it remains the current worktree.
     DirectoryRemoved { repo: Repository, worktree: PathBuf },
 }
 
@@ -218,14 +226,21 @@ fn try_repo_at(dir: &Path) -> Option<Repository> {
     }
 }
 
-/// Decide what `deleted_path` was to `repo`: inside a worktree that is gone,
-/// inside one that still exists, or neither (`None`).
+/// Decide what `deleted_path` was to `repo`: inside a linked worktree that
+/// still exists, inside one that is gone (or inside the main worktree, which
+/// the module docs explain), or neither (`None`).
 fn classify(repo: Repository, deleted_path: &Path) -> Option<Recovered> {
     let wt = containing_worktree(&repo, deleted_path)?;
     let worktree = wt.path.clone();
+    // Git lists the main worktree first; a bare repository has none.
+    let is_main = repo
+        .list_worktrees()
+        .ok()
+        .and_then(|worktrees| worktrees.first())
+        .is_some_and(|main| !main.bare && main.path == worktree);
     // A prunable entry whose directory was recreated is still a removed
     // worktree: the directory exists but is no longer that checkout.
-    if !wt.is_prunable() && worktree.is_dir() {
+    if !is_main && !wt.is_prunable() && worktree.is_dir() {
         let repo = Repository::at(&worktree).ok()?;
         Some(Recovered::DirectoryRemoved { repo, worktree })
     } else {
@@ -485,6 +500,33 @@ mod tests {
             .run_command(&["worktree", "add", &wt_str, "-b", "feature"])
             .unwrap();
         std::fs::remove_dir_all(&wt_path).unwrap();
+
+        assert!(matches!(
+            recover_from_path(&wt_path.join("src")),
+            Some(Recovered::WorktreeRemoved(_))
+        ));
+    }
+
+    /// `wt remove` and `git worktree remove` prune a nested worktree's admin
+    /// entry, so only the live main worktree still prefixes the deleted path.
+    /// That match keeps the removed-worktree path rather than treating the
+    /// main worktree as the source.
+    #[test]
+    fn test_recover_from_path_nested_worktree_removed_by_git() {
+        let tmp = test_tempdir();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let test = TestRepo::at(&base.join("myrepo"));
+        test.commit("init");
+
+        let wt_path = test.path().join(".worktrees").join("feature");
+        std::fs::create_dir_all(wt_path.parent().unwrap()).unwrap();
+        let wt_str = wt_path.to_string_lossy();
+        test.repo
+            .run_command(&["worktree", "add", &wt_str, "-b", "feature"])
+            .unwrap();
+        test.repo
+            .run_command(&["worktree", "remove", "--force", &wt_str])
+            .unwrap();
 
         assert!(matches!(
             recover_from_path(&wt_path.join("src")),
