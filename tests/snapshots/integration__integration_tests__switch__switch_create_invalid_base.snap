@@ -39,13 +39,13 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
     WORKTRUNK_TEST_MOCK_CONFIG_DIR: "[TEST_MOCK_CONFIG]"
     WORKTRUNK_TEST_NUSHELL_ENV: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
@@ -65,3 +65,4 @@ exit_code: 1
 
 ----- stderr -----
 [31m✗[39m [31mNo branch, tag, or commit named [1mnonexistent-base[22m ([1m--base[22m)[39m
+[2m↳[22m [2mLocal branches: [1mmain[22m (the default branch, also [4m--base ^[24m); also [1mfeature-a[22m, [1mfeature-b[22m, [1mfeature-c[22m[22m

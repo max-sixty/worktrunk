@@ -924,6 +924,53 @@ fn test_switch_create_with_invalid_base(repo: TestRepo) {
         &["--create", "new-feature", "--base", "nonexistent-base"],
     );
 }
+/// An unresolved `--base` names the default branch and the other local
+/// branches, so the retry can pass `--base <name>` or `--base ^` without
+/// reading `--help`.
+///
+/// The default branch leads. The other local branches follow in the
+/// inventory order, which is commit time and then name, so a fixture that
+/// pins every commit to one timestamp lists them alphabetically. A repo
+/// whose only branch is `main` therefore names `main` and nothing else.
+#[rstest]
+fn test_switch_create_unresolved_base_names_local_branches(repo: TestRepo) {
+    repo.run_git(&["checkout", "-b", "older"]);
+    repo.commit("older");
+    repo.run_git(&["checkout", "main"]);
+    repo.run_git(&["checkout", "-b", "newer"]);
+    repo.commit("newer");
+    repo.run_git(&["checkout", "main"]);
+
+    let output = repo
+        .wt_command()
+        .args(["switch", "--create", "topic", "--base", "fork"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let plain = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .to_string();
+    assert!(
+        plain.contains("No branch, tag, or commit named fork (--base)"),
+        "title lost: {plain}"
+    );
+    let hint = plain
+        .lines()
+        .find(|line| line.contains("default branch"))
+        .unwrap_or_else(|| panic!("no default-branch hint in: {plain}"));
+    let main_at = hint.find("main").expect("hint does not name main");
+    let newer_at = hint.find("newer").expect("hint does not name newer");
+    let older_at = hint.find("older").expect("hint does not name older");
+    assert!(
+        main_at < newer_at && newer_at < older_at,
+        "expected main, then newer, then older: {hint}"
+    );
+    assert!(
+        !hint.contains("fork"),
+        "hint repeated the missing name: {hint}"
+    );
+}
 
 /// A path naming a directory that holds no worktree is reported as a directory,
 /// not as a missing branch — and, unlike a name that could be one, carries no

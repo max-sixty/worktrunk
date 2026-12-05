@@ -578,6 +578,19 @@ impl Repository {
             })
             .clone()
     }
+    /// The default branch a hint can name without waiting on a remote.
+    ///
+    /// The cached `worktrunk.default-branch` when one is set, otherwise the
+    /// local inference. Not the `ls-remote` query `default_branch` falls
+    /// back to: an error path must not add a network round-trip.
+    pub fn default_branch_hint(&self) -> Option<String> {
+        self.config_last("worktrunk.default-branch")
+            .ok()
+            .flatten()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .or_else(|| self.infer_default_branch_locally().ok())
+    }
 
     /// Try to detect default branch from remote.
     fn detect_from_remote(&self) -> RemoteDetection {
@@ -744,6 +757,8 @@ impl Repository {
             return Err(GitError::ReferenceNotFound {
                 reference,
                 flag: None,
+                default_branch: None,
+                other_local_branches: Vec::new(),
             }
             .into());
         }
