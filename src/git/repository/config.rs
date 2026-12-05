@@ -545,13 +545,7 @@ impl Repository {
                 // extra fork on every command, at the cost of surfacing a
                 // clearer error downstream (see GitError::StaleDefaultBranch)
                 // when the configured branch was deleted externally.
-                let configured = self
-                    .config_last("worktrunk.default-branch")
-                    .ok()
-                    .flatten()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
-                if let Some(branch) = configured {
+                if let Some(branch) = self.cached_default_branch_name() {
                     return Some(branch);
                 }
 
@@ -580,16 +574,34 @@ impl Repository {
     }
     /// The default branch a hint can name without waiting on a remote.
     ///
-    /// The cached `worktrunk.default-branch` when one is set, otherwise the
-    /// local inference. Not the `ls-remote` query `default_branch` falls
-    /// back to: an error path must not add a network round-trip.
+    /// The same offline steps `default_branch` uses, so a hint that names
+    /// `--base ^` names the branch `^` resolves to: the cached
+    /// `worktrunk.default-branch`, then the primary remote's local
+    /// `origin/HEAD`, then local inference. Not the `ls-remote` query
+    /// `default_branch` falls back to: an error path must not add a network
+    /// round-trip, and a timed-out detection is not a name a hint can stand
+    /// behind.
     pub fn default_branch_hint(&self) -> Option<String> {
+        self.cached_default_branch_name().or_else(|| {
+            self.primary_remote()
+                .ok()
+                .and_then(|remote| self.local_default_branch(&remote).ok())
+                .or_else(|| self.infer_default_branch_locally().ok())
+        })
+    }
+
+    /// The persisted `worktrunk.default-branch`, when one is set.
+    ///
+    /// Shared by `default_branch` and `default_branch_hint`. Unlike
+    /// [`cached_default_branch`](Self::cached_default_branch), this reads the
+    /// bulk config map, so a value written earlier in the same process is
+    /// visible.
+    fn cached_default_branch_name(&self) -> Option<String> {
         self.config_last("worktrunk.default-branch")
             .ok()
             .flatten()
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty())
-            .or_else(|| self.infer_default_branch_locally().ok())
     }
 
     /// Try to detect default branch from remote.
@@ -758,7 +770,6 @@ impl Repository {
                 reference,
                 flag: None,
                 default_branch: None,
-                other_local_branches: Vec::new(),
             }
             .into());
         }

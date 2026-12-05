@@ -490,18 +490,16 @@ pub enum GitError {
     },
     /// Reference not found where any commit-ish is accepted.
     ///
-    /// `default_branch` and `other_local_branches` are set only by the
-    /// `--base` caller, which holds the repository. The other caller
-    /// (`require_target_ref`) leaves both empty, and the hint stays off.
+    /// `default_branch` is set only by the `--base` caller, which holds the
+    /// repository. The other caller (`require_target_ref`) leaves it empty,
+    /// and the hint stays off. The other refs `--base` accepts are not
+    /// listed: `BranchNotFound` points at `wt list` for the same reason.
     ReferenceNotFound {
         reference: String,
         /// The argument that supplied the reference, when it was an option.
         flag: Option<&'static str>,
         /// The repository's default branch, when the caller knows it.
         default_branch: Option<String>,
-        /// The other local branches, in inventory order, excluding the
-        /// default branch and `reference` itself.
-        other_local_branches: Vec<String>,
     },
     /// Persisted `worktrunk.default-branch` points at a branch that no longer
     /// resolves locally. Surfaced when a command would use the default branch
@@ -1233,14 +1231,10 @@ impl GitError {
                 write!(f, "{}", error_message(&title))
             }
 
-            GitError::ReferenceNotFound {
-                default_branch,
-                other_local_branches,
-                ..
-            } => {
+            GitError::ReferenceNotFound { default_branch, .. } => {
                 let title = self.title();
                 write!(f, "{}", error_message(&title))?;
-                if let Some(hint) = unresolved_ref_hint(default_branch, other_local_branches) {
+                if let Some(hint) = unresolved_ref_hint(default_branch) {
                     write!(f, "\n{}", hint_message(hint))?;
                 }
                 Ok(())
@@ -1843,41 +1837,19 @@ impl GitError {
     }
 }
 
-/// The hint under an unresolved commit-ish: the default branch, then the
-/// other local branches.
+/// The hint under an unresolved `--base`: the default branch, then the
+/// command that lists every ref `--base` accepts.
 ///
-/// `None` when the caller supplied neither, which is every caller except
-/// `wt switch --base`. The missing name is already the title, so it is not
-/// repeated here.
-fn unresolved_ref_hint(
-    default_branch: &Option<String>,
-    other_local_branches: &[String],
-) -> Option<String> {
-    let default = default_branch
-        .as_deref()
-        .filter(|name| !name.is_empty())
-        .map(|name| cformat!("<bold>{name}</> (the default branch, also <underline>--base ^</>)"));
-    if default.is_none() && other_local_branches.is_empty() {
-        return None;
-    }
-    const MAX_SHOWN: usize = 8;
-    let shown = other_local_branches
-        .iter()
-        .take(MAX_SHOWN)
-        .map(|name| cformat!("<bold>{name}</>"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let rest = other_local_branches.len().saturating_sub(MAX_SHOWN);
-    let others = if rest == 0 {
-        shown
-    } else {
-        format!("{shown}, and {rest} more")
-    };
-    match (default, others.is_empty()) {
-        (Some(default), true) => Some(cformat!("Local branches: {default}")),
-        (Some(default), false) => Some(cformat!("Local branches: {default}; also {others}")),
-        (None, _) => Some(cformat!("Local branches: {others}")),
-    }
+/// `None` when the caller supplied no default branch, which is every caller
+/// except `wt switch --base`. The missing name is already the title, so it
+/// is not repeated here. Branch names are underlined: a hint is dim, and
+/// bold's closing sequence clears that dim.
+fn unresolved_ref_hint(default_branch: &Option<String>) -> Option<String> {
+    let name = default_branch.as_deref().filter(|name| !name.is_empty())?;
+    let list_cmd = suggest_command("list", &[], &["--branches", "--remotes"]);
+    Some(cformat!(
+        "The default branch is <underline>{name}</> (also <underline>--base ^</>); to list branches, run <underline>{list_cmd}</>"
+    ))
 }
 
 impl Diagnostic for GitError {

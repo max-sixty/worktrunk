@@ -65,4 +65,4 @@ exit_code: 1
 
 ----- stderr -----
 [31m✗[39m [31mNo branch, tag, or commit named [1mnonexistent-base[22m ([1m--base[22m)[39m
-[2m↳[22m [2mLocal branches: [1mmain[22m (the default branch, also [4m--base ^[24m); also [1mfeature-a[22m, [1mfeature-b[22m, [1mfeature-c[22m[22m
+[2m↳[22m [2mThe default branch is [4mmain[24m (also [4m--base ^[24m); to list branches, run [4mwt list --branches --remotes[24m[22m

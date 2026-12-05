@@ -924,14 +924,14 @@ fn test_switch_create_with_invalid_base(repo: TestRepo) {
         &["--create", "new-feature", "--base", "nonexistent-base"],
     );
 }
-/// An unresolved `--base` names the default branch and the other local
-/// branches, so the retry can pass `--base <name>` or `--base ^` without
-/// reading `--help`.
+/// An unresolved `--base` names the default branch and the command that
+/// lists the rest, so the retry can pass `--base <name>` or `--base ^`
+/// without reading `--help`.
 ///
-/// The default branch leads. The other local branches follow in the
-/// inventory order, which is commit time and then name, so a fixture that
-/// pins every commit to one timestamp lists them alphabetically. A repo
-/// whose only branch is `main` therefore names `main` and nothing else.
+/// The other local branches are not listed. `--base` also accepts remote
+/// branches, tags, and commits, and a partial local inventory would name
+/// some of the legal answers and hide the rest. `wt list` is the same hint
+/// `BranchNotFound` already gives.
 #[rstest]
 fn test_switch_create_unresolved_base_names_local_branches(repo: TestRepo) {
     repo.run_git(&["checkout", "-b", "older"]);
@@ -948,27 +948,50 @@ fn test_switch_create_unresolved_base_names_local_branches(repo: TestRepo) {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1));
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&output.stderr).ansi_strip(),
+        @"✗ No branch, tag, or commit named fork (--base)\n↳ The default branch is main (also --base ^); to list branches, run wt list --branches --remotes\n"
+    );
+}
+
+/// The named default branch is the one `--base ^` resolves to, not the
+/// local guess.
+///
+/// A fresh clone whose `origin/HEAD` is `develop` while `main` also exists
+/// locally used to hint `main`: local inference prefers `main`, and `^`
+/// reads `origin/HEAD` first. The hint reads that same offline ref.
+#[rstest]
+fn test_switch_create_unresolved_base_names_origin_head(mut repo: TestRepo) {
+    repo.run_git(&["checkout", "-b", "develop"]);
+    repo.commit("develop");
+    repo.run_git(&["checkout", "main"]);
+    // The fixture remote, when one exists, only moves origin/HEAD. develop
+    // has to be on that remote first, or set-head has no branch to name.
+    repo.setup_remote("main");
+    repo.run_git(&["push", "origin", "develop"]);
+    repo.run_git(&["remote", "set-head", "origin", "develop"]);
+
+    let output = repo
+        .wt_command()
+        .args(["switch", "--create", "topic", "--base", "fork"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
     let plain = String::from_utf8_lossy(&output.stderr)
         .ansi_strip()
         .to_string();
-    assert!(
-        plain.contains("No branch, tag, or commit named fork (--base)"),
-        "title lost: {plain}"
-    );
     let hint = plain
         .lines()
         .find(|line| line.contains("default branch"))
         .unwrap_or_else(|| panic!("no default-branch hint in: {plain}"));
-    let main_at = hint.find("main").expect("hint does not name main");
-    let newer_at = hint.find("newer").expect("hint does not name newer");
-    let older_at = hint.find("older").expect("hint does not name older");
     assert!(
-        main_at < newer_at && newer_at < older_at,
-        "expected main, then newer, then older: {hint}"
+        hint.contains("The default branch is develop"),
+        "hint must name origin/HEAD, not the local guess: {hint}"
     );
     assert!(
-        !hint.contains("fork"),
-        "hint repeated the missing name: {hint}"
+        !hint.contains("main"),
+        "hint named the locally inferred branch: {hint}"
     );
 }
 
