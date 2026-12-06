@@ -2298,7 +2298,7 @@ pub fn handle_picker(
         let query = out.query.trim().to_string();
         let identifier = resolve_identifier(&action, query, selected_name)?;
 
-        let repo = switch_pipeline_repo(&repo, is_recovered)?;
+        let repo = switch_pipeline_repo(&repo)?;
         // Clone user config out — `SwitchPipeline` takes `&mut UserConfig` (the
         // bare-repo path-fix offer and the shell-integration offer record onto
         // it). Project config is loaded on demand inside the pipeline.
@@ -2662,16 +2662,12 @@ fn resolve_identifier(
 /// caches were primed at picker startup and never invalidated, same
 /// discipline `spawn`'s `rebuild_repo` doc explains): an in-picker alt-x/alt-r
 /// during this session can have removed or added worktrees/branches since.
-/// `Repository::current()` re-discovers from cwd, which fails after a
-/// deleted-CWD recovery, so the recovered arm rebuilds via `Repository::at`
-/// on the already-recovered discovery path instead of reusing the stale
-/// startup snapshot.
-fn switch_pipeline_repo(repo: &Repository, is_recovered: bool) -> anyhow::Result<Repository> {
-    if is_recovered {
-        Repository::at(repo.discovery_path()).context("Failed to switch worktree")
-    } else {
-        Repository::current().context("Failed to switch worktree")
-    }
+/// Rebuilds at `repo`'s discovery path rather than via `Repository::current()`:
+/// after `current_or_recover` handled a deleted CWD, that path is the
+/// recovered location, while the process CWD no longer resolves. This holds
+/// whether the whole worktree or only a subdirectory of it was removed.
+fn switch_pipeline_repo(repo: &Repository) -> anyhow::Result<Repository> {
+    Repository::at(repo.discovery_path()).context("Failed to switch worktree")
 }
 
 #[cfg(test)]
@@ -2903,13 +2899,13 @@ pub mod tests {
         assert!(result.unwrap_err().to_string().contains("no branch name"));
     }
 
-    /// `is_recovered=true` must rebuild rather than reuse `repo`: a worktree
+    /// `switch_pipeline_repo` must rebuild rather than reuse `repo`: a worktree
     /// added after `repo`'s `OnceCell` list is primed must be visible through
     /// the returned `Repository`, and not through the stale one — proving the
     /// fix actually observes post-mutation state instead of just "not
     /// panicking".
     #[test]
-    fn test_switch_pipeline_repo_recovered_rebuilds_fresh() {
+    fn test_switch_pipeline_repo_rebuilds_fresh() {
         let test = worktrunk::testing::TestRepo::with_initial_commit();
         let stale_repo = worktrunk::git::Repository::at(test.path()).unwrap();
         // Prime the worktree-list cache before the mutation, same as the
@@ -2931,16 +2927,33 @@ pub mod tests {
             ])
             .unwrap();
 
-        let fresh_repo = switch_pipeline_repo(&stale_repo, true).unwrap();
+        let fresh_repo = switch_pipeline_repo(&stale_repo).unwrap();
         assert!(
             fresh_repo.worktree_for_branch("feature").unwrap().is_some(),
-            "recovered arm must rebuild fresh so a worktree added after the \
-             startup snapshot was primed is visible"
+            "must rebuild fresh so a worktree added after the startup snapshot was primed is visible"
         );
         assert!(
             stale_repo.worktree_for_branch("feature").unwrap().is_none(),
             "the startup repo's own cache stays stale, confirming the fix \
              rebuilds rather than mutates in place"
+        );
+    }
+
+    /// After `current_or_recover` reopens the repository at a live linked
+    /// worktree's root (a subdirectory of it was deleted under the CWD),
+    /// `switch_pipeline_repo` must rebuild at that recovered path rather than
+    /// rediscover from the process CWD, which no longer resolves.
+    #[test]
+    fn test_switch_pipeline_repo_rebuilds_at_recovered_worktree() {
+        let mut test = worktrunk::testing::TestRepo::with_initial_commit();
+        let wt_path = test.add_worktree("feature");
+        let recovered = worktrunk::git::Repository::at(&wt_path).unwrap();
+
+        let rebuilt = switch_pipeline_repo(&recovered).unwrap();
+        assert_eq!(rebuilt.discovery_path(), wt_path.as_path());
+        assert_eq!(
+            dunce::canonicalize(rebuilt.current_worktree().root().unwrap()).unwrap(),
+            dunce::canonicalize(&wt_path).unwrap()
         );
     }
 
