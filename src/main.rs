@@ -685,6 +685,7 @@ fn handle_list_command(args: ListArgs) -> anyhow::Result<()> {
                 args.branches,
                 args.remotes,
                 args.full,
+                args.minimal,
                 flag_pair(args.progressive, args.no_progressive),
             )
         }
