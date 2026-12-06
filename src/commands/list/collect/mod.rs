@@ -741,6 +741,7 @@ pub enum ShowConfig {
         cli_branches: bool,
         cli_remotes: bool,
         cli_full: bool,
+        cli_minimal: bool,
     },
 }
 
@@ -1027,49 +1028,61 @@ pub fn collect(
     let url_template = url_template_cell.into_inner().flatten();
 
     // Resolve show flags: merge CLI overrides with config (warmed in parallel phase)
-    let (show_branches, show_remotes, show_full, collect_deadline, list_width, progressive_handler) =
-        match show_config {
-            ShowConfig::Resolved {
+    let (
+        show_branches,
+        show_remotes,
+        show_full,
+        minimal,
+        collect_deadline,
+        list_width,
+        progressive_handler,
+    ) = match show_config {
+        ShowConfig::Resolved {
+            show_branches,
+            show_remotes,
+            collect_deadline,
+            list_width,
+            progressive_handler,
+        } => (
+            show_branches,
+            show_remotes,
+            // Picker is the only `Resolved` caller and fetches every field for
+            // its preview tabs regardless of which columns render.
+            true,
+            false,
+            collect_deadline,
+            list_width,
+            progressive_handler,
+        ),
+        ShowConfig::DeferredToParallel {
+            cli_branches,
+            cli_remotes,
+            cli_full,
+            cli_minimal,
+        } => {
+            let config = repo.config();
+            let show_branches = cli_branches || config.list.branches();
+            let show_remotes = cli_remotes || config.list.remotes();
+            // `--minimal` outranks an inherited `[list] full`; clap rejects it
+            // beside `--full`.
+            let show_full = !cli_minimal && (cli_full || config.list.full());
+            // Resolve the collect budget from merged config (--full disables it)
+            let collect_deadline = if show_full {
+                None
+            } else {
+                config.list.timeout().map(|d| std::time::Instant::now() + d)
+            };
+            (
                 show_branches,
                 show_remotes,
+                show_full,
+                cli_minimal,
                 collect_deadline,
-                list_width,
-                progressive_handler,
-            } => (
-                show_branches,
-                show_remotes,
-                // Picker is the only `Resolved` caller and fetches every field for
-                // its preview tabs regardless of which columns render.
-                true,
-                collect_deadline,
-                list_width,
-                progressive_handler,
-            ),
-            ShowConfig::DeferredToParallel {
-                cli_branches,
-                cli_remotes,
-                cli_full,
-            } => {
-                let config = repo.config();
-                let show_branches = cli_branches || config.list.branches();
-                let show_remotes = cli_remotes || config.list.remotes();
-                let show_full = cli_full || config.list.full();
-                // Resolve the collect budget from merged config (--full disables it)
-                let collect_deadline = if show_full {
-                    None
-                } else {
-                    config.list.timeout().map(|d| std::time::Instant::now() + d)
-                };
-                (
-                    show_branches,
-                    show_remotes,
-                    show_full,
-                    collect_deadline,
-                    None,
-                    None,
-                )
-            }
-        };
+                None,
+                None,
+            )
+        }
+    };
 
     // The picker (`wt switch`) drives a skim TUI that owns the terminal while
     // collect runs on a background thread. Any stderr write from collect
@@ -1451,7 +1464,10 @@ pub fn collect(
     };
     // The picker runs `collect` with a handler and no table render; JSON is the
     // remaining handler-less non-table shape.
-    let tasks = if progressive_handler.is_some() {
+    let tasks = if minimal {
+        // `--minimal`: the inventory alone, whatever the columns or config ask.
+        std::collections::HashSet::new()
+    } else if progressive_handler.is_some() {
         // Picker: the full set plus the selection's forced-on columns (a no-op
         // when nothing is selected).
         let mut tasks = full_plan();
@@ -1467,6 +1483,7 @@ pub fn collect(
     // Which gated fact families the plan requested — recorded on `ListData`
     // so JSON output can distinguish "not requested" from "undetermined".
     let collected = super::model::Collected {
+        minimal,
         ci: tasks.contains(&TaskKind::CiStatus),
         summary: tasks.contains(&TaskKind::SummaryGenerate),
     };
@@ -1699,6 +1716,14 @@ pub fn collect(
         s.spawn(|_| {
             let _ = previous_branch_cell.set(repo.switch_previous());
         });
+
+        // The rest of this scope — the ref snapshot, the ahead-behind priming,
+        // and the worktree path caches and fsmonitor starts — prepares for the
+        // tasks. An empty plan (`--minimal`, or a `[list] columns` selection of
+        // identity columns) skips it.
+        if options.tasks.is_empty() {
+            return;
+        }
 
         // Build the ref snapshot from the branch inventories (J1 scanned the
         // locals, and the remotes when rows show them), so tasks resolve

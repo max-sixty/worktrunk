@@ -8,6 +8,8 @@ Shows uncommitted changes, divergence from the default branch and remote, and op
 
 `--full` adds the [CI status](#ci-status) column, fetched from the forge over the network, and [LLM-generated summaries](#llm-summaries) of each branch's changes.
 
+`--minimal` goes the other way: it skips the per-worktree work behind status, diffs, divergence, URLs, CI, and summaries, leaving each worktree's branch, path, commit, and any custom columns.
+
 ## Examples
 
 List all worktrees:
@@ -192,7 +194,7 @@ Examples:
 
 ```console
 # Current worktree path (for scripts)
-$ wt list --format=json | jq -r '.items[] | select(.worktree.current) | .worktree.path'
+$ wt list --format=json --minimal | jq -r '.items[] | select(.worktree.current) | .worktree.path'
 
 # Branches with uncommitted changes
 $ wt list --format=json | jq '.items[] | select(.worktree.changes.modified)'
@@ -301,7 +303,7 @@ Envelope fields:
 |-------|------|-------------|
 | `schema` | number | Format version; always `2` |
 | `repo` | object | `{default_branch, forge}` — the branch every `default_branch` object measures against (absent when detection failed), and forge metadata derived from the primary remote (absent when no remote URL parses; see [repo object](#repo-object)) |
-| `collected` | object | `{ci, summary}` — which gated fact families this run requested, so an absent `pr`/`checks`/`summary` reads as "not requested" rather than "none" |
+| `collected` | object | `{ci, summary}` — which gated fact families this run requested, so an absent `pr`/`checks`/`summary` reads as "not requested" rather than "none". Under `--minimal` it also carries `minimal: true`, and items omit `default_branch`, `upstream`, `pr`, `checks`, `dev_server`, `summary`, `marker`, and the worktree's `modified_at`, `operation`, and `changes` |
 | `items` | array | One object per row: a worktree, a local branch, or a remote-only branch |
 
 Item fields:
@@ -504,6 +506,14 @@ Options:
 
       --full
           Show CI status and LLM summaries
+
+      --minimal
+          Skip per-worktree status, diffs, and CI
+
+          Leaves each worktree's branch, path, commit, and custom columns, and skips the work behind
+          status, diffs, divergence, the dev-server URL, and the CI status and summaries that [list]
+          full would add. That work takes most of the listing's time in repos with many worktrees.
+          JSON omits the skipped fields, and schema 2 reports collected.minimal.
 
       --progressive
           Show fast info immediately, update with slow info

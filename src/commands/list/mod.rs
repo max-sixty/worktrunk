@@ -170,6 +170,7 @@ pub fn handle_list(
     cli_branches: bool,
     cli_remotes: bool,
     cli_full: bool,
+    cli_minimal: bool,
     progressive_flag: Option<bool>,
 ) -> anyhow::Result<()> {
     let render_target = RenderTarget::detect(format, progressive_flag);
@@ -192,6 +193,7 @@ pub fn handle_list(
             cli_branches,
             cli_remotes,
             cli_full,
+            cli_minimal,
         },
         render_target,
         // Per-file mtimes feed only schema 2 JSON's `worktree.modified_at`;

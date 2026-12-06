@@ -189,7 +189,7 @@ timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables
 ```
 
 `columns` selects and orders the columns the `wt list` table and the `wt switch`
-picker render; `--format json` ignores it and always emits every field. Omit it
+picker render; `--format json` ignores it. Omit it
 for the default set. It is meant to drive a per-invocation
 [alias](https://worktrunk.dev/extending/#aliases) (`wt --config-set 'list.columns=[…]' list`),
 giving a named view without disturbing the default `wt list`. A static setting

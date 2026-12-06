@@ -1305,8 +1305,8 @@ columns = ["branch", "ci"]
 }
 
 /// The task prune must not reach the JSON path. `wt list --format json` ignores
-/// `[list] columns` and always emits every field (the `after_long_help`
-/// contract in `src/cli/mod.rs`), so a narrowed selection that drops the Status
+/// `[list] columns` (the `after_long_help` contract in `src/cli/mod.rs`), so
+/// a narrowed selection that drops the Status
 /// column from the table must not strip the status fields it feeds from JSON.
 /// Regression for the review on #3274: the prune originally fired on every
 /// non-picker render, silently nulling `working_tree`/`main`/`main_state` in

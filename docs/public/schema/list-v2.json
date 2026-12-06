@@ -16,10 +16,14 @@
       ]
     },
     "Collected": {
-      "description": "Fact families whose collection is gated (`--full`, `[list] summary`).\nUngated families (working tree, counts, diffs) are always requested.\nSerialized as-is into the schema-2 JSON envelope's `collected` field,\ndisambiguating \"absent because not requested\".",
+      "description": "Fact families whose collection is gated (`--full`, `[list] summary`).\nUngated families (working tree, counts, diffs) are requested unless\n`--minimal` skips every task. Serialized as-is into the schema-2 JSON\nenvelope's `collected` field, disambiguating \"absent because not requested\".",
       "properties": {
         "ci": {
           "description": "Forge CI/PR data was fetched.",
+          "type": "boolean"
+        },
+        "minimal": {
+          "description": "`--minimal`: only the inventory was collected, so every per-row fact\nbeyond identity is absent. Serialized only when true.",
           "type": "boolean"
         },
         "summary": {
@@ -649,15 +653,8 @@
           "type": "boolean"
         },
         "changes": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JsonChanges"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Working-tree state; null while unresolved."
+          "$ref": "#/$defs/Nullable_JsonChanges",
+          "description": "Working-tree state; null while unresolved, absent under `--minimal`."
         },
         "current": {
           "description": "This is the worktree the command ran from.",
@@ -721,10 +718,19 @@
         "previous",
         "detached",
         "branch_mismatch",
-        "duplicate_branch",
-        "changes"
+        "duplicate_branch"
       ],
       "type": "object"
+    },
+    "Nullable_JsonChanges": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JsonChanges"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "Nullable_JsonChecks": {
       "anyOf": [
