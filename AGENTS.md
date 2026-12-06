@@ -44,6 +44,16 @@ Full-file rewrites of user-owned or externally owned files use utils::write_atom
 
 Git itself may overwrite an ignored destination file when a tracked file arrives, and core.fsmonitor controls Git's final dirty-worktree gate. The inventory is in the FAQ sections “What files does Worktrunk create?” and “What can Worktrunk delete?”
 
+## LLM Contributions
+
+Contributions written with an LLM are welcome. An issue often helps more than a PR, and a bug report is much more valuable than a mediocre PR. [Tend](https://github.com/max-sixty/tend), the agent that maintains this repository, runs a frontier model and responds to a bug report by writing the code and coordinating the change. Working from a decent issue takes it fewer tokens than working from a weak PR.
+
+An issue or PR that an LLM wrote and a person submits from their own account states:
+
+- its source: what started the work, such as someone requesting a feature, someone finding a bug, or someone asking an agent to find any issue and submit a PR
+- how far the person submitting it reviewed it, and for a PR whether they reviewed the code. "Not reviewed" is an acceptable answer. Maintainers ask so they can respond with the appropriate level of trust and consideration.
+- the model and harness used, and any other salient details, such as how the change was tested
+
 ## Command Execution Principles
 
 ### All Commands Through shell_exec::Cmd
@@ -119,13 +129,3 @@ Migrate deprecated TOML before deserialization in src/config/deprecation.rs; nev
 ## Releases
 
 Use the release skill. Release changelog entries come from commits since the last tag; feature PRs leave CHANGELOG.md untouched.
-
-## LLM Contributions
-
-Contributions written with an LLM are welcome. An issue often helps more than a PR, and a bug report is much more valuable than a mediocre PR. [Tend](https://github.com/max-sixty/tend), the agent that maintains this repository, runs a frontier model and responds to a bug report by writing the code and coordinating the change. Working from a decent issue takes it fewer tokens than working from a weak PR.
-
-An issue or PR written by an LLM for a contributor states:
-
-- its source: what started the work, such as someone requesting a feature, someone finding a bug, or someone asking an agent to find any issue and submit a PR
-- how far the person submitting it reviewed it, and for a PR whether they reviewed the code. "Not reviewed" is an acceptable answer. Maintainers ask so they can respond with the appropriate level of trust and consideration.
-- the model and harness used, and any other salient details, such as how the change was tested
