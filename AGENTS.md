@@ -8,6 +8,16 @@ Run cargo run -- hook pre-merge --yes for the project test and lint gate. Claude
 
 Worktrunk is a CLI with a growing user base. New commands, flags, and config keys are product decisions. Config formats and CLI arguments are protected interfaces; internal APIs and output formatting are flexible. MSRV is latest stable minus one.
 
+## LLM Contributions
+
+Contributions written with an LLM are welcome. An issue often helps more than a PR, and a bug report is much more valuable than a mediocre PR. [Tend](https://github.com/max-sixty/tend), the agent that maintains this repository, runs a frontier model and responds to a bug report by writing the code and coordinating the change. Working from a decent issue takes it fewer tokens than working from a weak PR.
+
+An issue or PR written by an LLM for a contributor states:
+
+- its source: what started the work, such as someone requesting a feature, someone finding a bug, or someone asking an agent to find any issue and submit a PR
+- how far the person submitting it reviewed it, and for a PR whether they reviewed the code. "Not reviewed" is an acceptable answer. Maintainers ask so they can respond with the appropriate level of trust and consideration.
+- the model and harness used, and any other salient details, such as how the change was tested
+
 ## Terminology
 
 - main worktree: the original Git directory; bare repos have none
