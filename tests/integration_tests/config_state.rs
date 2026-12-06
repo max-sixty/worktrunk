@@ -1037,6 +1037,50 @@ fn test_state_set_marker_branch_specific(repo: TestRepo) {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "🔧");
 }
 
+/// Holds `config.lock` for 200 ms on a background thread, with Git's own lock
+/// wait (Git 2.56+) turned off so the test exercises wt's wait, which older
+/// Gits rely on.
+fn hold_config_lock(repo: &TestRepo) -> std::thread::JoinHandle<()> {
+    repo.run_git(&["config", "core.configLockTimeout", "0"]);
+    let lock = repo.root_path().join(".git/config.lock");
+    std::fs::write(&lock, "").unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::remove_file(&lock).unwrap();
+    })
+}
+
+/// The Codex, OpenCode, Pi and oh-my-pi marker hooks call `marker set`, and
+/// sessions in other worktrees share the repository's `config.lock`. A write
+/// that finds the lock held waits for it rather than dropping the marker.
+#[rstest]
+fn test_state_set_marker_waits_for_config_lock(repo: TestRepo) {
+    let release = hold_config_lock(&repo);
+    let output = wt_state_cmd(&repo, "marker", "set", &["🤖"])
+        .output()
+        .unwrap();
+    release.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let output = wt_state_cmd(&repo, "marker", "get", &[]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "🤖");
+}
+
+/// `SessionEnd` calls `marker clear`, which waits for a held lock the same way.
+#[rstest]
+fn test_state_clear_marker_waits_for_config_lock(repo: TestRepo) {
+    repo.set_marker("main", "🚧");
+    let release = hold_config_lock(&repo);
+    let output = wt_state_cmd(&repo, "marker", "clear", &[])
+        .output()
+        .unwrap();
+    release.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let output = wt_state_cmd(&repo, "marker", "get", &[]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "");
+}
+
 #[rstest]
 fn test_state_clear_marker_branch_default(repo: TestRepo) {
     // Set a marker first (using JSON format)

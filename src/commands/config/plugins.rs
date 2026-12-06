@@ -391,7 +391,13 @@ pub(super) fn set_marker(dir: &Path, marker: Option<&str>) -> bool {
 /// Git 2.56 waits for the lock itself, for `core.configLockTimeout` (1s by
 /// default); older Gits fail at once. Retrying until the same 1s deadline gives
 /// older Gits Git's own default and adds no wait on top of a newer Git's.
-fn retry_on_config_lock(mut write: impl FnMut() -> anyhow::Result<()>) -> anyhow::Result<()> {
+///
+/// Every agent integration's marker write goes through this: Claude Code's and
+/// Antigravity's via [`set_marker`], and the Codex, OpenCode, Pi and oh-my-pi
+/// hooks via `wt config state marker set` / `clear`.
+pub(super) fn retry_on_config_lock(
+    mut write: impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     const BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
     const DELAY: std::time::Duration = std::time::Duration::from_millis(25);
     let deadline = std::time::Instant::now() + BUDGET;
