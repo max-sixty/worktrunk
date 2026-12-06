@@ -71,7 +71,7 @@ Usage: [1m[36mwt list[0m [36m[OPTIONS][0m
       [1m[36m--minimal[0m
           Skip per-worktree status, diffs, and CI[0m
           
-          Leaves each worktree's branch, path, commit, and custom columns, and skips the work behind status, diffs, divergence, the dev-server URL, and the CI status and summaries that [1m[list] full[0m would add. That work takes most of the listing's time in repos with many worktrees. JSON omits the skipped fields and reports [1mcollected.minimal[0m.[0m
+          Leaves each worktree's branch, path, commit, and custom columns, and skips the work behind status, diffs, divergence, the dev-server URL, and the CI status and summaries that [1m[list] full[0m would add. That work takes most of the listing's time in repos with many worktrees. JSON omits the skipped fields, and schema 2 reports [1mcollected.minimal[0m.[0m
 
       [1m[36m--progressive[0m
           Show fast info immediately, update with slow info[0m
@@ -382,12 +382,12 @@ A JSON Schema for the envelope is published at worktrunk.dev/schema/list-v2.json
 
 Envelope fields:
 
-   Field    Type                                                                                                                                      Description                                                                                                                                      
- ───────── ────── ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 
- [2mschema[0m    number Format version; always [2m2[0m                                                                                                                                                                                                                                                             
- [2mrepo[0m      object [2m{default_branch, forge}[0m — the branch every [2mdefault_branch[0m object measures against (absent when detection failed), and forge metadata derived from the primary remote (absent when no remote URL parses; see repo object)                                                             
- [2mcollected[0m object [2m{ci, summary}[0m — which gated fact families this run requested, so an absent [2mpr[0m/[2mchecks[0m/[2msummary[0m reads as "not requested" rather than "none". Under [2m--minimal[0m it also carries [2mminimal: true[0m, and items keep only [2mbranch[0m, [2mremote[0m, [2mhead[0m, [2mvars[0m, [2mdisplay[0m, and the worktree's location fields 
- [2mitems[0m     array  One object per row: a worktree, a local branch, or a remote-only branch                                                                                                                                                                                                              
+   Field    Type                                                                                                                                                             Description                                                                                                                                                            
+ ───────── ────── ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 
+ [2mschema[0m    number Format version; always [2m2[0m                                                                                                                                                                                                                                                                                                          
+ [2mrepo[0m      object [2m{default_branch, forge}[0m — the branch every [2mdefault_branch[0m object measures against (absent when detection failed), and forge metadata derived from the primary remote (absent when no remote URL parses; see repo object)                                                                                                          
+ [2mcollected[0m object [2m{ci, summary}[0m — which gated fact families this run requested, so an absent [2mpr[0m/[2mchecks[0m/[2msummary[0m reads as "not requested" rather than "none". Under [2m--minimal[0m it also carries [2mminimal: true[0m, and items omit [2mdefault_branch[0m, [2mupstream[0m, [2mpr[0m, [2mchecks[0m, [2mdev_server[0m, [2msummary[0m, [2mmarker[0m, and the worktree's [2mmodified_at[0m, [2moperation[0m, and [2mchanges[0m 
+ [2mitems[0m     array  One object per row: a worktree, a local branch, or a remote-only branch                                                                                                                                                                                                                                                           
 
 Item fields:
 

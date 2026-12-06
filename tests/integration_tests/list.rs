@@ -557,8 +557,8 @@ fn test_list_json_schema_2_envelope(mut repo: TestRepo) {
 
 /// `--minimal` lists the same rows, in the same order and with the same
 /// identity, as an ordinary listing, and omits everything the skipped tasks
-/// would have produced. An inherited `[list] full` doesn't bring CI or
-/// summaries back.
+/// would have produced. Inherited config that would otherwise fetch CI and
+/// generate summaries doesn't bring them back.
 #[rstest]
 fn test_list_json_minimal_keeps_identity(mut repo: TestRepo) {
     repo.add_worktree("feature");
@@ -586,7 +586,14 @@ fn test_list_json_minimal_keeps_identity(mut repo: TestRepo) {
         );
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
-    let skipped = ["default_branch", "upstream", "marker", "pr", "checks", "summary"];
+    let skipped = [
+        "default_branch",
+        "upstream",
+        "marker",
+        "pr",
+        "checks",
+        "summary",
+    ];
     let skipped_worktree = ["modified_at", "operation", "changes"];
     let identity = |envelope: &serde_json::Value| -> Vec<serde_json::Value> {
         envelope["items"]
@@ -611,7 +618,16 @@ fn test_list_json_minimal_keeps_identity(mut repo: TestRepo) {
     };
 
     let ordinary = list(&[]);
-    repo.write_test_config("[list]\nfull = true\n");
+    repo.write_test_config(
+        r#"
+[list]
+full = true
+summary = true
+
+[commit.generation]
+command = "echo unused"
+"#,
+    );
     let minimal = list(&["--minimal"]);
 
     assert_eq!(
@@ -694,7 +710,9 @@ fn test_list_minimal_skips_probes(mut repo: TestRepo) {
 
     let minimal = commands(&["--minimal"]);
     assert!(
-        minimal.iter().any(|command| command.contains("worktree list")),
+        minimal
+            .iter()
+            .any(|command| command.contains("worktree list")),
         "{minimal:?}"
     );
     assert_eq!(probes(&minimal), Vec::<String>::new());

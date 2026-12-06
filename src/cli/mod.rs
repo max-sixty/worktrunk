@@ -484,7 +484,7 @@ pub(crate) struct ListArgs {
     /// skips the work behind status, diffs, divergence, the dev-server URL, and
     /// the CI status and summaries that `[list] full` would add. That work
     /// takes most of the listing's time in repos with many worktrees. JSON
-    /// omits the skipped fields and reports `collected.minimal`.
+    /// omits the skipped fields, and schema 2 reports `collected.minimal`.
     #[arg(long, conflicts_with = "full")]
     pub(crate) minimal: bool,
 
@@ -1108,7 +1108,7 @@ Envelope fields:
 |-------|------|-------------|
 | `schema` | number | Format version; always `2` |
 | `repo` | object | `{default_branch, forge}` — the branch every `default_branch` object measures against (absent when detection failed), and forge metadata derived from the primary remote (absent when no remote URL parses; see [repo object](#repo-object)) |
-| `collected` | object | `{ci, summary}` — which gated fact families this run requested, so an absent `pr`/`checks`/`summary` reads as "not requested" rather than "none". Under `--minimal` it also carries `minimal: true`, and items keep only `branch`, `remote`, `head`, `vars`, `display`, and the worktree's location fields |
+| `collected` | object | `{ci, summary}` — which gated fact families this run requested, so an absent `pr`/`checks`/`summary` reads as "not requested" rather than "none". Under `--minimal` it also carries `minimal: true`, and items omit `default_branch`, `upstream`, `pr`, `checks`, `dev_server`, `summary`, `marker`, and the worktree's `modified_at`, `operation`, and `changes` |
 | `items` | array | One object per row: a worktree, a local branch, or a remote-only branch |
 
 Item fields:
@@ -2189,7 +2189,7 @@ timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables
 ```
 
 `columns` selects and orders the columns the `wt list` table and the `wt switch`
-picker render; `--format json` ignores it and always emits every field. Omit it
+picker render; `--format json` ignores it. Omit it
 for the default set. It is meant to drive a per-invocation
 [alias](/extending/#aliases) (`wt --config-set 'list.columns=[…]' list`),
 giving a named view without disturbing the default `wt list`. A static setting
