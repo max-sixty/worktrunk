@@ -6134,6 +6134,7 @@ fn test_plugin_layout_is_consolidated() {
             "PreToolUse",
             "SessionEnd",
             "Stop",
+            "StopFailure",
             "UserPromptSubmit",
             "WorktreeCreate",
             "WorktreeRemove",
@@ -6148,7 +6149,7 @@ fn test_plugin_layout_is_consolidated() {
         assert_eq!(*command, expected, "{event} hook command drifted");
         let expected_async = matches!(
             *event,
-            "UserPromptSubmit" | "Notification" | "PreToolUse" | "Stop"
+            "UserPromptSubmit" | "Notification" | "PreToolUse" | "Stop" | "StopFailure"
         );
         assert_eq!(*is_async, expected_async, "{event} hook async drifted");
     }
