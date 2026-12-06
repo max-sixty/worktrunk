@@ -87,6 +87,30 @@ fn test_claude_hook_markers_follow_project_dir(mut repo: TestRepo) {
     assert_eq!(marker(&repo, &root), "");
 }
 
+/// A turn that ends on an API error fires `StopFailure` instead of `Stop`,
+/// and still leaves the session waiting on the user.
+#[rstest]
+fn test_claude_hook_stop_failure_marks_waiting(repo: TestRepo) {
+    let root = repo.root_path();
+    run_hook(
+        &repo,
+        root,
+        root,
+        r#"{"hook_event_name":"UserPromptSubmit"}"#,
+    );
+    assert_eq!(marker(&repo, root), "🤖");
+
+    let output = run_hook(
+        &repo,
+        root,
+        root,
+        r#"{"hook_event_name":"StopFailure","error":"rate_limit"}"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(marker(&repo, root), "💬");
+}
+
 /// A marker that can't be set never fails the hook.
 #[rstest]
 fn test_claude_hook_marker_failure_succeeds(repo: TestRepo) {

@@ -193,6 +193,7 @@ enum ClaudeHook {
     PreToolUse {},
     PermissionRequest(PermissionRequest),
     Stop {},
+    StopFailure {},
     SessionEnd {},
     WorktreeCreate {
         name: String,
@@ -261,7 +262,10 @@ pub fn handle_claude_hook() -> anyhow::Result<()> {
             set_marker(&project_dir, Some("🤖"));
             Ok(())
         }
-        ClaudeHook::Notification {} | ClaudeHook::PreToolUse {} | ClaudeHook::Stop {} => {
+        ClaudeHook::Notification {}
+        | ClaudeHook::PreToolUse {}
+        | ClaudeHook::Stop {}
+        | ClaudeHook::StopFailure {} => {
             set_marker(&project_dir, Some("💬"));
             Ok(())
         }
