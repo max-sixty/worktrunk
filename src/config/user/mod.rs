@@ -226,7 +226,7 @@ fn parse_worktrunk_env_vars() -> Vec<EnvVar> {
 /// names.
 fn migrate_env_overlay(overlay: toml::Table) -> toml::Table {
     let serialized = toml::to_string(&overlay).expect("env overlay serializes to TOML");
-    super::deprecation::migrate_content(&serialized)
+    super::deprecation::migrate_content(&serialized, ConfigFileKind::User)
         .parse::<toml::Table>()
         .expect("migrate_content returns valid TOML")
 }
@@ -889,7 +889,7 @@ impl UserConfig {
             // `migrate_content` returns the fragment unchanged when it is not
             // valid TOML, so the parse below still catches a malformed fragment
             // and drops the whole layer with an attributed warning.
-            let migrated = super::deprecation::migrate_content(raw);
+            let migrated = super::deprecation::migrate_content(raw, ConfigFileKind::User);
             match migrated.parse::<toml::Table>() {
                 Ok(fragment) => deep_merge_table(&mut overlay, fragment),
                 Err(err) => {
@@ -944,7 +944,7 @@ impl UserConfig {
     /// Load configuration from a TOML string for testing.
     #[cfg(test)]
     pub(crate) fn load_from_str(content: &str) -> Result<Self, ConfigError> {
-        let migrated = crate::config::deprecation::migrate_content(content);
+        let migrated = crate::config::deprecation::migrate_content(content, ConfigFileKind::User);
         let config: Self =
             toml::from_str(&migrated).map_err(|e| ConfigError::Message(e.to_string()))?;
         config.validate()?;

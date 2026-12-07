@@ -46,6 +46,10 @@ pub trait WorktrunkConfig:
     /// Human-readable description of where this config lives.
     fn description() -> &'static str;
 
+    /// The file kind its deprecation rules run under. System config shares
+    /// user config's schema, so it shares user config's rules too.
+    fn file_kind() -> ConfigFileKind;
+
     /// All valid top-level keys for this config type, derived from JsonSchema.
     fn valid_top_level_keys() -> &'static [String];
 
@@ -75,6 +79,10 @@ impl WorktrunkConfig for UserConfig {
         "user config"
     }
 
+    fn file_kind() -> ConfigFileKind {
+        ConfigFileKind::User
+    }
+
     fn valid_top_level_keys() -> &'static [String] {
         use std::sync::OnceLock;
         static VALID_KEYS: OnceLock<Vec<String>> = OnceLock::new();
@@ -91,6 +99,10 @@ impl WorktrunkConfig for ProjectConfig {
 
     fn description() -> &'static str {
         "project config"
+    }
+
+    fn file_kind() -> ConfigFileKind {
+        ConfigFileKind::Project
     }
 
     fn valid_top_level_keys() -> &'static [String] {

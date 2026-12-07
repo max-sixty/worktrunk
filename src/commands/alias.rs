@@ -922,7 +922,8 @@ fn load_project_aliases_silent(repo: &Repository) -> Option<BTreeMap<String, Com
         return None;
     }
     let contents = std::fs::read_to_string(&path).ok()?;
-    let migrated = worktrunk::config::migrate_content(&contents);
+    let migrated =
+        worktrunk::config::migrate_content(&contents, worktrunk::config::ConfigFileKind::Project);
     let config: ProjectConfig = toml::from_str(&migrated).ok()?;
     Some(config.aliases)
 }

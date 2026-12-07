@@ -219,7 +219,7 @@ pub fn collect_unknown_warnings<C: WorktrunkConfig>(raw_contents: &str) -> Vec<U
     let Some(raw_tree) = compute_unknown_tree::<C>(raw_contents) else {
         return Vec::new();
     };
-    let migrated = crate::config::migrate_content(raw_contents);
+    let migrated = crate::config::migrate_content(raw_contents, C::file_kind());
     let Some(migrated_tree) = compute_unknown_tree::<C>(&migrated) else {
         return Vec::new();
     };
