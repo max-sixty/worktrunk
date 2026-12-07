@@ -474,7 +474,7 @@ const DEPRECATION_RULES: &[DeprecationRule] = &[
     DeprecationRule::Structural(migrate_select_doc),
     // pre-create/post-create → pre-start/post-start. Silent: the creation
     // hook rename is paused (see #2838) — both names load via serde aliases,
-    // but in-memory migration to canonical keeps round-trip analysis
+    // but in-memory migration to canonical keeps unknown-key analysis
     // (`unknown_tree`) coherent for the table and array-of-tables forms,
     // where serde aliases on the field don't cover every shape.
     DeprecationRule::Silent(canonicalize_hook_keys),
@@ -1990,7 +1990,7 @@ pub fn key_belongs_in<C: WorktrunkConfig>(key: &str) -> Option<&'static str> {
 ///
 /// `is_valid_key` only knows top-level keys, so misplaced *nested* keys can't
 /// be classified by [`key_belongs_in`]. Since `commit` is now a legitimate
-/// project section, the round-trip flags just these offending leaves; without
+/// project section, `unknown_tree` flags just these offending leaves; without
 /// this list they'd surface as a bare "unknown field" instead of a redirect.
 ///
 /// These paths are schema-valid in user config, so they only ever surface as
@@ -5470,7 +5470,7 @@ ff = true
         );
 
         // A scalar occupant (`switch = "x"`) is a *type* error for a known
-        // field, so the round-trip analysis is unreliable and serde's own
+        // field, so the unknown-key analysis is unreliable and serde's own
         // message is the diagnostic — this channel stays out of it.
         assert!(
             collect_unknown_warnings::<UserConfig>("switch = \"x\"\n\n[select]\npreview = \"p\"\n")

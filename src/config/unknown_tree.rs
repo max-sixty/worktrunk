@@ -500,6 +500,40 @@ exclude = []
     }
 
     #[test]
+    fn insert_path_flattens_every_path_segment() {
+        // The config schema has no arrays of tables or newtype wrappers, so
+        // these segments never come out of a real config; build them directly.
+        use serde_ignored::Path;
+        let root = Path::Root;
+        let table = Path::Map {
+            parent: &root,
+            key: "table".to_string(),
+        };
+        let some = Path::Some { parent: &table };
+        let seq = Path::Seq {
+            parent: &some,
+            index: 0,
+        };
+        let newtype = Path::NewtypeStruct { parent: &seq };
+        let variant = Path::NewtypeVariant { parent: &newtype };
+        let leaf = Path::Map {
+            parent: &variant,
+            key: "leaf".to_string(),
+        };
+
+        let mut tree = UnknownTree::default();
+        tree.insert_path(&root);
+        assert!(tree.is_empty(), "the root path names no key: {tree:?}");
+
+        tree.insert_path(&leaf);
+        assert!(tree.keys.is_empty());
+        assert_eq!(
+            tree.nested["table"].nested["0"].keys,
+            ["leaf".to_string()].into_iter().collect()
+        );
+    }
+
+    #[test]
     fn type_mismatch_yields_no_tree() {
         // A hand-edit like `commit = "scalar"` fails deserialization; the
         // regular load path reports the parse error elsewhere.
