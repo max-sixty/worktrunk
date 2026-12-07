@@ -177,12 +177,13 @@ pub(crate) fn version_str() -> &'static str {
 
 /// Choose between the git-describe version and the cargo package version.
 ///
-/// Falls back to `cargo_version` when git describe is unavailable (`None`,
-/// from a non-git build) or idempotent (vergen's placeholder for a
-/// non-reproducible build).
+/// Falls back to `cargo_version` when git describe is absent (`None`, from a
+/// non-git build) or a vergen placeholder: `VERGEN_UNAVAILABLE` when a build
+/// with `VERGEN_IDEMPOTENT` has no git history, or `VERGEN_IDEMPOTENT_OUTPUT`
+/// from vergen before 10.1.
 fn resolve_version(git_version: Option<&str>, cargo_version: &str) -> String {
     match git_version {
-        Some(git_version) if !git_version.contains("IDEMPOTENT") => git_version.to_string(),
+        Some(git_version) if !git_version.starts_with("VERGEN_") => git_version.to_string(),
         _ => cargo_version.to_string(),
     }
 }
@@ -476,6 +477,16 @@ pub(crate) struct ListArgs {
     /// Show CI status and LLM summaries
     #[arg(long)]
     pub(crate) full: bool,
+
+    /// Skip per-worktree status, diffs, and CI
+    ///
+    /// Leaves each worktree's branch, path, commit, and custom columns, and
+    /// skips the work behind status, diffs, divergence, the dev-server URL, and
+    /// the CI status and summaries that `[list] full` would add. That work
+    /// takes most of the listing's time in repos with many worktrees. JSON
+    /// omits the skipped fields, and schema 2 reports `collected.minimal`.
+    #[arg(long, conflicts_with = "full")]
+    pub(crate) minimal: bool,
 
     /// Show fast info immediately, update with slow info
     ///
@@ -800,6 +811,8 @@ To change which branch a worktree is on, use `git switch` inside that worktree.
 
 `--full` adds the [CI status](#ci-status) column, fetched from the forge over the network, and [LLM-generated summaries](#llm-summaries) of each branch's changes.
 
+`--minimal` goes the other way: it skips the per-worktree work behind status, diffs, divergence, URLs, CI, and summaries, leaving each worktree's branch, path, commit, and any custom columns.
+
 ## Examples
 
 List all worktrees:
@@ -986,7 +999,7 @@ Examples:
 
 ```console
 # Current worktree path (for scripts)
-$ wt list --format=json | jq -r '.items[] | select(.worktree.current) | .worktree.path'
+$ wt list --format=json --minimal | jq -r '.items[] | select(.worktree.current) | .worktree.path'
 
 # Branches with uncommitted changes
 $ wt list --format=json | jq '.items[] | select(.worktree.changes.modified)'
@@ -1095,7 +1108,7 @@ Envelope fields:
 |-------|------|-------------|
 | `schema` | number | Format version; always `2` |
 | `repo` | object | `{default_branch, forge}` — the branch every `default_branch` object measures against (absent when detection failed), and forge metadata derived from the primary remote (absent when no remote URL parses; see [repo object](#repo-object)) |
-| `collected` | object | `{ci, summary}` — which gated fact families this run requested, so an absent `pr`/`checks`/`summary` reads as "not requested" rather than "none" |
+| `collected` | object | `{ci, summary}` — which gated fact families this run requested, so an absent `pr`/`checks`/`summary` reads as "not requested" rather than "none". Under `--minimal` it also carries `minimal: true`, and items omit `default_branch`, `upstream`, `pr`, `checks`, `dev_server`, `summary`, `marker`, and the worktree's `modified_at`, `operation`, and `changes` |
 | `items` | array | One object per row: a worktree, a local branch, or a remote-only branch |
 
 Item fields:
@@ -2176,7 +2189,7 @@ timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables
 ```
 
 `columns` selects and orders the columns the `wt list` table and the `wt switch`
-picker render; `--format json` ignores it and always emits every field. Omit it
+picker render; `--format json` ignores it. Omit it
 for the default set. It is meant to drive a per-invocation
 [alias](/extending/#aliases) (`wt --config-set 'list.columns=[…]' list`),
 giving a named view without disturbing the default `wt list`. A static setting
@@ -2732,6 +2745,16 @@ mod tests {
         // vergen emits an IDEMPOTENT placeholder for non-reproducible builds.
         assert_eq!(
             resolve_version(Some("VERGEN_IDEMPOTENT_OUTPUT"), "0.8.5"),
+            "0.8.5"
+        );
+    }
+
+    #[test]
+    fn resolve_version_falls_back_when_git_describe_unavailable() {
+        // vergen 10.1+ emits this placeholder when a `VERGEN_IDEMPOTENT` build
+        // has no git history (e.g. nixpkgs building from a source tarball).
+        assert_eq!(
+            resolve_version(Some("VERGEN_UNAVAILABLE"), "0.8.5"),
             "0.8.5"
         );
     }

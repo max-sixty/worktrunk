@@ -160,6 +160,7 @@ fn spawn_background_removal(
     main_path: &Path,
     removal: &BackgroundRemoval<'_>,
     log_label: &str,
+    removed_commit: Option<&str>,
     fallback_mode: BackgroundFallbackMode,
 ) -> CommandResult<BranchFate> {
     let spawn = |remove_command: &[OsString], operation: InternalOp| {
@@ -168,6 +169,7 @@ fn spawn_background_removal(
             main_path,
             remove_command,
             log_label,
+            removed_commit,
             &HookLog::Internal(operation),
         )
         .map(|_| ())
@@ -1960,6 +1962,7 @@ fn handle_detached_removed_worktree_output(
                 planner_expected_retention: true,
             },
             "detached",
+            ctx.removed_commit,
             ctx.background_fallback(),
         )
     };
@@ -2077,6 +2080,7 @@ fn handle_named_removed_worktree_background(
             planner_expected_retention,
         },
         branch_name,
+        ctx.removed_commit,
         ctx.background_fallback(),
     );
 

@@ -731,6 +731,7 @@ fn run_alias(
                     name: cmd.name.clone(),
                     template: cmd.template.clone(),
                     context: context_map.clone(),
+                    hook_head: None,
                     template_name: alias_name.clone(),
                     label: alias_name.clone(),
                 })

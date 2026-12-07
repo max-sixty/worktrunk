@@ -620,7 +620,7 @@ impl<'a> WorkingTree<'a> {
 
     /// Get the HEAD commit SHA for this worktree, or `None` on an unborn branch.
     ///
-    /// Always reads fresh via `git rev-parse HEAD` — HEAD moves mid-command in
+    /// Always reads fresh via `git rev-parse --verify HEAD` — HEAD moves mid-command in
     /// any flow that commits, rebases, or merges, and a cached SHA would
     /// surface stale in template variables (`{{ commit }}`) for hooks that
     /// fire after the move. The fork is cheap (~5 ms) and only fires on the
@@ -629,7 +629,7 @@ impl<'a> WorkingTree<'a> {
     /// same.
     pub fn head_sha(&self) -> anyhow::Result<Option<String>> {
         Ok(self
-            .run_command(&["rev-parse", "HEAD"])
+            .run_command(&["rev-parse", "--verify", "--end-of-options", "HEAD"])
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty()))
@@ -1914,6 +1914,15 @@ mod tests {
     }
 
     #[test]
+    fn head_sha_ignores_a_file_named_head_on_an_unborn_branch() {
+        let test = TestRepo::new();
+        std::fs::write(test.root_path().join("HEAD"), "file").unwrap();
+        let repo = Repository::at(test.root_path()).unwrap();
+
+        assert_eq!(repo.current_worktree().head_sha().unwrap(), None);
+    }
+
+    #[test]
     fn cached_porcelain_reports_untracked_files_hidden_by_user_config() {
         let test = TestRepo::with_initial_commit();
         test.run_git(&["config", "status.showUntrackedFiles", "no"]);
@@ -2090,8 +2099,7 @@ mod tests {
         // `branch()` fallback still resolves the unborn branch name through
         // `symbolic-ref --short HEAD`, independently of the batch.
         assert_eq!(wt.branch().unwrap().as_deref(), Some("main"));
-        // `head_sha()` returns None on unborn HEAD — `rev-parse HEAD` errors,
-        // mapped to None so detached and unborn callers look the same.
+        // An unborn HEAD has no commit OID.
         assert!(wt.head_sha().unwrap().is_none());
     }
 

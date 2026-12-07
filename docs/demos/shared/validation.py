@@ -225,13 +225,18 @@ def extract_frames(
 ) -> dict[int, Path]:
     """Extract multiple frames from a GIF in a single ffmpeg pass.
 
-    Returns a mapping from frame number to extracted PNG path.
+    Returns a mapping from frame number to extracted PNG path. Frames past the
+    GIF's end are missing from the mapping.
     """
     if not frames:
         return {}
 
     # Build select filter: select='eq(n,150)+eq(n,160)+eq(n,170)+...'
     select_expr = "+".join(f"eq(n\\,{f})" for f in frames)
+    # ffmpeg numbers its outputs from 1 whatever frames it selected, so a
+    # directory shared with an earlier call would still hold that call's
+    # higher-numbered files and pass them off as frames this GIF lacks.
+    out_dir = Path(tempfile.mkdtemp(prefix="frames-", dir=out_dir))
     pattern = str(out_dir / "frame_%04d.png")
 
     result = subprocess.run(

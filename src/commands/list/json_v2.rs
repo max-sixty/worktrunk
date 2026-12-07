@@ -267,8 +267,9 @@ pub struct JsonWorktreeV2 {
     #[serde(skip_serializing_if = "Tri::is_absent")]
     pub operation: Tri<JsonOperation>,
 
-    /// Working-tree state; null while unresolved.
-    pub changes: Option<JsonChanges>,
+    /// Working-tree state; null while unresolved, absent under `--minimal`.
+    #[serde(skip_serializing_if = "Tri::is_absent")]
+    pub changes: Tri<JsonChanges>,
 }
 
 /// [`InProgressOperation`] wire values. The domain enum's `strum` names are
@@ -627,6 +628,7 @@ impl JsonItemV2 {
         let worktree = worktree_data.map(|data| {
             json_worktree(
                 data,
+                collected.minimal,
                 item.commit.as_ref().map(|c| c.timestamp),
                 item.worktree_path()
                     .expect("typed worktree rows always carry a worktree path"),
@@ -642,7 +644,7 @@ impl JsonItemV2 {
         // self-referential relation.
         let is_default_branch_row = worktree_data.is_some_and(|d| d.is_main)
             || (branch.is_some() && branch.as_deref() == default_branch);
-        let default_branch = if is_default_branch_row {
+        let default_branch = if is_default_branch_row || collected.minimal {
             Tri::Absent
         } else {
             Tri::Known(json_default_branch(item, worktree_data))
@@ -651,6 +653,7 @@ impl JsonItemV2 {
         // Upstream: task unresolved (or seeded on skip) → null; resolved
         // with no upstream configured → absent.
         let upstream = match &item.upstream {
+            _ if collected.minimal => Tri::Absent,
             None => Tri::Unknown,
             Some(_) if item.seeded.upstream => Tri::Unknown,
             Some(status) => match status.active() {
@@ -694,6 +697,7 @@ impl JsonItemV2 {
 
         // Marker: gate 5 unresolved → null; resolved with none set → absent.
         let marker = match &item.user_marker {
+            _ if collected.minimal => Tri::Absent,
             None => Tri::Unknown,
             Some(None) => Tri::Absent,
             Some(Some(value)) => Tri::Known(value.clone()),
@@ -732,6 +736,7 @@ impl JsonItemV2 {
 
 fn json_worktree(
     data: &WorktreeData,
+    minimal: bool,
     committed_at: Option<i64>,
     path: &std::path::Path,
 ) -> JsonWorktreeV2 {
@@ -744,24 +749,33 @@ fn json_worktree(
     };
 
     let operation = match data.git_operation {
+        _ if minimal => Tri::Absent,
         None => Tri::Unknown,
         Some(None) => Tri::Absent,
         Some(Some(operation)) => Tri::Known(operation.into()),
     };
 
-    let changes = data.working_tree_status.map(|wt| JsonChanges {
-        staged: wt.staged,
-        modified: wt.modified,
-        untracked: wt.untracked,
-        renamed: wt.renamed,
-        deleted: wt.deleted,
-        conflicted: data.has_conflicts,
-        diff: data.working_tree_diff.map(JsonDiff::from),
-    });
+    let changes = match data.working_tree_status {
+        _ if minimal => Tri::Absent,
+        None => Tri::Unknown,
+        Some(wt) => Tri::Known(JsonChanges {
+            staged: wt.staged,
+            modified: wt.modified,
+            untracked: wt.untracked,
+            renamed: wt.renamed,
+            deleted: wt.deleted,
+            conflicted: data.has_conflicts,
+            diff: data.working_tree_diff.map(JsonDiff::from),
+        }),
+    };
 
     JsonWorktreeV2 {
         path: path.to_path_buf(),
-        modified_at: modified_at(data.newest_file_mtime, committed_at),
+        modified_at: if minimal {
+            Tri::Absent
+        } else {
+            modified_at(data.newest_file_mtime, committed_at)
+        },
         main: data.is_main,
         current: data.is_current,
         previous: data.is_previous,
@@ -1025,6 +1039,7 @@ mod tests {
         let json = to_value(&convert(
             &item,
             Collected {
+                minimal: false,
                 ci: true,
                 summary: false,
             },
@@ -1040,6 +1055,7 @@ mod tests {
         let json = to_value(&convert(
             &item,
             Collected {
+                minimal: false,
                 ci: true,
                 summary: false,
             },
@@ -1390,6 +1406,7 @@ mod tests {
         item.url_active = Some(true);
         item.summary = Some(Some("Adds the login page".to_string()));
         let collected = Collected {
+            minimal: false,
             ci: true,
             summary: true,
         };
@@ -1405,6 +1422,7 @@ mod tests {
     fn test_summary_requested_arms() {
         // Requested but pending → null; produced-nothing → absent.
         let collected = Collected {
+            minimal: false,
             ci: false,
             summary: true,
         };
@@ -1529,6 +1547,7 @@ mod tests {
     #[test]
     fn test_schema_accepts_envelopes() {
         let collected = Collected {
+            minimal: false,
             ci: true,
             summary: true,
         };
@@ -1539,6 +1558,7 @@ mod tests {
         items.push(convert(
             &item_with("bare"),
             Collected {
+                minimal: false,
                 ci: false,
                 summary: false,
             },
@@ -1566,6 +1586,16 @@ mod tests {
                 },
             ),
             collected,
+        ));
+
+        // A `--minimal` worktree row, which drops the fields above that the
+        // schema must therefore leave optional.
+        items.push(convert(
+            &worktree_item("minimal", WorktreeData::default()),
+            Collected {
+                minimal: true,
+                ..Collected::default()
+            },
         ));
 
         // An integrated row with an upstream and a dev server. Without the
@@ -1743,6 +1773,7 @@ mod tests {
                 forge: None,
             },
             collected: Collected {
+                minimal: false,
                 ci: false,
                 summary: false,
             },
