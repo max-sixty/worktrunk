@@ -32,14 +32,12 @@ mod user;
 
 /// Trait for worktrunk config types (user and project config).
 ///
-/// Both config types expose JsonSchema-derived top-level keys. The list drives
-/// `is_valid_key` (for misplaced-key classification) and seeds the round-trip
-/// comparison in `unknown_tree::compute_unknown_tree` so sections that
-/// serialize away when default (e.g., `MergeConfig` under
-/// `skip_serializing_if`) aren't mistaken for schema-unknown paths.
-pub trait WorktrunkConfig:
-    for<'de> serde::Deserialize<'de> + serde::Serialize + Default + Sized
-{
+/// Both config types expose their valid key lists derived from JsonSchema (plus
+/// silent serde aliases the schema cannot list). `unknown_tree` uses them at
+/// the `#[serde(flatten)]` levels where `serde_ignored` cannot observe unknown
+/// keys, and `classify_unknown_key` uses `is_valid_key` for misplaced-key
+/// classification.
+pub trait WorktrunkConfig: for<'de> serde::Deserialize<'de> + Default + Sized {
     /// The other config type (UserConfig ↔ ProjectConfig).
     type Other: WorktrunkConfig;
 
@@ -53,15 +51,14 @@ pub trait WorktrunkConfig:
     /// All valid top-level keys for this config type, derived from JsonSchema.
     fn valid_top_level_keys() -> &'static [String];
 
-    /// A top-level key whose entries are themselves schema-typed tables,
-    /// paired with the valid keys for one entry — `projects` in user config,
-    /// nothing in project config.
+    /// A top-level key whose entries carry `#[serde(flatten)]` fields, paired
+    /// with the valid keys for one entry — `projects` in user config, nothing
+    /// in project config.
     ///
-    /// A section inside such an entry serializes away when it equals its
-    /// default, exactly as a top-level section does, so the skeleton
-    /// `seed_schema_skeleton` builds has to reach one level further down for
-    /// it. Without that, `[projects."<id>".list]` — valid, and accepted on
-    /// load — reads back as an unknown field.
+    /// Serde's flatten buffering hides unrecognized keys at that level from
+    /// `serde_ignored`, so `compute_unknown_tree` checks entry keys against
+    /// this list directly (including silent serde aliases like
+    /// `pre-create`/`post-create`).
     fn valid_scoped_keys() -> Option<(&'static str, &'static [String])> {
         None
     }
@@ -125,13 +122,13 @@ pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 /// Returns all valid top-level keys for a config type, derived from its
 /// JsonSchema. The schema flattens nested structs (e.g. `HooksConfig`), so all
 /// top-level keys appear in `properties`. Drives `WorktrunkConfig::is_valid_key`
-/// (misplaced-key classification) and the round-trip in `unknown_tree`.
+/// (misplaced-key classification) and the flatten-level check in `unknown_tree`.
 ///
 /// `pre-create`/`post-create` are appended as silent serde aliases for the
 /// canonical `pre-start`/`post-start` hook keys (see `HooksConfig` in
 /// `src/config/hooks.rs`). The schema only knows canonical names from
-/// `#[serde(rename = ...)]`; adding the aliases here keeps the unknown-key
-/// round-trip from flagging an accepted name as unknown.
+/// `#[serde(rename = ...)]`; adding the aliases here keeps the flatten-level
+/// check from flagging an accepted name as unknown.
 pub(crate) fn schema_top_level_keys<T: schemars::JsonSchema>() -> Vec<String> {
     let mut keys = schema_property_names::<T>();
     keys.push("pre-create".to_string());
@@ -166,8 +163,8 @@ pub(crate) fn schema_property_names<T: schemars::JsonSchema>() -> Vec<String> {
 /// [`schema_top_level_keys`] adds.
 ///
 /// Two callers share it: [`is_user_project_override_key`] for the "scope it to
-/// this repo" note, and `UserConfig::valid_scoped_keys` for the round-trip
-/// skeleton in `unknown_tree`.
+/// this repo" note, and `UserConfig::valid_scoped_keys` for the flatten-level
+/// check in `unknown_tree`.
 fn user_project_override_keys() -> &'static [String] {
     use std::sync::OnceLock;
     static KEYS: OnceLock<Vec<String>> = OnceLock::new();

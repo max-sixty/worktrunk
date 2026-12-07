@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn test_warn_unknown_keys_nested() {
-        // Nested typos surface as dotted paths — a UX win from round-trip analysis.
+        // Nested typos surface as dotted paths — a UX win from nested unknown-key analysis.
         insta::assert_snapshot!(warn_unknown_keys::<UserConfig>("[merge]\nsquas = true\n"));
     }
 
