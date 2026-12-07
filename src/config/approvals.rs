@@ -106,10 +106,10 @@ pub fn require_approvals_path() -> Result<PathBuf, ConfigError> {
 // =========================================================================
 
 impl Approvals {
-    /// Load approvals from `approvals.toml`, with silent fallback to `config.toml`.
+    /// Load approvals from `approvals.toml`, with silent fallback to the user config.
     ///
     /// 1. If `approvals.toml` exists → load from it (authoritative)
-    /// 2. If not → silently read `approved-commands` from `config.toml`
+    /// 2. If not → silently read `approved-commands` from the user config file
     /// 3. If none found → return empty
     ///
     /// The fallback is silent (no file writes, no warnings). Once any approval is
@@ -138,21 +138,17 @@ impl Approvals {
         Ok(approvals)
     }
 
-    /// Load approvals from an approvals file, falling back to config.toml.
+    /// Load approvals from an approvals file, falling back to the user config.
     ///
     /// 1. If the approvals file exists → load from it (authoritative)
-    /// 2. If not → read `approved-commands` from sibling `config.toml`
+    /// 2. If not → read `approved-commands` from [`legacy_config_path`]
     /// 3. If neither exists → return empty
-    ///
-    /// The fallback uses sibling derivation (`path.with_file_name("config.toml")`)
-    /// which is correct because `approvals_path()` derives approvals.toml as
-    /// a sibling of config.toml.
     fn load_with_fallback(path: &Path) -> Result<Self, ConfigError> {
         if path.exists() {
             return Self::load_from_file(path);
         }
 
-        let config_path = path.with_file_name("config.toml");
+        let config_path = legacy_config_path(path);
         if config_path.exists() {
             return Self::load_from_config_file(&config_path);
         }
@@ -205,6 +201,14 @@ impl Approvals {
 
         Ok(())
     }
+}
+
+/// The file whose legacy `approved-commands` stand in for a missing approvals
+/// file: the user config, wherever `--config` or `WORKTRUNK_CONFIG_PATH` put it,
+/// and under whatever name. Only when no user config location resolves does it
+/// fall back to a `config.toml` beside the approvals file.
+fn legacy_config_path(approvals_path: &Path) -> PathBuf {
+    super::user::config_path().unwrap_or_else(|| approvals_path.with_file_name("config.toml"))
 }
 
 fn save_parent(path: &Path) -> &Path {
@@ -321,7 +325,7 @@ impl Approvals {
         Ok(())
     }
 
-    /// Reload approvals from disk (under lock), with config.toml fallback.
+    /// Reload approvals from disk (under lock), with the user config fallback.
     fn reload_from(&mut self, path: &Path) -> Result<(), ConfigError> {
         let fresh = Self::load_with_fallback(path)?;
         self.projects = fresh.projects;
