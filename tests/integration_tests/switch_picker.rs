@@ -2919,6 +2919,9 @@ fn test_switch_picker_preview_split_follows_terminal_resize(repo: TestRepo) {
         repo.root_path(),
         &env_vars,
     );
+    // The tab header comes from the preview callback, which can paint after
+    // the list frame has already gone quiet, so wait for the header itself.
+    wait_for_stable_with_content(&rx, &mut parser, Some("1: diff"));
     let before = separator_col(parser.screen()).expect("startup split");
 
     const WIDE_COLS: u16 = 200;
