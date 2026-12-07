@@ -526,7 +526,7 @@ fn test_truly_concurrent_approve_with_threads() {
                     .approve_commands(
                         "github.com/user/repo".to_string(),
                         vec![format!("command_{i}")],
-                        &approvals_path,
+                        approvals_path.as_path(),
                     )
                     .unwrap();
             })

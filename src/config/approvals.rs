@@ -61,8 +61,9 @@ struct ApprovedProject {
 /// 2. Lib-crate test builds with the variable unset: panic (see below)
 /// 3. Production: `approvals.toml` beside `config.toml`
 ///
-/// Called by [`Approvals::load`] and [`require_approvals_path`]. The mutation
-/// methods take an explicit `&Path`, so they never resolve here.
+/// Called by [`Approvals::load`], [`require_approvals_path`] and
+/// [`require_approvals_location`]. The mutation methods take an explicit
+/// [`ApprovalsLocation`], so they never resolve here.
 ///
 /// The step-2 guard is `#[cfg(test)]`, so it fires only when the `worktrunk`
 /// lib crate is itself compiled as a test target. A unit test in the `wt` bin
@@ -101,6 +102,52 @@ pub fn require_approvals_path() -> Result<PathBuf, ConfigError> {
     })
 }
 
+/// Where approvals are saved, and the config file whose legacy
+/// `approved-commands` stand in for the approvals file until it exists.
+///
+/// The global boundary builds one with [`require_approvals_location`]; the
+/// mutation methods take it explicitly, so they never resolve a global path.
+/// Converting a bare approvals path pairs it with the `config.toml` beside it.
+#[derive(Debug, Clone)]
+pub struct ApprovalsLocation {
+    path: PathBuf,
+    legacy_config: PathBuf,
+}
+
+impl ApprovalsLocation {
+    /// An approvals file with an explicit legacy config source.
+    pub fn new(path: PathBuf, legacy_config: PathBuf) -> Self {
+        Self {
+            path,
+            legacy_config,
+        }
+    }
+}
+
+impl<P: AsRef<Path> + ?Sized> From<&P> for ApprovalsLocation {
+    fn from(path: &P) -> Self {
+        let path = path.as_ref();
+        Self::new(path.to_path_buf(), path.with_file_name("config.toml"))
+    }
+}
+
+/// Resolve the approvals file and its legacy config source.
+///
+/// The legacy source is the user config the user chose with `--config` or
+/// `WORKTRUNK_CONFIG_PATH`, under whatever name. Otherwise it is the
+/// `config.toml` beside the approvals file: in the default layout that is the
+/// user config, and when only `WORKTRUNK_APPROVALS_PATH` relocates approvals it
+/// keeps the platform default config out of the fallback.
+pub fn require_approvals_location() -> Result<ApprovalsLocation, ConfigError> {
+    require_approvals_path().map(location_for)
+}
+
+fn location_for(path: PathBuf) -> ApprovalsLocation {
+    let legacy_config =
+        super::user::config_path_override().unwrap_or_else(|| path.with_file_name("config.toml"));
+    ApprovalsLocation::new(path, legacy_config)
+}
+
 // =========================================================================
 // Loading
 // =========================================================================
@@ -109,7 +156,8 @@ impl Approvals {
     /// Load approvals from `approvals.toml`, with silent fallback to the user config.
     ///
     /// 1. If `approvals.toml` exists → load from it (authoritative)
-    /// 2. If not → silently read `approved-commands` from the user config file
+    /// 2. If not → silently read `approved-commands` from the legacy config
+    ///    (see [`require_approvals_location`])
     /// 3. If none found → return empty
     ///
     /// The fallback is silent (no file writes, no warnings). Once any approval is
@@ -121,7 +169,7 @@ impl Approvals {
             return Ok(Self::default());
         };
 
-        Self::load_with_fallback(&path)
+        Self::load_with_fallback(&location_for(path))
     }
 
     /// Load approvals from a specific file path.
@@ -141,16 +189,15 @@ impl Approvals {
     /// Load approvals from an approvals file, falling back to the user config.
     ///
     /// 1. If the approvals file exists → load from it (authoritative)
-    /// 2. If not → read `approved-commands` from [`legacy_config_path`]
+    /// 2. If not → read `approved-commands` from the location's legacy config
     /// 3. If neither exists → return empty
-    fn load_with_fallback(path: &Path) -> Result<Self, ConfigError> {
-        if path.exists() {
-            return Self::load_from_file(path);
+    fn load_with_fallback(location: &ApprovalsLocation) -> Result<Self, ConfigError> {
+        if location.path.exists() {
+            return Self::load_from_file(&location.path);
         }
 
-        let config_path = legacy_config_path(path);
-        if config_path.exists() {
-            return Self::load_from_config_file(&config_path);
+        if location.legacy_config.exists() {
+            return Self::load_from_config_file(&location.legacy_config);
         }
 
         Ok(Self::default())
@@ -201,14 +248,6 @@ impl Approvals {
 
         Ok(())
     }
-}
-
-/// The file whose legacy `approved-commands` stand in for a missing approvals
-/// file: the user config, wherever `--config` or `WORKTRUNK_CONFIG_PATH` put it,
-/// and under whatever name. Only when no user config location resolves does it
-/// fall back to a `config.toml` beside the approvals file.
-fn legacy_config_path(approvals_path: &Path) -> PathBuf {
-    super::user::config_path().unwrap_or_else(|| approvals_path.with_file_name("config.toml"))
 }
 
 fn save_parent(path: &Path) -> &Path {
@@ -310,24 +349,25 @@ impl Approvals {
     /// Acquires lock, reloads from disk, calls the mutator, and saves if mutator returns true.
     fn with_locked_mutation<F>(
         &mut self,
-        approvals_path: &Path,
+        location: impl Into<ApprovalsLocation>,
         mutate: F,
     ) -> Result<(), ConfigError>
     where
         F: FnOnce(&mut Self) -> bool,
     {
-        let _lock = super::user::mutation::acquire_config_lock(approvals_path)?;
-        self.reload_from(approvals_path)?;
+        let location = location.into();
+        let _lock = super::user::mutation::acquire_config_lock(&location.path)?;
+        self.reload_from(&location)?;
 
         if mutate(self) {
-            self.save_to(approvals_path)?;
+            self.save_to(&location.path)?;
         }
         Ok(())
     }
 
-    /// Reload approvals from disk (under lock), with the user config fallback.
-    fn reload_from(&mut self, path: &Path) -> Result<(), ConfigError> {
-        let fresh = Self::load_with_fallback(path)?;
+    /// Reload approvals from disk (under lock), with the legacy config fallback.
+    fn reload_from(&mut self, location: &ApprovalsLocation) -> Result<(), ConfigError> {
+        let fresh = Self::load_with_fallback(location)?;
         self.projects = fresh.projects;
         Ok(())
     }
@@ -377,7 +417,7 @@ impl Approvals {
         &mut self,
         project: String,
         commands: Vec<String>,
-        approvals_path: &Path,
+        location: impl Into<ApprovalsLocation>,
     ) -> Result<(), ConfigError> {
         if project.contains('*') {
             return Err(ConfigError::Message(format!(
@@ -385,7 +425,7 @@ impl Approvals {
                  pattern, so the entry would apply to every repository it matches"
             )));
         }
-        self.with_locked_mutation(approvals_path, |approvals| {
+        self.with_locked_mutation(location, |approvals| {
             let entry = approvals.projects.entry(project).or_default();
             let mut changed = false;
             for command in commands {
@@ -408,9 +448,9 @@ impl Approvals {
     pub fn revoke_project(
         &mut self,
         project: &ProjectId,
-        approvals_path: &Path,
+        location: impl Into<ApprovalsLocation>,
     ) -> Result<(), ConfigError> {
-        self.with_locked_mutation(approvals_path, |approvals| {
+        self.with_locked_mutation(location, |approvals| {
             let mut changed = false;
             for key in project.exact_keys() {
                 changed |= approvals
@@ -442,10 +482,10 @@ impl Approvals {
         &mut self,
         project: &ProjectId,
         templates: &[&str],
-        approvals_path: &Path,
+        location: impl Into<ApprovalsLocation>,
     ) -> Result<Vec<String>, ConfigError> {
         let mut removed = Vec::new();
-        self.with_locked_mutation(approvals_path, |approvals| {
+        self.with_locked_mutation(location, |approvals| {
             let stale: Vec<String> = approvals
                 .stale_approvals(project, templates)
                 .into_iter()
@@ -472,8 +512,8 @@ impl Approvals {
     }
 
     /// Clear all approvals for all projects and save.
-    pub fn clear_all(&mut self, approvals_path: &Path) -> Result<(), ConfigError> {
-        self.with_locked_mutation(approvals_path, |approvals| {
+    pub fn clear_all(&mut self, location: impl Into<ApprovalsLocation>) -> Result<(), ConfigError> {
+        self.with_locked_mutation(location, |approvals| {
             if approvals.projects.is_empty() {
                 return false;
             }
@@ -1009,7 +1049,7 @@ approved-commands = ["npm test"]
                         .approve_commands(
                             "github.com/user/repo".to_string(),
                             vec![format!("command_{i}")],
-                            &config_path,
+                            config_path.as_path(),
                         )
                         .unwrap();
                 })
@@ -1053,9 +1093,9 @@ approved-commands = ["cargo build"]
         assert!(approvals.is_command_approved(&"github.com/other/repo".into(), "cargo build"));
     }
 
-    /// When `approvals.toml` doesn't exist but `config.toml` is a sibling with
-    /// `approved-commands`, the first mutation reads the fallback and preserves
-    /// existing commands alongside the new one.
+    /// Given a bare approvals path, a mutation's legacy fallback is the
+    /// `config.toml` beside it: with no `approvals.toml` yet, the first mutation
+    /// reads that file and preserves its commands alongside the new one.
     #[test]
     fn test_mutation_picks_up_config_toml_fallback() {
         let temp_dir = crate::testing::tempdir().unwrap();
@@ -1090,6 +1130,42 @@ approved-commands = ["npm install"]
         let content = std::fs::read_to_string(&approvals_path).unwrap();
         assert!(content.contains("npm install"));
         assert!(content.contains("npm test"));
+    }
+
+    /// A location's explicit legacy config is the fallback a mutation reads,
+    /// whatever its name and wherever it lives; the sibling `config.toml` is
+    /// not consulted.
+    #[test]
+    fn test_mutation_reads_explicit_legacy_config() {
+        let temp_dir = crate::testing::tempdir().unwrap();
+        let approvals_path = temp_dir.path().join("approvals.toml");
+        let legacy_config = temp_dir.path().join("dotfiles").join("wt.toml");
+        std::fs::create_dir_all(legacy_config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &legacy_config,
+            "[projects.\"github.com/user/repo\"]\napproved-commands = [\"npm install\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp_dir.path().join("config.toml"),
+            "[projects.\"github.com/user/repo\"]\napproved-commands = [\"sibling\"]\n",
+        )
+        .unwrap();
+
+        let mut approvals = Approvals::default();
+        approvals
+            .approve_commands(
+                "github.com/user/repo".to_string(),
+                vec!["npm test".to_string()],
+                ApprovalsLocation::new(approvals_path.clone(), legacy_config),
+            )
+            .unwrap();
+
+        let saved = load_from_path(&approvals_path).unwrap();
+        let project = "github.com/user/repo".into();
+        assert!(saved.is_command_approved(&project, "npm install"));
+        assert!(saved.is_command_approved(&project, "npm test"));
+        assert!(!saved.is_command_approved(&project, "sibling"));
     }
 
     #[test]

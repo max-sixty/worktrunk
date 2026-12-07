@@ -28,7 +28,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use color_print::cformat;
-use worktrunk::config::{Approvals, ProjectId, require_approvals_path};
+use worktrunk::config::{Approvals, ProjectId, require_approvals_location};
 use worktrunk::git::{GitError, HookType};
 use worktrunk::styling::{
     INFO_SYMBOL, WARNING_SYMBOL, eprint, eprintln, format_heading, hint_message, prompt_message,
@@ -82,8 +82,9 @@ pub fn approve_command_batch(
         .iter()
         .map(|cmd| cmd.command.template.clone())
         .collect();
-    let save_result = require_approvals_path()
-        .and_then(|path| approvals.approve_commands(project_id.to_string(), commands, &path));
+    let save_result = require_approvals_location().and_then(|location| {
+        approvals.approve_commands(project_id.to_string(), commands, location)
+    });
     if let Err(e) = save_result {
         eprintln!(
             "{}",

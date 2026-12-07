@@ -334,6 +334,56 @@ deploy = "echo deploying"
     assert!(recorded.contains("echo deploying"), "{recorded}");
 }
 
+/// Relocating only the approvals file (`WORKTRUNK_APPROVALS_PATH`, no user
+/// config override) keeps the legacy fallback beside it: the platform default
+/// user config is not consulted.
+#[rstest]
+fn test_legacy_approvals_with_only_approvals_path_overridden(repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    repo.write_project_config(
+        r#"pre-merge = "cargo test"
+
+[aliases]
+deploy = "echo deploying"
+"#,
+    );
+    repo.commit("Add config");
+    let legacy = |command: &str| {
+        format!(
+            "[projects.'{}']\napproved-commands = [\"{command}\"]\n",
+            repo.project_id()
+        )
+    };
+    let default_config = repo.home_path().join(".config/worktrunk/config.toml");
+    fs::create_dir_all(default_config.parent().unwrap()).unwrap();
+    fs::write(&default_config, legacy("echo deploying")).unwrap();
+    let approvals_path = repo.home_path().join("relocated/approvals.toml");
+    fs::create_dir_all(approvals_path.parent().unwrap()).unwrap();
+    fs::write(
+        approvals_path.with_file_name("config.toml"),
+        legacy("cargo test"),
+    )
+    .unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["config", "approvals", "list", "--format=json"])
+        .env("WORKTRUNK_APPROVALS_PATH", &approvals_path)
+        .env_remove("WORKTRUNK_CONFIG_PATH")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let approved: Vec<_> = listed["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["approved"] == true)
+        .map(|c| c["template"].as_str().unwrap())
+        .collect();
+    assert_eq!(approved, ["cargo test"], "{listed}");
+}
+
 /// The record is all `add` produces, so a write it cannot make fails the
 /// command. A warning plus exit 0 would leave an orchestrator that pre-approves
 /// and reads the exit code walking into the prompt it just paid to avoid.

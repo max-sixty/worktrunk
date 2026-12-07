@@ -190,7 +190,10 @@ pub fn ensure_config_parses(content: &str) -> Result<(), ConfigError> {
 }
 
 // Re-export public types
-pub use approvals::{Approvals, approvals_path, require_approvals_path};
+pub use approvals::{
+    Approvals, ApprovalsLocation, approvals_path, require_approvals_location,
+    require_approvals_path,
+};
 pub use commands::{Command, CommandConfig, HookStep, append_aliases};
 pub use deprecation::CheckAndMigrateResult;
 pub use deprecation::ConfigFileKind;
