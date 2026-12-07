@@ -3404,7 +3404,11 @@ pub mod tests {
         let approvals_path = approvals_dir.path().join("approvals.toml");
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands(pid.to_string(), vec!["false".to_string()], &approvals_path)
+            .approve_commands(
+                pid.to_string(),
+                vec!["false".to_string()],
+                &worktrunk::config::ApprovalsLocation::with_sibling_config(&approvals_path),
+            )
             .unwrap();
 
         assert!(
