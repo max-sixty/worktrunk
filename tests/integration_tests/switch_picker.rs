@@ -29,6 +29,7 @@
 use crate::common::mock_commands::{MockConfig, MockResponse, mock_calls};
 use crate::common::{TEST_EPOCH, TestRepo, wt_bin};
 use insta::assert_snapshot;
+use path_slash::PathExt as _;
 use portable_pty::CommandBuilder;
 use rstest::rstest;
 use std::io::Write;
@@ -2107,7 +2108,7 @@ fn test_switch_picker_no_hooks_skips_hooks(mut repo: TestRepo) {
     let marker = marker_dir.path().join("pre-switch-ran");
     repo.write_project_config(&format!(
         "pre-switch = {:?}\n",
-        format!("touch {}", marker.display())
+        format!("touch {}", marker.to_slash_lossy())
     ));
 
     let env_vars = repo.test_env_vars();
@@ -2142,7 +2143,7 @@ fn test_switch_picker_yes_approves_hooks(mut repo: TestRepo) {
     let marker = marker_dir.path().join("pre-switch-ran");
     repo.write_project_config(&format!(
         "pre-switch = {:?}\n",
-        format!("touch {}", marker.display())
+        format!("touch {}", marker.to_slash_lossy())
     ));
 
     let env_vars = repo.test_env_vars();
