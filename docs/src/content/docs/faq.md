@@ -304,6 +304,18 @@ cargo install worktrunk --no-default-features --features cli
 
 This disables bash syntax highlighting in command output but keeps all core functionality.
 
+## Why does Cargo rebuild an installed version of Worktrunk?
+
+When no binary is specified, `cargo install worktrunk` checks for both `wt` and `git-wt` before skipping an installed version. The default features only install `wt`.
+
+If you only use `wt`, specify the binary explicitly so Cargo can skip a version it already installed:
+
+```bash
+cargo install worktrunk --bin wt
+```
+
+If you also use `git wt`, install both binaries with `cargo install worktrunk --features git-wt`.
+
 ## How can I contribute?
 
 See [Contributing](https://github.com/max-sixty/worktrunk#contributing) in the README — feedback, share links, and how to run the test suite.
