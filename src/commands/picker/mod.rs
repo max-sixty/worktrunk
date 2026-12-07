@@ -3360,7 +3360,8 @@ pub mod tests {
 
     /// Under `wt switch --no-hooks` the remover carries no approvals, and an
     /// alt-x removal runs no hooks — even an approved one. The approved
-    /// `pre-remove` here always fails, so had it run the worktree would survive.
+    /// `pre-remove` here always fails: with approvals it keeps the worktree,
+    /// without them the removal goes through.
     #[test]
     fn test_do_removal_without_approvals_runs_no_hooks() {
         let test = worktrunk::testing::TestRepo::with_initial_commit();
@@ -3395,6 +3396,22 @@ pub mod tests {
             removed_commit: None,
             branch_checked_out_at: None,
         };
+
+        // Approve `false` in an isolated approvals file so the hook is
+        // selected into the plan when approvals are present.
+        let pid = repo.project_identifier().unwrap();
+        let approvals_dir = worktrunk::testing::tempdir().unwrap();
+        let approvals_path = approvals_dir.path().join("approvals.toml");
+        let mut approvals = Approvals::default();
+        approvals
+            .approve_commands(pid.to_string(), vec!["false".to_string()], &approvals_path)
+            .unwrap();
+
+        assert!(
+            AltXRemover::do_removal(&repo, &result, Some(&approvals)).is_err(),
+            "approved failing pre-remove hook should fail the removal"
+        );
+        assert!(wt_path.exists(), "approved failing hook keeps the worktree");
 
         AltXRemover::do_removal(&repo, &result, None).unwrap();
         assert!(!wt_path.exists(), "worktree should be removed");
