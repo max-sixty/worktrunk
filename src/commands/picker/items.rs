@@ -37,16 +37,12 @@ use super::preview_orchestrator::{PreviewDemand, SpawnGeneration};
 /// codes — converts them itself. Rows are single lines; spans from any parsed
 /// lines are flattened into one. A parse failure falls back to the raw text.
 ///
-/// An `\x1b[0m` reset in the source ANSI parses to explicit `Reset` colors,
-/// which would override skim's line-level row style, so both are cleared to
-/// `None`:
-///
-/// - `bg`: the rows are foreground-only, and an explicit `Reset` would leave
-///   the selected row's gray highlight (`current_bg`) full of holes.
-/// - `fg`: an explicit `Reset` draws the terminal's default foreground instead
-///   of the selected row's `current:237`. A branch-only row's dim `/ ` gutter
-///   ends in `\x1b[0m`, so its branch name rendered light-on-light under the
-///   selection on dark themes. Off-cursor, `None` and `Reset` look the same.
+/// Resets in the source ANSI (`\x1b[0m`, `\x1b[39m`) parse to unset colors
+/// rather than the terminal default, so a span after one takes skim's
+/// line-level row style — the selected row's `current:237` foreground rather
+/// than a light-on-light default on dark themes. Backgrounds are cleared too:
+/// the rows are foreground-only, and a span background would leave holes in the
+/// selected row's gray highlight (`current_bg`).
 pub(super) fn ansi_to_line(s: &str) -> Line<'static> {
     match s.into_text() {
         Ok(text) => Line::from(
@@ -55,9 +51,6 @@ pub(super) fn ansi_to_line(s: &str) -> Line<'static> {
                 .flat_map(|line| line.spans)
                 .map(|mut span| {
                     span.style.bg = None;
-                    if span.style.fg == Some(Color::Reset) {
-                        span.style.fg = None;
-                    }
                     span
                 })
                 .collect::<Vec<Span<'static>>>(),
