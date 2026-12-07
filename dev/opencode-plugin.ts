@@ -22,12 +22,18 @@
 // `@opencode-ai/plugin`: its `Plugin` type means different things in the two
 // versions, and a lone file in the config directory has no package to resolve.
 
-import { execFile } from "node:child_process";
+import { type ExecFileOptionsWithStringEncoding, execFile } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { basename, delimiter, join } from "node:path";
 import { promisify } from "node:util";
 
-const execute = promisify(execFile);
+const executeFile = promisify(execFile);
+
+// `windowsHide` keeps each call from opening a console window on Windows.
+// Node leaves it off by default, and a host with no console of its own, such as
+// `opencode serve`, then gets a fresh console window flashing for every child.
+const execute = (file: string, args: string[], options: Omit<ExecFileOptionsWithStringEncoding, "encoding"> = {}) =>
+  executeFile(file, args, { encoding: "utf8", windowsHide: true, ...options });
 
 const WORKING = "🤖";
 const WAITING = "💬";
