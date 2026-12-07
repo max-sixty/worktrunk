@@ -32,11 +32,12 @@ mod user;
 
 /// Trait for worktrunk config types (user and project config).
 ///
-/// Both config types expose JsonSchema-derived top-level keys. The list drives
-/// `is_valid_key` (for misplaced-key classification) and seeds the round-trip
-/// comparison in `unknown_tree::compute_unknown_tree` so sections that
-/// serialize away when default (e.g., `MergeConfig` under
-/// `skip_serializing_if`) aren't mistaken for schema-unknown paths.
+/// Both config types expose their JsonSchema and the top-level keys derived
+/// from it. The schema lets the round-trip comparison in
+/// `unknown_tree::compute_unknown_tree` tell keys that serialize away when
+/// empty or default (`skip_serializing_if`) from schema-unknown paths; the key
+/// list drives `is_valid_key` (for misplaced-key classification) and adds the
+/// serde aliases the schema can't list.
 pub trait WorktrunkConfig:
     for<'de> serde::Deserialize<'de> + serde::Serialize + Default + Sized
 {
@@ -53,14 +54,18 @@ pub trait WorktrunkConfig:
     /// paired with the valid keys for one entry — `projects` in user config,
     /// nothing in project config.
     ///
-    /// A section inside such an entry serializes away when it equals its
-    /// default, exactly as a top-level section does, so the skeleton
-    /// `seed_schema_skeleton` builds has to reach one level further down for
-    /// it. Without that, `[projects."<id>".list]` — valid, and accepted on
-    /// load — reads back as an unknown field.
+    /// An entry accepts the same serde aliases as the top level
+    /// (`pre-create`/`post-create`), which the schema can't list, so the
+    /// skeleton `seed_schema_skeleton` builds reaches one level further down
+    /// for them.
     fn valid_scoped_keys() -> Option<(&'static str, &'static [String])> {
         None
     }
+
+    /// This config type's root JSON Schema, with its `$defs`. `unknown_tree`
+    /// walks it to tell a key the round-trip omitted because it was empty
+    /// from one serde dropped because it is unknown.
+    fn schema() -> &'static serde_json::Value;
 
     /// Check if a key would be valid in this config type.
     fn is_valid_key(key: &str) -> bool {
@@ -84,6 +89,12 @@ impl WorktrunkConfig for UserConfig {
     fn valid_scoped_keys() -> Option<(&'static str, &'static [String])> {
         Some(("projects", user_project_override_keys()))
     }
+
+    fn schema() -> &'static serde_json::Value {
+        use std::sync::OnceLock;
+        static SCHEMA: OnceLock<serde_json::Value> = OnceLock::new();
+        SCHEMA.get_or_init(root_schema::<Self>)
+    }
 }
 
 impl WorktrunkConfig for ProjectConfig {
@@ -98,6 +109,19 @@ impl WorktrunkConfig for ProjectConfig {
         static VALID_KEYS: OnceLock<Vec<String>> = OnceLock::new();
         VALID_KEYS.get_or_init(project::valid_project_config_keys)
     }
+
+    fn schema() -> &'static serde_json::Value {
+        use std::sync::OnceLock;
+        static SCHEMA: OnceLock<serde_json::Value> = OnceLock::new();
+        SCHEMA.get_or_init(root_schema::<Self>)
+    }
+}
+
+/// `T`'s root JSON Schema as a value, with its `$defs`.
+fn root_schema<T: schemars::JsonSchema>() -> serde_json::Value {
+    schemars::SchemaGenerator::default()
+        .into_root_schema_for::<T>()
+        .to_value()
 }
 
 pub use error::{ConfigError, ConfigParseError};
