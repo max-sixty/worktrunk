@@ -91,32 +91,8 @@ use super::hook_announcement::{SourcedStep, format_pipeline_summary};
 use crate::commands::process::{HookLog, LogTarget, spawn_detached_exec};
 use crate::output::DirectivePassthrough;
 
-use super::hook_filter::{ParsedFilter, selected_hook_configs};
+use super::hook_filter::selected_hook_configs;
 use worktrunk::config::HookSource;
-
-/// Prepare selected hooks in user-then-project order, preserving pipeline structure.
-/// A bare source filter (`user:` or `project:`) selects all hooks from that
-/// source, including an empty set. A selection that names a hook and matches
-/// nothing is an error. Foreground, background, and dry-run share this rule.
-pub(crate) fn prepare_and_check(
-    ctx: &CommandContext,
-    user_config: Option<&CommandConfig>,
-    project_config: Option<&CommandConfig>,
-    hook_type: HookType,
-    extra_vars: &[(&str, &str)],
-    name_filters: &[String],
-) -> anyhow::Result<Vec<SourcedStep>> {
-    let selected = selected_hook_configs(user_config, project_config, name_filters);
-    let result = prepare_selected(&selected, ctx, extra_vars, hook_type)?;
-
-    if result.is_empty()
-        && let Some(error) = missing_named_hook_error(name_filters, user_config, project_config)
-    {
-        return Err(error);
-    }
-
-    Ok(result)
-}
 
 /// Prepare frozen source/config selections without reading configuration.
 pub(crate) fn prepare_selected(
@@ -135,48 +111,6 @@ pub(crate) fn prepare_selected(
         }));
     }
     Ok(out)
-}
-
-/// Explain an empty selection only if the filter list contains a name.
-fn missing_named_hook_error(
-    name_filters: &[String],
-    user_config: Option<&CommandConfig>,
-    project_config: Option<&CommandConfig>,
-) -> Option<anyhow::Error> {
-    let parsed_filters: Vec<_> = name_filters
-        .iter()
-        .map(|f| ParsedFilter::parse(f))
-        .collect();
-    if parsed_filters.iter().all(|f| f.name.is_empty()) {
-        return None;
-    }
-
-    let mut available = Vec::new();
-
-    let sources = [
-        (HookSource::User, user_config),
-        (HookSource::Project, project_config),
-    ];
-    for (source, config) in sources {
-        let Some(config) = config else { continue };
-        // Include this source if any filter matches it
-        if !parsed_filters.iter().any(|f| f.matches_source(source)) {
-            continue;
-        }
-        available.extend(config.commands().filter_map(|c| {
-            c.name
-                .as_deref()
-                .map(|name| source.command_label(Some(name)))
-        }));
-    }
-
-    Some(
-        worktrunk::git::GitError::HookCommandNotFound {
-            name: name_filters.join(", "),
-            available,
-        }
-        .into(),
-    )
 }
 
 /// Coordinates background hook announcements within a single `wt` command.
@@ -262,14 +196,12 @@ impl<'a> HookAnnouncer<'a> {
     ) -> anyhow::Result<()> {
         let project_config = ctx.repo.load_project_config()?;
         let user_hooks = ctx.config.hooks(ctx.project_id().as_ref());
-        let flat = prepare_and_check(
-            ctx,
+        let selected = selected_hook_configs(
             user_hooks.get(hook_type),
             project_config.as_ref().and_then(|c| c.hooks.get(hook_type)),
-            hook_type,
-            extra_vars,
             &[],
-        )?;
+        );
+        let flat = prepare_selected(&selected, ctx, extra_vars, hook_type)?;
         self.add_steps(ctx, hook_type, display_path, flat);
         Ok(())
     }
@@ -613,7 +545,7 @@ pub(crate) fn sourced_steps_to_foreground(
         .collect()
 }
 
-/// Run user and project hooks for a given hook type in the foreground.
+/// Run prepared hook steps in the foreground.
 ///
 /// Used directly only by the `wt hook <type>` path, which intentionally
 /// leaves errors unwrapped (the user explicitly asked for the hooks; the
@@ -628,22 +560,10 @@ pub(crate) fn sourced_steps_to_foreground(
 /// Returns whether any hook ran.
 pub(crate) fn run_hooks_foreground(
     ctx: &CommandContext,
-    user_config: Option<&CommandConfig>,
-    project_config: Option<&CommandConfig>,
+    sourced_steps: Vec<SourcedStep>,
     hook_type: HookType,
-    extra_vars: &[(&str, &str)],
-    name_filters: &[String],
     failure_strategy: FailureStrategy,
 ) -> anyhow::Result<bool> {
-    let sourced_steps = prepare_and_check(
-        ctx,
-        user_config,
-        project_config,
-        hook_type,
-        extra_vars,
-        name_filters,
-    )?;
-
     if sourced_steps.is_empty() {
         return Ok(false);
     }
@@ -686,20 +606,19 @@ pub(crate) fn execute_hook(
 ) -> anyhow::Result<bool> {
     let project_config = ctx.repo.load_project_config()?;
     let user_hooks = ctx.config.hooks(ctx.project_id().as_ref());
-    run_hooks_foreground(
-        ctx,
+    let selected = selected_hook_configs(
         user_hooks.get(hook_type),
         project_config.as_ref().and_then(|c| c.hooks.get(hook_type)),
-        hook_type,
-        extra_vars,
         &[],
-        failure_strategy,
-    )
-    .map_err(add_hook_skip_hint)
+    );
+    prepare_selected(&selected, ctx, extra_vars, hook_type)
+        .and_then(|steps| run_hooks_foreground(ctx, steps, hook_type, failure_strategy))
+        .map_err(add_hook_skip_hint)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::hook_filter::ParsedFilter;
     use super::*;
 
     #[test]

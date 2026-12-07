@@ -3403,10 +3403,15 @@ setup = "echo setup > other-hook-ran.txt"
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
+        format!("▲ No {source} pre-start hooks configured\n")
+    );
     assert!(!repo.root_path().join("other-hook-ran.txt").exists());
 }
 
-/// A bare source does not mask a named hook in the same filter list.
+/// When nothing matches, a named filter in the list gets the name error rather
+/// than the bare-source warning.
 #[rstest]
 fn test_hook_mixed_source_and_name_filter_reports_the_name(repo: TestRepo) {
     repo.write_project_config(
@@ -3436,9 +3441,9 @@ fn test_hook_named_filter_errors_without_configured_hooks(repo: TestRepo) {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("project:setup"),
-        "{output:?}"
+    assert_eq!(
+        anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
+        "✗ No command named project:setup (hook has no named commands)\n"
     );
 }
 
