@@ -679,10 +679,8 @@ pub enum LinkStyle {
     /// itself inside the escape.
     Linked,
     /// The same short text, with neither escape nor underline: a picker row is
-    /// parsed by `ansi_to_tui` (`items::ansi_to_line`), whose OSC arm reads
-    /// to a BEL, while `osc8` terminates a link with ST — so the parser runs
-    /// off the end of the line and takes the link's own text with it. Nothing
-    /// on those rows is clickable, so nothing is underlined.
+    /// parsed by `ansi_to_tui` (`items::ansi_to_line`), which drops OSC 8, so
+    /// nothing on those rows is clickable and nothing is underlined.
     /// The column is sized for the short form either way, so a dev-server URL
     /// still collapses to `:3000`.
     Unlinked,

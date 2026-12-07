@@ -87,6 +87,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ansi-to-tui"
+version = "9.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "818397e178e5f9b7a55c5256f319be4a326c778d0af6184152a876a1a97aca84"
+dependencies = [
+ "lru",
+ "nom 8.0.0",
+ "ratatui-core",
+ "simdutf8",
+ "smallvec",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "ansitok"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1995,9 +2009,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lru"
-version = "0.18.0"
+version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a860605968fce16869fd239cf4237a82f3ac470723415db603b0e8b6c8d4fb9"
+checksum = "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"
 dependencies = [
  "hashbrown 0.17.0",
 ]
@@ -3377,7 +3391,7 @@ version = "5.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51c3b2dc0f4d3b36113905d48476d685b6ae5ca7930323909d0e52f68afee879"
 dependencies = [
- "ansi-to-tui",
+ "ansi-to-tui 8.0.1",
  "assert_enum_variants",
  "avt",
  "crossterm",
@@ -4601,7 +4615,7 @@ name = "worktrunk"
 version = "0.83.0"
 dependencies = [
  "ansi-str",
- "ansi-to-tui",
+ "ansi-to-tui 9.0.0",
  "anstream",
  "anstyle",
  "anyhow",
