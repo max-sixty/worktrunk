@@ -11,10 +11,10 @@ Project-specific guidance for tend workflows running on worktrunk (a Rust
 CLI for managing git worktrees). The bundled `run-tend`, `review`, and `triage`
 skills provide the workflow framework; this skill adds worktrunk conventions.
 
-## Filing issues in other repos
+## Filing issues and PRs in other repos
 
-Standing exceptions granted, each filing directly without asking permission
-here first:
+Standing exceptions granted, each filing an issue directly without asking
+permission here first:
 
 - agent-equipped targets (per **Filing issues** in the bundled
   `act-in-other-repos` skill)
@@ -22,8 +22,15 @@ here first:
   license notice (`references/feedback-digest.md`, "Projects that copy
   Worktrunk's code")
 
+`nix-community/home-manager` has a standing exception for issues and PRs alike:
+open the one that keeps its `worktrunk` module level with Worktrunk, from the
+bot's fork. Its users run released `wt`, so target the latest release
+(`gh release view --json tagName`), not `main`. Drift that only `main` has
+waits until it ships, unless the change also works with the released `wt`. Nix
+can't run in this sandbox, so say in the PR what went unbuilt.
+
 The default rule (open an issue here asking permission first) applies to every
-other target.
+other target and every other PR.
 
 ## Winget manifest PRs
 
@@ -387,8 +394,10 @@ Worktrunk that fall behind it. Each week, check both tables below.
 For each change that needs action, search this repo's open issues for it, then
 file one issue or add to the one already open. Link the upstream entry or the
 downstream file, and say what should change and in which repository. A fix in
-another repository needs the maintainer's go-ahead under **Filing issues in
-other repos**, and the issue here asks for it. Don't open a PR speculatively.
+another repository needs the maintainer's go-ahead under **Filing issues and
+PRs in other repos**, and the issue here asks for it; don't open a PR
+speculatively. The home-manager module is the exception: its fix goes straight
+to an upstream PR under the conditions that section sets, with no issue here.
 If nothing changed, say so and move on. A source that errors or returns
 nothing leaves its row unchecked, so name it rather than report no change.
 
