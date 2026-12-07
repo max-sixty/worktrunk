@@ -784,12 +784,13 @@ fn can_host_subtable(item: Option<&toml_edit::Item>) -> bool {
     item.is_none_or(is_table_like)
 }
 
-fn has_table_like_child(item: Option<&toml_edit::Item>, key: &str) -> bool {
+/// Whether a section rename's destination key is already occupied, in any
+/// shape. A table there takes precedence over the deprecated section; a scalar
+/// is left for serde's type error rather than overwritten by the moved section.
+fn has_child(item: Option<&toml_edit::Item>, key: &str) -> bool {
     match item {
-        Some(toml_edit::Item::Table(t)) => t.get(key).is_some_and(is_table_like),
-        Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(t))) => t
-            .get(key)
-            .is_some_and(|v| matches!(v, toml_edit::Value::InlineTable(_))),
+        Some(toml_edit::Item::Table(t)) => t.contains_key(key),
+        Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(t))) => t.contains_key(key),
         _ => false,
     }
 }
@@ -879,10 +880,11 @@ fn into_table(item: toml_edit::Item) -> Option<toml_edit::Table> {
 
 /// Migrate one scope's `[commit-generation]` → `[commit.generation]`.
 ///
-/// Skips when a canonical `[commit.generation]` already exists (new format takes
-/// precedence). Peeks before removing so a malformed value (e.g. a bare string)
-/// is left in place rather than silently dropped when a sibling migration also
-/// serializes the doc; an empty section is likewise left alone — it contributes
+/// Skips when `commit.generation` already exists: a canonical table takes
+/// precedence, and any other value is left for serde's type error. Peeks
+/// before removing so a malformed value (e.g. a bare string) is left in place
+/// rather than silently dropped when a sibling migration also serializes the
+/// doc; an empty section is likewise left alone — it contributes
 /// no config, so rewriting it isn't worth a warning. Requires `commit` be
 /// absent or a table — a scalar `commit = "x"` blocks insertion of
 /// `[commit.generation]`, and removing the source then would silently drop the
@@ -896,7 +898,7 @@ fn migrate_commit_generation_in(
     table: &mut toml_edit::Table,
     scope: Option<&str>,
 ) -> SectionMigration {
-    if has_table_like_child(table.get("commit"), "generation")
+    if has_child(table.get("commit"), "generation")
         || !table
             .get("commit-generation")
             .is_some_and(is_nonempty_table_like)
@@ -987,7 +989,7 @@ fn remove_approved_commands_doc(doc: &mut toml_edit::DocumentMut) -> Deprecation
 }
 
 /// Migrate a non-empty `select` key to `switch.picker` within a table.
-/// Skips when `[switch.picker]` already exists.
+/// Skips when `switch.picker` already exists, in any shape (see [`has_child`]).
 ///
 /// Leaves a malformed `select` (e.g., a string) in place rather than removing
 /// it — silently dropping it would lose user config when a sibling migration
@@ -999,7 +1001,7 @@ fn remove_approved_commands_doc(doc: &mut toml_edit::DocumentMut) -> Deprecation
 /// reject them. A `[select]` left empty by those drops writes no
 /// `[switch.picker]` at all — removing the source is the whole change.
 fn migrate_select_table(table: &mut toml_edit::Table, scope: Option<&str>) -> SectionMigration {
-    let has_new_section = has_table_like_child(table.get("switch"), "picker");
+    let has_new_section = has_child(table.get("switch"), "picker");
 
     if has_new_section {
         return SectionMigration::none();
@@ -3370,8 +3372,9 @@ commit-generation = { command = "llm", args = ["-m", "haiku"] }
     }
 
     #[test]
-    fn test_find_deprecations_malformed_generation_not_table() {
-        // If commit.generation is a string (malformed), should still warn about old format
+    fn test_malformed_generation_blocks_migration() {
+        // Moving [commit-generation] would overwrite the string, so the rule
+        // stands aside and serde reports the malformed value instead.
         let content = r#"
 [commit]
 generation = "not a table"
@@ -3380,10 +3383,8 @@ generation = "not a table"
 command = "llm -m haiku"
 "#;
         let result = find_commit_generation_deprecations(content);
-        assert!(
-            result.has_top_level,
-            "Should flag deprecated section when new section is malformed"
-        );
+        assert!(!result.has_top_level);
+        assert_eq!(migrate_content(content), content);
     }
 
     #[test]
@@ -3879,6 +3880,12 @@ hostname = "forge.example"
             // a scalar occupant blocks the destination
             "switch = \"x\"\n\n[select]\npreview = \"p\"\n",
             "commit = \"x\"\n\n[commit-generation]\ncommand = \"llm\"\n",
+            // a scalar already at the destination key is left for serde's
+            // type error rather than overwritten by the moved section
+            "[commit]\ngeneration = \"x\"\n\n[commit-generation]\ncommand = \"llm\"\n",
+            "commit = { generation = \"x\" }\n\n[commit-generation]\ncommand = \"llm\"\n",
+            "[switch]\npicker = \"x\"\n\n[select]\npager = \"delta\"\n",
+            "switch = { picker = 1 }\n\n[select]\npager = \"delta\"\n",
             // non-bool negated key is left for the unknown-field warning,
             // whether or not the new key is present (section or inline form)
             "[merge]\nno-ff = \"yes\"\n",
