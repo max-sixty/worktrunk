@@ -21,6 +21,8 @@ here first:
 - any project the weekly digest finds copying Worktrunk's code without its
   license notice (`references/feedback-digest.md`, "Projects that copy
   Worktrunk's code")
+- `nix-community/home-manager`, for its `worktrunk` module: open the issue or
+  PR that keeps the module level with Worktrunk, from the bot's fork
 
 The default rule (open an issue here asking permission first) applies to every
 other target.
