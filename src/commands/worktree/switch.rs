@@ -1162,8 +1162,11 @@ fn execute_switch(
             branch,
             new_previous,
         } => {
+            // Compare the worktree containing the cwd, so running from a
+            // subdirectory of the target counts as already being there.
             let already_at_worktree = std::env::current_dir()
                 .ok()
+                .and_then(|current| repo.worktree_at(current).root().ok())
                 .is_some_and(|current| same_worktree_path(&current, &path));
 
             // Only update switch history when actually switching worktrees.

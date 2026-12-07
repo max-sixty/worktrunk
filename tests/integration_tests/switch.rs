@@ -8844,6 +8844,39 @@ fn test_switch_already_at_preserves_history(repo: TestRepo) {
     );
 }
 
+/// Switching to the worktree the cwd is in counts as already being there even
+/// from a subdirectory, so it leaves `wt switch -` pointing at the real
+/// previous worktree.
+#[rstest]
+fn test_switch_already_at_from_subdirectory_preserves_history(mut repo: TestRepo) {
+    let feature = repo.add_worktree("feature");
+    let subdir = feature.join("sub");
+    std::fs::create_dir(&subdir).unwrap();
+
+    // main -> feature records main as previous.
+    switch_json_path(&repo, repo.root_path(), &["feature"]);
+
+    let output = repo
+        .wt_command()
+        .args(["switch", "feature", "--no-cd", "--yes", "--format=json"])
+        .current_dir(&subdir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["action"], "already_at");
+
+    let back = switch_json_path(&repo, &subdir, &["-"]);
+    assert_eq!(
+        dunce::canonicalize(back).unwrap(),
+        dunce::canonicalize(repo.root_path()).unwrap()
+    );
+}
+
 /// WORKTRUNK_FIRST_OUTPUT exits after execute_switch, before mismatch computation
 /// and output rendering. Used by time-to-first-output benchmarks.
 #[rstest]
