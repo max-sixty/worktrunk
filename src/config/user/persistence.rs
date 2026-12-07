@@ -17,7 +17,7 @@ use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 use crate::config::ConfigError;
 use crate::config::Deprecations;
-use crate::config::deprecation::migrate_doc;
+use crate::config::deprecation::{ConfigFileKind, migrate_doc};
 use crate::path::format_path_for_display;
 
 use super::UserConfig;
@@ -154,7 +154,7 @@ impl ConfigFile {
         }
 
         let mut doc = self.doc.clone();
-        let changes = migrate_doc(&mut doc);
+        let changes = migrate_doc(&mut doc, ConfigFileKind::User);
         edit.apply(&mut doc)?;
         if !loads_as(&doc, expected) {
             return Err(ConfigError::Message(format!(
@@ -198,7 +198,7 @@ impl Edited {
 /// The config a document loads as, after the load-time migrations.
 fn load(doc: &DocumentMut) -> Result<UserConfig, toml::de::Error> {
     let mut migrated = doc.clone();
-    migrate_doc(&mut migrated);
+    migrate_doc(&mut migrated, ConfigFileKind::User);
     toml::from_str(&migrated.to_string())
 }
 

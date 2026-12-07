@@ -1,5 +1,5 @@
 use worktrunk::config::UserConfig;
-use worktrunk::config::migrate_content;
+use worktrunk::config::{ConfigFileKind, migrate_content};
 
 #[test]
 fn test_select_pager_config_migrated_to_switch_picker() {
@@ -8,7 +8,7 @@ fn test_select_pager_config_migrated_to_switch_picker() {
 [select]
 pager = "test-pager --custom-flag"
 "#;
-    let migrated = migrate_content(content);
+    let migrated = migrate_content(content, ConfigFileKind::User);
     let config: UserConfig = toml::from_str(&migrated).unwrap();
     let picker = config.switch_picker(None);
     assert_eq!(picker.pager.as_deref(), Some("test-pager --custom-flag"));

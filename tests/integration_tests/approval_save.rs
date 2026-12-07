@@ -233,7 +233,11 @@ fn test_saving_command_beside_deprecated_commit_generation_keeps_its_template() 
         .unwrap();
 
     let saved = fs::read_to_string(&config_path).unwrap();
-    let loaded: UserConfig = toml::from_str(&worktrunk::config::migrate_content(&saved)).unwrap();
+    let loaded: UserConfig = toml::from_str(&worktrunk::config::migrate_content(
+        &saved,
+        worktrunk::config::ConfigFileKind::User,
+    ))
+    .unwrap();
     let generation = loaded.commit.generation.unwrap();
     assert_eq!(generation.command.as_deref(), Some("llm"));
     assert_eq!(

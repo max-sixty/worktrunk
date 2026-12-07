@@ -290,7 +290,7 @@ fn parse_user_config(
     path: &Path,
     kind: ConfigFileKind,
 ) -> Result<UserConfig, ConfigError> {
-    let migrated = worktrunk::config::migrate_content(contents);
+    let migrated = worktrunk::config::migrate_content(contents, kind);
     let config = toml::from_str::<UserConfig>(&migrated)
         .map_err(|err| ConfigError::Parse(ConfigParseError::new(kind, path, err)))?;
     config.validate()?;
@@ -302,7 +302,7 @@ fn parse_project_config_json(
     path: &Path,
     diagnostics: &mut String,
 ) -> anyhow::Result<Option<serde_json::Value>> {
-    let migrated = worktrunk::config::migrate_content(contents);
+    let migrated = worktrunk::config::migrate_content(contents, ConfigFileKind::Project);
     match toml::from_str::<ProjectConfig>(&migrated) {
         Ok(config) => Ok(Some(serde_json::to_value(config)?)),
         Err(error) => {
@@ -944,7 +944,10 @@ fn render_project_config(out: &mut String, repo: Option<&Repository>) -> anyhow:
                             "To apply these updates, commit them to <underline>.config/wt.toml</> on <underline>{branch}</>"
                         ))
                     );
-                    let migrated = worktrunk::config::compute_migrated_content(&contents);
+                    let migrated = worktrunk::config::compute_migrated_content(
+                        &contents,
+                        ConfigFileKind::Project,
+                    );
                     out.push_str(&worktrunk::config::format_migration_diff_block(
                         &contents, &migrated, "wt.toml",
                     ));
