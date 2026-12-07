@@ -1892,11 +1892,12 @@ fn capture_switch_source(repo: &Repository, is_recovered: bool) -> (String, Stri
 /// its own copy of that call.
 ///
 /// The picker-vs-argument differences are field values, not separate code: the
-/// picker passes `verify: true`, `yes: false`, `suggestion_ctx: None`, and
-/// `shell_integration_binary: None`. It threads `execute` / `execute_args`
-/// through from `wt switch -x <cmd>` (no branch), and — like the argument path
-/// — captures the pre-switch source worktree, so a picked worktree runs the
-/// command and resolves its `{{ base }}` exactly as the argument path does.
+/// picker passes `suggestion_ctx: None` and `shell_integration_binary: None`.
+/// It threads `verify` / `yes` (`--no-hooks`, `--yes`) and `execute` /
+/// `execute_args` through from `wt switch` with no branch, and — like the
+/// argument path — captures the pre-switch source worktree, so a picked
+/// worktree runs the command and resolves its `{{ base }}` exactly as the
+/// argument path does.
 /// Source capture is no longer a divergence axis: both entry points always
 /// capture, with `is_recovered` the only thing that suppresses it.
 pub(crate) struct SwitchPipeline<'a> {
@@ -2305,6 +2306,8 @@ pub fn handle_switch_command(args: SwitchArgs, yes: bool) -> anyhow::Result<()> 
             args.format,
             args.execute.as_deref(),
             &args.execute_args,
+            verify,
+            yes,
         );
     };
 

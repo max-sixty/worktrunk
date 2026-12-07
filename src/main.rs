@@ -704,6 +704,8 @@ fn handle_select_command(branches: bool, remotes: bool) -> anyhow::Result<()> {
         SwitchFormat::Text,
         None,
         &[],
+        true,
+        false,
     )
 }
 

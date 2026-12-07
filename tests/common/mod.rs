@@ -611,6 +611,12 @@ pub fn configure_pty_command(cmd: &mut portable_pty::CommandBuilder) {
             cmd.env("TMP", val);
         }
 
+        // PATHEXT - `which` resolves `git` to `git.exe` through it, and
+        // hooks find Git Bash from that `git`
+        if let Ok(val) = std::env::var("PATHEXT") {
+            cmd.env("PATHEXT", val);
+        }
+
         // COMSPEC (cmd.exe path) - needed by some programs
         if let Ok(val) = std::env::var("COMSPEC") {
             cmd.env("COMSPEC", val);
