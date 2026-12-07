@@ -10,7 +10,7 @@ use path_slash::PathExt as _;
 use rstest::rstest;
 use std::fs;
 use tempfile::TempDir;
-use worktrunk::config::Approvals;
+use worktrunk::config::{Approvals, ApprovalsLocation};
 
 /// Helper to snapshot add-approvals command
 fn snapshot_add_approvals(test_name: &str, repo: &TestRepo, args: &[&str]) {
@@ -153,7 +153,7 @@ template-append = "Use conventional commits."
                 "echo deploying {{ branch }}".to_string(),
                 "some removed command".to_string(),
             ],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -173,7 +173,7 @@ fn test_list_approvals_all_approved(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["cargo test".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -194,7 +194,7 @@ fn test_list_approvals_stale_only(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["orphan command".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -455,7 +455,7 @@ fn test_clear_approvals_with_approvals(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["echo 'test'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -483,7 +483,7 @@ fn test_clear_approvals_global_with_approvals(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["echo 'test'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -540,7 +540,7 @@ fn test_clear_approvals_exact_cleared_pattern_remains(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["echo 'test'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -562,7 +562,7 @@ fn test_clear_approvals_after_clear(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["echo 'test'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -593,7 +593,7 @@ fn test_clear_approvals_stale(repo: TestRepo) {
                 "some removed command".to_string(),
                 "other removed command".to_string(),
             ],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -613,7 +613,7 @@ fn test_clear_approvals_stale_none(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["cargo test".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -633,7 +633,7 @@ fn test_clear_approvals_stale_no_config(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["orphan command".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -716,21 +716,21 @@ lint = "echo 'third'"
         .approve_commands(
             project_id.clone(),
             vec!["echo 'first'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
     approvals
         .approve_commands(
             project_id.clone(),
             vec!["echo 'second'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
     approvals
         .approve_commands(
             project_id,
             vec!["echo 'third'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -757,7 +757,7 @@ fn test_add_approvals_all_already_approved(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["echo 'test'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 

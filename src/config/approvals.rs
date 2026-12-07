@@ -107,7 +107,6 @@ pub fn require_approvals_path() -> Result<PathBuf, ConfigError> {
 ///
 /// The global boundary builds one with [`require_approvals_location`]; the
 /// mutation methods take it explicitly, so they never resolve a global path.
-/// Converting a bare approvals path pairs it with the `config.toml` beside it.
 #[derive(Debug, Clone)]
 pub struct ApprovalsLocation {
     path: PathBuf,
@@ -122,11 +121,10 @@ impl ApprovalsLocation {
             legacy_config,
         }
     }
-}
 
-impl<P: AsRef<Path> + ?Sized> From<&P> for ApprovalsLocation {
-    fn from(path: &P) -> Self {
-        let path = path.as_ref();
+    /// An approvals file whose legacy config source is the `config.toml`
+    /// beside it, the default layout.
+    pub fn with_sibling_config(path: &Path) -> Self {
         Self::new(path.to_path_buf(), path.with_file_name("config.toml"))
     }
 }
@@ -143,9 +141,10 @@ pub fn require_approvals_location() -> Result<ApprovalsLocation, ConfigError> {
 }
 
 fn location_for(path: PathBuf) -> ApprovalsLocation {
-    let legacy_config =
-        super::user::config_path_override().unwrap_or_else(|| path.with_file_name("config.toml"));
-    ApprovalsLocation::new(path, legacy_config)
+    match super::user::config_path_override() {
+        Some(legacy_config) => ApprovalsLocation::new(path, legacy_config),
+        None => ApprovalsLocation::with_sibling_config(&path),
+    }
 }
 
 // =========================================================================
@@ -349,15 +348,14 @@ impl Approvals {
     /// Acquires lock, reloads from disk, calls the mutator, and saves if mutator returns true.
     fn with_locked_mutation<F>(
         &mut self,
-        location: impl Into<ApprovalsLocation>,
+        location: &ApprovalsLocation,
         mutate: F,
     ) -> Result<(), ConfigError>
     where
         F: FnOnce(&mut Self) -> bool,
     {
-        let location = location.into();
         let _lock = super::user::mutation::acquire_config_lock(&location.path)?;
-        self.reload_from(&location)?;
+        self.reload_from(location)?;
 
         if mutate(self) {
             self.save_to(&location.path)?;
@@ -417,7 +415,7 @@ impl Approvals {
         &mut self,
         project: String,
         commands: Vec<String>,
-        location: impl Into<ApprovalsLocation>,
+        location: &ApprovalsLocation,
     ) -> Result<(), ConfigError> {
         if project.contains('*') {
             return Err(ConfigError::Message(format!(
@@ -448,7 +446,7 @@ impl Approvals {
     pub fn revoke_project(
         &mut self,
         project: &ProjectId,
-        location: impl Into<ApprovalsLocation>,
+        location: &ApprovalsLocation,
     ) -> Result<(), ConfigError> {
         self.with_locked_mutation(location, |approvals| {
             let mut changed = false;
@@ -482,7 +480,7 @@ impl Approvals {
         &mut self,
         project: &ProjectId,
         templates: &[&str],
-        location: impl Into<ApprovalsLocation>,
+        location: &ApprovalsLocation,
     ) -> Result<Vec<String>, ConfigError> {
         let mut removed = Vec::new();
         self.with_locked_mutation(location, |approvals| {
@@ -512,7 +510,7 @@ impl Approvals {
     }
 
     /// Clear all approvals for all projects and save.
-    pub fn clear_all(&mut self, location: impl Into<ApprovalsLocation>) -> Result<(), ConfigError> {
+    pub fn clear_all(&mut self, location: &ApprovalsLocation) -> Result<(), ConfigError> {
         self.with_locked_mutation(location, |approvals| {
             if approvals.projects.is_empty() {
                 return false;
@@ -651,7 +649,7 @@ approved-commands = ["make"]
             .approve_commands(
                 "git.company.example/owner/re*po".to_string(),
                 vec!["npm install".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap_err();
         assert!(err.to_string().contains("pattern"), "got: {err}");
@@ -683,7 +681,7 @@ approved-commands = ["npm install"]
             .approve_commands(
                 "git.company.example/owner/repo".to_string(),
                 vec!["npm test".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
@@ -712,7 +710,10 @@ approved-commands = ["npm test"]
         approvals.save_to(&path).unwrap();
 
         approvals
-            .revoke_project(&"git.company.example/owner/repo".into(), &path)
+            .revoke_project(
+                &"git.company.example/owner/repo".into(),
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
 
         assert!(
@@ -734,7 +735,7 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
@@ -752,14 +753,14 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
         approvals
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
@@ -781,7 +782,7 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string(), "npm test".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
@@ -798,19 +799,22 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo1".to_string(),
                 vec!["npm install".to_string(), "npm test".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
         approvals
             .approve_commands(
                 "github.com/user/repo2".to_string(),
                 vec!["cargo build".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
         approvals
-            .revoke_project(&"github.com/user/repo1".into(), &path)
+            .revoke_project(
+                &"github.com/user/repo1".into(),
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
         assert!(!approvals.projects.contains_key("github.com/user/repo1"));
         assert!(approvals.projects.contains_key("github.com/user/repo2"));
@@ -834,7 +838,11 @@ approved-commands = ["npm test"]
             ("github.com/user/other", "cargo build"),
         ] {
             approvals
-                .approve_commands(key.to_string(), vec![command.to_string()], &path)
+                .approve_commands(
+                    key.to_string(),
+                    vec![command.to_string()],
+                    &ApprovalsLocation::with_sibling_config(&path),
+                )
                 .unwrap();
         }
         assert!(approvals.is_command_approved(&project, "npm install"));
@@ -845,13 +853,19 @@ approved-commands = ["npm test"]
         );
 
         let removed = approvals
-            .revoke_stale(&project, &["npm test"], &path)
+            .revoke_stale(
+                &project,
+                &["npm test"],
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
         assert_eq!(removed, ["npm install"]);
         assert!(!approvals.projects.contains_key("GitHub.com/user/repo"));
         assert!(approvals.is_command_approved(&project, "npm test"));
 
-        approvals.revoke_project(&project, &path).unwrap();
+        approvals
+            .revoke_project(&project, &ApprovalsLocation::with_sibling_config(&path))
+            .unwrap();
         assert!(!approvals.is_command_approved(&project, "npm test"));
         assert_eq!(
             approvals.projects.keys().collect::<Vec<_>>(),
@@ -868,18 +882,20 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo1".to_string(),
                 vec!["npm install".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
         approvals
             .approve_commands(
                 "github.com/user/repo2".to_string(),
                 vec!["cargo build".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
-        approvals.clear_all(&path).unwrap();
+        approvals
+            .clear_all(&ApprovalsLocation::with_sibling_config(&path))
+            .unwrap();
         assert!(approvals.projects.is_empty());
     }
 
@@ -892,7 +908,7 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string(), "npm test".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
@@ -979,7 +995,7 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string(), "npm test".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
@@ -1003,7 +1019,7 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "project".to_string(),
                 vec!["echo {{ repo_root }}".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
@@ -1020,7 +1036,7 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "project".to_string(),
                 vec!["echo repo_root".to_string()],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
@@ -1049,7 +1065,7 @@ approved-commands = ["npm test"]
                         .approve_commands(
                             "github.com/user/repo".to_string(),
                             vec![format!("command_{i}")],
-                            config_path.as_path(),
+                            &ApprovalsLocation::with_sibling_config(&config_path),
                         )
                         .unwrap();
                 })
@@ -1118,7 +1134,7 @@ approved-commands = ["npm install"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm test".to_string()],
-                &approvals_path,
+                &ApprovalsLocation::with_sibling_config(&approvals_path),
             )
             .unwrap();
 
@@ -1157,7 +1173,7 @@ approved-commands = ["npm install"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm test".to_string()],
-                ApprovalsLocation::new(approvals_path.clone(), legacy_config),
+                &ApprovalsLocation::new(approvals_path.clone(), legacy_config),
             )
             .unwrap();
 
@@ -1247,11 +1263,18 @@ approved-command = ["npm test"]
         let (_temp_dir, path) = test_dir();
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands("project-a".to_string(), vec!["cmd1".to_string()], &path)
+            .approve_commands(
+                "project-a".to_string(),
+                vec!["cmd1".to_string()],
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
         // Revoke a project that doesn't exist — should be a no-op
         approvals
-            .revoke_project(&"nonexistent".into(), &path)
+            .revoke_project(
+                &"nonexistent".into(),
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
         assert!(approvals.is_command_approved(&"project-a".into(), "cmd1"));
     }
@@ -1261,7 +1284,9 @@ approved-command = ["npm test"]
         let (_temp_dir, path) = test_dir();
         let mut approvals = Approvals::default();
         // Clear when there's nothing — should be a no-op
-        approvals.clear_all(&path).unwrap();
+        approvals
+            .clear_all(&ApprovalsLocation::with_sibling_config(&path))
+            .unwrap();
         assert!(approvals.projects.is_empty());
     }
 
@@ -1295,7 +1320,11 @@ approved-command = ["npm test"]
         let (_temp_dir, path) = test_dir();
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands("project-a".to_string(), vec!["cmd1".to_string()], &path)
+            .approve_commands(
+                "project-a".to_string(),
+                vec!["cmd1".to_string()],
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
         // Manually clear the commands (without removing the project entry)
         approvals
@@ -1308,7 +1337,10 @@ approved-command = ["npm test"]
         approvals.save_to(&path).unwrap();
         // Now revoke_project should find the project but see empty commands → no-op
         approvals
-            .revoke_project(&"project-a".into(), &path)
+            .revoke_project(
+                &"project-a".into(),
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
     }
 
@@ -1328,7 +1360,7 @@ approved-command = ["npm test"]
                     "echo {{ repo_root }}".to_string(),
                     "removed command".to_string(),
                 ],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
@@ -1358,13 +1390,17 @@ approved-command = ["npm test"]
                     "echo {{ repo_root }}".to_string(),
                     "removed command".to_string(),
                 ],
-                &path,
+                &ApprovalsLocation::with_sibling_config(&path),
             )
             .unwrap();
 
         let templates = ["npm test", "echo {{ repo_path }}"];
         let removed = approvals
-            .revoke_stale(&"project".into(), &templates, &path)
+            .revoke_stale(
+                &"project".into(),
+                &templates,
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
         assert_eq!(removed, vec!["removed command"]);
         assert!(approvals.is_command_approved(&"project".into(), "npm test"));
@@ -1372,13 +1408,21 @@ approved-command = ["npm test"]
 
         // Nothing stale left — a second call is a no-op.
         let removed = approvals
-            .revoke_stale(&"project".into(), &templates, &path)
+            .revoke_stale(
+                &"project".into(),
+                &templates,
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
         assert!(removed.is_empty());
 
         // Every remaining approval stale — the project entry disappears.
         let removed = approvals
-            .revoke_stale(&"project".into(), &[], &path)
+            .revoke_stale(
+                &"project".into(),
+                &[],
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
         assert_eq!(removed.len(), 2);
         assert!(!approvals.projects.contains_key("project"));
@@ -1390,10 +1434,18 @@ approved-command = ["npm test"]
 
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands("project1".to_string(), vec!["cmd1".to_string()], &path)
+            .approve_commands(
+                "project1".to_string(),
+                vec!["cmd1".to_string()],
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
         approvals
-            .approve_commands("project2".to_string(), vec!["cmd2".to_string()], &path)
+            .approve_commands(
+                "project2".to_string(),
+                vec!["cmd2".to_string()],
+                &ApprovalsLocation::with_sibling_config(&path),
+            )
             .unwrap();
 
         let projects: Vec<_> = approvals.projects().collect();

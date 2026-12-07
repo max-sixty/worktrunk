@@ -83,7 +83,7 @@ pub fn approve_command_batch(
         .map(|cmd| cmd.command.template.clone())
         .collect();
     let save_result = require_approvals_location().and_then(|location| {
-        approvals.approve_commands(project_id.to_string(), commands, location)
+        approvals.approve_commands(project_id.to_string(), commands, &location)
     });
     if let Err(e) = save_result {
         eprintln!(

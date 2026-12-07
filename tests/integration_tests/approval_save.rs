@@ -1,7 +1,7 @@
 use insta::assert_snapshot;
 use std::fs;
-use worktrunk::config::Approvals;
 use worktrunk::config::UserConfig;
+use worktrunk::config::{Approvals, ApprovalsLocation};
 
 ///
 /// This test uses `approve_commands()` to ensure it never writes to the user's config
@@ -18,7 +18,7 @@ fn test_approval_saves_to_disk() {
         .approve_commands(
             "github.com/test/repo".to_string(),
             vec!["test command".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
 
@@ -54,14 +54,14 @@ fn test_duplicate_approvals_not_saved_twice() {
         .approve_commands(
             "github.com/test/repo".to_string(),
             vec!["test".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .ok();
     approvals
         .approve_commands(
             "github.com/test/repo".to_string(),
             vec!["test".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .ok();
 
@@ -87,21 +87,21 @@ fn test_multiple_project_approvals() {
         .approve_commands(
             "github.com/user1/repo1".to_string(),
             vec!["npm install".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
     approvals
         .approve_commands(
             "github.com/user2/repo2".to_string(),
             vec!["cargo build".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
     approvals
         .approve_commands(
             "github.com/user1/repo1".to_string(),
             vec!["npm test".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
 
@@ -158,7 +158,7 @@ fn test_isolated_config_safety() {
         .approve_commands(
             "github.com/safety-test/repo".to_string(),
             vec!["THIS SHOULD NOT APPEAR IN USER APPROVALS".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
 
@@ -194,7 +194,7 @@ fn test_approval_saves_to_new_approvals_file() {
         .approve_commands(
             "github.com/test/nested".to_string(),
             vec!["test command".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
 
@@ -354,7 +354,7 @@ fn test_concurrent_approve_preserves_all_approvals() {
         .approve_commands(
             "github.com/user/repo".to_string(),
             vec!["npm install".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
 
@@ -371,7 +371,7 @@ fn test_concurrent_approve_preserves_all_approvals() {
         .approve_commands(
             "github.com/user/repo".to_string(),
             vec!["npm test".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
 
@@ -406,14 +406,14 @@ fn test_concurrent_revoke_preserves_all_changes() {
         .approve_commands(
             "github.com/user/repo".to_string(),
             vec!["npm install".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
     setup_approvals
         .approve_commands(
             "github.com/user/repo".to_string(),
             vec!["npm test".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
 
@@ -425,7 +425,10 @@ fn test_concurrent_revoke_preserves_all_changes() {
     // Process A: revokes the project
     let mut approvals_a = Approvals::default();
     approvals_a
-        .revoke_project(&"github.com/user/repo".into(), &approvals_path)
+        .revoke_project(
+            &"github.com/user/repo".into(),
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
+        )
         .unwrap();
 
     // Read the final state from disk
@@ -458,7 +461,7 @@ fn test_concurrent_approve_different_projects() {
         .approve_commands(
             "github.com/user/project1".to_string(),
             vec!["npm install".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
 
@@ -468,7 +471,7 @@ fn test_concurrent_approve_different_projects() {
         .approve_commands(
             "github.com/user/project2".to_string(),
             vec!["cargo build".to_string()],
-            &approvals_path,
+            &ApprovalsLocation::with_sibling_config(&approvals_path),
         )
         .unwrap();
 
@@ -526,7 +529,7 @@ fn test_truly_concurrent_approve_with_threads() {
                     .approve_commands(
                         "github.com/user/repo".to_string(),
                         vec![format!("command_{i}")],
-                        approvals_path.as_path(),
+                        &ApprovalsLocation::with_sibling_config(&approvals_path),
                     )
                     .unwrap();
             })
@@ -604,7 +607,7 @@ fn test_permission_error_prevents_save() {
     let result = approvals.approve_commands(
         "github.com/test/readonly".to_string(),
         vec!["test command".to_string()],
-        &approvals_path,
+        &ApprovalsLocation::with_sibling_config(&approvals_path),
     );
 
     // Restore write permissions so temp_dir can be cleaned up

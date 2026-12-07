@@ -492,7 +492,7 @@ mod tests {
             .approve_commands(
                 "proj".to_string(),
                 vec!["echo project-hook".to_string()],
-                &approvals_path,
+                &worktrunk::config::ApprovalsLocation::with_sibling_config(&approvals_path),
             )
             .unwrap();
         let mut builder = HookPlanBuilder::new(Some(&proj), &user, None);
