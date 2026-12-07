@@ -1744,6 +1744,7 @@ summary = true
     (None, Some(hint))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn handle_picker(
     cli_branches: bool,
     cli_remotes: bool,
@@ -1752,6 +1753,8 @@ pub fn handle_picker(
     format: SwitchFormat,
     execute: Option<&str>,
     execute_args: &[String],
+    verify: bool,
+    yes: bool,
 ) -> anyhow::Result<()> {
     // Interactive picker requires a terminal for the TUI. The dry-run and
     // preview-bench paths bypass skim entirely, so no TTY is required —
@@ -2311,7 +2314,8 @@ pub fn handle_picker(
         // switch's `{{ base }}` / `{{ base_worktree_path }}` resolve to the
         // worktree the user came from. An `--execute` command (`wt switch -x
         // <cmd>`) runs against the picked worktree, and its `{{ base }}` matches
-        // what `wt switch <branch> -x <cmd>` would produce.
+        // what `wt switch <branch> -x <cmd>` would produce. `--no-hooks` and
+        // `--yes` gate hooks exactly as they do on the argument path.
         SwitchPipeline {
             repo: &repo,
             config: &mut config,
@@ -2320,8 +2324,8 @@ pub fn handle_picker(
             base: None,
             path: None,
             clobber: false,
-            verify: true,
-            yes: false,
+            verify,
+            yes,
             change_dir,
             format,
             is_recovered,
