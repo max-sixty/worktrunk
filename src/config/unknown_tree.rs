@@ -41,7 +41,7 @@ impl UnknownTree {
 /// serialize away when empty (e.g., `[merge]` with only unknown children
 /// leaves `MergeConfig::default()`, and `list.columns = []` is an empty `Vec`,
 /// both omitted by `skip_serializing_if`) are rescued by the JSON Schema
-/// [`diff_tables`] walks alongside: a declared key that isn't in the
+/// `diff_tables` walks alongside: a declared key that isn't in the
 /// reserialized form is treated as present-but-empty, so only its unknown
 /// *children* get flagged, not the key itself.
 pub fn compute_unknown_tree<C>(contents: &str) -> Option<UnknownTree>
