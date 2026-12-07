@@ -88,6 +88,7 @@ squash = true
 
 [step.copy-ignored]
 exclude = [".conductor/"]
+reflink-only = true
 
 [post-start]
 run = "npm install"
@@ -1540,9 +1541,11 @@ fn test_copy_ignored_config_merges_global_and_project() {
         r#"
 [step.copy-ignored]
 exclude = [".conductor/", ".entire/"]
+reflink-only = true
 
 [projects."github.com/user/repo".step.copy-ignored]
 exclude = [".repo-local/", ".entire/"]
+reflink-only = false
 "#,
     )
     .unwrap();
@@ -1555,20 +1558,33 @@ exclude = [".repo-local/", ".entire/"]
     ];
 
     assert_eq!(config.copy_ignored(None).exclude, expected_global);
+    assert!(config.copy_ignored(None).reflink_only());
     assert_eq!(
         config
             .copy_ignored(Some(&ProjectId::from(project_id)))
             .exclude,
         expected_merged.clone()
     );
-    assert_eq!(
-        config
-            .resolved(Some(&ProjectId::from(project_id)))
-            .step
-            .copy_ignored()
-            .exclude,
-        expected_merged
+    assert!(
+        !config
+            .copy_ignored(Some(&ProjectId::from(project_id)))
+            .reflink_only()
     );
+    let resolved = config
+        .resolved(Some(&ProjectId::from(project_id)))
+        .step
+        .copy_ignored();
+    assert_eq!(resolved.exclude, expected_merged);
+    assert!(!resolved.reflink_only());
+
+    // An unrelated project inherits the global reflink-only = true, and an empty
+    // config defaults to false.
+    assert!(
+        config
+            .copy_ignored(Some(&ProjectId::from("github.com/other/repo")))
+            .reflink_only()
+    );
+    assert!(!UserConfig::default().copy_ignored(None).reflink_only());
 }
 
 #[test]
@@ -2616,6 +2632,26 @@ exclude = ["project-pattern"]
         config.copy_ignored(Some(&ProjectId::from(PROJECT))).exclude,
         ["cli-pattern", "project-pattern"]
     );
+}
+
+#[test]
+fn test_config_set_overrides_project_reflink_only_while_keeping_exclude() {
+    // `step.copy-ignored.exclude` composes across layers while `reflink-only`
+    // is a scalar override, so `--config-set 'step.copy-ignored.reflink-only = false'`
+    // must displace the project entry's `reflink-only = true` without dropping
+    // its `exclude` patterns.
+    let base = base_with_project(
+        r#"[projects."github.com/owner/repo".step.copy-ignored]
+exclude = ["project-pattern"]
+reflink-only = true
+"#,
+    );
+    let (table, warnings) = apply_overrides(base, &["step.copy-ignored.reflink-only = false"]);
+    assert!(warnings.is_empty());
+    let config = loaded(table);
+    let copy_ignored = config.copy_ignored(Some(&ProjectId::from(PROJECT)));
+    assert!(!copy_ignored.reflink_only());
+    assert_eq!(copy_ignored.exclude, ["project-pattern"]);
 }
 
 #[test]

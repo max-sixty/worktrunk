@@ -117,6 +117,10 @@ template = "{{ vars.ticket }}"
 [commit.generation]
 command = "llm -m test"
 
+[step.copy-ignored]
+exclude = [".cache/"]
+reflink-only = true
+
 [aliases]
 deploy = "make deploy"
 
@@ -147,6 +151,7 @@ template-append = "Use conventional commits"
 
 [step.copy-ignored]
 exclude = [".cache/"]
+reflink-only = true
 
 [aliases]
 deploy = "make deploy"

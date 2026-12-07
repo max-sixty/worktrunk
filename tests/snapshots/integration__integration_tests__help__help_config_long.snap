@@ -338,9 +338,10 @@ Persistent flag values for [2mwt remove[0m. Override on command line as needed
 [32mStep[0m
 
 [107m [0m [2m[36m[step.copy-ignored][0m
-[107m [0m [2mexclude = []   [0m[2m# Additional excludes (e.g., [".cache/", ".turbo/"])[0m
+[107m [0m [2mexclude = []           [0m[2m# Additional excludes (e.g., [".cache/", ".turbo/"])[0m
+[107m [0m [2mreflink-only = [0m[2m[33mfalse[0m[2m   [0m[2m# Skip copying when copy-on-write reflinks are not supported[0m
 
-Built-in excludes (VCS metadata and tool-state directories) always apply; the [2mwt step copy-ignored[0m docs list them. User config and project config exclusions are combined.
+Built-in excludes (VCS metadata and tool-state directories) always apply; the [2mwt step copy-ignored[0m docs list them. User config and project config exclusions are combined; for [2mreflink-only[0m, user config overrides project config.
 
 [32mUser aliases[0m
 
@@ -577,12 +578,13 @@ The first time the fragment is used (and whenever it changes), [2mwt[0m prompt
 
 [1m[32mCopy-ignored excludes[0m
 
-Additional excludes for [2mwt step copy-ignored[0m:
+Additional excludes and copy-on-write settings for [2mwt step copy-ignored[0m:
 
 [107m [0m [2m[36m[step.copy-ignored][0m
 [107m [0m [2mexclude = [[0m[2m[32m".cache/"[0m[2m, [0m[2m[32m".turbo/"[0m[2m][0m
+[107m [0m [2mreflink-only = [0m[2m[33mfalse[0m[2m   [0m[2m# Skip copying when copy-on-write reflinks are not supported[0m
 
-Built-in excludes (VCS metadata and tool-state directories) always apply; the [2mwt step copy-ignored[0m docs list them. User config and project config exclusions are combined.
+Built-in excludes (VCS metadata and tool-state directories) always apply; the [2mwt step copy-ignored[0m docs list them. User config and project config exclusions are combined; for [2mreflink-only[0m, user config overrides project config.
 
 [1m[32mProject aliases[0m
 

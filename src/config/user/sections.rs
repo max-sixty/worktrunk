@@ -479,9 +479,27 @@ pub struct CopyIgnoredConfig {
     /// Gitignore-style patterns to exclude from `wt step copy-ignored`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+
+    /// Skip copying when copy-on-write reflinks are not supported (default: false).
+    ///
+    /// When true, `wt step copy-ignored` skips copying on filesystems without
+    /// copy-on-write cloning (such as ext4 or NTFS) or across devices, and skips
+    /// individual files that cannot be reflinked (such as nested mounts or btrfs
+    /// `nodatacow` files) instead of falling back to a full byte copy.
+    #[serde(
+        default,
+        rename = "reflink-only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reflink_only: Option<bool>,
 }
 
 impl CopyIgnoredConfig {
+    /// Skip copying when copy-on-write reflinks are not supported (default: false).
+    pub fn reflink_only(&self) -> bool {
+        self.reflink_only.unwrap_or(false)
+    }
+
     pub fn merged_with(&self, other: &Self) -> Self {
         let mut exclude = self.exclude.clone();
         for pattern in &other.exclude {
@@ -489,7 +507,10 @@ impl CopyIgnoredConfig {
                 exclude.push(pattern.clone());
             }
         }
-        Self { exclude }
+        Self {
+            exclude,
+            reflink_only: other.reflink_only.or(self.reflink_only),
+        }
     }
 }
 

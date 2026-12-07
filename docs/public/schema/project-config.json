@@ -39,6 +39,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "reflink-only": {
+          "description": "Skip copying when copy-on-write reflinks are not supported (default: false).\n\nWhen true, `wt step copy-ignored` skips copying on filesystems without\ncopy-on-write cloning (such as ext4 or NTFS) or across devices, and skips\nindividual files that cannot be reflinked (such as nested mounts or btrfs\n`nodatacow` files) instead of falling back to a full byte copy.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
