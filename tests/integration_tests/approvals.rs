@@ -10,7 +10,7 @@ use path_slash::PathExt as _;
 use rstest::rstest;
 use std::fs;
 use tempfile::TempDir;
-use worktrunk::config::Approvals;
+use worktrunk::config::{Approvals, ApprovalsLocation};
 
 /// Helper to snapshot add-approvals command
 fn snapshot_add_approvals(test_name: &str, repo: &TestRepo, args: &[&str]) {
@@ -87,6 +87,10 @@ fn test_approvals_unreadable_source_is_not_empty(repo: TestRepo, #[case] legacy:
             .env("WORKTRUNK_APPROVALS_PATH", &approvals_path)
             .env("HOME", home)
             .env("USERPROFILE", home);
+        if legacy {
+            // The legacy fallback reads the user config file itself.
+            cmd.env("WORKTRUNK_CONFIG_PATH", &source);
+        }
         let output = cmd.output().unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
@@ -149,7 +153,7 @@ template-append = "Use conventional commits."
                 "echo deploying {{ branch }}".to_string(),
                 "some removed command".to_string(),
             ],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -169,7 +173,7 @@ fn test_list_approvals_all_approved(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["cargo test".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -190,7 +194,7 @@ fn test_list_approvals_stale_only(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["orphan command".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -276,6 +280,110 @@ deploy = "echo deploying"
     );
 }
 
+/// Legacy `approved-commands` are read from the user config file itself, whatever
+/// it is named (`--config`, `WORKTRUNK_CONFIG_PATH`), not from a `config.toml`
+/// beside it. The first approval saved carries them into the approvals file, so
+/// reading the wrong file there would drop them before `wt config update` strips
+/// them from the config.
+#[rstest]
+fn test_legacy_approvals_read_from_named_user_config(repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    repo.write_project_config(
+        r#"pre-merge = "cargo test"
+
+[aliases]
+deploy = "echo deploying"
+"#,
+    );
+    repo.commit("Add config");
+    // The isolated user config is `test-config.toml`, so no sibling `config.toml`
+    // can stand in for it.
+    assert_ne!(
+        repo.test_config_path().file_name().unwrap(),
+        "config.toml",
+        "the test needs a user config with another name"
+    );
+    repo.write_test_config(&format!(
+        "[projects.'{}']\napproved-commands = [\"cargo test\"]\n",
+        repo.project_id()
+    ));
+    assert!(!repo.test_approvals_path().exists());
+
+    let output = make_snapshot_cmd(&repo, "config", &[], None)
+        .args(["approvals", "list", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let approved: Vec<_> = listed["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["approved"] == true)
+        .map(|c| c["template"].as_str().unwrap())
+        .collect();
+    assert_eq!(approved, ["cargo test"], "{listed}");
+
+    let output = make_snapshot_cmd(&repo, "config", &[], None)
+        .args(["approvals", "add", "--yes"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let recorded = fs::read_to_string(repo.test_approvals_path()).unwrap();
+    assert!(recorded.contains("cargo test"), "{recorded}");
+    assert!(recorded.contains("echo deploying"), "{recorded}");
+}
+
+/// Relocating only the approvals file (`WORKTRUNK_APPROVALS_PATH`, no user
+/// config override) keeps the legacy fallback beside it: the platform default
+/// user config is not consulted.
+#[rstest]
+fn test_legacy_approvals_with_only_approvals_path_overridden(repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    repo.write_project_config(
+        r#"pre-merge = "cargo test"
+
+[aliases]
+deploy = "echo deploying"
+"#,
+    );
+    repo.commit("Add config");
+    let legacy = |command: &str| {
+        format!(
+            "[projects.'{}']\napproved-commands = [\"{command}\"]\n",
+            repo.project_id()
+        )
+    };
+    let default_config = repo.home_path().join(".config/worktrunk/config.toml");
+    fs::create_dir_all(default_config.parent().unwrap()).unwrap();
+    fs::write(&default_config, legacy("echo deploying")).unwrap();
+    let approvals_path = repo.home_path().join("relocated/approvals.toml");
+    fs::create_dir_all(approvals_path.parent().unwrap()).unwrap();
+    fs::write(
+        approvals_path.with_file_name("config.toml"),
+        legacy("cargo test"),
+    )
+    .unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["config", "approvals", "list", "--format=json"])
+        .env("WORKTRUNK_APPROVALS_PATH", &approvals_path)
+        .env_remove("WORKTRUNK_CONFIG_PATH")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let approved: Vec<_> = listed["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["approved"] == true)
+        .map(|c| c["template"].as_str().unwrap())
+        .collect();
+    assert_eq!(approved, ["cargo test"], "{listed}");
+}
+
 /// The record is all `add` produces, so a write it cannot make fails the
 /// command. A warning plus exit 0 would leave an orchestrator that pre-approves
 /// and reads the exit code walking into the prompt it just paid to avoid.
@@ -347,7 +455,7 @@ fn test_clear_approvals_with_approvals(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["echo 'test'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -375,7 +483,7 @@ fn test_clear_approvals_global_with_approvals(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["echo 'test'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -432,7 +540,7 @@ fn test_clear_approvals_exact_cleared_pattern_remains(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["echo 'test'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -454,7 +562,7 @@ fn test_clear_approvals_after_clear(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["echo 'test'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -485,7 +593,7 @@ fn test_clear_approvals_stale(repo: TestRepo) {
                 "some removed command".to_string(),
                 "other removed command".to_string(),
             ],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -505,7 +613,7 @@ fn test_clear_approvals_stale_none(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["cargo test".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -525,7 +633,7 @@ fn test_clear_approvals_stale_no_config(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["orphan command".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -608,21 +716,21 @@ lint = "echo 'third'"
         .approve_commands(
             project_id.clone(),
             vec!["echo 'first'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
     approvals
         .approve_commands(
             project_id.clone(),
             vec!["echo 'second'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
     approvals
         .approve_commands(
             project_id,
             vec!["echo 'third'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
@@ -649,7 +757,7 @@ fn test_add_approvals_all_already_approved(repo: TestRepo) {
         .approve_commands(
             repo.project_id(),
             vec!["echo 'test'".to_string()],
-            repo.test_approvals_path(),
+            &ApprovalsLocation::with_sibling_config(repo.test_approvals_path()),
         )
         .unwrap();
 
