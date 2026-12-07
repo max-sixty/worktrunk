@@ -3433,17 +3433,32 @@ test = "echo TEST"
 }
 
 #[rstest]
-fn test_hook_named_filter_errors_without_configured_hooks(repo: TestRepo) {
+#[case::no_hooks_anywhere(false, "project:setup")]
+#[case::only_other_source(true, "user:setup")]
+fn test_hook_named_filter_errors_without_configured_hooks(
+    repo: TestRepo,
+    #[case] configure_project_hook: bool,
+    #[case] filter: &str,
+) {
+    if configure_project_hook {
+        repo.write_project_config(
+            r#"[pre-start]
+setup = "echo SETUP"
+"#,
+        );
+        repo.commit("Add project pre-start hook");
+    }
+
     let output = repo
         .wt_command()
-        .args(["hook", "pre-start", "project:setup"])
+        .args(["hook", "pre-start", filter])
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(
         anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
-        "✗ No command named project:setup (hook has no named commands)\n"
+        format!("✗ No command named {filter} (hook has no named commands)\n")
     );
 }
 
