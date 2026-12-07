@@ -418,9 +418,9 @@ enum DeprecationRule {
 
 /// Which pass rules run under.
 ///
-/// `Load` is the structural rewrite before serde parses — `Structural` and
-/// `Silent` rows only. `Update` is what `wt config update` materializes —
-/// every row. Detection always runs the `Update` pass against a scratch copy,
+/// `Load` is the structural rewrite before serde parses — `Structural`,
+/// `ProjectStructural`, and `Silent` rows only. `Update` is what
+/// `wt config update` materializes — every row. Detection always runs the `Update` pass against a scratch copy,
 /// so a rule's detection and migration share one predicate and cannot drift.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RulePass {
