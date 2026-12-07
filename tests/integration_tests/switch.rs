@@ -6330,10 +6330,15 @@ fn test_switch_pr_forge_platform_invalid_bails(#[from(repo_with_remote)] repo: T
 
 /// Malformed project config must fail closed before `pr:` forge fallback.
 /// Otherwise an intended `forge.platform` override on an opaque/self-hosted
-/// remote can be ignored and route to the wrong CLI.
+/// remote can be ignored and route to the wrong CLI. `--base pr:N` chooses a
+/// forge the same way, and with `--no-hooks` nothing else reads the project
+/// config first.
 #[rstest]
+#[case::switch_target(&["switch", "pr:101"])]
+#[case::create_base(&["switch", "--create", "new", "--base", "pr:101", "--no-hooks"])]
 fn test_switch_pr_malformed_project_config_bails_before_forge_selection(
     #[from(repo_with_remote)] repo: TestRepo,
+    #[case] args: &[&str],
 ) {
     repo.run_git(&[
         "remote",
@@ -6363,7 +6368,7 @@ fn test_switch_pr_malformed_project_config_bails_before_forge_selection(
 
     let output = {
         let mut cmd = repo.wt_command();
-        cmd.args(["switch", "pr:101"]);
+        cmd.args(args);
         configure_mock_cli_env(&mut cmd, &mock_bin);
         cmd.output().unwrap()
     };

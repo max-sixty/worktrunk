@@ -581,6 +581,9 @@ fn resolve_base_ref(
     base: &str,
 ) -> anyhow::Result<(String, Option<(String, String)>)> {
     if let Some((ref_type, number, url_host)) = parse_ref_shortcut(base) {
+        // Fail closed on a malformed project config, as
+        // `resolve_ref_shortcut_target` does: `forge.platform` lives there.
+        repo.project_config()?;
         let forge = match ref_type {
             RefType::Pr => choose_pr_forge(repo)?,
             RefType::Mr => ForgeKind::GitLab,
