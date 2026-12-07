@@ -3410,26 +3410,49 @@ setup = "echo setup > other-hook-ran.txt"
     assert!(!repo.root_path().join("other-hook-ran.txt").exists());
 }
 
-/// When nothing matches, a named filter in the list gets the name error rather
-/// than the bare-source warning.
+/// Every named filter must match even when another filter in the same
+/// invocation matches; failure happens before approval or execution.
 #[rstest]
-fn test_hook_mixed_source_and_name_filter_reports_the_name(repo: TestRepo) {
-    repo.write_project_config(
-        r#"[pre-merge]
-test = "echo TEST"
+#[case::named_and_missing(&["copy", "nope"], "nope", "user:other, project:copy")]
+#[case::bare_source_and_missing(&["user:", "project:nope"], "project:nope", "project:copy")]
+#[case::scoped_missing_beside_matched(&["user:nope", "project:copy"], "user:nope", "user:other")]
+fn test_hook_partial_named_filter_miss_errors_before_execution(
+    repo: TestRepo,
+    #[case] filters: &[&str],
+    #[case] expected_missing: &str,
+    #[case] expected_available: &str,
+    #[values(false, true)] dry_run: bool,
+) {
+    repo.write_test_config(
+        r#"[pre-start]
+other = "echo other > user-hook-ran.txt"
 "#,
     );
-    repo.commit("Add pre-merge hooks");
-
-    assert_cmd_snapshot!(
-        "hook_mixed_filter_falls_through_to_name_error",
-        make_snapshot_cmd(
-            &repo,
-            "hook",
-            &["pre-merge", "user:", "project:nope", "--yes"],
-            None
-        )
+    repo.write_project_config(
+        r#"[pre-start]
+copy = "echo copy > project-hook-ran.txt"
+"#,
     );
+    repo.commit("Add project pre-start hook");
+
+    // Omit `--yes` so cases matching an unapproved project hook also prove
+    // validation runs before approval (which would error `NotInteractive`).
+    let mut command = repo.wt_command();
+    command.args(["hook", "pre-start"]);
+    command.args(filters);
+    if dry_run {
+        command.arg("--dry-run");
+    }
+
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
+        format!("✗ No command named {expected_missing} (available: {expected_available})\n")
+    );
+    assert!(!repo.root_path().join("user-hook-ran.txt").exists());
+    assert!(!repo.root_path().join("project-hook-ran.txt").exists());
 }
 
 #[rstest]

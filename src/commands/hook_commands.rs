@@ -34,32 +34,29 @@ use super::project_config::command_label;
 use super::template_vars::TemplateVars;
 use worktrunk::config::HookSource;
 
-/// Handle an empty hook selection for manual `wt hook <type>`.
+/// Validate that every named filter matches at least one configured command in
+/// its source scope.
 ///
-/// If any filter names a command, fail with `HookCommandNotFound` listing
-/// available names in the filtered scopes. Otherwise (unfiltered or bare
-/// source filters like `user:` / `project:`), warn and exit 0 so scripts can
-/// invoke `wt hook <type>` or `wt hook <type> project:` unconditionally.
-fn report_empty_selection(
-    hook_type: HookType,
+/// Bare source filters (`user:`, `project:`) match zero commands without error;
+/// named filters must each match, even when another filter in the same
+/// invocation matched.
+fn check_missing_named_filters(
     name_filters: &[String],
     user_config: Option<&CommandConfig>,
     project_config: Option<&CommandConfig>,
 ) -> anyhow::Result<()> {
-    let parsed_filters: Vec<_> = name_filters
+    let missing: Vec<(&str, ParsedFilter<'_>)> = name_filters
         .iter()
-        .map(|f| ParsedFilter::parse(f))
+        .filter_map(|raw| {
+            let filter = ParsedFilter::parse(raw);
+            (!filter.name.is_empty()
+                && selected_hook_configs(user_config, project_config, std::slice::from_ref(raw))
+                    .is_empty())
+            .then_some((raw.as_str(), filter))
+        })
         .collect();
-    if parsed_filters.iter().all(|f| f.name.is_empty()) {
-        let source = parsed_filters
-            .first()
-            .and_then(|f| f.source)
-            .filter(|&s| parsed_filters.iter().all(|f| f.source == Some(s)));
-        let message = match source {
-            Some(source) => format!("No {source} {hook_type} hooks configured"),
-            None => format!("No {hook_type} hooks configured"),
-        };
-        eprintln!("{}", warning_message(message));
+
+    if missing.is_empty() {
         return Ok(());
     }
 
@@ -69,8 +66,8 @@ fn report_empty_selection(
         (HookSource::Project, project_config),
     ] {
         let Some(config) = config else { continue };
-        // Include this source if any filter matches it
-        if !parsed_filters.iter().any(|f| f.matches_source(source)) {
+        // Include this source if any missing filter targets it
+        if !missing.iter().any(|(_, f)| f.matches_source(source)) {
             continue;
         }
         available.extend(config.commands().filter_map(|c| {
@@ -81,10 +78,31 @@ fn report_empty_selection(
     }
 
     Err(worktrunk::git::GitError::HookCommandNotFound {
-        name: name_filters.join(", "),
+        name: missing
+            .iter()
+            .map(|(raw, _)| *raw)
+            .collect::<Vec<_>>()
+            .join(", "),
         available,
     }
     .into())
+}
+
+/// Format the warning when an unfiltered or bare-source `wt hook <type>`
+/// selection matches no configured hooks.
+fn empty_hook_selection_warning(hook_type: HookType, name_filters: &[String]) -> String {
+    let parsed: Vec<_> = name_filters
+        .iter()
+        .map(|f| ParsedFilter::parse(f))
+        .collect();
+    let source = parsed
+        .first()
+        .and_then(|f| f.source)
+        .filter(|&s| parsed.iter().all(|f| f.source == Some(s)));
+    match source {
+        Some(source) => format!("No {source} {hook_type} hooks configured"),
+        None => format!("No {hook_type} hooks configured"),
+    }
 }
 
 /// Build best-effort directional vars for manual `wt hook` invocation.
@@ -228,6 +246,23 @@ pub fn run_hook(
     // Load project config (optional - user hooks can run without project config)
     let project_config = repo.load_project_config()?;
 
+    // Get effective user hooks (global + per-project merged)
+    let user_hooks = ctx.config.hooks(ctx.project_id().as_ref());
+    let user_config = user_hooks.get(hook_type);
+    let proj_config = project_config.as_ref().and_then(|c| c.hooks.get(hook_type));
+
+    // Validate filters and select before approval, template parsing, or the
+    // default-branch lookup so typos fail cleanly without prompting.
+    check_missing_named_filters(name_filters, user_config, proj_config)?;
+    let selected = selected_hook_configs(user_config, proj_config, name_filters);
+    if selected.is_empty() {
+        eprintln!(
+            "{}",
+            warning_message(empty_hook_selection_warning(hook_type, name_filters))
+        );
+        return Ok(());
+    }
+
     if !dry_run {
         // "Approve at the Gate": approve project hooks upfront
         // Pass name_filters to only approve the targeted hooks, not all hooks of this type
@@ -237,18 +272,6 @@ pub fn run_hook(
             eprintln!("{}", worktrunk::styling::info_message("Commands declined"));
             return Ok(());
         }
-    }
-
-    // Get effective user hooks (global + per-project merged)
-    let user_hooks = ctx.config.hooks(ctx.project_id().as_ref());
-    let user_config = user_hooks.get(hook_type);
-    let proj_config = project_config.as_ref().and_then(|c| c.hooks.get(hook_type));
-
-    // Select before variable resolution, preparation, or execution so an empty
-    // selection returns before template parsing and the default-branch lookup.
-    let selected = selected_hook_configs(user_config, proj_config, name_filters);
-    if selected.is_empty() {
-        return report_empty_selection(hook_type, name_filters, user_config, proj_config);
     }
 
     // Smart-route shorthand: bind when the template references the key,
