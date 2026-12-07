@@ -1,8 +1,10 @@
 //! Nested schema-unknown analysis for worktrunk config files.
 //!
-//! A round-trip through a [`WorktrunkConfig`] type answers "which keys does
-//! serde silently drop?": reserializing the parsed config and diffing against
-//! the raw TOML identifies every schema-unknown path at any nesting depth.
+//! Uses `serde_ignored` while deserializing a [`WorktrunkConfig`] to observe
+//! every nested key serde skips directly, paired with schema-derived key lists
+//! at the `#[serde(flatten)]` levels (`UserConfig`, `UserProjectOverrides`,
+//! `ProjectConfig`) where serde's flatten buffering hides unrecognized keys
+//! from `serde_ignored`.
 //!
 //! The tree drives unknown-key warnings (`warn_unknown_fields`, `config show`),
 //! which emit one message at the shallowest level where a path is unknown.
@@ -26,176 +28,86 @@ impl UnknownTree {
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty() && self.nested.is_empty()
     }
+
+    fn insert_path(&mut self, path: &serde_ignored::Path<'_>) {
+        fn keys(path: &serde_ignored::Path<'_>, out: &mut Vec<String>) {
+            use serde_ignored::Path;
+            match path {
+                Path::Root => {}
+                Path::Seq { parent, index } => {
+                    keys(parent, out);
+                    out.push(index.to_string());
+                }
+                Path::Map { parent, key } => {
+                    keys(parent, out);
+                    out.push(key.clone());
+                }
+                Path::Some { parent }
+                | Path::NewtypeStruct { parent }
+                | Path::NewtypeVariant { parent } => keys(parent, out),
+            }
+        }
+        let mut path_keys = Vec::new();
+        keys(path, &mut path_keys);
+        let Some((last, parents)) = path_keys.split_last() else {
+            return;
+        };
+        let mut node = self;
+        for key in parents {
+            node = node.nested.entry(key.clone()).or_default();
+        }
+        node.keys.insert(last.clone());
+    }
 }
 
-/// Analyze `contents` against config type `C` by round-tripping through serde.
+/// Analyze `contents` against config type `C` using `serde_ignored`.
 ///
-/// `None` when `contents` is unparsable or fails type-checking against `C`
-/// (e.g., a hand edit like `commit = "scalar"`): schema-unknown paths can't be
-/// told from schema-known-but-wrong-type ones, so warning callers stay silent
-/// and leave the error to the regular load path, which reports it with line
-/// and column.
+/// Returns `None` when `contents` is unparsable or fails type-checking against
+/// `C` (e.g., a hand edit like `commit = "scalar"`): warning callers stay
+/// silent and leave the error to the regular load path, which reports it with
+/// line and column.
 ///
-/// Otherwise the returned tree captures every path in `contents` that
-/// reserialization drops — i.e., every schema-unknown path. Keys that
-/// serialize away when empty (e.g., `[merge]` with only unknown children
-/// leaves `MergeConfig::default()`, and `list.columns = []` is an empty `Vec`,
-/// both omitted by `skip_serializing_if`) are rescued by the JSON Schema
-/// `diff_tables` walks alongside: a declared key that isn't in the
-/// reserialized form is treated as present-but-empty, so only its unknown
-/// *children* get flagged, not the key itself.
+/// Otherwise the returned tree captures every schema-unknown path at any
+/// nesting depth. `serde_ignored` observes unknown keys directly during
+/// deserialization (so fields with `skip_serializing_if` or empty collections
+/// are never misread as unknown), while the top level and any
+/// `valid_scoped_keys` table are checked against their schema key lists because
+/// `#[serde(flatten)] hooks: HooksConfig` buffers unrecognized keys at those
+/// levels out of `serde_ignored`'s sight.
 pub fn compute_unknown_tree<C>(contents: &str) -> Option<UnknownTree>
 where
     C: WorktrunkConfig,
 {
     let raw = contents.parse::<toml::Table>().ok()?;
-    let config: C = toml::Value::Table(raw.clone()).try_into().ok()?;
-
-    let mut reserialized: toml::Table = toml::to_string(&config)
-        .expect("config type is serializable")
-        .parse()
-        .expect("serialized config is valid TOML");
-    seed_schema_skeleton::<C>(&mut reserialized);
-    let schema = SchemaNode {
-        root: C::schema(),
-        node: Some(C::schema()),
-    };
-    Some(diff_tables(&raw, &reserialized, schema))
-}
-
-/// Seed `reserialized` with every schema-valid top-level key as an empty
-/// table so `diff_tables` treats valid-but-omitted sections as known, then do
-/// the same one level down inside each entry of the scoped map
-/// ([`WorktrunkConfig::valid_scoped_keys`] — `projects` in user config).
-///
-/// The schema walk in [`diff_tables`] already treats declared keys as known,
-/// so what this adds is the serde aliases the schema can't list:
-/// `pre-create`/`post-create` (see [`super::schema_top_level_keys`]), which
-/// reserialize under their canonical names and would otherwise read as
-/// unknown at either level.
-fn seed_schema_skeleton<C: WorktrunkConfig>(reserialized: &mut toml::Table) {
-    seed_keys(reserialized, C::valid_top_level_keys());
-
-    // The top-level pass above already put `scope_key` in place as an empty
-    // table where the round-trip omitted it, so this lookup finds the scoped
-    // map whether or not any entry survived serialization.
-    if let Some((scope_key, entry_keys)) = C::valid_scoped_keys()
-        && let Some(toml::Value::Table(entries)) = reserialized.get_mut(scope_key)
-    {
-        for (_, entry) in entries.iter_mut() {
-            if let toml::Value::Table(entry_table) = entry {
-                seed_keys(entry_table, entry_keys);
-            }
-        }
-    }
-}
-
-fn seed_keys(table: &mut toml::Table, keys: &[String]) {
-    for key in keys {
-        table
-            .entry(key.clone())
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    }
-}
-
-/// Walk `raw` against `known` (the schema-projected view) and record keys
-/// that exist only in `raw`. Recurses into nested tables so deeply-nested
-/// unknown keys are captured at the right level.
-///
-/// A key missing from `known` is still known when `schema` declares it:
-/// serialization omits a field equal to its empty or default value
-/// (`list.columns = []`, `[step.copy-ignored]` with only `exclude = []`) at
-/// any depth, and only the schema can tell that from a key serde dropped.
-fn diff_tables(raw: &toml::Table, known: &toml::Table, schema: SchemaNode<'_>) -> UnknownTree {
-    let empty = toml::Table::new();
     let mut tree = UnknownTree::default();
-    for (key, raw_val) in raw {
-        let declared = schema.child(key);
-        let known_t = match (known.get(key), &declared) {
-            (Some(toml::Value::Table(known_t)), _) => known_t,
-            (Some(_), _) => continue,
-            (None, Some(_)) => &empty,
-            (None, None) => {
-                tree.keys.insert(key.clone());
-                continue;
-            }
-        };
-        if let toml::Value::Table(raw_t) = raw_val {
-            let child = declared.unwrap_or(SchemaNode {
-                root: schema.root,
-                node: None,
-            });
-            let nested = diff_tables(raw_t, known_t, child);
-            if !nested.is_empty() {
-                tree.nested.insert(key.clone(), nested);
-            }
-        }
-    }
-    tree
-}
+    let de = toml::Deserializer::parse(contents).ok()?;
+    let _: C = serde_ignored::deserialize(de, |path| tree.insert_path(&path)).ok()?;
 
-/// A position in a config type's JSON Schema. `node` is `None` below a key the
-/// round-trip knows but the schema doesn't declare — a seeded serde alias such
-/// as a `[pre-create]` table of named commands — where every key counts as
-/// declared, as it would under the canonical `[pre-start]`.
-#[derive(Clone, Copy)]
-struct SchemaNode<'a> {
-    root: &'a serde_json::Value,
-    node: Option<&'a serde_json::Value>,
-}
-
-impl<'a> SchemaNode<'a> {
-    /// The schema for `key` below this node, or `None` when the node doesn't
-    /// declare it — neither as a named property nor through a map's
-    /// `additionalProperties`.
-    fn child(self, key: &str) -> Option<SchemaNode<'a>> {
-        let Some(node) = self.node else {
-            return Some(self);
-        };
-        let mut branches = Vec::new();
-        resolve_branches(self.root, node, &mut branches);
-        let property = branches
-            .iter()
-            .find_map(|b| b.get("properties").and_then(|p| p.get(key)));
-        let map_entry = || {
-            branches
-                .iter()
-                .find_map(|b| b.get("additionalProperties").filter(|v| v.is_object()))
-        };
-        property.or_else(map_entry).map(|node| SchemaNode {
-            root: self.root,
-            node: Some(node),
-        })
-    }
-}
-
-/// Collect `node` and every subschema it stands for: the target of a local
-/// `$ref`, and each branch of `anyOf` / `oneOf` / `allOf` (how schemars writes
-/// `Option<T>` and untagged enums such as `CommandConfig`).
-fn resolve_branches<'a>(
-    root: &'a serde_json::Value,
-    node: &'a serde_json::Value,
-    out: &mut Vec<&'a serde_json::Value>,
-) {
-    out.push(node);
-    if let Some(target) = node
-        .get("$ref")
-        .and_then(|r| r.as_str())
-        .and_then(|r| r.strip_prefix("#/$defs/"))
-        .and_then(|name| root.get("$defs")?.get(name))
+    // `#[serde(flatten)] hooks` makes serde buffer unrecognized keys at the
+    // levels `HooksConfig` is flattened into and drop leftovers out of
+    // `serde_ignored`'s sight, so those levels are checked against key lists.
+    tree.keys
+        .extend(raw.keys().filter(|k| !C::is_valid_key(k)).cloned());
+    if let Some((scope, entry_keys)) = C::valid_scoped_keys()
+        && let Some(toml::Value::Table(entries)) = raw.get(scope)
     {
-        resolve_branches(root, target, out);
-    }
-    for combinator in ["anyOf", "oneOf", "allOf"] {
-        for branch in node
-            .get(combinator)
-            .and_then(|b| b.as_array())
-            .into_iter()
-            .flatten()
-        {
-            resolve_branches(root, branch, out);
+        for (id, entry) in entries {
+            let toml::Value::Table(entry) = entry else {
+                continue;
+            };
+            for key in entry.keys().filter(|k| !entry_keys.contains(k)) {
+                tree.nested
+                    .entry(scope.to_string())
+                    .or_default()
+                    .nested
+                    .entry(id.clone())
+                    .or_default()
+                    .keys
+                    .insert(key.clone());
+            }
         }
     }
+    Some(tree)
 }
 
 /// Structured description of a single unknown-key finding. Callers format
@@ -491,9 +403,8 @@ b = 2
 
     #[test]
     fn empty_per_project_section_is_known() {
-        // `[projects."<id>".list]` is valid and accepted on load. It equals
-        // its default, so it serializes away and is missing from the
-        // round-trip — the skeleton has to put it back one level down too.
+        // `[projects."<id>".list]` is valid and accepted on load; it must not
+        // be flagged as unknown even though it holds no overrides.
         let tree = parsed::<UserConfig>("[projects.\"example.com/org/repo\".list]\n");
         assert!(tree.is_empty(), "unexpected unknown keys: {tree:?}");
         assert!(
@@ -504,9 +415,8 @@ b = 2
 
     #[test]
     fn unknown_key_in_per_project_scope_still_warns() {
-        // The skeleton seeds only schema-valid keys, so a genuine unknown in
-        // the same scope keeps its warning — as does one nested inside a
-        // known section, and a user key that has no per-project form.
+        // Genuine unknowns at the project-entry flatten level, nested inside a
+        // known section, and user-only keys without a per-project form all warn.
         for (content, expected) in [
             (
                 "[projects.\"example.com/org/repo\".nonsense]\n",
@@ -534,9 +444,9 @@ b = 2
 
     #[test]
     fn empty_values_below_top_level_are_known() {
-        // Fields that serialize away when empty (`skip_serializing_if`) are
-        // missing from the round-trip at every depth, not only for whole
-        // sections at the top level or one level into a project entry.
+        // Fields with `skip_serializing_if` (empty collections or default
+        // sections) are deserialized directly by `serde_ignored` and never
+        // misread as unknown at any nesting depth.
         let user = r#"
 [list]
 columns = []
@@ -563,10 +473,10 @@ exclude = []
 
     #[test]
     fn hook_aliases_absent_from_the_schema_are_known() {
-        let tree = parsed::<UserConfig>(
-            "pre-create = \"echo a\"\n\n[post-create]\nbuild = \"make\"\n\n[projects.\"example.com/org/repo\"]\npost-create = \"echo b\"\n",
-        );
+        let content = "pre-create = \"echo a\"\n\n[post-create]\nbuild = \"make\"\n\n[projects.\"example.com/org/repo\"]\npost-create = \"echo b\"\n";
+        let tree = parsed::<UserConfig>(content);
         assert!(tree.is_empty(), "unexpected unknown keys: {tree:?}");
+        assert!(collect_unknown_warnings::<UserConfig>(content).is_empty());
     }
 
     #[test]
@@ -591,8 +501,8 @@ exclude = []
 
     #[test]
     fn type_mismatch_yields_no_tree() {
-        // A hand-edit like `commit = "scalar"` can't round-trip through
-        // UserConfig; the parse error is surfaced elsewhere.
+        // A hand-edit like `commit = "scalar"` fails deserialization; the
+        // regular load path reports the parse error elsewhere.
         let tree = compute_unknown_tree::<UserConfig>(
             r#"
 commit = "scalar"
