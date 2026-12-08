@@ -120,7 +120,7 @@ pub use error::{
     FailedCommand,
     // Typed error enum
     GitError,
-    // Special-handling error enum
+    // Hook failure carrying a hint for the user
     HookErrorWithHint,
     // Platform-specific reference type (PR vs MR)
     RefType,

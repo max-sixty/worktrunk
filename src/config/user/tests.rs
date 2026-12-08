@@ -1570,12 +1570,6 @@ reflink-only = false
             .copy_ignored(Some(&ProjectId::from(project_id)))
             .reflink_only()
     );
-    let resolved = config
-        .resolved(Some(&ProjectId::from(project_id)))
-        .step
-        .copy_ignored();
-    assert_eq!(resolved.exclude, expected_merged);
-    assert!(!resolved.reflink_only());
 
     // An unrelated project inherits the global reflink-only = true, and an empty
     // config defaults to false.
@@ -2331,7 +2325,7 @@ fn test_cli_override_array_replaces_not_appends() {
     let (table, warnings) = apply_overrides(base, &["step.copy-ignored.exclude = [\"x\"]"]);
     assert!(warnings.is_empty());
     let config: UserConfig = toml::Value::Table(table).try_into().unwrap();
-    assert_eq!(config.step.copy_ignored().exclude, vec!["x".to_string()]);
+    assert_eq!(config.copy_ignored(None).exclude, vec!["x".to_string()]);
 }
 
 #[test]
