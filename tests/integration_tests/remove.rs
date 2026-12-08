@@ -5056,11 +5056,12 @@ fn test_remove_sweep_spares_live_daemon_with_long_socket_path(mut repo: TestRepo
         "daemon should be watching after start"
     );
 
-    // What `lsof` reports for the daemon, for the failure message.
+    // Every descriptor the daemon holds, for the failure message: whether
+    // anything besides the bare socket name ties it to its worktree.
     let lsof = std::process::Command::new("sh")
         .args([
             "-c",
-            "lsof -a -p \"$(pgrep -d, -f 'git fsmonitor--daemon')\" -U -F pn",
+            "lsof -p \"$(pgrep -d, -f 'git fsmonitor--daemon')\" -F pftn",
         ])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
