@@ -5207,6 +5207,7 @@ timeout-ms = 500
                 DeprecationKind::NoFf,
                 DeprecationKind::NoCd,
                 DeprecationKind::ListTaskTimeout,
+                DeprecationKind::ForgeHostname,
             ],
             kind: ConfigFileKind::User,
             main_worktree_path: None,
@@ -5223,6 +5224,7 @@ timeout-ms = 500
         ▲ User config: merge.no-ff is deprecated in favor of merge.ff (inverted)
         ▲ User config: switch.no-cd is deprecated in favor of switch.cd (inverted)
         ▲ User config: list.task-timeout-ms is no longer used — list.timeout-ms bounds the collect phase
+        ▲ User config: forge.hostname is no longer used — the forge CLI finds the host from the remote
         "#);
     }
 
@@ -5252,6 +5254,7 @@ timeout-ms = 500
             DeprecationKind::NoFf,
             DeprecationKind::NoCd,
             DeprecationKind::ListTaskTimeout,
+            DeprecationKind::ForgeHostname,
         ];
         assert_snapshot!(format_applied_lines(&kinds).ansi_strip(), @r#"
         ▲ Renamed template variable repo_root to repo_path
@@ -5265,6 +5268,7 @@ timeout-ms = 500
         ▲ Replaced merge.no-ff with merge.ff (inverted)
         ▲ Replaced switch.no-cd with switch.cd (inverted)
         ▲ Removed list.task-timeout-ms, which nothing reads
+        ▲ Removed forge.hostname, which nothing reads
         "#);
     }
 
