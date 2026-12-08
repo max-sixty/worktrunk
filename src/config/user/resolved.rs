@@ -6,8 +6,8 @@
 
 use super::UserConfig;
 use super::sections::{
-    CommitConfig, CommitGenerationConfig, ListConfig, MergeConfig, RemoveConfig, StepConfig,
-    SwitchConfig, SwitchPickerConfig,
+    CommitConfig, CommitGenerationConfig, ListConfig, MergeConfig, RemoveConfig, SwitchConfig,
+    SwitchPickerConfig,
 };
 use crate::config::ProjectId;
 
@@ -41,8 +41,6 @@ pub struct ResolvedConfig {
     pub switch_picker: SwitchPickerConfig,
     /// Resolved switch config
     pub switch: SwitchConfig,
-    /// Resolved `wt step` config (access copy-ignored via `step.copy_ignored()`)
-    pub step: StepConfig,
 }
 
 impl ResolvedConfig {
@@ -56,7 +54,6 @@ impl ResolvedConfig {
             commit_generation: config.commit_generation(project),
             switch_picker: config.switch_picker(project),
             switch: config.switch(project),
-            step: config.step(project),
         }
     }
 }

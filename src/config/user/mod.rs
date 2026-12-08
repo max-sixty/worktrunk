@@ -548,17 +548,12 @@ fn load_config_file(
     migrated: &str,
     kind: ConfigFileKind,
 ) -> Result<toml::Table, LoadError> {
-    // Validate by deserializing — gives rich line/col errors.
-    if let Err(err) = toml::from_str::<UserConfig>(migrated) {
-        return Err(LoadError::File(super::ConfigParseError::new(
-            kind, path, err,
-        )));
-    }
-    // Parse as table for merging. Infallible after from_str::<UserConfig>
-    // succeeds — valid UserConfig TOML is always valid TOML.
-    Ok(migrated
-        .parse::<toml::Table>()
-        .expect("valid TOML after UserConfig parse"))
+    let parse_error = |err| LoadError::File(super::ConfigParseError::new(kind, path, err));
+    // Parse as a table for merging; a syntax error surfaces here.
+    let table = migrated.parse::<toml::Table>().map_err(parse_error)?;
+    // Validate by deserializing — gives rich line/col errors for type errors.
+    toml::from_str::<UserConfig>(migrated).map_err(parse_error)?;
+    Ok(table)
 }
 
 /// User-level configuration for worktree path formatting and LLM integration.

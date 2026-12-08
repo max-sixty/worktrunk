@@ -6117,10 +6117,6 @@ fn test_switch_pr_malformed_project_config_bails_before_forge_selection(
     MockConfig::new("gh")
         .version("gh version 2.0.0 (mock)")
         .command(
-            "repo set-default --view",
-            MockResponse::output("owner/test-repo\n"),
-        )
-        .command(
             "pr view",
             MockResponse::stderr("GH fallback was invoked\n").with_exit_code(42),
         )
