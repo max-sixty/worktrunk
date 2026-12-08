@@ -5093,6 +5093,11 @@ fn test_remove_sweep_spares_live_daemon_with_long_socket_path(mut repo: TestRepo
 /// is still on disk; this is the other side of that rule. The worktree is
 /// deleted with `rm -rf` plus `git worktree prune`, which never stops its
 /// daemon, and removing an unrelated worktree must then terminate it.
+///
+/// A macOS daemon that sees its worktree root vanish exits on its own, which
+/// would leave the sweep nothing to do. The orphans the sweep exists for are
+/// the ones that never noticed; `SIGSTOP` stands in for that, and the
+/// sweep's `SIGKILL` escalation still ends a stopped process.
 #[rstest]
 #[cfg(target_os = "macos")]
 fn test_remove_sweep_reaps_long_path_daemon_after_git_dir_deleted(mut repo: TestRepo) {
@@ -5131,6 +5136,11 @@ fn test_remove_sweep_reaps_long_path_daemon_after_git_dir_deleted(mut repo: Test
     );
     let pid = pids[0];
     let _kill = KillDaemon(pid);
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid),
+        nix::sys::signal::Signal::SIGSTOP,
+    )
+    .unwrap();
 
     std::fs::remove_dir_all(&long_wt).unwrap();
     repo.run_git(&["worktree", "prune"]);
@@ -5140,6 +5150,11 @@ fn test_remove_sweep_reaps_long_path_daemon_after_git_dir_deleted(mut repo: Test
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
+
+    assert!(
+        alive(pid),
+        "the orphan must outlive its worktree for the sweep to have work"
+    );
 
     let output = repo
         .wt_command()
@@ -5249,6 +5264,100 @@ fn test_remove_resolves_all_fsmonitor_daemons_in_one_lsof(mut repo: TestRepo) {
     assert!(
         trace.contains("resolving sockets for 3 daemon(s) via one lsof"),
         "sweep should surface the daemon count. trace.log: {trace}"
+    );
+}
+
+/// A bare-socket daemon is reaped only when none of its held directories is
+/// a live git-dir.
+///
+/// The first `lsof` reports both mocked daemons' sockets as the bare name, so
+/// the sweep runs a second `lsof` for their `DIR` descriptors. One holds a
+/// directory that still contains an IPC socket and is spared; the other holds
+/// one without a socket and is reaped. The PIDs are above every platform's
+/// `pid_max`, so the reap's signals reach no real process.
+#[rstest]
+#[cfg(unix)]
+fn test_remove_sweep_spares_bare_socket_daemon_holding_live_git_dir(mut repo: TestRepo) {
+    use crate::common::mock_commands::{MockConfig, MockResponse, mock_calls};
+    use std::os::unix::fs::MetadataExt;
+
+    // Short paths: the bound socket must fit `sun_path`.
+    let dirs = worktrunk::testing::tempdir().unwrap();
+    let live = dirs.path().join("l");
+    let gone = dirs.path().join("g");
+    fs::create_dir(&live).unwrap();
+    fs::create_dir(&gone).unwrap();
+    let _socket =
+        std::os::unix::net::UnixListener::bind(live.join("fsmonitor--daemon.ipc")).unwrap();
+    let ino = |p: &Path| fs::metadata(p).unwrap().ino();
+
+    let bin_dir = repo.root_path().join(".bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    MockConfig::new("pgrep")
+        .command("_default", MockResponse::output("9999998\n9999999\n"))
+        .write(&bin_dir);
+    MockConfig::new("lsof")
+        // The socket sweep: `lsof -a -p <pids> -U -F pn`.
+        .command(
+            "-a",
+            MockResponse::output(concat!(
+                "p9999998\nf34\nnfsmonitor--daemon.ipc\n",
+                "p9999999\nf34\nnfsmonitor--daemon.ipc\n",
+            )),
+        )
+        // The held-directory read: `lsof -p <pids> -F pftin`.
+        .command(
+            "-p",
+            MockResponse::output(&format!(
+                "p9999998\nfcwd\ntDIR\ni1\nn/\nf4\ntDIR\ni{}\nn{}\np9999999\nf4\ntDIR\ni{}\nn{}\n",
+                ino(&live),
+                live.display(),
+                ino(&gone),
+                gone.display(),
+            )),
+        )
+        .write(&bin_dir);
+
+    let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    paths.insert(0, bin_dir.clone());
+    let new_path = std::env::join_paths(&paths).unwrap();
+    let call_log = worktrunk::testing::tempdir().unwrap();
+
+    repo.add_worktree("feature-fsmon");
+    let output = repo
+        .wt_command()
+        .args(["remove", "feature-fsmon", "-vv"])
+        .env("PATH", &new_path)
+        .env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &bin_dir)
+        .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "wt remove should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let calls = mock_calls(call_log.path(), "lsof");
+    assert_eq!(calls.len(), 2, "lsof calls: {calls:#?}");
+    assert!(
+        calls[1].contains("9999998,9999999") && calls[1].contains("pftin"),
+        "second lsof must read both bare-socket daemons' descriptors: {}",
+        calls[1]
+    );
+
+    let trace_log =
+        crate::common::resolve_git_common_dir(repo.root_path()).join("wt/logs/trace.log");
+    let trace = fs::read_to_string(&trace_log).unwrap();
+    assert!(
+        trace.contains("sparing bare-socket daemon 9999998"),
+        "the daemon holding a live git-dir must be spared. trace.log: {trace}"
+    );
+    assert!(
+        trace.contains("Reaping 1 orphaned fsmonitor daemon(s): [9999999]"),
+        "the daemon holding no live git-dir must be reaped. trace.log: {trace}"
     );
 }
 
