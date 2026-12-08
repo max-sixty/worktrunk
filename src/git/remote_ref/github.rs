@@ -140,8 +140,9 @@ pub fn authed_enterprise_host(host: &str) -> Option<String> {
 /// Whether `gh` has an authentication token configured for `host`.
 ///
 /// `gh auth token --hostname <host>` reads from `~/.config/gh/hosts.yml`, the
-/// OS keyring, and `GH_TOKEN` — no network. Returns `false` if `gh` is not
-/// installed.
+/// OS keyring, and the token environment variables — no network. `gh` applies
+/// `GH_ENTERPRISE_TOKEN` to every host but github.com, so with it set this
+/// answers `true` for any such host. Returns `false` if `gh` is not installed.
 pub fn is_authed_for(host: &str) -> bool {
     Cmd::new("gh")
         .args(["auth", "token", "--hostname", host])
