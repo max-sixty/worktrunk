@@ -5086,6 +5086,80 @@ fn test_remove_sweep_spares_live_daemon_with_long_socket_path(mut repo: TestRepo
     );
 }
 
+/// The orphan sweep still reaps a long-path daemon once its worktree and
+/// git-dir are deleted behind `wt`'s back.
+///
+/// The live long-path daemon above is spared because a git-dir it holds open
+/// is still on disk; this is the other side of that rule. The worktree is
+/// deleted with `rm -rf` plus `git worktree prune`, which never stops its
+/// daemon, and removing an unrelated worktree must then terminate it.
+#[rstest]
+#[cfg(target_os = "macos")]
+fn test_remove_sweep_reaps_long_path_daemon_after_git_dir_deleted(mut repo: TestRepo) {
+    struct KillDaemon(i32);
+    impl Drop for KillDaemon {
+        fn drop(&mut self) {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(self.0),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
+    let alive = |pid: i32| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
+
+    let long_branch = format!("fsmonitor-gone-{}", "x".repeat(100));
+    repo.add_worktree("short");
+    let long_wt = repo.add_worktree(&long_branch);
+    repo.run_git_in(&long_wt, &["fsmonitor--daemon", "start"]);
+
+    // The daemon holds its worktree root open, so `lsof` on that directory
+    // names it — the socket itself is bound by basename and can't be matched.
+    let pid_out = std::process::Command::new("lsof")
+        .args(["-t", "--"])
+        .arg(&long_wt)
+        .output()
+        .unwrap();
+    let pids: Vec<i32> = String::from_utf8_lossy(&pid_out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect();
+    assert_eq!(
+        pids.len(),
+        1,
+        "expected one daemon holding {}",
+        long_wt.display()
+    );
+    let pid = pids[0];
+    let _kill = KillDaemon(pid);
+
+    std::fs::remove_dir_all(&long_wt).unwrap();
+    repo.run_git(&["worktree", "prune"]);
+
+    let lsof_after_delete = std::process::Command::new("lsof")
+        .args(["-p", &pid.to_string(), "-F", "pftin"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "short"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "wt remove failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert!(
+        !alive(pid),
+        "the sweep spared an orphaned daemon whose git-dir was deleted.\nlsof after delete:\n{lsof_after_delete}"
+    );
+    // TEMPORARY PROBE (#5040): show what lsof reports for a deleted git-dir.
+    panic!("PROBE reaped=true\nlsof after delete:\n{lsof_after_delete}");
+}
+
 /// `wt remove -vv` resolves every fsmonitor daemon in ONE `lsof` spawn and
 /// traces the sweep.
 ///
