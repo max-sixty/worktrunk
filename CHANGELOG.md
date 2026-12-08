@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.84.0
+
+### Improved
+
+- **`^…±` counts what merging would add**: the column and its JSON field (`default_branch.diff`, `main.diff` in schema 1) diff the default branch against the merge result rather than the merge-base, so a squash-merged branch marked `⊂` usually shows an empty cell (zero in JSON). A merge that would conflict keeps the merge-base count. ([#4931](https://github.com/max-sixty/worktrunk/pull/4931))
+
+- **Status symbols explained**: when the footer has room, `wt list` explains the listing's status symbols a few at a time, and `wt list --help` carries the full legend as tables. ([#4858](https://github.com/max-sixty/worktrunk/pull/4858), [#4936](https://github.com/max-sixty/worktrunk/pull/4936), thanks @sdi2200262, and @armstrjare for [#1437](https://github.com/max-sixty/worktrunk/issues/1437))
+
+- **`gh` picks the forge host; `forge.hostname` removed**: `wt switch pr:N` and PR URLs look PRs up with `gh pr view`, so `gh` chooses the host and repository as its own commands do, resolving SSH aliases through `~/.ssh/config`. A `[forge] hostname` key warns until `wt config update` deletes it. (Breaking: the `forge.hostname` setting, and `api_host` in `wt list --format=json`, are removed) ([#5033](https://github.com/max-sixty/worktrunk/pull/5033))
+
+- **Antigravity plugin; Gemini CLI extension removed**: `wt config plugins antigravity install` installs the plugin's skill and activity markers in Antigravity. The Gemini CLI extension is gone, following Google's move of most Gemini CLI users to Antigravity. [Docs](https://worktrunk.dev/claude-code/#antigravity) ([#4947](https://github.com/max-sixty/worktrunk/pull/4947), [#4948](https://github.com/max-sixty/worktrunk/pull/4948), [#4949](https://github.com/max-sixty/worktrunk/pull/4949))
+
+- **`wt hook` filters**: a bare source filter (`project:`, `user:`) that matches nothing warns and exits 0, so setup scripts succeed in repos without project hooks. A named filter that matches nothing exits 1 before anything runs, even when other filters match. (Breaking for scripts naming a hook that may be absent; use bare `project:`) ([#4983](https://github.com/max-sixty/worktrunk/pull/4983), [#5021](https://github.com/max-sixty/worktrunk/pull/5021))
+
+- **`wt list --minimal`**: lists worktrees and branches with no per-row status, diff, or CI probes, for tools that need only identity. JSON keeps schema 2 and sets `collected.minimal`. On a 15-worktree repo it takes about a third of the time. [Docs](https://worktrunk.dev/list/#full-mode) ([#4991](https://github.com/max-sixty/worktrunk/pull/4991), thanks @nachogea for [#4988](https://github.com/max-sixty/worktrunk/pull/4988) and @luiul for [#4514](https://github.com/max-sixty/worktrunk/issues/4514))
+
+- **`step.copy-ignored.reflink-only`**: with `reflink-only = true`, `wt step copy-ignored` clones files on copy-on-write filesystems and copies nothing where reflinks aren't supported, instead of writing a full copy. [Docs](https://worktrunk.dev/step/#copy-on-write) ([#4946](https://github.com/max-sixty/worktrunk/pull/4946), thanks @dataders)
+
+- **Agent activity markers**: a Claude Code turn that ends on an API error moves the marker to 💬 rather than leaving 🤖. Claude Code no longer waits on marker writes at prompts and stops. On Git before 2.56, marker writes, including `wt config state marker set` and `clear`, wait up to a second for `.git/config.lock` instead of dropping the marker. ([#5000](https://github.com/max-sixty/worktrunk/pull/5000), [#4932](https://github.com/max-sixty/worktrunk/pull/4932), [#4999](https://github.com/max-sixty/worktrunk/pull/4999))
+
+- **Hook log commits**: `wt config state logs --format=json` reports `head`, the commit each hook started from. ([#4921](https://github.com/max-sixty/worktrunk/pull/4921), thanks @Jack-mi, and @NathanaelRea for [#3699](https://github.com/max-sixty/worktrunk/issues/3699))
+
+### Fixed
+
+- **Remotes with several URLs**: Worktrunk read a remote's last `url`; it now reads the first, which git fetches from. For such a remote the project identifier changes, so hook approvals are requested again and `[projects."…"]` user config must be re-keyed. (Breaking) ([#4930](https://github.com/max-sixty/worktrunk/pull/4930))
+
+- **Switch history out of `.git/config`**: `wt switch` stored the previous worktree in the shared `.git/config`, so parallel switches could make other config writes fail on its lock. It now uses `.git/wt/switch-history.json`; history recorded before upgrading is dropped, so `wt switch -` has nowhere to go until the next switch. ([#4928](https://github.com/max-sixty/worktrunk/pull/4928), thanks @Oseenix)
+
+- **`wt switch` picker**: `--no-hooks` and `--yes` were ignored when `wt switch` opened the picker; both now apply, and `--no-hooks` also skips hooks on alt-x removal. alt-x on a worktree whose directory was deleted now unregisters it, and GitLab MR conflicts show as in `wt list`. ([#5019](https://github.com/max-sixty/worktrunk/pull/5019), [#4882](https://github.com/max-sixty/worktrunk/pull/4882), [#4902](https://github.com/max-sixty/worktrunk/pull/4902))
+
+- **Switching from a subdirectory**: `wt switch feature` from a subdirectory of the `feature` worktree counted as a switch, so `wt switch -` led back to `feature`. It's now a no-op, as at the worktree root. ([#5013](https://github.com/max-sixty/worktrunk/pull/5013))
+
+- **Deleted subdirectory of a live worktree**: when the shell's directory inside a linked worktree was deleted, `wt switch` recovered as if the whole worktree was gone, skipping pre-switch hooks and blanking `{{ base }}`. It now switches normally from the worktree root. ([#4987](https://github.com/max-sixty/worktrunk/pull/4987))
+
+- **CI status for branches without a PR**: on a GitHub Enterprise remote, `wt list` looked up check runs on `gh`'s default host rather than the Enterprise host; it now asks the remote's host when `gh` is logged in there. In a multi-repository Azure DevOps project, a sibling repository's pipeline run no longer shows as the branch's CI. ([#4933](https://github.com/max-sixty/worktrunk/pull/4933), [#4985](https://github.com/max-sixty/worktrunk/pull/4985), [#4916](https://github.com/max-sixty/worktrunk/pull/4916))
+
+- **`wt` under a `!wt` alias or git hook in another worktree**: inherited `GIT_DIR` made worktree diffs (`wt step commit --branch`, picker preview) read the invoking worktree, and with `core.fsmonitor` on, starting a worktree's fsmonitor daemon could take over the invoking worktree's, so dirty checks there could read clean, and stopping one stopped the invoking worktree's daemon. ([#4879](https://github.com/max-sixty/worktrunk/pull/4879), [#4903](https://github.com/max-sixty/worktrunk/pull/4903), [#4923](https://github.com/max-sixty/worktrunk/pull/4923), thanks @chuenchen309)
+
+- **Config warnings and migrations**: an empty value below the top level (`[list] columns = []`) no longer warns as unknown; `[ci]` in user config is no longer migrated to a top-level `[forge]`, which user config also rejects; migrating `[commit-generation]` or `[select]` no longer overwrites a value at the destination key. ([#5014](https://github.com/max-sixty/worktrunk/pull/5014), [#5020](https://github.com/max-sixty/worktrunk/pull/5020), [#5012](https://github.com/max-sixty/worktrunk/pull/5012))
+
+- **Claude Code `WorktreeCreate` after moving repositories**: a session that had moved into another repository created subagent worktrees in its launch repository, or failed. The hook now uses the session's current directory. ([#4980](https://github.com/max-sixty/worktrunk/pull/4980))
+
+- **LLM commit messages**: `{{ repo }}` in custom prompt templates names the repository rather than the worktree's directory, and `wt merge` no longer offers LLM setup when `[merge] commit = false`. ([#4908](https://github.com/max-sixty/worktrunk/pull/4908), [#4901](https://github.com/max-sixty/worktrunk/pull/4901))
+
+- **Windows**: the OpenCode plugin no longer flashes a console window on each activity-marker update when OpenCode runs without a console (reinstall with `wt config plugins opencode install`); the PowerShell wrapper returns 1 when its `cd` fails; `wt step tether` finds launchers such as `npm.cmd`. ([#5028](https://github.com/max-sixty/worktrunk/pull/5028), [#4926](https://github.com/max-sixty/worktrunk/pull/4926), [#4905](https://github.com/max-sixty/worktrunk/pull/4905), thanks @yearzen1 for [#5027](https://github.com/max-sixty/worktrunk/issues/5027))
+
+- **Fixes for unusual setups**: legacy `approved-commands` load from a `--config` or `WORKTRUNK_CONFIG_PATH` user config; shell uninstall keeps fish and nushell files that merely quote Worktrunk's header; `wt list` checks conflicts without a git identity; empty-`url` remotes aren't chosen as primary; `wt config create --project` at a bare root explains the missing worktree; two hints no longer suggest futile commands. ([#5018](https://github.com/max-sixty/worktrunk/pull/5018), [#4909](https://github.com/max-sixty/worktrunk/pull/4909), [#4961](https://github.com/max-sixty/worktrunk/pull/4961), [#4900](https://github.com/max-sixty/worktrunk/pull/4900), [#4925](https://github.com/max-sixty/worktrunk/pull/4925), [#4976](https://github.com/max-sixty/worktrunk/pull/4976), [#4873](https://github.com/max-sixty/worktrunk/pull/4873))
+
+### Documentation
+
+- **`node_modules` symlink recipe**: `wt step copy-ignored --help` warns that the recipe needs `node_modules` in `.gitignore` without a trailing slash; with the slash, a commit can stage the symlink and merging it replaces the primary worktree's `node_modules`. ([#4887](https://github.com/max-sixty/worktrunk/pull/4887))
+
+- **LLM commit examples**: Pi replaces the `llm` and `aichat` examples. [Docs](https://worktrunk.dev/llm-commits/) ([#4885](https://github.com/max-sixty/worktrunk/pull/4885))
+
+- **Corrections**: hook help says declining approval or `--no-hooks` skips user hooks too, `wt step relocate` help no longer claims `--commit --clobber` never fails, and `-v` help fits one line. ([#4934](https://github.com/max-sixty/worktrunk/pull/4934), [#4897](https://github.com/max-sixty/worktrunk/pull/4897), [#4877](https://github.com/max-sixty/worktrunk/pull/4877))
+
+### Internal
+
+- **LLM-written contributions**: `AGENTS.md` asks LLM-written issues and PRs to state their source, how far the submitter reviewed them, and the model and harness. ([#4992](https://github.com/max-sixty/worktrunk/pull/4992))
+
 ## 0.83.0
 
 ### Improved

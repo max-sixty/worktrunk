@@ -243,7 +243,7 @@ Valid built-in names:
 - [2mstatus[0m — Git status symbols, plus any user-defined status
 - [2mworking-diff[0m — Uncommitted line changes against [2mHEAD[0m, including untracked files (header [2m@±[0m)
 - [2mahead-behind[0m — Commits ahead of and behind the default branch (header [2m^↕[0m)
-- [2mbranch-diff[0m — Line changes against the default branch (header [2m^…±[0m)
+- [2mbranch-diff[0m — Lines merging into the default branch would add and delete (header [2m^…±[0m)
 - [2msummary[0m — An LLM-generated summary of the branch
 - [2mupstream[0m — Commits ahead of and behind the upstream tracking branch (header [2mRemote⇅[0m)
 - [2mci[0m — CI status of the head commit
@@ -387,7 +387,7 @@ string. A remote on a non-default SSH port carries the port in its identifier, s
 
 Entries in [2mapprovals.toml[0m match the same way, so a hand-written pattern entry approves its commands for every repository it covers.
 
-[1mForge platform[0m
+[1mForge platform per host[0m
 
 [2mforge[0m names the forge for the matched repositories — the user-level counterpart of the project config's forge platform block, for a self-hosted host whose name carries no [2mgithub[0m, [2mgitlab[0m, or [2mgitea[0m for detection to read.
 
@@ -560,7 +560,7 @@ The forge is read from the remote's hostname: any host carrying [2mgithub[0m, 
 [107m [0m [2m[36m[forge][0m
 [107m [0m [2mplatform = [0m[2m[32m"github"[0m[2m  [0m[2m# or "gitlab", "gitea" (experimental), "azure-devops" (experimental)[0m
 
-The forge's CLI ([2mgh[0m, [2mglab[0m) finds the API host from the remote. PR and MR lookups resolve an SSH host alias through [2m~/.ssh/config[0m. CI status for a branch with no PR names a GitHub Enterprise remote's host when [2mgh[0m is logged in there, and otherwise uses [2mgh[0m's default host.
+[2mgh[0m and [2mglab[0m find the forge host from the remote URL, following an SSH host alias to its [2mHostName[0m in [2m~/.ssh/config[0m. CI status for a GitHub branch without a PR is the exception: it reaches a GitHub Enterprise host only when the remote URL names that host and [2mgh[0m is logged in there.
 
 When many repositories share one self-hosted host, name it once in user config with a pattern-keyed [2m[projects][0m entry instead of repeating this block in each repo. A repository's own [2m[forge][0m still wins.
 

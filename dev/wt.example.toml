@@ -26,7 +26,7 @@
 # [forge]
 # platform = "github"  # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
 #
-# The forge's CLI (`gh`, `glab`) finds the API host from the remote. PR and MR lookups resolve an SSH host alias through `~/.ssh/config`. CI status for a branch with no PR names a GitHub Enterprise remote's host when `gh` is logged in there, and otherwise uses `gh`'s default host.
+# `gh` and `glab` find the forge host from the remote URL, following an SSH host alias to its `HostName` in `~/.ssh/config`. CI status for a GitHub branch without a PR is the exception: it reaches a GitHub Enterprise host only when the remote URL names that host and `gh` is logged in there.
 #
 # When many repositories share one self-hosted host, name it once in user config with a pattern-keyed `[projects]` entry (https://worktrunk.dev/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins.
 #

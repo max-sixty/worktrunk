@@ -117,7 +117,7 @@
 # - `status` — Git status symbols, plus any user-defined status
 # - `working-diff` — Uncommitted line changes against `HEAD`, including untracked files (header `@±`)
 # - `ahead-behind` — Commits ahead of and behind the default branch (header `^↕`)
-# - `branch-diff` — Line changes against the default branch (header `^…±`)
+# - `branch-diff` — Lines merging into the default branch would add and delete (header `^…±`)
 # - `summary` — An LLM-generated summary of the branch
 # - `upstream` — Commits ahead of and behind the upstream tracking branch (header `Remote⇅`)
 # - `ci` — CI status of the head commit
@@ -260,7 +260,7 @@
 #
 # Entries in `approvals.toml` match the same way, so a hand-written pattern entry approves its commands for every repository it covers.
 #
-# #### Forge platform
+# #### Forge platform per host
 #
 # `forge` names the forge for the matched repositories — the user-level counterpart of the project config's forge platform (https://worktrunk.dev/config/#forge-platform) block, for a self-hosted host whose name carries no `github`, `gitlab`, or `gitea` for detection to read.
 #
