@@ -5086,6 +5086,78 @@ fn test_remove_sweep_spares_live_daemon_with_long_socket_path(mut repo: TestRepo
     );
 }
 
+/// The sweep spares a live main worktree's daemon whose socket path is longer
+/// than `sun_path`.
+///
+/// A main worktree's `.git` is a directory inside it, so the daemon holds only
+/// the worktree root and its ancestors open, never the git-dir. Its socket
+/// sits in that root's `.git`.
+#[rstest]
+#[cfg(target_os = "macos")]
+fn test_remove_sweep_spares_live_main_worktree_daemon_with_long_socket_path(mut repo: TestRepo) {
+    struct StopDaemon<'a>(&'a TestRepo, PathBuf);
+    impl Drop for StopDaemon<'_> {
+        fn drop(&mut self) {
+            let _ = self
+                .0
+                .git_command()
+                .args(["fsmonitor--daemon", "stop"])
+                .current_dir(&self.1)
+                .run();
+        }
+    }
+
+    // A separate repository whose own `.git/fsmonitor--daemon.ipc` passes
+    // 104 bytes; the sweep is machine-wide, so removing a worktree of `repo`
+    // still reaches it.
+    repo.add_worktree("short");
+    let parent = worktrunk::testing::tempdir().unwrap();
+    let long_main = parent.path().join(format!("main-long-{}", "x".repeat(100)));
+    fs::create_dir(&long_main).unwrap();
+    repo.run_git_in(&long_main, &["init", "-q"]);
+    assert!(
+        long_main
+            .join(".git/fsmonitor--daemon.ipc")
+            .as_os_str()
+            .len()
+            > 104,
+        "socket path must exceed sun_path: {}",
+        long_main.display()
+    );
+
+    repo.run_git_in(&long_main, &["fsmonitor--daemon", "start"]);
+    let _stop = StopDaemon(&repo, long_main.clone());
+    let status = |repo: &TestRepo| {
+        repo.git_command()
+            .args(["fsmonitor--daemon", "status"])
+            .current_dir(&long_main)
+            .run()
+            .unwrap()
+    };
+    assert!(
+        status(&repo).status.success(),
+        "daemon should be watching after start"
+    );
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "short"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "wt remove failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let after = status(&repo);
+    assert!(
+        after.status.success(),
+        "the sweep terminated a live main worktree's daemon.\nstatus: {}",
+        String::from_utf8_lossy(&after.stdout)
+    );
+}
+
 /// The orphan sweep still reaps a long-path daemon once its worktree and
 /// git-dir are deleted behind `wt`'s back.
 ///
@@ -5268,12 +5340,15 @@ fn test_remove_resolves_all_fsmonitor_daemons_in_one_lsof(mut repo: TestRepo) {
 /// A bare-socket daemon is reaped only when none of its held directories is
 /// a live git-dir.
 ///
-/// The first `lsof` reports two of the three mocked daemons' sockets as the
+/// The first `lsof` reports three of the four mocked daemons' sockets as the
 /// bare name, so the sweep runs a second `lsof` for just their `DIR`
-/// descriptors; the third resolves to another repo and is left alone. One holds a
-/// directory that still contains an IPC socket and is spared; the other holds
-/// one without a socket and is reaped. The PIDs are above every platform's
-/// `pid_max`, so the reap's signals reach no real process.
+/// descriptors; the fourth resolves to another repo and is left alone. Of the
+/// bare-socket daemons, one holds a directory that still contains an IPC
+/// socket and is spared, one holds a directory without a socket and is
+/// reaped, and one gets no `DIR` descriptor from the second `lsof` and is
+/// spared, as a vanished PID or a Linux inotify daemon would be. The PIDs are
+/// above every platform's `pid_max`, so the reap's signals reach no real
+/// process.
 #[rstest]
 #[cfg(unix)]
 fn test_remove_sweep_spares_bare_socket_daemon_holding_live_git_dir(mut repo: TestRepo) {
@@ -5295,7 +5370,7 @@ fn test_remove_sweep_spares_bare_socket_daemon_holding_live_git_dir(mut repo: Te
     MockConfig::new("pgrep")
         .command(
             "_default",
-            MockResponse::output("9999997\n9999998\n9999999\n"),
+            MockResponse::output("9999996\n9999997\n9999998\n9999999\n"),
         )
         .write(&bin_dir);
     MockConfig::new("lsof")
@@ -5306,6 +5381,8 @@ fn test_remove_sweep_spares_bare_socket_daemon_holding_live_git_dir(mut repo: Te
                 // Resolved elsewhere: another repo's, left alone and never
                 // part of the held-directory read.
                 "p9999997\nf34\nn/elsewhere/.git/fsmonitor--daemon.ipc\n",
+                // No numbered `DIR` in the second read below.
+                "p9999996\nf34\nnfsmonitor--daemon.ipc\n",
                 "p9999998\nf34\nnfsmonitor--daemon.ipc\n",
                 "p9999999\nf34\nnfsmonitor--daemon.ipc\n",
             )),
@@ -5314,7 +5391,7 @@ fn test_remove_sweep_spares_bare_socket_daemon_holding_live_git_dir(mut repo: Te
         .command(
             "-p",
             MockResponse::output(&format!(
-                "p9999998\nfcwd\ntDIR\ni1\nn/\nf4\ntDIR\ni{}\nn{}\np9999999\nf4\ntDIR\ni{}\nn{}\n",
+                "p9999996\nfcwd\ntDIR\ni1\nn/\np9999998\nf4\ntDIR\ni{}\nn{}\np9999999\nf4\ntDIR\ni{}\nn{}\n",
                 ino(&live),
                 live.display(),
                 ino(&gone),
@@ -5348,8 +5425,8 @@ fn test_remove_sweep_spares_bare_socket_daemon_holding_live_git_dir(mut repo: Te
     let calls = mock_calls(call_log.path(), "lsof");
     assert_eq!(calls.len(), 2, "lsof calls: {calls:#?}");
     assert!(
-        calls[1].contains("-p 9999998,9999999 ") && calls[1].contains("pftin"),
-        "second lsof must read both bare-socket daemons' descriptors: {}",
+        calls[1].contains("-p 9999996,9999998,9999999 ") && calls[1].contains("pftin"),
+        "second lsof must read every bare-socket daemon's descriptors: {}",
         calls[1]
     );
 
@@ -5359,6 +5436,10 @@ fn test_remove_sweep_spares_bare_socket_daemon_holding_live_git_dir(mut repo: Te
     assert!(
         trace.contains("sparing bare-socket daemon 9999998"),
         "the daemon holding a live git-dir must be spared. trace.log: {trace}"
+    );
+    assert!(
+        trace.contains("sparing bare-socket daemon 9999996"),
+        "a daemon with no held directory reported must be spared. trace.log: {trace}"
     );
     assert!(
         trace.contains("Reaping 1 orphaned fsmonitor daemon(s): [9999999]"),
