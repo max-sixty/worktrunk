@@ -118,7 +118,7 @@ pub trait ProcessSignaller {
 ///   which signals an orphan whose git-dir was deleted.
 ///
 /// A daemon with no fsmonitor socket line at all also yields `None`; the
-/// caller ([`daemon_from_lsof_stdout`]) checks for the socket name first and
+/// caller (`daemon_from_lsof_stdout`) checks for the socket name first and
 /// drops such processes rather than reaching this ambiguity.
 pub fn parse_lsof_socket_path(lsof_stdout: &str) -> Option<PathBuf> {
     for line in lsof_stdout.lines() {
