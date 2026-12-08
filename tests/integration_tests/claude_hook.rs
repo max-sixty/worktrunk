@@ -87,28 +87,28 @@ fn test_claude_hook_markers_follow_project_dir(mut repo: TestRepo) {
     assert_eq!(marker(&repo, &root), "");
 }
 
-/// A turn that ends on an API error fires `StopFailure` instead of `Stop`,
-/// and still leaves the session waiting on the user.
+/// A turn that ends without `Stop` — on an API error (`StopFailure`) or an
+/// interrupt (`Interrupt`) — still leaves the session waiting on the user.
 #[rstest]
-fn test_claude_hook_stop_failure_marks_waiting(repo: TestRepo) {
+fn test_claude_hook_non_stop_turn_ends_mark_waiting(repo: TestRepo) {
     let root = repo.root_path();
-    run_hook(
-        &repo,
-        root,
-        root,
-        r#"{"hook_event_name":"UserPromptSubmit"}"#,
-    );
-    assert_eq!(marker(&repo, root), "🤖");
-
-    let output = run_hook(
-        &repo,
-        root,
-        root,
+    for payload in [
         r#"{"hook_event_name":"StopFailure","error":"rate_limit"}"#,
-    );
-    assert!(output.status.success(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    assert_eq!(marker(&repo, root), "💬");
+        r#"{"hook_event_name":"Interrupt","source":"user","reason":"stop","via":"terminal"}"#,
+    ] {
+        run_hook(
+            &repo,
+            root,
+            root,
+            r#"{"hook_event_name":"UserPromptSubmit"}"#,
+        );
+        assert_eq!(marker(&repo, root), "🤖");
+
+        let output = run_hook(&repo, root, root, payload);
+        assert!(output.status.success(), "{payload}: {output:?}");
+        assert!(output.stderr.is_empty(), "{payload}: {output:?}");
+        assert_eq!(marker(&repo, root), "💬", "{payload}");
+    }
 }
 
 /// A marker that can't be set never fails the hook.
