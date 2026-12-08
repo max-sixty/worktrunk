@@ -6129,6 +6129,7 @@ fn test_plugin_layout_is_consolidated() {
     assert_eq!(
         events,
         [
+            "Interrupt",
             "Notification",
             "PermissionRequest",
             "PreToolUse",
@@ -6149,7 +6150,12 @@ fn test_plugin_layout_is_consolidated() {
         assert_eq!(*command, expected, "{event} hook command drifted");
         let expected_async = matches!(
             *event,
-            "UserPromptSubmit" | "Notification" | "PreToolUse" | "Stop" | "StopFailure"
+            "UserPromptSubmit"
+                | "Notification"
+                | "PreToolUse"
+                | "Stop"
+                | "StopFailure"
+                | "Interrupt"
         );
         assert_eq!(*is_async, expected_async, "{event} hook async drifted");
     }
