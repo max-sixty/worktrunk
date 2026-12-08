@@ -428,6 +428,11 @@ fn drop_live_bare_socket_daemons(
         .inspect_err(|e| tracing::debug!(error = %e, "fsmonitor sweep: lsof for held dirs failed"))
         .ok()
         .map(|out| held_dirs_from_batched_lsof(&String::from_utf8_lossy(&out.stdout)));
+    tracing::debug!(
+        "fsmonitor sweep: held directories read for {} of {} bare-socket daemon(s)",
+        held.as_ref().map_or(0, |held| held.len()),
+        bare.len()
+    );
     daemons
         .into_iter()
         .filter(|d| {

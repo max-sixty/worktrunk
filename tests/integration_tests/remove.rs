@@ -5230,7 +5230,7 @@ fn test_remove_sweep_reaps_long_path_daemon_after_git_dir_deleted(mut repo: Test
 
     let output = repo
         .wt_command()
-        .args(["remove", "short"])
+        .args(["remove", "short", "-vv"])
         .output()
         .unwrap();
     assert!(
@@ -5239,9 +5239,19 @@ fn test_remove_sweep_reaps_long_path_daemon_after_git_dir_deleted(mut repo: Test
         String::from_utf8_lossy(&output.stderr)
     );
 
+    // The sweep confirms the kill before `wt` exits; launchd still has to
+    // reap the process before `kill(pid, 0)` stops finding it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while alive(pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let trace = fs::read_to_string(
+        crate::common::resolve_git_common_dir(repo.root_path()).join("wt/logs/trace.log"),
+    )
+    .unwrap_or_default();
     assert!(
         !alive(pid),
-        "the sweep spared an orphaned daemon whose git-dir was deleted.\nlsof after delete:\n{lsof_after_delete}"
+        "the sweep spared orphaned daemon {pid} whose git-dir was deleted.\nlsof after delete:\n{lsof_after_delete}\ntrace.log:\n{trace}"
     );
 }
 
