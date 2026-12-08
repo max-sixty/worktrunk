@@ -24,13 +24,13 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
     WORKTRUNK_TEST_NUSHELL_ENV: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
@@ -157,7 +157,7 @@ Files are reflinked where the filesystem supports it: APFS (macOS), btrfs and XF
  [2mcp -R[0m (full copy)             2m   14GB 
  [2mcp -Rc[0m / [2mwt step copy-ignored[0m 20s  ~0   
 
-On ext4 and NTFS, which have no reflink, every file is copied in full; the summary says [2m(reflinked, no extra disk)[0m or [2m(full copy)[0m. To skip copying on filesystems without reflinks (or across devices), set [2mreflink-only = true[0m in user config, per-project overrides, or [2m.config/wt.toml[0m — so a shared [2mpost-start[0m hook can clone caches on APFS, btrfs, and XFS without writing a full copy on ext4 or NTFS:
+On ext4 and NTFS, which have no reflink, every file is copied in full; the summary says [2m(reflinked, no extra disk)[0m or [2m(full copy)[0m. To skip copying on filesystems without reflinks (or across devices), set [2mreflink-only = true[0m in user config, per-project overrides, or [2m.config/wt.toml[0m — so a shared [2mpost-start[0m hook can clone caches on APFS, btrfs, and XFS without writing a full copy on ext4 or NTFS. Files that can't be reflinked individually, such as on a nested mount, are skipped too. To turn it on:
 
 [107m [0m [2m# ~/.config/worktrunk/config.toml (or .config/wt.toml)[0m
 [107m [0m [2m[36m[step.copy-ignored][0m

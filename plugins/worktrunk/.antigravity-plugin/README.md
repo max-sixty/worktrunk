@@ -2,7 +2,7 @@
 
 Git worktree management CLI for parallel AI agent workflows, with configuration guidance and automatic activity tracking in `wt list`.
 
-Requires the `wt` CLI ([worktrunk.dev](https://worktrunk.dev)).
+Requires `wt` v0.84.0 or later ([worktrunk.dev](https://worktrunk.dev)).
 
 ## Features
 

@@ -112,9 +112,9 @@ optional CI status and LLM summaries.
 [2m--full[0m adds the CI status column, fetched from the forge over the network, and 
 LLM-generated summaries of each branch's changes.
 
-[2m--minimal[0m goes the other way: it skips the per-worktree work behind status, 
-diffs, divergence, URLs, CI, and summaries, leaving each worktree's branch, 
-path, commit, and any custom columns.
+[2m--minimal[0m goes the other way, for a fast listing in repos with many worktrees: 
+it shows only each worktree's branch, path, commit, and custom columns, skipping
+ status, diffs, divergence, URLs, CI, and summaries.
 
 [1m[32mExamples[0m
 
@@ -203,7 +203,8 @@ combine ([2m+!?[0m); each other subcolumn shows only its highest-priority symb
 row first, and is blank when nothing applies. JSON output carries each as 
 independent fields.
 
-When space permits, the footer rotates through visible status explanations.
+When the terminal has room, the footer explains some of the visible symbols, 
+different ones on each run.
 
 [1mWorking tree[0m
 
