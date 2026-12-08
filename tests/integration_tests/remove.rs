@@ -4996,6 +4996,95 @@ exec {real_git} "$@"
     );
 }
 
+/// The orphan sweep in `wt remove` must spare a live worktree's fsmonitor
+/// daemon whose socket path is longer than `sun_path` (104 bytes on macOS).
+///
+/// Git binds such a socket by changing into the git-dir and binding the bare
+/// basename (`unix_sockaddr_init` in Git's `unix-socket.c`, with the daemon's
+/// `uds_disallow_chdir = 0`). If `lsof` then reports the bare
+/// `fsmonitor--daemon.ipc`, the sweep's class-1 rule mistakes the live daemon
+/// for one whose git-dir was deleted and terminates it.
+///
+/// Removing an unrelated worktree runs the sweep; the long-path daemon must
+/// still be watching afterward. Reproduction for #5040.
+#[rstest]
+#[cfg(target_os = "macos")]
+fn test_remove_sweep_spares_live_daemon_with_long_socket_path(mut repo: TestRepo) {
+    struct StopDaemon<'a>(&'a TestRepo, PathBuf);
+    impl Drop for StopDaemon<'_> {
+        fn drop(&mut self) {
+            let _ = self
+                .0
+                .git_command()
+                .args(["fsmonitor--daemon", "stop"])
+                .current_dir(&self.1)
+                .run();
+        }
+    }
+
+    // `<repo>/.git/worktrees/repo.<branch>/fsmonitor--daemon.ipc` passes
+    // 104 bytes on the branch name alone.
+    let long_branch = format!("fsmonitor-long-{}", "x".repeat(100));
+    repo.add_worktree("short");
+    let long_wt = repo.add_worktree(&long_branch);
+    let git_dir = repo.git_output(&[
+        "-C",
+        long_wt.to_str().unwrap(),
+        "rev-parse",
+        "--absolute-git-dir",
+    ]);
+    assert!(
+        Path::new(&git_dir)
+            .join("fsmonitor--daemon.ipc")
+            .as_os_str()
+            .len()
+            > 104,
+        "socket path must exceed sun_path: {git_dir}"
+    );
+
+    repo.run_git_in(&long_wt, &["fsmonitor--daemon", "start"]);
+    let _stop = StopDaemon(&repo, long_wt.clone());
+    let status = |repo: &TestRepo| {
+        repo.git_command()
+            .args(["fsmonitor--daemon", "status"])
+            .current_dir(&long_wt)
+            .run()
+            .unwrap()
+    };
+    assert!(
+        status(&repo).status.success(),
+        "daemon should be watching after start"
+    );
+
+    // What `lsof` reports for the daemon, for the failure message.
+    let lsof = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "lsof -a -p \"$(pgrep -d, -f 'git fsmonitor--daemon')\" -U -F pn",
+        ])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "short"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "wt remove failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let after = status(&repo);
+    assert!(
+        after.status.success(),
+        "the sweep terminated a live worktree's daemon.\nstatus: {}\nlsof before remove:\n{lsof}",
+        String::from_utf8_lossy(&after.stdout)
+    );
+}
+
 /// `wt remove -vv` resolves every fsmonitor daemon in ONE `lsof` spawn and
 /// traces the sweep.
 ///
