@@ -228,14 +228,14 @@ pub(super) fn detect_github_commit_checks(
 
     // `gh api` doesn't infer the host from the repository, so without
     // `--hostname` it asks gh's default host — github.com once several hosts
-    // are logged in. A configured `forge.hostname` wins; otherwise a GitHub
-    // Enterprise remote's host, when gh holds a login there. An SSH alias
-    // (`git@github-personal:…`) has no login, so it keeps gh's default (#1790).
-    let hostname = repo.forge_hostname().or_else(|| {
-        let host = GitRemoteUrl::parse(&remote_url)?.host().to_string();
+    // are logged in. A GitHub Enterprise remote's host goes as `--hostname`
+    // when gh holds a login there. An SSH alias (`git@github-personal:…`) has
+    // no login, so it keeps gh's default (#1790).
+    let hostname = GitRemoteUrl::parse(&remote_url).and_then(|url| {
+        let host = url.host().to_string();
         API_HOSTNAME
             .entry(host.clone())
-            .or_insert_with(|| github::authed_enterprise_host(Some(&host)))
+            .or_insert_with(|| github::authed_enterprise_host(&host))
             .clone()
     });
 

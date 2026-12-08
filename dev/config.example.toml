@@ -260,15 +260,14 @@
 #
 # Entries in `approvals.toml` match the same way, so a hand-written pattern entry approves its commands for every repository it covers.
 #
-# #### Forge platform and hostname
+# #### Forge platform
 #
 # `forge` names the forge for the matched repositories — the user-level counterpart of the project config's forge platform (https://worktrunk.dev/config/#forge-platform) block, for a self-hosted host whose name carries no `github`, `gitlab`, or `gitea` for detection to read.
 #
 # [projects."git.company.example/*"]
-# forge.platform = "gitlab"                    # or "github", "gitea" (experimental), "azure-devops" (experimental)
-# forge.hostname = "api.git.company.example"   # API host, when the remote's own host isn't it
+# forge.platform = "gitlab"  # or "github", "gitea" (experimental), "azure-devops" (experimental)
 #
-# A repository's own `[forge]` block still wins over any entry here, field by field.
+# A repository's own `[forge]` block still wins over any entry here.
 #
 # Hooks support all three hook forms (https://worktrunk.dev/hook/#hook-forms). A table runs multiple commands concurrently; an array-of-tables pipeline runs steps in sequence:
 #

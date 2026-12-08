@@ -365,17 +365,16 @@ Every matching entry applies, least- to most-specific, following the rule above:
 
 Entries in `approvals.toml` match the same way, so a hand-written pattern entry approves its commands for every repository it covers.
 
-#### Forge platform and hostname
+#### Forge platform
 
 `forge` names the forge for the matched repositories — the user-level counterpart of the project config's [forge platform](https://worktrunk.dev/config/#forge-platform) block, for a self-hosted host whose name carries no `github`, `gitlab`, or `gitea` for detection to read.
 
 ```toml
 [projects."git.company.example/*"]
-forge.platform = "gitlab"                    # or "github", "gitea" (experimental), "azure-devops" (experimental)
-forge.hostname = "api.git.company.example"   # API host, when the remote's own host isn't it
+forge.platform = "gitlab"  # or "github", "gitea" (experimental), "azure-devops" (experimental)
 ```
 
-A repository's own `[forge]` block still wins over any entry here, field by field.
+A repository's own `[forge]` block still wins over any entry here.
 
 Hooks support all three [hook forms](https://worktrunk.dev/hook/#hook-forms). A table runs multiple commands concurrently; an array-of-tables pipeline runs steps in sequence:
 
@@ -559,10 +558,11 @@ The forge is read from the remote's hostname: any host carrying `github`, `gitla
 ```toml
 [forge]
 platform = "github"  # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
-hostname = "github.example.com"  # Example: API host (GHE / self-hosted GitLab)
 ```
 
-When many repositories share one self-hosted host, name it once in user config with a [pattern-keyed `[projects]` entry](https://worktrunk.dev/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins, field by field.
+The forge's CLI (`gh`, `glab`) finds the API host from the remote. PR and MR lookups resolve an SSH host alias through `~/.ssh/config`. CI status for a branch with no PR names a GitHub Enterprise remote's host when `gh` is logged in there, and otherwise uses `gh`'s default host.
+
+When many repositories share one self-hosted host, name it once in user config with a [pattern-keyed `[projects]` entry](https://worktrunk.dev/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins.
 
 ## Commit-message append
 

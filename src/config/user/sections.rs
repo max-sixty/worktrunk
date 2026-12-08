@@ -616,12 +616,12 @@ pub struct UserProjectOverrides {
     #[serde(default, skip_serializing_if = "is_default")]
     pub step: StepConfig,
 
-    /// Forge platform and API hostname for the matched repositories.
+    /// Forge platform for the matched repositories.
     ///
-    /// Same shape as the repository's own `[forge]` block, which wins field by
-    /// field where both are set. Both fields describe the host rather than the
+    /// Same shape as the repository's own `[forge]` block, which wins where
+    /// both set the platform. The platform describes the host rather than the
     /// repository, so a `*` pattern keyed to a hostname is the usual way to
-    /// write them.
+    /// write it.
     #[serde(default, skip_serializing_if = "is_default")]
     pub forge: crate::config::ProjectForgeConfig,
 

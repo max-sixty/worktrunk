@@ -144,7 +144,6 @@ url = "http://localhost:{{ branch | hash_port }}"
 
 [forge]
 platform = "github"
-hostname = "github.example.com"
 
 [commit.generation]
 template-append = "Use conventional commits"

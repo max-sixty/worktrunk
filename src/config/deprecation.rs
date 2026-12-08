@@ -369,6 +369,9 @@ pub enum DeprecationKind {
     /// `task-timeout-ms` under `[list]` (removed — `[list] timeout-ms` bounds
     /// the collect phase).
     ListTaskTimeout,
+    /// `hostname` under `[forge]` (removed — the forge CLI finds the host from
+    /// the remote).
+    ForgeHostname,
 }
 
 /// All deprecation patterns detected in a config file, in the order their
@@ -505,6 +508,17 @@ const DEPRECATION_RULES: &[DeprecationRule] = &[
             remove_section_key_in(table, scope, "list", "task-timeout-ms")
         }) {
             vec![DeprecationKind::ListTaskTimeout]
+        } else {
+            Vec::new()
+        }
+    }),
+    // forge.hostname — removed; the forge CLI finds the host from the remote
+    // (see `git::repository::remotes`).
+    DeprecationRule::Structural(|doc| {
+        if for_each_config_table_mut(doc, |scope, table| {
+            remove_section_key_in(table, scope, "forge", "hostname")
+        }) {
+            vec![DeprecationKind::ForgeHostname]
         } else {
             Vec::new()
         }
@@ -1877,6 +1891,15 @@ fn format_warning_lines<'a>(
                     ))
                 );
             }
+            DeprecationKind::ForgeHostname => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    warning_message(cformat!(
+                        "{label}: <bold>forge.hostname</> is no longer used — the forge CLI finds the host from the remote"
+                    ))
+                );
+            }
         }
     }
 
@@ -1942,6 +1965,9 @@ pub(crate) fn format_applied_lines<'a>(
             )),
             DeprecationKind::ListTaskTimeout => line(cformat!(
                 "Removed <bold>list.task-timeout-ms</>, which nothing reads"
+            )),
+            DeprecationKind::ForgeHostname => line(cformat!(
+                "Removed <bold>forge.hostname</>, which nothing reads"
             )),
         }
     }
@@ -3828,7 +3854,8 @@ json-schema = 1
     /// This is the shape a self-hosted GitLab or GHE user lands in by adding
     /// `[forge] hostname` to a config that already carried `[ci] platform`;
     /// suppressing on the table's mere existence left them un-migrated and
-    /// unwarned. `[ci]` was consumed entirely, so it goes.
+    /// unwarned. `[ci]` was consumed entirely, so it goes, and the retired
+    /// `hostname` goes with it.
     #[test]
     fn test_ci_migration_fills_free_slot_in_existing_forge() {
         let content = r#"[ci]
@@ -3839,11 +3866,11 @@ hostname = "gitlab.example.com"
 "#;
         assert!(matches!(
             detect_deprecations(content).as_slice(),
-            [DeprecationKind::CiSection]
+            [DeprecationKind::CiSection, DeprecationKind::ForgeHostname]
         ));
         insta::assert_snapshot!(migrate_content(content), @r#"
+
         [forge]
-        hostname = "gitlab.example.com"
         platform = "gitlab"
         "#);
     }
@@ -3866,7 +3893,6 @@ hostname = "gitlab.example.com"
         [ci]
 
         [forge]
-        hostname = "gitlab.example.com"
         platform = "gitlab"
         "#);
     }
@@ -3887,7 +3913,6 @@ hostname = "forge.example"
         hostname = "ci.example"
 
         [forge]
-        hostname = "forge.example"
         platform = "gitea"
         "#);
     }
@@ -3909,7 +3934,7 @@ hostname = "forge.example"
             // the destination key is occupied, or `forge` is not a table
             "[forge]\nplatform = \"gitlab\"\n\n[ci]\nplatform = \"github\"\n",
             "forge = \"x\"\n\n[ci]\nplatform = \"github\"\n",
-            "forge = { hostname = \"ghe.example\" }\n\n[ci]\nplatform = \"github\"\n",
+            "forge = {}\n\n[ci]\nplatform = \"github\"\n",
             // empty deprecated sections contribute no config
             "[commit-generation]\n",
             "[select]\n",
@@ -3976,6 +4001,7 @@ hostname = "forge.example"
             // not a blocker — with and without a comment holding `[ci]` open
             "[ci]\nplatform = \"github\"\n\n[forge]\nhostname = \"ghe.example\"\n",
             "# internal\n[ci]\nplatform = \"github\"\n\n[forge]\nhostname = \"ghe.example\"\n",
+            "[projects.\"github.com/u/r\".forge]\nhostname = \"ghe.example\"\n",
             "[merge]\nff = true\nno-ff = true\n",
             // negated bool written inline (`merge = { no-ff = true }`) migrates
             // like the section form
@@ -5181,6 +5207,7 @@ timeout-ms = 500
                 DeprecationKind::NoFf,
                 DeprecationKind::NoCd,
                 DeprecationKind::ListTaskTimeout,
+                DeprecationKind::ForgeHostname,
             ],
             kind: ConfigFileKind::User,
             main_worktree_path: None,
@@ -5197,6 +5224,7 @@ timeout-ms = 500
         ▲ User config: merge.no-ff is deprecated in favor of merge.ff (inverted)
         ▲ User config: switch.no-cd is deprecated in favor of switch.cd (inverted)
         ▲ User config: list.task-timeout-ms is no longer used — list.timeout-ms bounds the collect phase
+        ▲ User config: forge.hostname is no longer used — the forge CLI finds the host from the remote
         "#);
     }
 
@@ -5226,6 +5254,7 @@ timeout-ms = 500
             DeprecationKind::NoFf,
             DeprecationKind::NoCd,
             DeprecationKind::ListTaskTimeout,
+            DeprecationKind::ForgeHostname,
         ];
         assert_snapshot!(format_applied_lines(&kinds).ansi_strip(), @r#"
         ▲ Renamed template variable repo_root to repo_path
@@ -5239,6 +5268,7 @@ timeout-ms = 500
         ▲ Replaced merge.no-ff with merge.ff (inverted)
         ▲ Replaced switch.no-cd with switch.cd (inverted)
         ▲ Removed list.task-timeout-ms, which nothing reads
+        ▲ Removed forge.hostname, which nothing reads
         "#);
     }
 

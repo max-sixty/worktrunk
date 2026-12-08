@@ -3326,28 +3326,6 @@ post-switch = "repo-setup"
     assert_eq!(commands, vec!["host-setup", "repo-setup"]);
 }
 
-#[test]
-fn test_forge_hostname_from_a_pattern_entry() {
-    let config = UserConfig::load_from_str(
-        r#"
-[projects."work/*".forge]
-platform = "github"
-hostname = "github.company.example"
-"#,
-    )
-    .unwrap();
-
-    assert_eq!(
-        config.forge_platform(Some(&ProjectId::from("work/owner/repo"))),
-        Some("github")
-    );
-    assert_eq!(
-        config.forge_hostname(Some(&ProjectId::from("work/owner/repo"))),
-        Some("github.company.example")
-    );
-    assert_eq!(config.forge_hostname(None), None);
-}
-
 /// Invalid scalar overrides must not erase unrelated environment values.
 #[test]
 fn test_env_failure_keeps_other_overrides() {

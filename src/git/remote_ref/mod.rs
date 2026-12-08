@@ -26,22 +26,18 @@
 //!
 //! When a forge CLI reports a failure, the message the user sees is the CLI's
 //! own, in a gutter under one line of our context — see `cli_api_error` below.
-//! `gh` and `glab` both render an API failure as the API's own message plus the
-//! status (`gh: Not Found (HTTP 404)`, `glab: 401 Unauthorized (HTTP 401)`);
-//! `az` writes its own prose, which names the remedy where there is one. Either
-//! way that line stays accurate across locale, CLI version, and API rewording in
-//! a way our paraphrase of it would not.
+//! `gh pr view` renders a failure as the API's own message (`GraphQL: Could not
+//! resolve to a PullRequest …`), `glab` as the message plus the status
+//! (`glab: 401 Unauthorized (HTTP 401)`); `az` writes its own prose, which names
+//! the remedy where there is one. Either way that line stays accurate across
+//! locale, CLI version, and API rewording in a way our paraphrase of it would
+//! not.
 //!
 //! A backend writes a message of its own only where the CLI structurally cannot
-//! report the condition:
-//!
-//! - **GitHub's 404** answers about an owner/repo that is *our* choice — from
-//!   `gh repo set-default` or from a remote — so it often means the choice was
-//!   wrong rather than that the PR is missing. `gh` reports the miss; only we
-//!   know what we asked for and where the question came from.
-//! - **Azure DevOps' missing extension** is a precondition, not a guess: the
-//!   whole `az repos` command group ships in the `azure-devops` extension, and
-//!   `az extension list` answers for it. `az` itself never names it.
+//! report the condition. **Azure DevOps' missing extension** is the one such
+//! condition: it is a precondition, not a guess — the whole `az repos` command
+//! group ships in the `azure-devops` extension, and `az extension list` answers
+//! for it. `az` itself never names it.
 //!
 //! Everything else forwards. Reading more nicely than the CLI does not qualify:
 //! "GitLab CLI not authenticated" restated `glab: 401 Unauthorized (HTTP 401)`
@@ -49,18 +45,19 @@
 //! to select it.
 //!
 //! Where a backend still classifies, it keys on structure and falls through to
-//! forwarding when the structure isn't there: `gh` puts a `status` field in its
-//! error body, while `glab` puts the status only inside the message text, so
-//! there is nothing there to key on. Gitea is the one backend whose response
-//! *shape* is the error channel at all, because `tea api` copies the body to
-//! stdout and exits 0 whatever the status — see [`gitea`].
+//! forwarding when the structure isn't there: `glab` puts the status only
+//! inside the message text, so there is nothing there to key on. Gitea is the
+//! one backend whose response *shape* is the error channel at all, because
+//! `tea api` copies the body to stdout and exits 0 whatever the status — see
+//! [`gitea`].
 //!
 //! # Platform-Specific Notes
 //!
 //! ## GitHub
 //!
-//! Uses `gh api repos/{owner}/{repo}/pulls/<number>` which returns head/base repo info.
-//! For fork workflows, `gh repo set-default` controls which repo is queried.
+//! Uses `gh pr view <number|url> --json …`, so `gh` picks the repository and
+//! host the same way its own commands do: a PR URL's, else
+//! `gh repo set-default`'s, else the remotes', with SSH host aliases resolved.
 //!
 //! ## GitLab
 //!
@@ -105,28 +102,33 @@ pub fn fetch_info(
     forge: ForgeKind,
     number: u32,
     repo: &Repository,
-    url_host: Option<&str>,
+    pr_url: Option<&str>,
 ) -> anyhow::Result<RemoteRefInfo> {
     match forge {
-        // A GitHub `/pull/N` URL names its host. `pr:N` has none (`url_host` is
-        // `None`) and keeps the remote-host lookup.
-        ForgeKind::GitHub => github::fetch_pr_info(number, repo, url_host),
+        // A GitHub `/pull/N` URL names its repository; `pr:N` leaves the
+        // choice to `gh`.
+        ForgeKind::GitHub => github::fetch_pr_info(number, repo, pr_url),
         ForgeKind::GitLab => gitlab::fetch_mr_info(number, repo),
         ForgeKind::Gitea => gitea::fetch_pr_info(number, repo),
         ForgeKind::AzureDevOps => azure::fetch_pr_info(number, repo),
     }
 }
 
-/// Host named by a GitHub `/pull/N` web URL.
+/// Host, owner, and repository named by a GitHub
+/// `https://<host>/<owner>/<repo>/pull/<N>` web URL.
 ///
 /// Literal `pr:N` and the other forges' URL shapes (`/pulls/`, `/pullrequest/`,
 /// `/-/merge_requests/`) return `None`. A port in the authority is kept.
-pub fn github_pull_url_host(input: &str) -> Option<String> {
+pub fn github_pull_url_repo(input: &str) -> Option<(String, String, String)> {
     let parts = parse_ref_url_parts(input)?;
-    if parts.segments.get(parts.marker_index).copied() != Some("pull") {
+    let [host, owner, repo, "pull", ..] = parts.segments.as_slice() else {
         return None;
-    }
-    authority_host(parts.segments.first().copied()?).map(str::to_string)
+    };
+    Some((
+        authority_host(host)?.to_string(),
+        owner.to_string(),
+        repo.to_string(),
+    ))
 }
 
 /// Whether `forge`'s CLI holds a login for `host`.
@@ -478,7 +480,6 @@ pub fn repo_info_from_ref_url_with_provider(
                 url,
                 provider,
                 host,
-                api_host: None,
                 owner,
                 name,
                 project: Some(project),
@@ -492,7 +493,6 @@ pub fn repo_info_from_ref_url_with_provider(
             url,
             provider: GitRepoProvider::Unknown,
             host,
-            api_host: None,
             owner,
             name,
             project: None,
@@ -506,7 +506,6 @@ pub fn repo_info_from_ref_url_with_provider(
         url,
         provider,
         host,
-        api_host: None,
         owner,
         name,
         project: None,
@@ -647,30 +646,29 @@ mod tests {
     }
 
     #[test]
-    fn github_pull_url_host_keeps_only_github_pull_urls() {
+    fn github_pull_url_repo_keeps_only_github_pull_urls() {
+        let repo = |host: &str, owner: &str, name: &str| {
+            Some((host.to_string(), owner.to_string(), name.to_string()))
+        };
         assert_eq!(
-            github_pull_url_host("https://github.example.com/acme/app/pull/62").as_deref(),
-            Some("github.example.com")
+            github_pull_url_repo("https://github.example.com:8443/acme/app/pull/62"),
+            repo("github.example.com:8443", "acme", "app")
         );
         assert_eq!(
-            github_pull_url_host("https://github.com/owner/repo/pull/123/files").as_deref(),
-            Some("github.com")
+            github_pull_url_repo("https://github.com/owner/repo/pull/123/files#r1"),
+            repo("github.com", "owner", "repo")
         );
+        assert_eq!(github_pull_url_repo("pr:62"), None);
         assert_eq!(
-            github_pull_url_host("https://ghe.acme.internal/acme/app/pull/7").as_deref(),
-            Some("ghe.acme.internal")
-        );
-        assert_eq!(github_pull_url_host("pr:62"), None);
-        assert_eq!(
-            github_pull_url_host("https://codeberg.org/owner/repo/pulls/55"),
+            github_pull_url_repo("https://codeberg.org/owner/repo/pulls/55"),
             None
         );
         assert_eq!(
-            github_pull_url_host("https://gitlab.com/group/repo/-/merge_requests/42"),
+            github_pull_url_repo("https://gitlab.com/group/repo/-/merge_requests/42"),
             None
         );
         assert_eq!(
-            github_pull_url_host("https://dev.azure.com/org/project/_git/repo/pullrequest/9"),
+            github_pull_url_repo("https://dev.azure.com/org/project/_git/repo/pullrequest/9"),
             None
         );
     }
