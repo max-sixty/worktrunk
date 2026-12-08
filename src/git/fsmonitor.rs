@@ -22,12 +22,19 @@
 //! Two classes qualify, both identified through the IPC socket alone (never by
 //! matching process names broadly):
 //!
-//! 1. **Unresolvable socket** — `lsof` reports the socket as the bare name
-//!    `fsmonitor--daemon.ipc` with no directory. That happens only when the
-//!    socket's containing directory (the worktree's git-dir) no longer exists.
-//!    A live worktree's git-dir always exists, so a bare-name socket cannot
-//!    belong to any live worktree of any repo. Reaped unconditionally — this
-//!    is the class behind large machine-wide accumulations.
+//! 1. **Unresolvable socket, no live git-dir** — `lsof` reports the socket as
+//!    the bare name `fsmonitor--daemon.ipc` with no directory, and none of the
+//!    directories the daemon holds open is a git-dir still on disk. The bare
+//!    name appears when the socket's git-dir was deleted, and also when the
+//!    socket path is longer than `sun_path` (104 bytes on macOS): Git then
+//!    changes into the git-dir and binds the basename (`unix_sockaddr_init`
+//!    in Git's `unix-socket.c`). On macOS the daemon holds open `DIR`
+//!    descriptors on its worktree and git-dir, so a bare-name daemon is
+//!    spared when a deepest held directory still exists as the same inode and
+//!    holds an IPC socket, directly or in its `.git` (see
+//!    `holds_live_git_dir`). One whose held directories can't be read is
+//!    spared too. The rest are reaped repo-agnostically — this is the class
+//!    behind large machine-wide accumulations.
 //! 2. **Resolved, but not a live worktree of this repo** — the socket resolves
 //!    to `<git-dir>/fsmonitor--daemon.ipc` where `<git-dir>` is one this repo's
 //!    worktrees use (the git-common-dir itself, or `<common-dir>/worktrees/<name>`)
@@ -68,7 +75,8 @@ use super::Repository;
 use super::WorkingTree;
 
 /// Basename of every fsmonitor IPC socket. Also the exact string `lsof`
-/// prints when the socket's directory has been deleted (orphan class 1).
+/// prints when the socket's directory has been deleted, or when the socket was
+/// bound by its basename because its full path exceeds `sun_path`.
 pub(crate) const IPC_SOCKET_NAME: &str = "fsmonitor--daemon.ipc";
 
 /// How long to wait for `SIGTERM`'d daemons to exit before escalating to
@@ -114,8 +122,9 @@ pub trait ProcessSignaller {
 /// Returns:
 /// - `Some(path)` for a resolved socket path (an absolute path ending in the
 ///   socket name).
-/// - `None` when the only match is the bare, directory-less socket name,
-///   which signals an orphan whose git-dir was deleted.
+/// - `None` when the only match is the bare, directory-less socket name: an
+///   orphan whose git-dir was deleted, or a live daemon whose socket path was
+///   too long to bind directly. `holds_live_git_dir` tells the two apart.
 ///
 /// A daemon with no fsmonitor socket line at all also yields `None`; the
 /// caller (`daemon_from_lsof_stdout`) checks for the socket name first and
@@ -131,7 +140,8 @@ pub fn parse_lsof_socket_path(lsof_stdout: &str) -> Option<PathBuf> {
             continue;
         }
         if name == IPC_SOCKET_NAME {
-            // Bare name: the socket's directory is gone → unresolvable.
+            // Bare name: the git-dir is gone, or the socket was bound by
+            // basename because its path exceeds `sun_path`.
             return None;
         }
         if Path::new(name).file_name().and_then(|f| f.to_str()) == Some(IPC_SOCKET_NAME) {
@@ -181,8 +191,9 @@ pub fn socket_path_to_git_dir(socket: &Path) -> Option<PathBuf> {
 ///
 /// This is the data-safety core. A daemon is selected only when:
 ///
-/// - its socket is unresolvable (`socket == None`) — provably not a live
-///   worktree of any repo (orphan class 1); or
+/// - its socket is unresolvable (`socket == None`) — the caller has already
+///   dropped bare-name daemons that hold a live git-dir open (see
+///   `enumerate_daemons`), so the rest are orphan class 1; or
 /// - `live_git_dirs` is `Some` *and* the socket's git-dir is `repo_common_dir`
 ///   or `repo_common_dir/worktrees/<name>` *and* is not in that set (orphan
 ///   class 2).
@@ -374,7 +385,195 @@ fn enumerate_daemons() -> Vec<DaemonProcess> {
     // whole sweep whenever one daemon happened to exit — the common case on a
     // busy machine. Vanished PIDs simply emit no record and are never
     // classified, which is the same outcome the per-PID path produced.
-    daemons_from_batched_lsof(&String::from_utf8_lossy(&out.stdout))
+    let daemons = daemons_from_batched_lsof(&String::from_utf8_lossy(&out.stdout));
+    drop_live_bare_socket_daemons(daemons, timeout)
+}
+
+/// Remove bare-socket daemons that still hold a live git-dir open.
+///
+/// A bare `fsmonitor--daemon.ipc` name doesn't prove the git-dir is gone: a
+/// socket path longer than `sun_path` is bound by basename too, and `lsof`
+/// reports it the same way. Those daemons' open `DIR` descriptors still name
+/// their worktree and git-dir, so one more batched `lsof` over just the
+/// bare-socket PIDs decides each. It runs only when a bare-socket daemon
+/// exists, so the common sweep stays at one `lsof` spawn.
+///
+/// Fails closed toward sparing. A PID this `lsof` reports no numbered `DIR`
+/// descriptor for is kept out of the reap: the call failed or printed
+/// nothing, the PID vanished or couldn't be inspected, or the daemon watches
+/// through a backend that holds no directories open (Linux inotify). A macOS
+/// orphan still holds its ancestor chain open, so it is judged by
+/// `holds_live_git_dir`.
+#[cfg(unix)]
+fn drop_live_bare_socket_daemons(
+    daemons: Vec<DaemonProcess>,
+    timeout: std::time::Duration,
+) -> Vec<DaemonProcess> {
+    use crate::shell_exec::Cmd;
+
+    let bare: Vec<String> = daemons
+        .iter()
+        .filter(|d| d.socket.is_none())
+        .map(|d| d.pid.to_string())
+        .collect();
+    if bare.is_empty() {
+        return daemons;
+    }
+    // `None` when this `lsof` can't run; every bare-socket daemon is spared,
+    // as is any PID it reports no numbered `DIR` descriptor for.
+    let held = Cmd::new("lsof")
+        .args(["-p", &bare.join(","), "-F", "pftin"])
+        .timeout(timeout)
+        .run()
+        .inspect_err(|e| tracing::debug!(error = %e, "fsmonitor sweep: lsof for held dirs failed"))
+        .ok()
+        .map(|out| held_dirs_from_batched_lsof(&String::from_utf8_lossy(&out.stdout)));
+    tracing::debug!(
+        "fsmonitor sweep: held directories read for {} of {} bare-socket daemon(s)",
+        held.as_ref().map_or(0, |held| held.len()),
+        bare.len()
+    );
+    daemons
+        .into_iter()
+        .filter(|d| {
+            let spare = d.socket.is_none()
+                && held.as_ref().is_none_or(|held| {
+                    held.get(&d.pid)
+                        .is_none_or(|dirs| holds_live_git_dir(dirs))
+                });
+            if spare {
+                tracing::debug!(
+                    pid = d.pid,
+                    "fsmonitor sweep: sparing bare-socket daemon {} whose git-dir is live or unknown",
+                    d.pid
+                );
+            }
+            !spare
+        })
+        .collect()
+}
+
+/// A directory a daemon holds open through a numbered descriptor, as
+/// `lsof -F pftin` reports it.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldDir {
+    path: PathBuf,
+    inode: u64,
+}
+
+/// Group the numbered-descriptor `DIR` entries of batched `lsof -F pftin`
+/// output by PID.
+///
+/// `lsof -F` opens each process with `p<pid>` and each file with `f<fd>`,
+/// followed by that file's `t` (type), `i` (inode) and `n` (name) fields.
+/// Only numbered descriptors count: `cwd` and `rtd` name the process's
+/// working and root directories, not anything it watches.
+#[cfg(unix)]
+fn held_dirs_from_batched_lsof(stdout: &str) -> std::collections::HashMap<u32, Vec<HeldDir>> {
+    #[derive(Default)]
+    struct File {
+        numbered: bool,
+        is_dir: bool,
+        inode: Option<u64>,
+        name: Option<String>,
+    }
+    fn close(
+        map: &mut std::collections::HashMap<u32, Vec<HeldDir>>,
+        pid: Option<u32>,
+        file: Option<File>,
+    ) {
+        if let (Some(pid), Some(f)) = (pid, file)
+            && f.numbered
+            && f.is_dir
+            && let (Some(inode), Some(name)) = (f.inode, f.name)
+        {
+            map.entry(pid).or_default().push(HeldDir {
+                path: PathBuf::from(name),
+                inode,
+            });
+        }
+    }
+
+    let mut map = std::collections::HashMap::new();
+    let mut pid: Option<u32> = None;
+    let mut file: Option<File> = None;
+    for line in stdout.lines() {
+        let Some(tag) = line.chars().next() else {
+            continue;
+        };
+        let value = &line[tag.len_utf8()..];
+        match tag {
+            'p' => {
+                close(&mut map, pid, file.take());
+                pid = value.trim().parse().ok();
+            }
+            'f' => {
+                close(&mut map, pid, file.take());
+                file = Some(File {
+                    numbered: value.parse::<u32>().is_ok(),
+                    ..File::default()
+                });
+            }
+            't' => {
+                if let Some(f) = file.as_mut() {
+                    f.is_dir = value == "DIR";
+                }
+            }
+            'i' => {
+                if let Some(f) = file.as_mut() {
+                    f.inode = value.parse().ok();
+                }
+            }
+            'n' => {
+                if let Some(f) = file.as_mut() {
+                    f.name = Some(value.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    close(&mut map, pid, file);
+    map
+}
+
+/// Whether a bare-socket daemon's held directories include its live git-dir.
+///
+/// On macOS the daemon holds its worktree root and each of its ancestors open.
+/// A linked worktree's daemon also holds its git-dir and that git-dir's
+/// ancestors; a main worktree's daemon watches only the worktree, whose `.git`
+/// directory lies inside it. The deepest held directories (no other held
+/// directory lies beneath them) are the candidates: the git-dir for a linked
+/// worktree, the worktree root for a main one. An ancestor such as the main
+/// worktree's `.git` can hold another daemon's socket and must not vouch for
+/// this one.
+///
+/// A leaf vouches when it still exists at the reported path as the same inode
+/// the daemon holds — a deleted directory, or a new one recreated at the same
+/// path, fails that — and contains an IPC socket, either directly (a linked
+/// worktree's git-dir) or in its `.git` directory (a main worktree root; a
+/// linked worktree's `.git` is a file, so nothing resolves beneath it). macOS
+/// `lsof` keeps listing a deleted git-dir under its old path, so it still
+/// shadows its ancestors. If `lsof` dropped that name, an ancestor holding
+/// another daemon's socket could vouch for the orphan, which fails toward
+/// sparing it.
+#[cfg(unix)]
+fn holds_live_git_dir(dirs: &[HeldDir]) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let is_socket =
+        |path: PathBuf| std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket());
+    dirs.iter()
+        .filter(|d| {
+            !dirs
+                .iter()
+                .any(|other| other.path != d.path && other.path.starts_with(&d.path))
+        })
+        .any(|d| {
+            std::fs::metadata(&d.path).is_ok_and(|m| m.is_dir() && m.ino() == d.inode)
+                && (is_socket(d.path.join(IPC_SOCKET_NAME))
+                    || is_socket(d.path.join(".git").join(IPC_SOCKET_NAME)))
+        })
 }
 
 /// Split batched `lsof -F pn` output into per-PID records and classify each
@@ -710,6 +909,105 @@ mod tests {
             d.socket.is_none(),
             "bare name must remain unresolved (class 1)"
         );
+    }
+
+    /// `lsof -F pftin` shape for a bare-socket daemon (macOS, from the #5040
+    /// reproduction): `cwd` and the numbered `DIR` descriptors, socket pairs,
+    /// and the bare socket. Only numbered `DIR` entries are collected, per PID.
+    #[cfg(unix)]
+    #[test]
+    fn held_dirs_collects_numbered_dir_descriptors_per_pid() {
+        let batched = concat!(
+            "p501\n",
+            "fcwd\ntDIR\ni2\nn/Users/runner\n",
+            "f4\ntDIR\ni100\nn/t/repo.long\n",
+            "f5\ntDIR\ni99\nn/t\n",
+            "f16\ntDIR\ni200\nn/t/repo/.git/worktrees/repo.long\n",
+            "f31\ntunix\nn->0x1\n",
+            "f34\ntunix\nnfsmonitor--daemon.ipc\n",
+            "\n",
+            "p502\n",
+            // A field this parser doesn't read is skipped.
+            "f4\ntDIR\nG0x1\ni300\nn/u/other\n",
+        );
+        let held = held_dirs_from_batched_lsof(batched);
+        let paths = |pid| {
+            held[&pid]
+                .iter()
+                .map(|d: &HeldDir| (d.path.to_str().unwrap().to_string(), d.inode))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(501),
+            vec![
+                ("/t/repo.long".to_string(), 100),
+                ("/t".to_string(), 99),
+                ("/t/repo/.git/worktrees/repo.long".to_string(), 200),
+            ]
+        );
+        assert_eq!(paths(502), vec![("/u/other".to_string(), 300)]);
+    }
+
+    #[cfg(unix)]
+    fn held(path: &Path) -> HeldDir {
+        use std::os::unix::fs::MetadataExt;
+        HeldDir {
+            path: path.to_path_buf(),
+            inode: std::fs::metadata(path).unwrap().ino(),
+        }
+    }
+
+    /// A leaf held directory that still exists as the same inode and holds an
+    /// IPC socket vouches for the daemon; ancestors and stale paths don't.
+    #[cfg(unix)]
+    #[test]
+    fn holds_live_git_dir_requires_a_live_leaf_with_a_socket() {
+        let tmp = crate::testing::tempdir().unwrap();
+        // Short names: a macOS tempdir plus the socket name must fit
+        // `sun_path` for the bind.
+        let common = tmp.path().join("g");
+        let git_dir = common.join("w");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        let _socket =
+            std::os::unix::net::UnixListener::bind(git_dir.join(IPC_SOCKET_NAME)).unwrap();
+
+        let live = [held(tmp.path()), held(&common), held(&git_dir)];
+        assert!(holds_live_git_dir(&live));
+
+        // Same path, different inode: the git-dir was recreated, so this
+        // daemon's own directory is gone.
+        let mut recreated = live.clone();
+        recreated[2].inode += 1;
+        assert!(!holds_live_git_dir(&recreated));
+
+        // The deleted git-dir is still the reported leaf; the main
+        // worktree's `.git` holding its own daemon's socket is an ancestor
+        // and must not vouch for this one.
+        let _main_socket =
+            std::os::unix::net::UnixListener::bind(common.join(IPC_SOCKET_NAME)).unwrap();
+        let deleted = [
+            held(tmp.path()),
+            held(&common),
+            HeldDir {
+                path: common.join("gone"),
+                inode: 1,
+            },
+        ];
+        assert!(!holds_live_git_dir(&deleted));
+
+        // A main worktree's daemon holds only the worktree root; the socket
+        // sits in its `.git` directory.
+        let main_wt = tmp.path().join("m");
+        std::fs::create_dir_all(main_wt.join(".git")).unwrap();
+        let _main_wt_socket =
+            std::os::unix::net::UnixListener::bind(main_wt.join(".git").join(IPC_SOCKET_NAME))
+                .unwrap();
+        assert!(holds_live_git_dir(&[held(tmp.path()), held(&main_wt)]));
+
+        // A leaf that exists but holds no socket (a worktree root) doesn't vouch.
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert!(!holds_live_git_dir(&[held(&plain)]));
     }
 
     fn daemon(pid: u32, socket: Option<&str>) -> DaemonProcess {
