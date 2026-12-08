@@ -100,8 +100,7 @@ pub struct ProjectCommitGenerationConfig {
 ///
 /// ```toml
 /// [forge]
-/// platform = "github"              # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
-/// hostname = "github.example.com"  # API hostname for GHE / self-hosted GitLab
+/// platform = "github"  # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
 /// ```
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, JsonSchema)]
 pub struct ProjectForgeConfig {
@@ -113,14 +112,6 @@ pub struct ProjectForgeConfig {
     /// `glab`, `tea`, or `az`).
     #[serde(default)]
     pub platform: Option<String>,
-
-    /// API hostname for GitHub Enterprise or self-hosted GitLab.
-    ///
-    /// Only needed when the remote URL uses an SSH host alias that doesn't
-    /// resolve to the real API hostname. For standard github.com/gitlab.com
-    /// setups, this is not needed.
-    #[serde(default)]
-    pub hostname: Option<String>,
 }
 
 impl ProjectConfig {
@@ -130,11 +121,6 @@ impl ProjectConfig {
             .platform
             .as_deref()
             .or(self.ci.platform.as_deref())
-    }
-
-    /// Get the forge API hostname if configured.
-    pub fn forge_hostname(&self) -> Option<&str> {
-        self.forge.hostname.as_deref()
     }
 
     /// Get `wt step copy-ignored` configuration if configured.
@@ -201,7 +187,7 @@ pub struct ProjectConfig {
     #[serde(default, skip_serializing_if = "is_default")]
     pub ci: ProjectCiConfig,
 
-    /// Forge configuration (platform, API hostname)
+    /// Forge configuration (platform)
     #[serde(default, skip_serializing_if = "is_default")]
     pub forge: ProjectForgeConfig,
 
@@ -449,19 +435,6 @@ platform = "github"
 "#;
         let config: ProjectConfig = toml::from_str(contents).unwrap();
         assert_eq!(config.forge_platform(), Some("github"));
-        assert!(config.forge_hostname().is_none());
-    }
-
-    #[test]
-    fn test_deserialize_forge_hostname() {
-        let contents = r#"
-[forge]
-platform = "github"
-hostname = "github.example.com"
-"#;
-        let config: ProjectConfig = toml::from_str(contents).unwrap();
-        assert_eq!(config.forge_platform(), Some("github"));
-        assert_eq!(config.forge_hostname(), Some("github.example.com"));
     }
 
     #[test]
@@ -494,7 +467,6 @@ platform = "github"
     fn test_forge_config_default() {
         let config = ProjectForgeConfig::default();
         assert!(config.platform.is_none());
-        assert!(config.hostname.is_none());
     }
 
     // ============================================================================

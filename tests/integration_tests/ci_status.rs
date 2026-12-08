@@ -145,8 +145,6 @@ fn test_list_full_json_ci_repo_from_pr_url(mut repo: TestRepo) {
     repo.write_test_config("[list]\njson-schema = 1\n");
     let head_sha = setup_github_repo_with_feature(&mut repo);
 
-    repo.write_project_config("[forge]\nhostname = \"checkout-api.example\"\n");
-
     let pr_json = format!(
         r#"[{{
         "headRefOid": "{}",
@@ -176,9 +174,7 @@ fn test_list_full_json_ci_repo_from_pr_url(mut repo: TestRepo) {
         .iter()
         .find(|row| row["branch"].as_str() == Some("feature"))
         .expect("feature row should be present");
-    assert_eq!(row["repo"]["api_host"], "checkout-api.example");
     let ci = &row["ci"];
-    assert!(ci["repo"].get("api_host").is_none());
     assert_eq!(
         ci["repo_url"].as_str(),
         Some("https://github.com/upstream/test-repo")
@@ -965,8 +961,7 @@ fn test_list_full_with_branch_fallback_using_fork_pushremote(mut repo: TestRepo)
     );
 }
 
-/// A GitHub Enterprise remote with no `forge.hostname`: `gh pr list` takes its
-/// host from the remote, but `gh api` asks gh's default host unless told
+/// A GitHub Enterprise remote: `gh pr list` takes its host from the remote, but `gh api` asks gh's default host unless told
 /// otherwise, so a branch with no PR must look up its commit's check runs with
 /// `--hostname <remote host>` when gh holds a login there. Without a login (an
 /// SSH alias such as `github-personal`, #1790) gh's default host stays.

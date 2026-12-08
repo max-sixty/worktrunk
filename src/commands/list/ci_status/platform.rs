@@ -44,7 +44,7 @@ fn is_logged_in(platform: ForgeKind, repo: &Repository, branch: &CiBranchName) -
     if platform == ForgeKind::GitHub {
         return true;
     }
-    let Some(host) = auth_host(repo, branch_remote_url(repo, branch)) else {
+    let Some(host) = auth_host(branch_remote_url(repo, branch)) else {
         return true;
     };
     *LOGGED_IN

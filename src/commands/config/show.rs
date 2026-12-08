@@ -515,7 +515,7 @@ fn render_diagnostics(out: &mut String, repo: Option<&Repository>) -> anyhow::Re
                 .primary_remote()
                 .ok()
                 .and_then(|remote| repo.effective_remote_url(&remote));
-            let host = auth_host(repo, remote_url);
+            let host = auth_host(remote_url);
             let authenticated = installed
                 && match &host {
                     Some(host) => remote_ref::is_authed_for(platform, host)?,

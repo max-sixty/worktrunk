@@ -100,16 +100,8 @@
     },
     "ProjectForgeConfig": {
       "additionalProperties": false,
-      "description": "Project-level forge configuration.\n\nNames the forge explicitly, for a remote whose hostname doesn't name its\nforge (a Forgejo instance at `forge.example.com`, a company git server).\n\n# Example\n\n```toml\n[forge]\nplatform = \"github\"              # or \"gitlab\", \"gitea\" (experimental), \"azure-devops\" (experimental)\nhostname = \"github.example.com\"  # API hostname for GHE / self-hosted GitLab\n```",
+      "description": "Project-level forge configuration.\n\nNames the forge explicitly, for a remote whose hostname doesn't name its\nforge (a Forgejo instance at `forge.example.com`, a company git server).\n\n# Example\n\n```toml\n[forge]\nplatform = \"github\"  # or \"gitlab\", \"gitea\" (experimental), \"azure-devops\" (experimental)\n```",
       "properties": {
-        "hostname": {
-          "default": null,
-          "description": "API hostname for GitHub Enterprise or self-hosted GitLab.\n\nOnly needed when the remote URL uses an SSH host alias that doesn't\nresolve to the real API hostname. For standard github.com/gitlab.com\nsetups, this is not needed.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "platform": {
           "default": null,
           "description": "Forge platform. When unset, the platform is detected from the remote URL.\n\nValues: \"github\", \"gitlab\", \"gitea\" (experimental), or \"azure-devops\"\n(experimental). Both the `wt switch pr:` shortcut and `wt list --full`\nCI status detection use `forge.platform` to pick the forge CLI (`gh`,\n`glab`, `tea`, or `az`).",
@@ -177,7 +169,7 @@
     },
     "forge": {
       "$ref": "#/$defs/ProjectForgeConfig",
-      "description": "Forge configuration (platform, API hostname)"
+      "description": "Forge configuration (platform)"
     },
     "list": {
       "$ref": "#/$defs/ProjectListConfig",

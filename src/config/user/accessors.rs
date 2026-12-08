@@ -107,15 +107,6 @@ impl UserConfig {
         self.project_field(project, |p| p.forge.platform.as_deref())
     }
 
-    /// The forge API hostname set for a project under `[projects."…"].forge`.
-    ///
-    /// Names the API server for a remote whose host is an SSH alias, or whose
-    /// API lives on a different name. Both are facts about the host rather
-    /// than the repository, which is why a pattern entry suits them.
-    pub fn forge_hostname(&self, project: Option<&ProjectId>) -> Option<&str> {
-        self.project_field(project, |p| p.forge.hostname.as_deref())
-    }
-
     /// Returns the commit generation config for a specific project.
     ///
     /// Merges project-specific settings with global settings, where project

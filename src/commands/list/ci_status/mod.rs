@@ -165,11 +165,9 @@ fn branch_owner_repo(repo: &Repository, branch: &CiBranchName) -> Option<(String
     parse_owner_repo(&branch_remote_url(repo, branch)?)
 }
 
-/// The host a forge CLI authenticates against for `remote_url`: the configured
-/// `forge.hostname` when set, else the URL's host.
-pub(crate) fn auth_host(repo: &Repository, remote_url: Option<String>) -> Option<String> {
-    repo.forge_hostname()
-        .or_else(|| Some(GitRemoteUrl::parse(&remote_url?)?.host().to_string()))
+/// The host a forge CLI authenticates against for `remote_url`: the URL's host.
+pub(crate) fn auth_host(remote_url: Option<String>) -> Option<String> {
+    Some(GitRemoteUrl::parse(&remote_url?)?.host().to_string())
 }
 
 /// Resolve the effective URL for a branch's remote without parsing.

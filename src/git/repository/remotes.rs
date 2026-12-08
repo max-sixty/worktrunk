@@ -2,17 +2,16 @@
 //!
 //! # Forge detection
 //!
-//! Forge-aware operations need three pieces of information:
+//! Forge-aware operations need two pieces of information:
 //!
 //! 1. **Forge** — GitHub, GitLab, Gitea, or Azure DevOps
 //! 2. **Repository identity** — the owner/namespace and repository path
-//! 3. **API hostname** — needed when a CLI cannot infer a self-hosted server
 //!
 //! [`ForgeKind::from_host`](crate::git::ForgeKind::from_host) is the canonical host
 //! classifier. Azure DevOps service domains use domain-suffix matching and
 //! take precedence over forge-like labels within those domains. GitHub, GitLab,
-//! and Gitea require the forge name as a complete DNS label. Matching ignores
-//! case, numeric ports, and a trailing DNS root dot.
+//! and Gitea match any host carrying the forge name. Matching ignores case,
+//! numeric ports, and a trailing DNS root dot.
 //!
 //! Repository identity comes from the URL path. This keeps owner/repository
 //! extraction valid when an SSH alias replaces the hostname.
@@ -28,16 +27,18 @@
 //!
 //! ## Config: `[forge]` section
 //!
-//! All fields are optional. Standard service hosts and self-hosted names with
-//! an exact `github`, `gitlab`, or `gitea` label need no platform override.
+//! Standard service hosts and self-hosted names carrying `github`, `gitlab`, or
+//! `gitea` need no platform override.
 //!
 //! ```toml
 //! [forge]
-//! platform = "github"              # forge platform; else detected from URL
-//! hostname = "github.example.com"  # API hostname (GHE / self-hosted GitLab)
+//! platform = "github"  # forge platform; else detected from URL
 //! ```
 //!
 //! `ci.platform` is supported as a deprecated alias for `forge.platform`.
+//!
+//! The repository never names a host for Worktrunk to contact: the forge CLIs
+//! pick the host from the remotes, which the clone's own `.git/config` holds.
 //!
 //! ## SSH host aliases
 //!
@@ -46,10 +47,10 @@
 //! Git operations work, but the literal hostname affects forge detection.
 //!
 //! Owner/repo extraction is unaffected because aliases only change the host.
-//! An alias with an exact forge label, such as `github.personal`, classifies
-//! automatically. Hyphenated and opaque aliases, such as `github-personal` or
-//! `work`, need `forge.platform`. A self-hosted alias also needs
-//! `forge.hostname` when the forge CLI cannot infer the API server.
+//! An alias carrying a forge brand, such as `github-personal`, classifies
+//! automatically; an opaque alias such as `work` needs `forge.platform`. `gh`
+//! and `glab` resolve the alias to the real host themselves when they pick the
+//! repository from the remotes.
 //!
 //! ## URL methods
 //!
@@ -337,32 +338,11 @@ impl Repository {
             .map(str::to_string)
     }
 
-    /// The forge API hostname for GitHub Enterprise or self-hosted GitLab.
-    ///
-    /// The repository's `[forge].hostname`, else a matching user-config
-    /// `[projects."…"].forge.hostname`. Passed to the forge CLI as
-    /// `--hostname` when the remote's own host isn't the API server — an SSH
-    /// alias, or an API on a different name.
-    pub fn forge_hostname(&self) -> Option<String> {
-        if let Some(hostname) = self
-            .project_config()
-            .ok()
-            .flatten()
-            .and_then(|config| config.forge_hostname().map(str::to_string))
-        {
-            return Some(hostname);
-        }
-        let project_id = self.project_identifier().ok()?;
-        self.user_config()
-            .forge_hostname(Some(&project_id))
-            .map(str::to_string)
-    }
-
     /// Repository metadata derived from the primary remote.
     ///
     /// Local-only: built from the cached primary remote URL and the configured
-    /// forge settings, with no network access. This may load/cache project and
-    /// user config to resolve the platform and API hostname. The returned
+    /// forge platform, with no network access. This may load/cache project and
+    /// user config to resolve the platform. The returned
     /// [`GitRepoInfo::remote`] names which local remote was used, so structured
     /// JSON can report it.
     pub fn repo_info(&self) -> Option<GitRepoInfo> {
@@ -372,7 +352,6 @@ impl Repository {
         let provider_override = self.configured_forge_platform();
         let mut info = parsed.repo_info(provider_override.as_deref())?;
         info.remote = Some(remote);
-        info.api_host = self.forge_hostname();
         Some(info)
     }
 
