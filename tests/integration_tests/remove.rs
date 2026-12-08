@@ -5171,8 +5171,6 @@ fn test_remove_sweep_reaps_long_path_daemon_after_git_dir_deleted(mut repo: Test
         !alive(pid),
         "the sweep spared an orphaned daemon whose git-dir was deleted.\nlsof after delete:\n{lsof_after_delete}"
     );
-    // TEMPORARY PROBE (#5040): show what lsof reports for a deleted git-dir.
-    panic!("PROBE reaped=true\nlsof after delete:\n{lsof_after_delete}");
 }
 
 /// `wt remove -vv` resolves every fsmonitor daemon in ONE `lsof` spawn and
@@ -5270,8 +5268,9 @@ fn test_remove_resolves_all_fsmonitor_daemons_in_one_lsof(mut repo: TestRepo) {
 /// A bare-socket daemon is reaped only when none of its held directories is
 /// a live git-dir.
 ///
-/// The first `lsof` reports both mocked daemons' sockets as the bare name, so
-/// the sweep runs a second `lsof` for their `DIR` descriptors. One holds a
+/// The first `lsof` reports two of the three mocked daemons' sockets as the
+/// bare name, so the sweep runs a second `lsof` for just their `DIR`
+/// descriptors; the third resolves to another repo and is left alone. One holds a
 /// directory that still contains an IPC socket and is spared; the other holds
 /// one without a socket and is reaped. The PIDs are above every platform's
 /// `pid_max`, so the reap's signals reach no real process.
@@ -5294,13 +5293,19 @@ fn test_remove_sweep_spares_bare_socket_daemon_holding_live_git_dir(mut repo: Te
     let bin_dir = repo.root_path().join(".bin");
     fs::create_dir_all(&bin_dir).unwrap();
     MockConfig::new("pgrep")
-        .command("_default", MockResponse::output("9999998\n9999999\n"))
+        .command(
+            "_default",
+            MockResponse::output("9999997\n9999998\n9999999\n"),
+        )
         .write(&bin_dir);
     MockConfig::new("lsof")
         // The socket sweep: `lsof -a -p <pids> -U -F pn`.
         .command(
             "-a",
             MockResponse::output(concat!(
+                // Resolved elsewhere: another repo's, left alone and never
+                // part of the held-directory read.
+                "p9999997\nf34\nn/elsewhere/.git/fsmonitor--daemon.ipc\n",
                 "p9999998\nf34\nnfsmonitor--daemon.ipc\n",
                 "p9999999\nf34\nnfsmonitor--daemon.ipc\n",
             )),
@@ -5343,7 +5348,7 @@ fn test_remove_sweep_spares_bare_socket_daemon_holding_live_git_dir(mut repo: Te
     let calls = mock_calls(call_log.path(), "lsof");
     assert_eq!(calls.len(), 2, "lsof calls: {calls:#?}");
     assert!(
-        calls[1].contains("9999998,9999999") && calls[1].contains("pftin"),
+        calls[1].contains("-p 9999998,9999999 ") && calls[1].contains("pftin"),
         "second lsof must read both bare-socket daemons' descriptors: {}",
         calls[1]
     );

@@ -414,34 +414,30 @@ fn drop_live_bare_socket_daemons(
     if bare.is_empty() {
         return daemons;
     }
-    let held = match Cmd::new("lsof")
+    // `None` when this `lsof` can't run; every bare-socket daemon is spared.
+    let held = Cmd::new("lsof")
         .args(["-p", &bare.join(","), "-F", "pftin"])
         .timeout(timeout)
         .run()
-    {
-        Ok(out) => held_dirs_from_batched_lsof(&String::from_utf8_lossy(&out.stdout)),
-        Err(e) => {
-            tracing::debug!(error = %e, "fsmonitor sweep: lsof for held dirs failed, sparing bare-socket daemons: {e}");
-            return daemons.into_iter().filter(|d| d.socket.is_some()).collect();
-        }
-    };
+        .inspect_err(|e| tracing::debug!(error = %e, "fsmonitor sweep: lsof for held dirs failed"))
+        .ok()
+        .map(|out| held_dirs_from_batched_lsof(&String::from_utf8_lossy(&out.stdout)));
     daemons
         .into_iter()
         .filter(|d| {
-            if d.socket.is_some() {
-                return true;
-            }
-            let live = held
-                .get(&d.pid)
-                .is_some_and(|dirs| holds_live_git_dir(dirs));
-            if live {
+            let spare = d.socket.is_none()
+                && held.as_ref().is_none_or(|held| {
+                    held.get(&d.pid)
+                        .is_some_and(|dirs| holds_live_git_dir(dirs))
+                });
+            if spare {
                 tracing::debug!(
                     pid = d.pid,
-                    "fsmonitor sweep: sparing bare-socket daemon {} that holds a live git-dir",
+                    "fsmonitor sweep: sparing bare-socket daemon {} whose git-dir is live or unreadable",
                     d.pid
                 );
             }
-            !live
+            !spare
         })
         .collect()
 }
@@ -906,8 +902,10 @@ mod tests {
             "f16\ntDIR\ni200\nn/t/repo/.git/worktrees/repo.long\n",
             "f31\ntunix\nn->0x1\n",
             "f34\ntunix\nnfsmonitor--daemon.ipc\n",
+            "\n",
             "p502\n",
-            "f4\ntDIR\ni300\nn/u/other\n",
+            // A field this parser doesn't read is skipped.
+            "f4\ntDIR\nG0x1\ni300\nn/u/other\n",
         );
         let held = held_dirs_from_batched_lsof(batched);
         let paths = |pid| {
