@@ -513,10 +513,21 @@ const DEPRECATION_RULES: &[DeprecationRule] = &[
         }
     }),
     // forge.hostname — removed; the forge CLI finds the host from the remote
-    // (see `git::repository::remotes`).
+    // (see `git::repository::remotes`). Two rows because `[forge]` is valid at
+    // the top level only in project config and under `[projects."<id>"]` only
+    // in user and system config; removing `hostname` from a top-level `[forge]`
+    // in user config would leave a bare `[forge]` that still warns as belonging
+    // in project config (as with `[ci]` above).
+    DeprecationRule::ProjectStructural(|doc| {
+        if remove_section_key_in(doc.as_table_mut(), None, "forge", "hostname") {
+            vec![DeprecationKind::ForgeHostname]
+        } else {
+            Vec::new()
+        }
+    }),
     DeprecationRule::Structural(|doc| {
         if for_each_config_table_mut(doc, |scope, table| {
-            remove_section_key_in(table, scope, "forge", "hostname")
+            scope.is_some() && remove_section_key_in(table, scope, "forge", "hostname")
         }) {
             vec![DeprecationKind::ForgeHostname]
         } else {
@@ -4130,6 +4141,54 @@ hostname = "forge.example"
         .unwrap();
         assert!(result.info.is_some());
         assert_eq!(result.migrated_content, "[forge]\nplatform = \"github\"\n");
+    }
+
+    /// `forge.hostname` follows the same split as `[ci]`: a top-level `[forge]`
+    /// in user or system config is misplaced, so removing only `hostname` would
+    /// leave a bare `[forge]` that warns on every load after `wt config update`.
+    /// The rule leaves it to the unknown-field check there, while
+    /// `[projects."<id>".forge]` in user config still migrates.
+    #[test]
+    fn test_forge_hostname_in_user_config_top_level_is_not_migrated() {
+        let content = "[forge]\nhostname = \"ghe.example\"\n";
+        for kind in [ConfigFileKind::User, ConfigFileKind::System] {
+            let result = check_and_migrate(
+                Path::new("/tmp/test-user-forge-hostname.toml"),
+                content,
+                true,
+                kind,
+                None,
+                false,
+            )
+            .unwrap();
+            assert!(
+                result.info.is_none(),
+                "no deprecation expected for {kind:?}"
+            );
+            assert_eq!(result.migrated_content, content);
+            assert_eq!(super::compute_migrated_content(content, kind), content);
+        }
+
+        let warnings =
+            crate::config::collect_unknown_warnings::<crate::config::UserConfig>(content);
+        assert!(
+            matches!(
+                warnings.as_slice(),
+                [crate::config::UnknownWarning::TopLevelWrongConfig { key, other_description }]
+                    if key == "forge" && *other_description == "project config"
+            ),
+            "expected the wrong-config warning alone, got {warnings:?}"
+        );
+
+        let scoped = "[projects.\"github.com/u/r\".forge]\nhostname = \"ghe.example\"\n";
+        assert_eq!(
+            super::compute_migrated_content(scoped, ConfigFileKind::User),
+            ""
+        );
+        assert_eq!(
+            super::compute_migrated_content(content, ConfigFileKind::Project),
+            "[forge]\n"
+        );
     }
 
     /// A retired `timeout-ms` key under `[select]` is removed instead of
