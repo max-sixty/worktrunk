@@ -66,10 +66,10 @@ use minijinja::{Environment, context};
 use worktrunk::config::ConfigFileKind;
 use worktrunk::git::{Repository, git_version};
 use worktrunk::path::format_path_for_display;
-use worktrunk::shell_exec::Cmd;
 use worktrunk::styling::{eprintln, hint_message, info_message, warning_message};
 
 use crate::cli::version_str;
+use crate::commands::list::ci_status::tool_available;
 use crate::output;
 
 /// Markdown template for the diagnostic report.
@@ -377,7 +377,7 @@ fn write_diagnostic(command_line: &str, error_msg: Option<&str>) {
             );
 
             // Only show gh command if gh is installed
-            if is_gh_installed() {
+            if tool_available("gh", &["--version"]) {
                 let issue_url = "https://github.com/max-sixty/worktrunk/issues/new";
                 eprintln!(
                     "{}",
@@ -391,15 +391,6 @@ fn write_diagnostic(command_line: &str, error_msg: Option<&str>) {
             eprintln!("{}", warning_message("Failed to write diagnostic file"));
         }
     }
-}
-
-/// Check if the GitHub CLI (gh) is installed.
-fn is_gh_installed() -> bool {
-    Cmd::new("gh")
-        .arg("--version")
-        .run()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
 }
 
 /// Render the captured trace as a human-readable performance profile for the

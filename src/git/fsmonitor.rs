@@ -125,7 +125,9 @@ pub trait ProcessSignaller {
 ///   orphan whose git-dir was deleted, or a live daemon whose socket path was
 ///   too long to bind directly. `holds_live_git_dir` tells the two apart.
 ///
-/// A daemon with no fsmonitor socket line at all also yields `None`.
+/// A daemon with no fsmonitor socket line at all also yields `None`; the
+/// caller (`daemon_from_lsof_stdout`) checks for the socket name first and
+/// drops such processes rather than reaching this ambiguity.
 pub fn parse_lsof_socket_path(lsof_stdout: &str) -> Option<PathBuf> {
     for line in lsof_stdout.lines() {
         let Some(name) = line.strip_prefix('n') else {
@@ -137,7 +139,8 @@ pub fn parse_lsof_socket_path(lsof_stdout: &str) -> Option<PathBuf> {
             continue;
         }
         if name == IPC_SOCKET_NAME {
-            // Bare name: the socket's directory is gone → unresolvable.
+            // Bare name: the git-dir is gone, or the socket was bound by
+            // basename because its path exceeds `sun_path`.
             return None;
         }
         if Path::new(name).file_name().and_then(|f| f.to_str()) == Some(IPC_SOCKET_NAME) {
