@@ -161,7 +161,7 @@ fn without_controlling_terminal(pids: &[u32]) -> HashSet<u32> {
         .join(",");
     // Parse whatever `ps` printed regardless of exit status: it exits non-zero
     // when some requested PIDs are gone but still lists the live ones (the same
-    // partial-output shape `lsof` has in `processes_under`).
+    // partial-output shape `lsof` has in `processes_from_lsof`).
     let Ok(output) = Cmd::new("ps")
         .args(["-o", "pid=,tty=", "-p", &pid_list])
         .timeout(probe_timeout())

@@ -224,9 +224,8 @@ pub(super) fn cli_api_error(
     .into()
 }
 
-/// Extract the host (e.g. `github.com`) from a PR/MR `html_url` returned by
-/// the forge API. Both GitHub and Gitea responses use the same `https://host/...`
-/// shape, so we share the parser.
+/// Extract the host (e.g. `gitea.example.com`) from an `http(s)://host/...`
+/// web URL, such as the server URL of a `tea` login.
 pub(super) fn extract_host_from_html_url(html_url: &str) -> anyhow::Result<String> {
     html_url
         .strip_prefix("https://")
