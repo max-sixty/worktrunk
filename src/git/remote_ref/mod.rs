@@ -237,11 +237,24 @@ pub(super) fn extract_host_from_html_url(html_url: &str) -> anyhow::Result<Strin
 }
 
 /// The clone URL for `owner/repo` on `host`, over SSH or HTTPS.
+///
+/// `host` comes from a web URL, so a port in it is the web port: HTTPS keeps
+/// it, and SSH drops it. An SCP-style URL has no port syntax, and the web
+/// port says nothing about the SSH port, so the SSH form names the host alone.
 pub(super) fn host_remote_url(host: &str, owner: &str, repo: &str, ssh: bool) -> String {
     if ssh {
+        let host = host_without_port(host);
         format!("git@{host}:{owner}/{repo}.git")
     } else {
         format!("https://{host}/{owner}/{repo}.git")
+    }
+}
+
+/// `host` without a trailing `:port`, keeping a bracketed IPv6 literal whole.
+fn host_without_port(host: &str) -> &str {
+    match host.strip_prefix('[') {
+        Some(rest) => rest.find(']').map_or(host, |end| &host[..end + 2]),
+        None => host.split_once(':').map_or(host, |(name, _port)| name),
     }
 }
 
@@ -566,6 +579,26 @@ mod tests {
         assert_eq!(
             host_remote_url("gitlab.example.com", "org", "project", false),
             "https://gitlab.example.com/org/project.git"
+        );
+    }
+
+    #[test]
+    fn host_remote_url_keeps_a_web_port_out_of_ssh_urls() {
+        assert_eq!(
+            host_remote_url("github.example.com:8443", "acme", "app", true),
+            "git@github.example.com:acme/app.git"
+        );
+        assert_eq!(
+            host_remote_url("github.example.com:8443", "acme", "app", false),
+            "https://github.example.com:8443/acme/app.git"
+        );
+        assert_eq!(
+            host_remote_url("[::1]:8443", "acme", "app", true),
+            "git@[::1]:acme/app.git"
+        );
+        assert_eq!(
+            host_remote_url("[::1]", "acme", "app", true),
+            "git@[::1]:acme/app.git"
         );
     }
 

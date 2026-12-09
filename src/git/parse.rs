@@ -137,8 +137,13 @@ impl DefaultBranchName {
     }
 }
 
-/// Status records, excluding rename/copy source-path fields. Paths remain raw bytes.
-pub fn porcelain_entries_z(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+/// Records of `git status --porcelain -z` output, each with its rename/copy
+/// source path.
+///
+/// A record is `XY path`; a rename or copy (`R`/`C` in either status column)
+/// is followed by a NUL-separated field holding the source path. Records too
+/// short to hold a status and a path are skipped. Paths remain raw bytes.
+fn porcelain_records_z(output: &[u8]) -> impl Iterator<Item = (&[u8], Option<&[u8]>)> {
     let mut fields = output.split(|b| *b == 0);
     std::iter::from_fn(move || {
         loop {
@@ -146,47 +151,28 @@ pub fn porcelain_entries_z(output: &[u8]) -> impl Iterator<Item = &[u8]> {
             if entry.len() < 4 {
                 continue;
             }
-            if entry[..2].contains(&b'R') || entry[..2].contains(&b'C') {
-                fields.next();
-            }
-            return Some(entry);
+            let has_source_path = entry[..2].contains(&b'R') || entry[..2].contains(&b'C');
+            let source = if has_source_path { fields.next() } else { None };
+            return Some((entry, source));
         }
     })
 }
 
+/// Status records, excluding rename/copy source-path fields. Paths remain raw bytes.
+pub fn porcelain_entries_z(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    porcelain_records_z(output).map(|(entry, _source)| entry)
+}
+
 /// Parse `git status --porcelain -z` output into a list of affected filenames.
 ///
-/// The -z format uses NUL separators and handles renames specially:
-/// - Normal entries: `XY path\0`
-/// - Renames/copies: `XY new_path\0old_path\0`
-///
-/// This correctly handles filenames with spaces and ensures both old and new
-/// paths are included for renames/copies (important for overlap detection).
-/// Raw bytes keep distinct non-UTF-8 paths distinct during comparison.
+/// Both paths of a rename or copy are included (important for overlap
+/// detection). Raw bytes keep distinct non-UTF-8 paths distinct during
+/// comparison.
 pub fn parse_porcelain_z(output: &[u8]) -> Vec<Vec<u8>> {
-    let mut files = Vec::new();
-    let mut entries = output
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty());
-
-    while let Some(entry) = entries.next() {
-        // Each entry is "XY path" where XY is exactly 2 status chars
-        if entry.len() < 3 {
-            continue;
-        }
-
-        let status = &entry[0..2];
-        let path = &entry[3..];
-        files.push(path.to_vec());
-
-        // For renames (R) and copies (C), the next NUL-separated field is the old path
-        let has_source_path = status.contains(&b'R') || status.contains(&b'C');
-        if has_source_path && let Some(old_path) = entries.next() {
-            files.push(old_path.to_vec());
-        }
-    }
-
-    files
+    porcelain_records_z(output)
+        .flat_map(|(entry, source)| std::iter::once(&entry[3..]).chain(source))
+        .map(<[u8]>::to_vec)
+        .collect()
 }
 
 /// Untracked paths (`??` records) from `git status --porcelain -z` output.
@@ -458,8 +444,8 @@ mod tests {
 
     #[test]
     fn test_parse_porcelain_z_skips_short_entries() {
-        // Entries shorter than 3 chars (status + space + path) are skipped
-        let output = " M valid.rs\0ab\0";
+        // A record needs a status, a space and at least one path byte
+        let output = " M valid.rs\0ab\0 M \0";
         let files = parse_porcelain_z(output.as_bytes());
         assert_eq!(files, vec![b"valid.rs".to_vec()]);
     }
