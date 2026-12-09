@@ -784,7 +784,7 @@ impl Repository {
     }
 
     /// Resolve a ref name to its commit SHA through `snapshot`, falling back
-    /// to an uncached [`Self::rev_parse_commit`] for refs the snapshot doesn't
+    /// to an uncached `git rev-parse` for refs the snapshot doesn't
     /// carry (HEAD, raw SHAs, tags, transient rebase commits) or when there is
     /// no snapshot.
     pub fn resolve_through(
