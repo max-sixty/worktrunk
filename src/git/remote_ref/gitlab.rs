@@ -6,8 +6,8 @@
 //! not full project objects. To get clone URLs for fork MRs, we must make separate
 //! calls to the Projects API (`projects/:id`).
 //!
-//! In contrast, GitHub's PR API returns complete `head.repo` and `base.repo` objects
-//! with `clone_url` and `ssh_url` — everything in one call.
+//! In contrast, GitHub's `gh pr view --json` names the head repository and its
+//! owner directly, so the fork URL is built from the PR lookup alone.
 //!
 //! # Deferred URL Fetching
 //!
@@ -295,7 +295,6 @@ mod tests {
             platform_data: PlatformData::GitHub {
                 host: "github.com".to_string(),
                 head_owner: "user".to_string(),
-                head_repo: "repo".to_string(),
                 base_owner: "owner".to_string(),
                 base_repo: "repo".to_string(),
             },

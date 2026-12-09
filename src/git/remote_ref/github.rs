@@ -112,7 +112,6 @@ pub(super) fn fetch_pr_info(
         platform_data: PlatformData::GitHub {
             host,
             head_owner: head_owner.login,
-            head_repo: head_repo.name,
             base_owner,
             base_repo,
         },
