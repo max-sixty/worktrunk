@@ -597,12 +597,12 @@ impl Repository {
         let target = self.default_branch()?;
         let upstream = snapshot.upstream_of(&target).map(str::to_string);
 
-        let target_sha = snapshot_resolve(self, snapshot, &target).ok()?;
+        let target_sha = self.resolve_through(Some(snapshot), &target).ok()?;
 
         let (primary, secondary) = match upstream {
             None => (target, None),
             Some(u) => {
-                let upstream_sha = snapshot_resolve(self, snapshot, &u).ok()?;
+                let upstream_sha = self.resolve_through(Some(snapshot), &u).ok()?;
                 if target_sha == upstream_sha {
                     (target, None)
                 } else if self
@@ -673,7 +673,7 @@ impl Repository {
         // `worktrunk.default-branch` pointing at a deleted branch) — return
         // `None` so the panes skip the branch diff rather than render a
         // guaranteed-empty range against a missing ref.
-        let sha = snapshot_resolve(self, snapshot, &name).ok()?;
+        let sha = self.resolve_through(Some(snapshot), &name).ok()?;
         Some(ComparisonBase { name, sha })
     }
 
@@ -781,6 +781,21 @@ impl Repository {
             .run_command(&["rev-parse", "--verify", "--end-of-options", r])?
             .trim()
             .to_string())
+    }
+
+    /// Resolve a ref name to its commit SHA through `snapshot`, falling back
+    /// to an uncached [`Self::rev_parse_commit`] for refs the snapshot doesn't
+    /// carry (HEAD, raw SHAs, tags, transient rebase commits) or when there is
+    /// no snapshot.
+    pub fn resolve_through(
+        &self,
+        snapshot: Option<&RefSnapshot>,
+        name: &str,
+    ) -> anyhow::Result<String> {
+        match snapshot.and_then(|snapshot| snapshot.resolve(name)) {
+            Some(sha) => Ok(sha.to_string()),
+            None => self.rev_parse_commit(name),
+        }
     }
 
     /// Resolve a ref to its commit SHA, skipping git when the input already
@@ -900,12 +915,12 @@ impl Repository {
         // captured snapshot post-`update-ref` observes the new local target
         // SHA correctly. (PR #2507's `ref_is_ancestor` workaround dissolves
         // here.)
-        let target_sha = snapshot_resolve(self, snapshot, target)?;
+        let target_sha = self.resolve_through(Some(snapshot), target)?;
 
         let (check_local, fallback_upstream) = match upstream {
             None => (true, None),
             Some(u) => {
-                let upstream_sha = snapshot_resolve(self, snapshot, &u)?;
+                let upstream_sha = self.resolve_through(Some(snapshot), &u)?;
                 if target_sha == upstream_sha {
                     (true, None)
                 } else if self.is_ancestor_by_sha(&target_sha, &upstream_sha)? {
@@ -941,22 +956,6 @@ impl Repository {
     }
 }
 
-/// Resolve a ref name through `snapshot`, falling back to an uncached
-/// `git rev-parse` for refs the snapshot doesn't carry.
-fn snapshot_resolve(
-    repo: &Repository,
-    snapshot: &RefSnapshot,
-    name: &str,
-) -> anyhow::Result<String> {
-    if let Some(sha) = snapshot.resolve(name) {
-        return Ok(sha.to_string());
-    }
-    Ok(repo
-        .run_command(&["rev-parse", "--verify", "--end-of-options", name])?
-        .trim()
-        .to_string())
-}
-
 /// Returns true when `s` is a 40-character hex string — the canonical form
 /// of a git commit SHA-1.
 fn is_hex_commit_sha(s: &str) -> bool {
@@ -964,7 +963,7 @@ fn is_hex_commit_sha(s: &str) -> bool {
 }
 
 #[cfg(test)]
-mod snapshot_resolve_tests {
+mod resolve_through_tests {
     use super::*;
     use crate::testing::TestRepo;
 
@@ -991,13 +990,16 @@ mod snapshot_resolve_tests {
 
         // `HEAD` isn't captured into the snapshot; the fallback resolves it
         // through git, producing the same SHA HEAD points at.
-        let head_sha_via_fallback = snapshot_resolve(&repo, &snapshot, "HEAD").unwrap();
+        let head_sha_via_fallback = repo.resolve_through(Some(&snapshot), "HEAD").unwrap();
         let head_sha_direct = repo.run_command(&["rev-parse", "HEAD"]).unwrap();
         assert_eq!(head_sha_via_fallback, head_sha_direct.trim());
 
         // Bogus ref → error (not a confusing "unknown option" — `--verify`
         // surfaces a clean "Needed a single revision" / "bad revision").
-        assert!(snapshot_resolve(&repo, &snapshot, "no-such-ref").is_err());
+        assert!(
+            repo.resolve_through(Some(&snapshot), "no-such-ref")
+                .is_err()
+        );
     }
 }
 
