@@ -288,7 +288,7 @@ ff = true          # Fast-forward merge (--no-ff to create a merge commit instea
 
 ### Remove
 
-Persistent flag values for `wt remove`. Override on command line as needed.
+Persistent flag values for `wt remove` and `wt step prune`. Override on command line as needed.
 
 ```toml
 [remove]

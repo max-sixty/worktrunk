@@ -3551,3 +3551,132 @@ fn test_prune_exclusive_pre_remove_hooks_inherit_stdin(
     );
     crate::common::assert_worktree_removed(&worktree);
 }
+
+/// `--no-delete-branch` keeps every branch: an integrated worktree is removed
+/// with its branch retained, a stale entry is pruned with its branch retained,
+/// and an integrated branch with no worktree is no candidate at all, since
+/// deleting it is its only action.
+#[rstest]
+fn test_prune_no_delete_branch_keeps_branches(mut repo: TestRepo) {
+    repo.commit("initial");
+    let live = repo.add_worktree("merged-live");
+    let stale = repo.add_worktree("merged-stale");
+    std::fs::remove_dir_all(&stale).unwrap();
+    repo.create_branch("orphan");
+
+    let mut cmd = make_snapshot_cmd(
+        &repo,
+        "step",
+        &["prune", "--no-delete-branch", "--yes", "--min-age=0s"],
+        None,
+    );
+    cmd.env("RAYON_NUM_THREADS", "1"); // deterministic output order
+    assert_cmd_snapshot!(cmd);
+
+    assert!(!live.exists(), "the integrated worktree should be removed");
+    for branch in ["merged-live", "merged-stale", "orphan"] {
+        repo.run_git(&["rev-parse", "--verify", &format!("refs/heads/{branch}")]);
+    }
+    let worktrees = repo.git_output(&["worktree", "list", "--porcelain"]);
+    assert!(
+        !worktrees.contains("merged-stale"),
+        "the stale entry should be pruned; got:\n{worktrees}"
+    );
+}
+
+/// `[remove] delete-branch = false` applies to prune as it does to
+/// `wt remove`: the dry run reports no branch deletion and drops the orphan,
+/// and `--delete-branch` restores deletion for one run.
+#[rstest]
+fn test_prune_respects_remove_delete_branch_config(mut repo: TestRepo) {
+    repo.commit("initial");
+    repo.write_test_config(
+        r#"[remove]
+delete-branch = false
+"#,
+    );
+    repo.add_worktree("merged");
+    repo.create_branch("orphan");
+
+    let dry_run = |extra: &[&str]| -> serde_json::Value {
+        let output = repo
+            .wt_command()
+            .args([
+                "step",
+                "prune",
+                "--dry-run",
+                "--format=json",
+                "--min-age=0s",
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    let kept = dry_run(&[]);
+    let kept = kept.as_array().unwrap();
+    assert_eq!(kept.len(), 1, "only the worktree is a candidate: {kept:?}");
+    assert_eq!(kept[0]["branch"], "merged");
+    assert_eq!(kept[0]["branch_deleted"], false);
+
+    let deleted = dry_run(&["--delete-branch"]);
+    let deleted = deleted.as_array().unwrap();
+    assert_eq!(deleted.len(), 2, "worktree and orphan: {deleted:?}");
+    assert!(
+        deleted.iter().all(|c| c["branch_deleted"] == true),
+        "{deleted:?}"
+    );
+}
+
+/// `--no-hooks` runs no project hooks, so an unapproved `pre-remove` neither
+/// runs nor holds the candidate back for approval.
+#[rstest]
+fn test_prune_no_hooks_skips_unapproved_hooks(mut repo: TestRepo) {
+    let (wt_path, marker) = prune_pre_remove_setup(&mut repo);
+
+    let output = repo
+        .wt_command()
+        .args([
+            "step",
+            "prune",
+            "--foreground",
+            "--no-hooks",
+            "--min-age=0s",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("approval required"), "{stderr}");
+    assert!(!wt_path.exists(), "the merged worktree should be removed");
+    assert!(!marker.exists(), "the pre-remove hook must not run");
+}
+
+/// `--reap` scans each removed worktree for processes before removing it.
+#[cfg(unix)]
+#[rstest]
+fn test_prune_reap_no_processes(mut repo: TestRepo) {
+    repo.commit("initial");
+    let wt_path = repo.add_worktree("merged-reap");
+
+    let output = repo
+        .wt_command()
+        .args(["step", "prune", "--reap", "--yes", "--min-age=0s"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr
+            .ansi_strip()
+            .contains("No processes to reap under merged-reap worktree"),
+        "{stderr}"
+    );
+    assert!(!wt_path.exists());
+}

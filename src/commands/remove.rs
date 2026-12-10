@@ -24,11 +24,11 @@ use crate::output::{
     print_json,
 };
 
+use super::RemoveTarget;
 use super::hook_plan::{ApprovedHookPlan, HookPlanBuilder};
 use super::hooks::HookAnnouncer;
 use super::repository_ext::RepositoryCliExt;
 use super::worktree::{BranchFate, RemovalPlan, compute_worktree_path};
-use super::{RemoveTarget, flag_pair};
 
 /// The execution mode `--foreground` selects; the background default falls
 /// back to the standard detached `git worktree remove`.
@@ -341,7 +341,7 @@ fn reap_worktree_processes(worktree_path: &Path, label: &str) {
 /// removed a worktree (branch-only deletions have no directory to scope by).
 /// The display label prefers the branch name, falling back to the worktree
 /// directory name. No-op on non-Unix, where `--reap` is rejected up front.
-fn maybe_reap_result(result: &RemovalPlan, reap_enabled: bool) {
+pub(crate) fn maybe_reap_result(result: &RemovalPlan, reap_enabled: bool) {
     #[cfg(unix)]
     if reap_enabled && let Some(path) = result.removed_worktree_path() {
         let label = result
@@ -353,6 +353,18 @@ fn maybe_reap_result(result: &RemovalPlan, reap_enabled: bool) {
     }
     #[cfg(not(unix))]
     let _ = (result, reap_enabled);
+}
+
+/// `--reap` relies on per-process cwd discovery (`lsof`/`ps`), which has no
+/// cheap Windows equivalent — reject it there rather than silently no-op.
+pub(crate) fn reject_reap_off_unix(reap: bool) -> anyhow::Result<()> {
+    #[cfg(not(unix))]
+    if reap {
+        return Err(anyhow::anyhow!("--reap is not supported on Windows"));
+    }
+    #[cfg(unix)]
+    let _ = reap;
+    Ok(())
 }
 
 /// Entry point for the `wt remove` command.
@@ -380,20 +392,16 @@ fn maybe_reap_result(result: &RemovalPlan, reap_enabled: bool) {
 ///    or success message. See [`super::process::run_internal_sweep`].
 pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> {
     let json_mode = args.format == SwitchFormat::Json;
-    let verify = args.hooks.resolve();
+    let verify = args.removal.hooks.resolve();
     let config = UserConfig::load().context("Failed to load config")?;
     let repo = Repository::current().context("Failed to remove worktree")?;
 
-    // CLI flags override config; otherwise fall through to [remove] delete-branch
-    // (defaults to true).
     let project = repo.project_identifier().ok();
-    let cli_override = flag_pair(args.delete_branch, args.no_delete_branch);
-    let delete_branch =
-        cli_override.unwrap_or_else(|| config.remove(project.as_ref()).delete_branch());
+    let delete_branch = args.removal.delete_branch(&config, project.as_ref());
 
     // Validate conflicting flags
     if !delete_branch && args.force_delete {
-        let message = if args.no_delete_branch {
+        let message = if args.removal.no_delete_branch {
             "Cannot use --force-delete with --no-delete-branch"
         } else {
             "Cannot use --force-delete with [remove] delete-branch = false; use --delete-branch to override it"
@@ -404,13 +412,7 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         .into());
     }
 
-    // `--reap` relies on per-process cwd discovery (`lsof`/`ps`), which
-    // has no cheap Windows equivalent — reject it there rather than
-    // silently no-op.
-    #[cfg(not(unix))]
-    if args.reap {
-        return Err(anyhow::anyhow!("--reap is not supported on Windows"));
-    }
+    reject_reap_off_unix(args.removal.reap)?;
 
     // Helper: build and approve, once, the frozen hook plan the
     // removal will run. Every hook (`pre-remove` / `post-remove` per
@@ -506,11 +508,11 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
     // Execute all validated plans: others first, branch-only next, current last
     let show_branch = plans.others.len() + plans.branch_only.len() + plans.current.iter().len() > 1;
     let run = |result: &RemovalPlan| -> CommandResult<BranchFate> {
-        maybe_reap_result(result, args.reap);
+        maybe_reap_result(result, args.removal.reap);
         let mut announcer = HookAnnouncer::new(&repo, show_branch);
         let fate = handle_remove_output(
             result,
-            removal_execution(args.foreground),
+            removal_execution(args.removal.foreground),
             ForegroundStdin::Inherit,
             &plan,
             false,

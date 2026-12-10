@@ -252,6 +252,8 @@ fn prune_summary(candidates: &[Candidate]) -> String {
 struct RemovalContext<'a> {
     repo: &'a Repository,
     foreground: bool,
+    /// `--reap`: kill processes under each removed worktree first.
+    reap: bool,
     hook_plan: &'a ApprovedHookPlan,
     /// Keeps background removal output and skip messages out of a foreground
     /// spinner's terminal window. Shared guards do not serialize background
@@ -377,6 +379,7 @@ fn try_remove(
             Some(fate)
         }
     };
+    crate::commands::remove::maybe_reap_result(&plan, ctx.reap);
     let fate = handle_remove_output(&plan, execution, stdin, ctx.hook_plan, true, &mut announcer)
         .map_err(|failure| failure.map_result(completed_fate))?;
     let completed = completed_fate(fate);
@@ -440,6 +443,7 @@ fn check_one(
     integration_target: &str,
     worktrees: &[WorktreeInfo],
     current_path: &Path,
+    deletion_mode: BranchDeletionMode,
     min_age_duration: Duration,
     ref_write_times: &RefWriteTimes,
     now_secs: u64,
@@ -475,7 +479,7 @@ fn check_one(
         Some(match &item.source {
             CheckSource::Orphan => repo.prepare_worktree_removal(
                 RemoveTarget::BranchOnly(item.integration_ref.clone()),
-                BranchDeletionMode::SafeDelete,
+                deletion_mode,
                 false,
                 current_path,
                 Some(worktrees),
@@ -492,7 +496,7 @@ fn check_one(
                     // when the entry is prunable, so a stale entry plans its
                     // prune.
                     RemoveTarget::WorktreePath(wt.path.clone()),
-                    BranchDeletionMode::SafeDelete,
+                    deletion_mode,
                     false,
                     current_path,
                     Some(worktrees),
@@ -1014,14 +1018,25 @@ pub fn step_prune(
     dry_run: bool,
     yes: bool,
     min_age: &str,
-    foreground: bool,
+    removal: &crate::cli::RemovalFlags,
     format: crate::cli::SwitchFormat,
 ) -> anyhow::Result<()> {
     let min_age_duration =
         humantime::parse_duration(min_age).context("Invalid --min-age duration")?;
+    crate::commands::remove::reject_reap_off_unix(removal.reap)?;
+    let verify = removal.hooks.resolve();
 
     let repo = Repository::current()?;
     let config = UserConfig::load().context("Failed to load config")?;
+    let project_id_owned = repo.project_identifier().ok();
+    let project_id = project_id_owned.as_ref();
+    // `--[no-]delete-branch` over `[remove] delete-branch`, resolved as
+    // `wt remove` resolves it.
+    let deletion_mode = if removal.delete_branch(&config, project_id) {
+        BranchDeletionMode::SafeDelete
+    } else {
+        BranchDeletionMode::Keep
+    };
 
     // Capture once at command entry. Reused for every per-branch
     // `integration_reason` probe later in this function.
@@ -1048,10 +1063,15 @@ pub fn step_prune(
     // Broad set of things that might be prunable. The parallel pass below
     // narrows this down via integration + removability + age, leaving the
     // exact worktrees prune will attempt to remove for the hook approval gate.
-    let check_items = {
+    let mut check_items = {
         let _span = Span::new("prune-gather");
         gather_check_items(&repo, worktrees, default_branch.as_deref())?
     };
+    // Deleting the branch is an orphan's only action, so keeping branches
+    // leaves nothing to do for one.
+    if deletion_mode.should_keep() {
+        check_items.retain(|item| !matches!(item.source, CheckSource::Orphan));
+    }
     // Read before any removal, since prune's own deletions rewrite the files
     // these times come from.
     let ref_write_times =
@@ -1088,6 +1108,7 @@ pub fn step_prune(
                             integration_target_ref,
                             worktrees,
                             current_path_ref,
+                            deletion_mode,
                             min_age_duration,
                             ref_write_times_ref,
                             now_secs,
@@ -1158,9 +1179,9 @@ pub fn step_prune(
     //     SKIPPED with `(approval required)` and a hint to pre-approve
     //     (`wt config approvals add`) or remove individually
     //     (`wt -C <wt> remove`). Unapproved hooks never run silently.
-    let project_id_owned = repo.project_identifier().ok();
-    let project_id = project_id_owned.as_ref();
     let project_config = repo.load_project_config()?;
+    // `--no-hooks` runs no project commands, so nothing needs approval.
+    let yes = yes || !verify;
     let approvals = if yes {
         Approvals::default()
     } else {
@@ -1205,7 +1226,9 @@ pub fn step_prune(
         &config,
         project_id,
     )?;
-    let hook_plan = if yes {
+    let hook_plan = if !verify {
+        ApprovedHookPlan::empty()
+    } else if yes {
         // `approve(pid, true)` cannot return None and never prompts.
         pessimistic_plan
             .approve(project_id, true)?
@@ -1231,7 +1254,8 @@ pub fn step_prune(
     let output_lock = RwLock::new(());
     let removal_ctx = RemovalContext {
         repo: &repo,
-        foreground,
+        foreground: removal.foreground,
+        reap: removal.reap,
         hook_plan: &hook_plan,
         output_lock: &output_lock,
     };
@@ -1271,6 +1295,7 @@ pub fn step_prune(
                         integration_target_ref,
                         worktrees,
                         current_path_ref,
+                        deletion_mode,
                         min_age_duration,
                         ref_write_times_ref,
                         now_secs,

@@ -379,7 +379,7 @@ impl Merge for MergeConfig {
     }
 }
 
-/// Configuration for the `wt remove` command
+/// Configuration for `wt remove` and `wt step prune`
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default, JsonSchema)]
 pub struct RemoveConfig {
     /// Delete the branch after removing the worktree (default: true)

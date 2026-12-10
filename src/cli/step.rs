@@ -643,6 +643,8 @@ Locked worktrees, worktrees with uncommitted changes, worktrees containing anoth
 
 Prune removes worktrees concurrently, so hooks that write shared resources must coordinate those writes.
 
+As with `wt remove`, `--no-delete-branch` or `[remove] delete-branch = false` keeps each removed worktree's branch, so integrated branches without a worktree are left alone; `--delete-branch` overrides the config for one run.
+
 ## Min-age guard
 
 Candidates younger than `--min-age` (default: 1 day) are skipped, so a worktree just created from the default branch isn't removed for looking "merged" (its branch points at the same commit). A worktree's age is its creation time; a branch with no worktree takes its age from its reflog. A branch with no reflog, which is common in bare repositories, can look new again after Git maintenance or a branch deletion, and is then skipped until `--min-age` passes.
@@ -680,9 +682,8 @@ $ wt step prune
         #[arg(long, default_value = "1d")]
         min_age: String,
 
-        /// Run removal in foreground (block until complete)
-        #[arg(long)]
-        foreground: bool,
+        #[command(flatten)]
+        removal: crate::cli::RemovalFlags,
 
         /// Output format
         #[arg(long, default_value = "text")]

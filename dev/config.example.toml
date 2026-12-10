@@ -195,7 +195,7 @@
 #
 # ### Remove
 #
-# Persistent flag values for `wt remove`. Override on command line as needed.
+# Persistent flag values for `wt remove` and `wt step prune`. Override on command line as needed.
 #
 # [remove]
 # delete-branch = true   # Delete branch after removal (--no-delete-branch to keep)
