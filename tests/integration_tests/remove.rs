@@ -26,6 +26,41 @@ fn test_remove_from_worktree(mut repo: TestRepo) {
     ));
 }
 
+/// Removing the current worktree warns about the directory change even when
+/// the primary worktree it falls back to is on a detached HEAD, and the
+/// explicit-path hint addresses that worktree by path, not by its label.
+#[rstest]
+fn test_remove_from_worktree_detached_primary(mut repo: TestRepo) {
+    let worktree_path = repo.add_worktree("feature-wt");
+    repo.run_git(&["checkout", "--detach"]);
+    // Installed integration plus the test binary's path-qualified argv[0]
+    // selects the explicit-path hint.
+    repo.configure_shell_integration();
+
+    let output = make_snapshot_cmd(&repo, "remove", &[], Some(&worktree_path))
+        .env("SHELL", "/bin/zsh")
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Worktree for detached worktree @")
+            && stderr.contains("but cannot change directory"),
+        "{stderr}"
+    );
+    // Windows invokes `wt.exe`, which gets its own, more targeted hint.
+    if cfg!(not(windows)) {
+        assert!(
+            stderr.contains("To change directory, run wt switch ")
+                && !stderr.contains("switch detached worktree"),
+            "{stderr}"
+        );
+    }
+}
+
 /// Merge and remove must advise activating the current shell's installed
 /// integration, not reinstalling it or restarting a different login shell.
 #[cfg(unix)]
