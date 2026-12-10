@@ -37,7 +37,7 @@ fn test_remove_from_worktree_detached_primary(mut repo: TestRepo) {
     // selects the explicit-path hint.
     repo.configure_shell_integration();
 
-    let output = make_snapshot_cmd(&repo, "remove", &["--foreground"], Some(&worktree_path))
+    let output = make_snapshot_cmd(&repo, "remove", &[], Some(&worktree_path))
         .env("SHELL", "/bin/zsh")
         .output()
         .unwrap();
