@@ -443,15 +443,28 @@ fn resolve_sha_from_scan<'a>(
     locals: &'a [LocalBranch],
     remotes: &'a [RemoteBranch],
 ) -> Option<&'a str> {
-    let local_short = name.strip_prefix("refs/heads/").unwrap_or(name);
-    if let Some(b) = locals.iter().find(|b| b.name == local_short) {
-        return Some(&b.commit_sha);
+    let find_local = |short: &str| {
+        locals
+            .iter()
+            .find(|b| b.name == short)
+            .map(|b| b.commit_sha.as_str())
+    };
+    let find_remote = |short: &str| {
+        remotes
+            .iter()
+            .find(|r| r.short_name == short)
+            .map(|r| r.commit_sha.as_str())
+    };
+    // A qualified name names exactly one namespace; a short name tries
+    // locals before remotes, as git's rev-parse does and as `build` keys
+    // the snapshot's short names.
+    if let Some(short) = name.strip_prefix("refs/heads/") {
+        return find_local(short);
     }
-    let remote_short = name.strip_prefix("refs/remotes/").unwrap_or(name);
-    remotes
-        .iter()
-        .find(|r| r.short_name == remote_short)
-        .map(|r| r.commit_sha.as_str())
+    if let Some(short) = name.strip_prefix("refs/remotes/") {
+        return find_remote(short);
+    }
+    find_local(name).or_else(|| find_remote(name))
 }
 
 fn scan_locals(repo: &Repository) -> anyhow::Result<Vec<LocalBranch>> {
@@ -544,17 +557,31 @@ fn build(
     remotes: Vec<RemoteBranch>,
     ahead_behind: HashMap<(String, String), (usize, usize)>,
 ) -> RefSnapshot {
+    // Qualified names are unique, so they go in first and always win. A
+    // short name can be both a local branch and a remote-tracking branch (a
+    // local branch literally named `origin/main`); git's rev-parse rules
+    // check `refs/heads/` before `refs/remotes/`, so the local entry claims
+    // the short key and the remote one only fills it when free — the same
+    // order as `resolve_sha_from_scan`.
     let mut commits: HashMap<String, String> = HashMap::new();
     for b in &locals {
-        commits.insert(b.name.clone(), b.commit_sha.clone());
         commits.insert(format!("refs/heads/{}", b.name), b.commit_sha.clone());
     }
     for r in &remotes {
-        commits.insert(r.short_name.clone(), r.commit_sha.clone());
         commits.insert(
             format!("refs/remotes/{}", r.short_name),
             r.commit_sha.clone(),
         );
+    }
+    for b in &locals {
+        commits
+            .entry(b.name.clone())
+            .or_insert_with(|| b.commit_sha.clone());
+    }
+    for r in &remotes {
+        commits
+            .entry(r.short_name.clone())
+            .or_insert_with(|| r.commit_sha.clone());
     }
     let locals_by_name = locals
         .iter()
@@ -619,6 +646,42 @@ mod tests {
         // The earlier snapshot still reports the pre-write SHA — it's a
         // frozen view, by design.
         assert_eq!(before.resolve("main"), Some(main_before.as_str()));
+    }
+
+    /// A local branch named like a remote-tracking ref (`origin/main`)
+    /// resolves the way git's rev-parse resolves it, in the snapshot and in
+    /// the scan alike: the short name picks the local branch, and each
+    /// qualified name picks its own namespace.
+    #[test]
+    fn local_branch_named_like_remote_ref_resolves_like_git() {
+        let test = TestRepo::with_initial_commit();
+        let remote_sha = test.git_output(&["rev-parse", "HEAD"]);
+        test.run_git(&["update-ref", "refs/remotes/origin/main", &remote_sha]);
+        std::fs::write(test.root_path().join("a.txt"), "x\n").unwrap();
+        test.run_git(&["add", "a.txt"]);
+        test.run_git(&["commit", "-m", "advance"]);
+        test.run_git(&["branch", "origin/main"]);
+        let local_sha = test.git_output(&["rev-parse", "refs/heads/origin/main"]);
+        assert_ne!(local_sha, remote_sha);
+        assert_eq!(test.git_output(&["rev-parse", "origin/main"]), local_sha);
+
+        let repo = Repository::at(test.root_path()).unwrap();
+        let snap = repo.capture_refs().unwrap();
+        let locals = snap.local_branches();
+        let remotes = snap.remote_branches();
+
+        for (name, expected) in [
+            ("origin/main", &local_sha),
+            ("refs/heads/origin/main", &local_sha),
+            ("refs/remotes/origin/main", &remote_sha),
+        ] {
+            assert_eq!(snap.resolve(name), Some(expected.as_str()), "{name}");
+            assert_eq!(
+                resolve_sha_from_scan(name, locals, remotes),
+                Some(expected.as_str()),
+                "{name}"
+            );
+        }
     }
 
     #[test]
