@@ -88,7 +88,13 @@ unzip -q "${TMPDIR:-/tmp}/coverage.zip" -d "${TMPDIR:-/tmp}/coverage"
 cargo run -- hook pre-merge --yes   # full suite + lints
 cargo test --lib --bins             # unit tests only
 cargo test --test integration       # integration tests only
+cargo run -- hook pre-merge --yes lockfile doctest doc  # CI's fast-checks gates
 ```
+
+Before any push that changes Rust code, run at least the `fast-checks` line
+alongside clippy and the targeted tests. Clippy and tests don't run the rustdoc
+lints, such as a public doc comment linking a private item, that turn
+`fast-checks` red.
 
 CI runs on Linux, Windows, and macOS.
 
