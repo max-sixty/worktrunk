@@ -1423,7 +1423,7 @@ fn truncate_details_section(result: &mut String, title: &str, placeholder: &str)
 /// level 2 and truncate the trace the parent command just wrote.
 #[rstest]
 fn test_worktrunk_verbose_env_not_inherited_by_background_hooks(repo: TestRepo) {
-    repo.write_test_config("post-start = \"echo ran > bg-hook-ran.txt\"\n");
+    repo.write_test_config("post-start = \"echo ${WORKTRUNK_VERBOSE:-unset} > bg-hook-env.txt\"\n");
     let trace_log = repo.root_path().join(".git/wt/logs/trace.log");
     let _ = fs::remove_dir_all(repo.root_path().join(".git/wt/logs"));
 
@@ -1439,14 +1439,26 @@ fn test_worktrunk_verbose_env_not_inherited_by_background_hooks(repo: TestRepo) 
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let parent_trace = fs::read_to_string(&trace_log).expect("parent trace.log");
 
     // The pipeline child starts logging before it runs its hook, so once the
-    // hook's marker exists any truncation has already happened.
-    worktrunk::testing::wait_for_file(&repo.root_path().join("bg-hook-ran.txt"));
-    let after = fs::read_to_string(&trace_log).expect("trace.log after hook");
+    // hook's output exists any truncation has already happened.
+    let env_marker = repo.root_path().join("bg-hook-env.txt");
+    worktrunk::testing::wait_for_file_content(&env_marker);
     assert_eq!(
-        after, parent_trace,
-        "the background pipeline rewrote the parent's trace.log"
+        fs::read_to_string(&env_marker).unwrap().trim(),
+        "unset",
+        "the background hook inherited WORKTRUNK_VERBOSE"
+    );
+
+    // Check the content rather than comparing with an earlier read: the child
+    // can truncate the file before the parent exits.
+    let trace = fs::read_to_string(&trace_log).expect("trace.log after hook");
+    assert!(
+        trace.contains("hook run-pipeline") && trace.contains("(detached, logging to"),
+        "trace.log lost the parent's spawn record:\n{trace}"
+    );
+    assert!(
+        !trace.contains("bg-hook-env.txt"),
+        "trace.log holds the background pipeline's trace:\n{trace}"
     );
 }
