@@ -1626,14 +1626,12 @@ impl PickerRow {
         let reset = Reset;
 
         let upstream_ref = format!("{branch}@{{u}}");
-        let Ok(upstream_sha_raw) =
-            repo.run_command(&["rev-parse", "--verify", "--end-of-options", &upstream_ref])
-        else {
+        let Ok(upstream_sha) = repo.rev_parse_commit(&upstream_ref) else {
             return cformat!(
                 "{INFO_SYMBOL}{reset} <bold>{branch}</>{reset} has no upstream tracking branch\n"
             );
         };
-        let upstream_sha = upstream_sha_raw.trim();
+        let upstream_sha = upstream_sha.as_str();
 
         // Same sharing rule as the branch diff: the entry is keyed by SHAs
         // only, so every branch-named headline renders here from the cached
