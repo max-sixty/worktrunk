@@ -272,7 +272,11 @@ pub(super) fn spawn_detached_exec(
     let mut cmd = worktrunk::priority::command(program, low_priority)
         .args(args)
         .current_dir(worktree_path)
-        .scrub_git_discovery_env();
+        .scrub_git_discovery_env()
+        // At level 2 a `wt` child (the pipeline runner, or a `wt` a hook
+        // runs) would reopen the repo-wide `.git/wt/logs/` trace files and
+        // truncate the trace this process is still writing.
+        .env_remove(crate::logging::VERBOSE_ENV);
     if matches!(log.kind, HookLog::Hook { .. }) {
         cmd = cmd.env(
             worktrunk::priority::FOREGROUND_ENV_VAR,
