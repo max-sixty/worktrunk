@@ -91,9 +91,9 @@ use std::process::Output;
 
 use anyhow::{Context, bail};
 
-use crate::git::ci_platform::{host_is_within, normalized_hostname};
+use crate::git::ci_platform::normalized_hostname;
 use crate::git::error::GitError;
-use crate::git::url::authority_host;
+use crate::git::url::{GitRemoteUrl, authority_host};
 use crate::git::{ForgeKind, GitRepoInfo, GitRepoProvider, RefType, Repository};
 use crate::shell_exec::Cmd;
 
@@ -457,6 +457,7 @@ pub fn repo_info_from_ref_url_with_provider(
         repo_segments[1..].join("/")
     );
     let marker = parts.segments[parts.marker_index];
+    let configured_platform = provider_override;
     let provider_override = provider_override.and_then(|value| value.parse::<ForgeKind>().ok());
 
     let provider = match marker {
@@ -484,19 +485,24 @@ pub fn repo_info_from_ref_url_with_provider(
     };
 
     if provider == GitRepoProvider::AzureDevOps {
-        let allow_generic_host = provider_override == Some(ForgeKind::AzureDevOps);
-        if let Some((owner, project, name)) =
-            azure_repo_segments(&host, &repo_segments[1..], allow_generic_host)
+        // The repository URL has the shape of an Azure remote URL, so the
+        // remote parser reads its organization, project and name. A PR web
+        // URL names its repository through `_git/{repo}`, or through
+        // `v3/{org}/{project}/{repo}` on an SSH host; a path without that
+        // marker names no project, so it is not read as Azure.
+        if let Some(parsed) = GitRemoteUrl::parse(&url)
+            && let owner = parsed.owner()
+            && (owner == "_git"
+                || owner.ends_with("/_git")
+                || matches!(
+                    normalized_hostname(parsed.host()).as_str(),
+                    "ssh.dev.azure.com" | "vs-ssh.visualstudio.com"
+                ))
+            && let Some(info) = parsed
+                .repo_info(configured_platform)
+                .filter(|info| info.provider == GitRepoProvider::AzureDevOps)
         {
-            return Some(GitRepoInfo {
-                url,
-                provider,
-                host,
-                owner,
-                name,
-                project: Some(project),
-                remote: None,
-            });
+            return Some(GitRepoInfo { url, host, ..info });
         }
 
         let name = repo_segments.last()?.to_string();
@@ -523,47 +529,6 @@ pub fn repo_info_from_ref_url_with_provider(
         project: None,
         remote: None,
     })
-}
-
-fn azure_repo_segments(
-    host: &str,
-    segments: &[&str],
-    allow_generic_host: bool,
-) -> Option<(String, String, String)> {
-    let host_lower = normalized_hostname(host);
-    if host_lower == "ssh.dev.azure.com" {
-        if segments.len() >= 4 && segments.first() == Some(&"v3") {
-            return Some((
-                segments[1].to_string(),
-                segments[2].to_string(),
-                segments[3].to_string(),
-            ));
-        }
-    } else if host_is_within(&host_lower, "dev.azure.com") {
-        if segments.len() >= 4 && segments.get(2) == Some(&"_git") {
-            return Some((
-                segments[0].to_string(),
-                segments[1].to_string(),
-                segments[3].to_string(),
-            ));
-        }
-    } else if host_is_within(&host_lower, "visualstudio.com") {
-        if segments.len() >= 3 && segments.get(1) == Some(&"_git") {
-            let organization = host.split('.').next()?.to_string();
-            return Some((
-                organization,
-                segments[0].to_string(),
-                segments[2].to_string(),
-            ));
-        }
-    } else if allow_generic_host && segments.len() >= 4 && segments.get(2) == Some(&"_git") {
-        return Some((
-            segments[0].to_string(),
-            segments[1].to_string(),
-            segments[3].to_string(),
-        ));
-    }
-    None
 }
 
 #[cfg(test)]
@@ -869,6 +834,26 @@ mod tests {
                 "org",
                 "repo",
                 Some("project"),
+            ),
+            // Legacy collection segment before the project.
+            (
+                "https://org.visualstudio.com/DefaultCollection/project/_git/repo/pullrequest/9",
+                "https://org.visualstudio.com/DefaultCollection/project/_git/repo",
+                GitRepoProvider::AzureDevOps,
+                "org.visualstudio.com",
+                "org",
+                "repo",
+                Some("project"),
+            ),
+            // A project's default repository omits the project.
+            (
+                "https://dev.azure.com/org/_git/repo/pullrequest/9",
+                "https://dev.azure.com/org/_git/repo",
+                GitRepoProvider::AzureDevOps,
+                "dev.azure.com",
+                "org",
+                "repo",
+                Some("repo"),
             ),
         ];
 
