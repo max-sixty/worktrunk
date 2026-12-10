@@ -812,3 +812,33 @@ fn test_for_each_passes_doc_flags_to_the_command(repo: TestRepo, #[case] flag: &
         "for-each should have run git with {flag}; stdout: {stdout}; stderr: {stderr}"
     );
 }
+
+/// A step alias owns the words after its name, so the hidden doc-generation
+/// flags reach its `{{ args }}` even without `--`.
+#[rstest]
+#[case("--print-schema")]
+#[case("--help-description")]
+#[case("--help-page")]
+#[case("--help-md")]
+fn test_step_alias_receives_doc_flags(repo: TestRepo, #[case] flag: &str) {
+    repo.write_project_config(
+        r#"[aliases]
+show = "echo got {{ args }}"
+"#,
+    );
+    repo.commit("Add alias");
+
+    let output = repo
+        .wt_command()
+        .args(["-y", "step", "show", flag])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stdout.contains(&format!("got {flag}")) || stderr.contains(&format!("got {flag}")),
+        "the alias should have run with {flag}; stdout: {stdout}; stderr: {stderr}"
+    );
+}
