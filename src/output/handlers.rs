@@ -956,14 +956,14 @@ fn print_switch_message_if_changed(
         return Ok(());
     };
     // A detached primary worktree still needs the warning: the caller's
-    // directory is gone either way. Label it the way `wt switch` does.
-    let dest_branch = repo
-        .worktree_at(main_path)
-        .branch()?
-        .unwrap_or_else(|| "detached worktree".to_string());
+    // directory is gone either way. Label it the way `wt switch` does, and
+    // address it by path wherever a command names it.
+    let branch = repo.worktree_at(main_path).branch()?;
+    let dest_branch = branch.as_deref().unwrap_or("detached worktree");
 
     let logical_path = super::to_logical_path(main_path);
     let path_display = format_path_for_display(&logical_path);
+    let switch_arg = branch.as_deref().unwrap_or(&path_display);
 
     if super::is_shell_integration_active() {
         // Shell integration active - cd will work
@@ -995,7 +995,7 @@ fn print_switch_message_if_changed(
         if super::retired_shell_wrapper_active() {
             super::print_outdated_shell_wrapper_hint_once();
         } else if should_show_explicit_path_hint()? {
-            eprintln!("{}", hint_message(explicit_path_hint(&dest_branch)));
+            eprintln!("{}", hint_message(explicit_path_hint(switch_arg)));
         } else {
             print_shell_activation_hint(&repo)?;
         }
