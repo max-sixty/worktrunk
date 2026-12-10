@@ -557,16 +557,14 @@ fn handle_config_shell_command(action: ConfigShellCommand, yes: bool) -> anyhow:
                     // Show skipped shells first so user knows what was tried
                     if scan_result.configured.is_empty() {
                         crate::output::print_skipped_shells(&scan_result.skipped);
-                        if !scan_result.failures.is_empty() {
-                            return Err(anyhow::anyhow!(scan_result.failures.join("\n")));
+                        if scan_result.failures.is_empty() {
+                            return Err(worktrunk::git::GitError::Other {
+                                message: "No shell config files found".into(),
+                            }
+                            .into());
                         }
-                        return Err(worktrunk::git::GitError::Other {
-                            message: "No shell config files found".into(),
-                        }
-                        .into());
-                    }
-                    // For --dry-run, preview was already shown by handler.
-                    if !dry_run {
+                    } else if !dry_run {
+                        // For --dry-run, preview was already shown by handler.
                         crate::output::print_shell_install_result(&scan_result, &cmd);
                     }
                     if !scan_result.failures.is_empty() {

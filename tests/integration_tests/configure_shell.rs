@@ -178,6 +178,36 @@ fn test_configure_shell_bashrc_directory_fails(repo: TestRepo, temp_home: TempDi
     assert!(bashrc.is_dir());
 }
 
+/// When every shell fails, each failure is a warning of its own and the error
+/// counts them, as when some shells succeed.
+#[rstest]
+fn test_configure_shell_all_shells_fail(repo: TestRepo, temp_home: TempDir) {
+    let bashrc = temp_home.path().join(".bashrc");
+    let zshrc = temp_home.path().join(".zshrc");
+    fs::create_dir(&bashrc).unwrap();
+    fs::create_dir(&zshrc).unwrap();
+
+    let mut cmd = wt_command();
+    repo.configure_wt_cmd(&mut cmd);
+    set_temp_home_env(&mut cmd, temp_home.path());
+    cmd.env("SHELL", "/bin/zsh");
+    cmd.args(["config", "shell", "install", "--yes"])
+        .current_dir(repo.root_path());
+    let output = cmd.output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("▲ Failed to configure bash"), "{stderr}");
+    assert!(stderr.contains("▲ Failed to configure zsh"), "{stderr}");
+    assert!(
+        stderr.contains("✗ Could not configure 2 shell(s)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Command failed"), "{stderr}");
+}
+
 #[rstest]
 fn test_configure_shell_continues_after_invalid_bashrc(repo: TestRepo, temp_home: TempDir) {
     let bashrc = temp_home.path().join(".bashrc");
