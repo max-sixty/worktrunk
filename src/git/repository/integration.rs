@@ -776,7 +776,7 @@ impl Repository {
     /// Resolve a ref to its commit SHA. Uncached — callers that want
     /// SHA-stable lookups for an entire command should capture a
     /// [`RefSnapshot`] up front and resolve through it.
-    pub(super) fn rev_parse_commit(&self, r: &str) -> anyhow::Result<String> {
+    pub fn rev_parse_commit(&self, r: &str) -> anyhow::Result<String> {
         Ok(self
             .run_command(&["rev-parse", "--verify", "--end-of-options", r])?
             .trim()
