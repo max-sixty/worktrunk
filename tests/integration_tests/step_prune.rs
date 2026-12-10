@@ -3564,14 +3564,25 @@ fn test_prune_no_delete_branch_keeps_branches(mut repo: TestRepo) {
     std::fs::remove_dir_all(&stale).unwrap();
     repo.create_branch("orphan");
 
-    let mut cmd = make_snapshot_cmd(
-        &repo,
-        "step",
-        &["prune", "--no-delete-branch", "--yes", "--min-age=0s"],
-        None,
+    let output = repo
+        .wt_command()
+        .args([
+            "step",
+            "prune",
+            "--no-delete-branch",
+            "--yes",
+            "--min-age=0s",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Pruned 2 worktrees\n"),
+        "summary should count only the 2 pruned worktrees (not retained branches):\n{stderr}"
     );
-    cmd.env("RAYON_NUM_THREADS", "1"); // deterministic output order
-    assert_cmd_snapshot!(cmd);
 
     assert!(!live.exists(), "the integrated worktree should be removed");
     for branch in ["merged-live", "merged-stale", "orphan"] {
@@ -3634,8 +3645,9 @@ delete-branch = false
     );
 }
 
-/// `--no-hooks` runs no project hooks, so an unapproved `pre-remove` neither
-/// runs nor holds the candidate back for approval.
+/// `--no-hooks` runs no project hooks and skips loading `.config/wt.toml`, so
+/// an unapproved `pre-remove` neither runs nor holds the candidate back, and
+/// a malformed `.config/wt.toml` does not block pruning.
 #[rstest]
 fn test_prune_no_hooks_skips_unapproved_hooks(mut repo: TestRepo) {
     let (wt_path, marker) = prune_pre_remove_setup(&mut repo);
@@ -3656,6 +3668,42 @@ fn test_prune_no_hooks_skips_unapproved_hooks(mut repo: TestRepo) {
     assert!(!stderr.contains("approval required"), "{stderr}");
     assert!(!wt_path.exists(), "the merged worktree should be removed");
     assert!(!marker.exists(), "the pre-remove hook must not run");
+
+    let malformed_wt = repo.add_worktree("merged-malformed");
+    repo.write_project_config("invalid = [toml");
+
+    let failed = repo
+        .wt_command()
+        .args(["step", "prune", "--foreground", "--min-age=0s"])
+        .output()
+        .unwrap();
+    assert!(
+        !failed.status.success(),
+        "enabled hooks should fail on malformed .config/wt.toml; stderr:\n{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(
+        malformed_wt.exists(),
+        "failed prune should leave the worktree in place"
+    );
+
+    let output = repo
+        .wt_command()
+        .args([
+            "step",
+            "prune",
+            "--foreground",
+            "--no-hooks",
+            "--min-age=0s",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        !malformed_wt.exists(),
+        "the merged worktree should be removed even with malformed .config/wt.toml"
+    );
 }
 
 /// `--reap` scans each removed worktree for processes before removing it.

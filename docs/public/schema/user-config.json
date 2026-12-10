@@ -684,8 +684,7 @@
       "type": "object"
     },
     "remove": {
-      "$ref": "#/$defs/RemoveConfig",
-      "description": "Configuration for the `wt remove` command"
+      "$ref": "#/$defs/RemoveConfig"
     },
     "skip-commit-generation-prompt": {
       "description": "Skip the first-run commit generation prompt",

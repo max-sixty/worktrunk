@@ -626,7 +626,6 @@ pub struct UserConfig {
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub merge: sections::MergeConfig,
 
-    /// Configuration for the `wt remove` command
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub remove: sections::RemoveConfig,
 
