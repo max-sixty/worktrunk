@@ -252,6 +252,8 @@ fn prune_summary(candidates: &[Candidate]) -> String {
 struct RemovalContext<'a> {
     repo: &'a Repository,
     foreground: bool,
+    /// `--reap`: kill processes under each removed worktree first.
+    reap: bool,
     hook_plan: &'a ApprovedHookPlan,
     /// Keeps background removal output and skip messages out of a foreground
     /// spinner's terminal window. Shared guards do not serialize background
@@ -377,6 +379,7 @@ fn try_remove(
             Some(fate)
         }
     };
+    crate::commands::remove::maybe_reap_result(&plan, ctx.reap);
     let fate = handle_remove_output(&plan, execution, stdin, ctx.hook_plan, true, &mut announcer)
         .map_err(|failure| failure.map_result(completed_fate))?;
     let completed = completed_fate(fate);
@@ -440,6 +443,7 @@ fn check_one(
     integration_target: &str,
     worktrees: &[WorktreeInfo],
     current_path: &Path,
+    deletion_mode: BranchDeletionMode,
     min_age_duration: Duration,
     ref_write_times: &RefWriteTimes,
     now_secs: u64,
@@ -475,7 +479,7 @@ fn check_one(
         Some(match &item.source {
             CheckSource::Orphan => repo.prepare_worktree_removal(
                 RemoveTarget::BranchOnly(item.integration_ref.clone()),
-                BranchDeletionMode::SafeDelete,
+                deletion_mode,
                 false,
                 current_path,
                 Some(worktrees),
@@ -492,7 +496,7 @@ fn check_one(
                     // when the entry is prunable, so a stale entry plans its
                     // prune.
                     RemoveTarget::WorktreePath(wt.path.clone()),
-                    BranchDeletionMode::SafeDelete,
+                    deletion_mode,
                     false,
                     current_path,
                     Some(worktrees),
@@ -606,8 +610,9 @@ fn candidate_fields(
     }
 }
 
-/// Walk the worktree list and the local branch list to build the set of
-/// candidates whose integration status needs checking.
+/// Walk the worktree list — and, when `include_orphans` is true, the local
+/// branch list — to build the set of candidates whose integration status needs
+/// checking.
 ///
 /// Returns the items in a deterministic order: worktree entries first
 /// (preserving `worktrees` order), then orphan branches.
@@ -615,18 +620,12 @@ fn gather_check_items(
     repo: &Repository,
     worktrees: &[WorktreeInfo],
     default_branch: Option<&str>,
+    include_orphans: bool,
 ) -> anyhow::Result<Vec<CheckItem>> {
     let mut check_items: Vec<CheckItem> = Vec::new();
-    // Track branches seen via worktree entries so we don't double-count
-    // in the orphan branch scan below.
-    let mut seen_branches: HashSet<String> = HashSet::new();
     let is_bare = repo.is_bare().context("checking whether repo is bare")?;
 
     for (idx, wt) in worktrees.iter().enumerate() {
-        if let Some(branch) = &wt.branch {
-            seen_branches.insert(branch.clone());
-        }
-
         if wt.locked.is_some() {
             continue;
         }
@@ -675,17 +674,25 @@ fn gather_check_items(
         });
     }
 
-    for branch in repo.all_branches().context("listing branches")? {
-        if seen_branches.contains(&branch) {
-            continue;
+    if include_orphans {
+        // Track branches seen via worktree entries so we don't double-count
+        // them in the orphan branch scan below.
+        let seen_branches: HashSet<&str> = worktrees
+            .iter()
+            .filter_map(|wt| wt.branch.as_deref())
+            .collect();
+        for branch in repo.all_branches().context("listing branches")? {
+            if seen_branches.contains(branch.as_str()) {
+                continue;
+            }
+            if default_branch == Some(branch.as_str()) {
+                continue;
+            }
+            check_items.push(CheckItem {
+                integration_ref: branch,
+                source: CheckSource::Orphan,
+            });
         }
-        if default_branch == Some(branch.as_str()) {
-            continue;
-        }
-        check_items.push(CheckItem {
-            integration_ref: branch,
-            source: CheckSource::Orphan,
-        });
     }
 
     Ok(check_items)
@@ -1005,23 +1012,32 @@ fn unapproved_for_hook(
 
 /// Remove worktrees and branches integrated into the default branch.
 ///
-/// Handles four cases: live worktrees with branches (removed + branch deleted),
-/// detached HEAD worktrees (directory removed, no branch to delete), stale worktree
-/// entries (pruned + branch deleted), and orphan branches without worktrees (deleted).
+/// Handles four cases: live worktrees with branches (removed, and branch deleted
+/// unless kept), detached HEAD worktrees (directory removed, no branch to delete),
+/// stale worktree entries (pruned, and branch deleted unless kept), and orphan
+/// branches without worktrees (deleted unless branches are kept).
 /// Skips the main/primary worktree, locked worktrees, and worktrees younger than
 /// `min_age`. Removes the current worktree last to trigger cd to primary.
 pub fn step_prune(
     dry_run: bool,
     yes: bool,
     min_age: &str,
-    foreground: bool,
+    removal: &crate::cli::RemovalFlags,
     format: crate::cli::SwitchFormat,
 ) -> anyhow::Result<()> {
     let min_age_duration =
         humantime::parse_duration(min_age).context("Invalid --min-age duration")?;
+    crate::commands::remove::reject_reap_off_unix(removal.reap)?;
+    let verify = removal.hooks.resolve();
 
     let repo = Repository::current()?;
     let config = UserConfig::load().context("Failed to load config")?;
+    let project_id_owned = repo.project_identifier().ok();
+    let project_id = project_id_owned.as_ref();
+    // `--[no-]delete-branch` over `[remove] delete-branch`, resolved as
+    // `wt remove` resolves it.
+    let deletion_mode =
+        BranchDeletionMode::from_flags(!removal.delete_branch(&config, project_id), false);
 
     // Capture once at command entry. Reused for every per-branch
     // `integration_reason` probe later in this function.
@@ -1048,9 +1064,16 @@ pub fn step_prune(
     // Broad set of things that might be prunable. The parallel pass below
     // narrows this down via integration + removability + age, leaving the
     // exact worktrees prune will attempt to remove for the hook approval gate.
+    // Deleting the branch is an orphan's only action, so keeping branches
+    // skips orphan enumeration altogether.
     let check_items = {
         let _span = Span::new("prune-gather");
-        gather_check_items(&repo, worktrees, default_branch.as_deref())?
+        gather_check_items(
+            &repo,
+            worktrees,
+            default_branch.as_deref(),
+            !deletion_mode.should_keep(),
+        )?
     };
     // Read before any removal, since prune's own deletions rewrite the files
     // these times come from.
@@ -1088,6 +1111,7 @@ pub fn step_prune(
                             integration_target_ref,
                             worktrees,
                             current_path_ref,
+                            deletion_mode,
                             min_age_duration,
                             ref_write_times_ref,
                             now_secs,
@@ -1151,6 +1175,8 @@ pub fn step_prune(
     // would otherwise deadlock against an approval prompt the moment the
     // first positive arrives, so instead:
     //
+    //   * With `--no-hooks`: no hooks run, so project config and approvals
+    //     are not loaded (matches `wt remove --no-hooks`).
     //   * With `--yes`: every project command is auto-approved, the plan
     //     runs in full (matches `wt remove --yes`).
     //   * Without `--yes`: already-approved project commands run; a
@@ -1158,80 +1184,93 @@ pub fn step_prune(
     //     SKIPPED with `(approval required)` and a hint to pre-approve
     //     (`wt config approvals add`) or remove individually
     //     (`wt -C <wt> remove`). Unapproved hooks never run silently.
-    let project_id_owned = repo.project_identifier().ok();
-    let project_id = project_id_owned.as_ref();
-    let project_config = repo.load_project_config()?;
-    let approvals = if yes {
-        Approvals::default()
-    } else {
-        Approvals::load().context("Failed to load approvals")?
-    };
-    let (pre_remove_unapproved, post_remove_unapproved, post_switch_unapproved) = if yes {
-        (Vec::new(), Vec::new(), Vec::new())
-    } else {
+    let (
+        hook_plan,
+        pre_remove_unapproved,
+        post_remove_unapproved,
+        post_switch_unapproved,
+        invoking_project_bytes,
+    ) = if !verify {
         (
-            unapproved_for_hook(
+            ApprovedHookPlan::empty(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+    } else {
+        let project_config = repo.load_project_config()?;
+        let pessimistic_plan = build_pessimistic_plan(
+            &repo,
+            &check_items,
+            worktrees,
+            &current_root,
+            project_config.as_ref(),
+            &config,
+            project_id,
+        )?;
+        if yes {
+            // `approve(pid, true)` cannot return None and never prompts.
+            let hook_plan = pessimistic_plan
+                .approve(project_id, true)?
+                .unwrap_or_else(ApprovedHookPlan::empty);
+            (hook_plan, Vec::new(), Vec::new(), Vec::new(), None)
+        } else {
+            let approvals = Approvals::load().context("Failed to load approvals")?;
+            let pre_remove_unapproved = unapproved_for_hook(
                 &repo,
                 HookType::PreRemove,
                 project_config.as_ref(),
                 &config,
                 project_id,
                 &approvals,
-            ),
-            unapproved_for_hook(
+            );
+            let post_remove_unapproved = unapproved_for_hook(
                 &repo,
                 HookType::PostRemove,
                 project_config.as_ref(),
                 &config,
                 project_id,
                 &approvals,
-            ),
-            unapproved_for_hook(
+            );
+            let post_switch_unapproved = unapproved_for_hook(
                 &repo,
                 HookType::PostSwitch,
                 project_config.as_ref(),
                 &config,
                 project_id,
                 &approvals,
-            ),
-        )
+            );
+            // Drops project entries whose commands aren't all approved. The
+            // skip-for-approval check below ensures any candidate reaching
+            // `try_remove` already has its hooks fully approved.
+            let hook_plan = pessimistic_plan.approve_readonly(&approvals, project_id);
+            // The invoking worktree's project-config bytes — load once so the per-
+            // candidate "(different hooks on branch)" annotation in the skip hint
+            // can compare each candidate's resolved project config against this
+            // baseline. Byte-equal is approximate (whitespace differences flag too)
+            // but the result drives a hint, not behavior.
+            let invoking_project_bytes = repo
+                .project_config_path()
+                .ok()
+                .flatten()
+                .and_then(|p| std::fs::read(p).ok());
+            (
+                hook_plan,
+                pre_remove_unapproved,
+                post_remove_unapproved,
+                post_switch_unapproved,
+                invoking_project_bytes,
+            )
+        }
     };
-    let pessimistic_plan = build_pessimistic_plan(
-        &repo,
-        &check_items,
-        worktrees,
-        &current_root,
-        project_config.as_ref(),
-        &config,
-        project_id,
-    )?;
-    let hook_plan = if yes {
-        // `approve(pid, true)` cannot return None and never prompts.
-        pessimistic_plan
-            .approve(project_id, true)?
-            .unwrap_or_else(ApprovedHookPlan::empty)
-    } else {
-        // Drops project entries whose commands aren't all approved. The
-        // skip-for-approval check above ensures any candidate reaching
-        // `try_remove` already has its hooks fully approved.
-        pessimistic_plan.approve_readonly(&approvals, project_id)
-    };
-    // The invoking worktree's project-config bytes — load once so the per-
-    // candidate "(different hooks on branch)" annotation in the skip hint
-    // can compare each candidate's resolved project config against this
-    // baseline. Byte-equal is approximate (whitespace differences flag too)
-    // but the result drives a hint, not behavior.
-    let invoking_project_bytes = repo
-        .project_config_path()
-        .ok()
-        .flatten()
-        .and_then(|p| std::fs::read(p).ok());
     let mut skipped_approval: Vec<SkippedApproval> = Vec::new();
 
     let output_lock = RwLock::new(());
     let removal_ctx = RemovalContext {
         repo: &repo,
-        foreground,
+        foreground: removal.foreground,
+        reap: removal.reap,
         hook_plan: &hook_plan,
         output_lock: &output_lock,
     };
@@ -1271,6 +1310,7 @@ pub fn step_prune(
                         integration_target_ref,
                         worktrees,
                         current_path_ref,
+                        deletion_mode,
                         min_age_duration,
                         ref_write_times_ref,
                         now_secs,

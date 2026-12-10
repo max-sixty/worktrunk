@@ -324,6 +324,52 @@ impl HookFlags {
     }
 }
 
+/// How a worktree removal runs, shared by `wt remove` and `wt step prune`.
+///
+/// Each flag means the same thing for one removal as for a bulk one, so prune
+/// flattens exactly this set and stays flag-for-flag with `wt remove`. Flags
+/// that only make sense for named targets (`-D`, `--force`, positional
+/// branches) stay on `RemoveArgs`.
+#[derive(Args)]
+pub(crate) struct RemovalFlags {
+    /// Keep branch after removal
+    #[arg(long = "no-delete-branch", overrides_with = "delete_branch")]
+    pub(crate) no_delete_branch: bool,
+
+    /// Delete branch after removal (overrides config `[remove] delete-branch = false`)
+    #[arg(long = "delete-branch", overrides_with = "no_delete_branch")]
+    pub(crate) delete_branch: bool,
+
+    /// Run removal in foreground (block until complete)
+    #[arg(long)]
+    pub(crate) foreground: bool,
+
+    /// Kill processes started in the worktree \[experimental\]
+    ///
+    /// Before removal, terminate processes whose working directory is under
+    /// the worktree — dev servers, watchers, language servers. Processes
+    /// holding a controlling terminal (interactive shells, terminal editors)
+    /// are left alone. Unix only.
+    #[arg(long)]
+    pub(crate) reap: bool,
+
+    #[command(flatten)]
+    pub(crate) hooks: HookFlags,
+}
+
+impl RemovalFlags {
+    /// Whether removals delete the branch: `--[no-]delete-branch` when given,
+    /// otherwise `[remove] delete-branch` (default true).
+    pub(crate) fn delete_branch(
+        &self,
+        config: &worktrunk::config::UserConfig,
+        project: Option<&worktrunk::config::ProjectId>,
+    ) -> bool {
+        crate::commands::flag_pair(self.delete_branch, self.no_delete_branch)
+            .unwrap_or_else(|| config.remove(project).delete_branch())
+    }
+}
+
 #[derive(Args)]
 pub(crate) struct SwitchArgs {
     /// Branch, worktree path, shortcut, or PR/MR URL
@@ -507,33 +553,12 @@ pub(crate) struct RemoveArgs {
     #[arg(add = crate::completion::local_branches_completer(), value_parser = crate::cli::non_empty_branch)]
     pub(crate) branches: Vec<String>,
 
-    /// Keep branch after removal
-    #[arg(long = "no-delete-branch", overrides_with = "delete_branch")]
-    pub(crate) no_delete_branch: bool,
-
-    /// Delete branch after removal (overrides config `[remove] delete-branch = false`)
-    #[arg(long = "delete-branch", overrides_with = "no_delete_branch")]
-    pub(crate) delete_branch: bool,
+    #[command(flatten)]
+    pub(crate) removal: RemovalFlags,
 
     /// Delete unmerged branches
     #[arg(short = 'D', long = "force-delete")]
     pub(crate) force_delete: bool,
-
-    /// Run removal in foreground (block until complete)
-    #[arg(long)]
-    pub(crate) foreground: bool,
-
-    /// Kill processes started in the worktree \[experimental\]
-    ///
-    /// Before removal, terminate processes whose working directory is under
-    /// the worktree — dev servers, watchers, language servers. Processes
-    /// holding a controlling terminal (interactive shells, terminal editors)
-    /// are left alone. Unix only.
-    #[arg(long)]
-    pub(crate) reap: bool,
-
-    #[command(flatten)]
-    pub(crate) hooks: HookFlags,
 
     /// Force worktree removal
     ///
@@ -2287,7 +2312,7 @@ ff = true          # Fast-forward merge (--no-ff to create a merge commit instea
 
 ### Remove
 
-Persistent flag values for `wt remove`. Override on command line as needed.
+Persistent flag values for `wt remove` and `wt step prune`. Override on command line as needed.
 
 ```toml
 [remove]

@@ -148,9 +148,6 @@ Options:
       --delete-branch
           Delete branch after removal (overrides config [remove] delete-branch = false)
 
-  -D, --force-delete
-          Delete unmerged branches
-
       --foreground
           Run removal in foreground (block until complete)
 
@@ -160,6 +157,9 @@ Options:
           Before removal, terminate processes whose working directory is under the worktree — dev
           servers, watchers, language servers. Processes holding a controlling terminal (interactive
           shells, terminal editors) are left alone. Unix only.
+
+  -D, --force-delete
+          Delete unmerged branches
 
   -f, --force
           Force worktree removal

@@ -827,6 +827,8 @@ Locked worktrees, worktrees with uncommitted changes, worktrees containing anoth
 
 Prune removes worktrees concurrently, so hooks that write shared resources must coordinate those writes.
 
+As with `wt remove`, `--no-delete-branch` or `[remove] delete-branch = false` keeps each removed worktree's branch, so integrated branches without a worktree are left alone; `--delete-branch` overrides the config for one run.
+
 ### Min-age guard
 
 Candidates younger than `--min-age` (default: 1 day) are skipped, so a worktree just created from the default branch isn't removed for looking "merged" (its branch points at the same commit). A worktree's age is its creation time; a branch with no worktree takes its age from its reflog. A branch with no reflog, which is common in bare repositories, can look new again after Git maintenance or a branch deletion, and is then skipped until `--min-age` passes.
@@ -870,8 +872,21 @@ Options:
 
           [default: 1d]
 
+      --no-delete-branch
+          Keep branch after removal
+
+      --delete-branch
+          Delete branch after removal (overrides config [remove] delete-branch = false)
+
       --foreground
           Run removal in foreground (block until complete)
+
+      --reap
+          Kill processes started in the worktree [experimental]
+
+          Before removal, terminate processes whose working directory is under the worktree — dev
+          servers, watchers, language servers. Processes holding a controlling terminal (interactive
+          shells, terminal editors) are left alone. Unix only.
 
       --format <FORMAT>
           Output format
@@ -881,6 +896,10 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+
+Automation:
+      --no-hooks
+          Skip hooks
 ```
 
 ## wt step relocate

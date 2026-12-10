@@ -285,7 +285,7 @@
     },
     "RemoveConfig": {
       "additionalProperties": false,
-      "description": "Configuration for the `wt remove` command",
+      "description": "Configuration for `wt remove` and `wt step prune`",
       "properties": {
         "delete-branch": {
           "description": "Delete the branch after removing the worktree (default: true)",
@@ -684,8 +684,7 @@
       "type": "object"
     },
     "remove": {
-      "$ref": "#/$defs/RemoveConfig",
-      "description": "Configuration for the `wt remove` command"
+      "$ref": "#/$defs/RemoveConfig"
     },
     "skip-commit-generation-prompt": {
       "description": "Skip the first-run commit generation prompt",

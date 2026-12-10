@@ -375,9 +375,9 @@ fn handle_step_command(
         StepCommand::Prune {
             dry_run,
             min_age,
-            foreground,
+            removal,
             format,
-        } => step_prune(dry_run, yes, &min_age, foreground, format),
+        } => step_prune(dry_run, yes, &min_age, &removal, format),
         StepCommand::Relocate {
             branches,
             dry_run,
