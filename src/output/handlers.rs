@@ -955,9 +955,12 @@ fn print_switch_message_if_changed(
     let Ok(repo) = Repository::at(main_path) else {
         return Ok(());
     };
-    let Ok(Some(dest_branch)) = repo.worktree_at(main_path).branch() else {
-        return Ok(());
-    };
+    // A detached primary worktree still needs the warning: the caller's
+    // directory is gone either way. Label it the way `wt switch` does.
+    let dest_branch = repo
+        .worktree_at(main_path)
+        .branch()?
+        .unwrap_or_else(|| "detached worktree".to_string());
 
     let logical_path = super::to_logical_path(main_path);
     let path_display = format_path_for_display(&logical_path);
