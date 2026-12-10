@@ -31,7 +31,7 @@
     },
     "CommitConfig": {
       "additionalProperties": false,
-      "description": "Configuration for the `wt step commit` command\n\nAlso used by `wt merge` for shared settings like `stage`.",
+      "description": "Configuration for `wt step commit`, `wt step squash`, and `wt merge`",
       "properties": {
         "generation": {
           "anyOf": [
@@ -41,8 +41,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "LLM commit message generation settings\n\nNested under `[commit.generation]` in TOML."
+          ]
         },
         "stage": {
           "anyOf": [
@@ -329,8 +328,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Configuration for `wt step copy-ignored`."
+          ]
         }
       },
       "type": "object"
@@ -354,8 +352,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Picker settings for the interactive selector"
+          ]
         }
       },
       "type": "object"
@@ -554,16 +551,13 @@
       "type": "object"
     },
     "commit": {
-      "$ref": "#/$defs/CommitConfig",
-      "description": "Configuration for the `wt step commit` command (also used by merge)"
+      "$ref": "#/$defs/CommitConfig"
     },
     "list": {
-      "$ref": "#/$defs/ListConfig",
-      "description": "Configuration for the `wt list` command"
+      "$ref": "#/$defs/ListConfig"
     },
     "merge": {
-      "$ref": "#/$defs/MergeConfig",
-      "description": "Configuration for the `wt merge` command"
+      "$ref": "#/$defs/MergeConfig"
     },
     "post-commit": {
       "anyOf": [
@@ -696,12 +690,10 @@
       "type": "boolean"
     },
     "step": {
-      "$ref": "#/$defs/StepConfig",
-      "description": "Configuration for `wt step` subcommands"
+      "$ref": "#/$defs/StepConfig"
     },
     "switch": {
-      "$ref": "#/$defs/SwitchConfig",
-      "description": "Configuration for the `wt switch` command"
+      "$ref": "#/$defs/SwitchConfig"
     },
     "worktree-path": {
       "description": "Worktree path template",

@@ -619,15 +619,12 @@ pub struct UserConfig {
     )]
     pub worktree_path: Option<String>,
 
-    /// Configuration for the `wt list` command
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub list: sections::ListConfig,
 
-    /// Configuration for the `wt step commit` command (also used by merge)
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub commit: sections::CommitConfig,
 
-    /// Configuration for the `wt merge` command
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub merge: sections::MergeConfig,
 
@@ -635,11 +632,9 @@ pub struct UserConfig {
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub remove: sections::RemoveConfig,
 
-    /// Configuration for the `wt switch` command
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub switch: sections::SwitchConfig,
 
-    /// Configuration for `wt step` subcommands
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub step: sections::StepConfig,
 
