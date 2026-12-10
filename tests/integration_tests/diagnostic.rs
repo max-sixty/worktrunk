@@ -1417,3 +1417,36 @@ fn truncate_details_section(result: &mut String, title: &str, placeholder: &str)
         );
     }
 }
+
+/// A background hook pipeline must not inherit `WORKTRUNK_VERBOSE`: its
+/// `wt hook run-pipeline` child would re-open the repo-wide trace files at
+/// level 2 and truncate the trace the parent command just wrote.
+#[rstest]
+fn test_worktrunk_verbose_env_not_inherited_by_background_hooks(repo: TestRepo) {
+    repo.write_test_config("post-start = \"echo ran > bg-hook-ran.txt\"\n");
+    let trace_log = repo.root_path().join(".git/wt/logs/trace.log");
+    let _ = fs::remove_dir_all(repo.root_path().join(".git/wt/logs"));
+
+    let out = repo
+        .wt_command()
+        .args(["hook", "post-start", "--yes"])
+        .env("WORKTRUNK_VERBOSE", "2")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("wt hook post-start");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parent_trace = fs::read_to_string(&trace_log).expect("parent trace.log");
+
+    // The pipeline child starts logging before it runs its hook, so once the
+    // hook's marker exists any truncation has already happened.
+    worktrunk::testing::wait_for_file(&repo.root_path().join("bg-hook-ran.txt"));
+    let after = fs::read_to_string(&trace_log).expect("trace.log after hook");
+    assert_eq!(
+        after, parent_trace,
+        "the background pipeline rewrote the parent's trace.log"
+    );
+}
