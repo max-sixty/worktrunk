@@ -358,6 +358,8 @@ fn test_help_description_no_subcommand() {
     );
 }
 
+/// An unknown name is a custom subcommand, so the flag is its argument and wt
+/// reports the missing command rather than describing it.
 #[test]
 fn test_help_description_unknown_command() {
     let output = wt_command()
@@ -365,10 +367,13 @@ fn test_help_description_unknown_command() {
         .output()
         .expect("failed to run wt --help-description");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(!output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("Unknown command"),
-        "Expected unknown command error, got: {stderr}"
+        stderr.contains("unrecognized subcommand 'nonexistent'"),
+        "Expected unrecognized subcommand error, got: {stderr}"
     );
 }
 

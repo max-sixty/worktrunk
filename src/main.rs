@@ -755,13 +755,18 @@ fn parse_cli() -> Cli {
         config_overrides,
         alias_help_context,
         subcommand,
+        external_subcommand_index,
         ..
     } = parse_early_globals(std::env::args_os());
     apply_global_options(directory, config, config_overrides);
 
     // Handle --help with pager before clap processes it.
     // Exits the process on a help/version/doc request; otherwise returns.
-    help::maybe_handle_help_with_pager(alias_help_context, subcommand.as_deref());
+    help::maybe_handle_help_with_pager(
+        alias_help_context,
+        subcommand.as_deref(),
+        external_subcommand_index,
+    );
 
     let cmd = cli::build_command();
     let matches = cmd

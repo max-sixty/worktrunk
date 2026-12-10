@@ -185,16 +185,30 @@ fn take_global_options(reference: &str, kept: &mut bool) -> String {
 /// under the Aliases section for `wt step --help`. `subcommand` is the command
 /// the doc-generation entry points below render, taken from clap rather than
 /// re-scanned here, so `wt.exe`, a renamed binary, or `wt -C <path> list
-/// --print-schema` all name the same thing.
+/// --print-schema` all name the same thing. `external_subcommand_index`, from
+/// the same pass, marks where a custom subcommand's own arguments begin.
 pub fn maybe_handle_help_with_pager(
     alias_help_context: Option<crate::commands::HelpContext>,
     subcommand: Option<&str>,
+    external_subcommand_index: Option<usize>,
 ) {
     let args_os: Vec<OsString> = std::env::args_os().collect();
-    let args: Vec<String> = args_os
+    let all_args: Vec<String> = args_os
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    // The flags below are matched by hand rather than declared to clap, so
+    // only the words wt parses itself count: after `--`, or from an external
+    // subcommand's name on, every word belongs to the command being run
+    // (`wt step for-each -- tool --print-schema`).
+    let own_args_end = all_args
+        .iter()
+        .position(|a| a == "--")
+        .into_iter()
+        .chain(external_subcommand_index)
+        .min()
+        .unwrap_or(all_args.len());
+    let args = &all_args[..own_args_end];
 
     // --help uses pager, -h prints directly (git convention)
     let use_pager = args.iter().any(|a| a == "--help");
@@ -238,6 +252,7 @@ pub fn maybe_handle_help_with_pager(
                     a.clone()
                 }
             })
+            .chain(all_args[own_args_end..].iter().cloned())
             .collect();
 
         if let Err(err) = cmd.try_get_matches_from_mut(filtered_args)

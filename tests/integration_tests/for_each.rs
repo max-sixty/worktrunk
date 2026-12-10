@@ -781,3 +781,34 @@ fn test_for_each_json_with_failure(repo: TestRepo) {
         assert_eq!(item["error"], "exit code 1");
     }
 }
+
+/// The hidden doc-generation flags belong to wt only before `--`; after it,
+/// they're arguments of the command for-each runs.
+#[rstest]
+#[case("--print-schema")]
+#[case("--help-description")]
+#[case("--help-page")]
+#[case("--help-md")]
+fn test_for_each_passes_doc_flags_to_the_command(repo: TestRepo, #[case] flag: &str) {
+    let output = repo
+        .wt_command()
+        .args([
+            "step",
+            "for-each",
+            "--",
+            "git",
+            "rev-parse",
+            "--sq-quote",
+            flag,
+        ])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stdout.contains(&format!("'{flag}'")) || stderr.contains(&format!("'{flag}'")),
+        "for-each should have run git with {flag}; stdout: {stdout}; stderr: {stderr}"
+    );
+}
