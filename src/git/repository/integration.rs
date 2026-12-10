@@ -799,7 +799,7 @@ impl Repository {
     }
 
     /// Resolve a ref to its commit SHA, skipping git when the input already
-    /// looks like a 40-char hex SHA.
+    /// looks like a full hex SHA (SHA-1 or SHA-256).
     pub(super) fn resolve_to_commit_sha(&self, r: &str) -> anyhow::Result<String> {
         if is_hex_commit_sha(r) {
             return Ok(r.to_string());
@@ -956,10 +956,10 @@ impl Repository {
     }
 }
 
-/// Returns true when `s` is a 40-character hex string — the canonical form
-/// of a git commit SHA-1.
+/// Returns true when `s` is a full hex object name — 40 characters for a
+/// SHA-1 repository, 64 for a SHA-256 one.
 fn is_hex_commit_sha(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -1055,6 +1055,13 @@ mod hex_sha_tests {
     fn detects_full_hex_sha() {
         assert!(is_hex_commit_sha(
             "273f078bd20a09f1a524aae48fcb1771ceac9b5d"
+        ));
+    }
+
+    #[test]
+    fn detects_full_sha256() {
+        assert!(is_hex_commit_sha(
+            "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"
         ));
     }
 
