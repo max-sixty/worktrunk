@@ -217,7 +217,6 @@ jobs:
           # need the signed zip's digest. dist builds the last two from this
           # build's manifest, which still holds the unsigned zip's.
           digest=$(sha256sum "target/distrib/$zip" | cut -d' ' -f1)
-          # cargo-dist's own checksum format.
           echo "$digest *$zip" > "target/distrib/$zip.sha256"
           jq --arg zip "$zip" --arg digest "$digest" \
             '.artifacts[$zip].checksums.sha256 = $digest' dist-manifest.json > dist-manifest.json.tmp
