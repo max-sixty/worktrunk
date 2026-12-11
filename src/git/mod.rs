@@ -50,6 +50,7 @@ mod diff;
 mod error;
 pub(crate) use error::error_chain_message;
 pub mod fsmonitor;
+pub mod merge_tree_probe;
 mod parse;
 #[cfg(unix)]
 pub mod reap;

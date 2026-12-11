@@ -16,8 +16,7 @@
 //! read/write/clear mechanics, torn-write semantics, and the
 //! user-initiated clear error policy.
 
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::Repository;
 use super::integration::MergeProbeResult;
@@ -73,25 +72,23 @@ pub(super) fn merge_conflicts(repo: &Repository, sha1: &str, sha2: &str) -> Opti
     cache::read(repo, KIND_MERGE_TREE_CONFLICTS, &symmetric_key(sha1, sha2))
 }
 
-/// Path of the persistent conflict bit for this SHA pair.
-///
-/// The merge-tree supervisor writes this file itself, so a probe abandoned
-/// by process exit still leaves the result `run_merge_tree` would have stored.
-#[cfg(unix)]
-pub(super) fn merge_conflicts_path(repo: &Repository, sha1: &str, sha2: &str) -> PathBuf {
-    cache::cache_dir(repo, KIND_MERGE_TREE_CONFLICTS).join(symmetric_key(sha1, sha2))
+/// Directory holding the persistent conflict bits.
+pub(crate) fn merge_conflicts_dir(repo: &Repository) -> PathBuf {
+    cache::cache_dir(repo, KIND_MERGE_TREE_CONFLICTS)
 }
 
 /// Store a `has_merge_conflicts_by_sha(sha1, sha2)` result, triggering an LRU
 /// sweep if the per-kind entry bound is exceeded.
 pub(super) fn put_merge_conflicts(repo: &Repository, sha1: &str, sha2: &str, value: bool) {
-    cache::write_with_lru(
-        repo,
-        KIND_MERGE_TREE_CONFLICTS,
-        &symmetric_key(sha1, sha2),
-        &value,
-        MAX_ENTRIES_PER_KIND,
-    );
+    put_merge_conflicts_in(&merge_conflicts_dir(repo), sha1, sha2, value);
+}
+
+/// [`put_merge_conflicts`] into a directory from [`merge_conflicts_dir`]. The
+/// merge-tree supervisor uses it, so it doesn't have to discover the repository
+/// (see [`crate::git::merge_tree_probe`]).
+pub(crate) fn put_merge_conflicts_in(dir: &Path, sha1: &str, sha2: &str, value: bool) {
+    cache::write_json(&dir.join(symmetric_key(sha1, sha2)), &value);
+    cache::sweep_lru(dir, MAX_ENTRIES_PER_KIND);
 }
 
 // merge-add probe (asymmetric)

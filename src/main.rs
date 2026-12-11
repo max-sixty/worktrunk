@@ -1169,6 +1169,23 @@ fn main() {
     // WORKTRUNK_TEST_MOCK_CONFIG_DIR; see `worktrunk::testing::mock_stub`.
     worktrunk::testing::mock_stub::maybe_run();
 
+    // The hidden merge-tree supervisor runs once per uncached `wt list` probe,
+    // so it dispatches here, before clap, and skips everything below: signal
+    // setup, the thread pool, logging, repository discovery and config. wt
+    // spawns it only as `wt _merge-tree-probe …`, with no global options. See
+    // `worktrunk::git::merge_tree_probe`.
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args
+            .next()
+            .is_some_and(|arg| arg == worktrunk::git::merge_tree_probe::SUBCOMMAND)
+        {
+            let args: Vec<_> = args.collect();
+            std::process::exit(worktrunk::git::merge_tree_probe::run(&args));
+        }
+    }
+    worktrunk::git::merge_tree_probe::enable();
+
     // Initialize the Unix signal-receiving process owner before other threads
     // exist, and capture startup state: the working directory
     // (used by shell_exec to resolve relative `GIT_*` path variables
