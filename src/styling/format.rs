@@ -324,7 +324,7 @@ fn format_bash_with_gutter_impl(
         "operator", // Operators like &&, ||, |, $, -
         "comment",  // Comments
         "number",   // Numbers
-        "variable", // Variables
+        "property", // Variables ($VAR): tree-sitter-bash captures them as @property
         "constant", // Constants/flags
     ];
 
@@ -667,6 +667,16 @@ mod tests {
         );
     }
 
+    /// A `$VAR` reference renders in the variable style (dim yellow).
+    /// tree-sitter-bash captures it as `@property`, so the highlight names must
+    /// request `property` for the capture to reach `bash_token_style`.
+    #[test]
+    #[cfg(feature = "syntax-highlighting")]
+    fn test_format_bash_with_gutter_highlights_variables() {
+        let out = format_bash_with_gutter_at_width("echo $HOME", 80, LineFit::Wrap);
+        assert!(out.contains("\u{1b}[33mHOME"), "{out:?}");
+    }
+
     /// `LineFit::Chop` truncates an over-wide line to a single gutter line ending in
     /// a dimmed ellipsis (one trailing reset, no full-brightness `…`); `LineFit::Wrap`
     /// of the same content spills onto continuation lines instead. A line that fits
@@ -707,7 +717,7 @@ mod tests {
         let cmd = "echo 'line1' &&\necho 'line2' &&\necho 'line3'";
 
         let highlight_names = vec![
-            "function", "keyword", "string", "operator", "comment", "number", "variable",
+            "function", "keyword", "string", "operator", "comment", "number", "property",
             "constant",
         ];
 
