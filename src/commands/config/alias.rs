@@ -189,12 +189,7 @@ fn format_routing_summary(opts: &AliasOptions) -> Option<String> {
         lines.push_str(&format!("# bound: {bound}\n"));
     }
     if !opts.positional_args.is_empty() {
-        let args = opts
-            .positional_args
-            .iter()
-            .map(|a| shell_escape::unix::escape(a.into()).into_owned())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let args = worktrunk::shell_exec::shell_join(&opts.positional_args);
         lines.push_str(&format!("# args: {args}\n"));
     }
     Some(lines)
