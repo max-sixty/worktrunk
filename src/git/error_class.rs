@@ -455,9 +455,90 @@ mod tests {
     }
 
     #[test]
-    fn config_read_failures_stay_unclassified() {
-        use crate::config::LoadError;
+    fn each_error_type_maps_to_its_category() {
+        use super::super::error::RefType;
+        use crate::config::{ConfigError, ConfigParseError, LoadError, TemplateExpandError};
+        let parse = || {
+            ConfigParseError::approvals(
+                std::path::Path::new("/x/approvals.toml"),
+                std::io::Error::other("expected `=`"),
+            )
+        };
+        let env = || LoadError::Env {
+            err: "invalid WORKTRUNK_LIST__FULL".into(),
+            vars: Vec::new(),
+        };
+
+        let llm = GitError::LlmCommandFailed {
+            command: "llm".into(),
+            error: "exit code 1".into(),
+            reproduction_command: None,
+        };
+        assert_eq!(anyhow::Error::from(llm).class(), UserCommandFailed.into());
+        let parse_git = GitError::ParseError {
+            message: "unexpected git output".into(),
+        };
+        assert_eq!(
+            anyhow::Error::from(parse_git).class(),
+            ErrorCode::GitFailed.into()
+        );
+        let cli = GitError::CliApiError {
+            ref_type: RefType::Pr,
+            message: "gh api failed".into(),
+            stderr: String::new(),
+            hint: None,
+        };
+        assert_eq!(anyhow::Error::from(cli).class(), ExternalFailed.into());
+
+        // A config or template the user wrote is invalid.
+        let invalid: Vec<anyhow::Error> = vec![
+            parse().into(),
+            ConfigError::Parse(parse()).into(),
+            ConfigError::Load(env()).into(),
+            env().into(),
+            LoadError::CliOverride {
+                err: "invalid --config-set".into(),
+                overrides: Vec::new(),
+            }
+            .into(),
+            TemplateExpandError {
+                message: "undefined value".into(),
+                source_line: None,
+                available_vars: Vec::new(),
+                suggestion: None,
+            }
+            .into(),
+            minijinja::Error::new(minijinja::ErrorKind::UndefinedError, "x").into(),
+            #[cfg(feature = "cli")]
+            clap::Error::new(clap::error::ErrorKind::InvalidValue).into(),
+        ];
+        for err in invalid {
+            assert_eq!(err.class(), InvalidInput.into(), "{err}");
+        }
+
+        // Reading, locking or writing a config file can fail for reasons
+        // outside the user's input.
+        let lock = ConfigError::Message("Failed to lock user config".into());
+        assert_eq!(anyhow::Error::from(lock).class(), Unclassified.into());
         let read = LoadError::Validation("Failed to read user config @ ~/x: denied".into());
         assert_eq!(anyhow::Error::from(read).class(), Unclassified.into());
+    }
+
+    #[test]
+    fn a_categorized_error_under_a_foreign_wrapper_keeps_its_class() {
+        #[derive(Debug)]
+        struct Wrapper(anyhow::Error);
+        impl fmt::Display for Wrapper {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("wrapped")
+            }
+        }
+        impl std::error::Error for Wrapper {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&*self.0)
+            }
+        }
+        let err = anyhow::Error::from(Wrapper(InvalidInput.error("Nothing to commit").into()));
+        assert_eq!(err.class(), InvalidInput.into());
     }
 }

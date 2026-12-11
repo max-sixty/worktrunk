@@ -2750,6 +2750,10 @@ mod tests {
             format!("{}", WorktrunkError::AlreadyDisplayed { exit_code: 1 }),
             ""
         );
+        assert_eq!(
+            WorktrunkError::AlreadyDisplayed { exit_code: 1 }.render(),
+            ""
+        );
     }
 
     // An unnamed hook failure renders its template through `format_bash_with_gutter`,

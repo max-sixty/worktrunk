@@ -374,6 +374,14 @@ fn integration_errors_render() {
             .render(),
         ),
         (
+            "rebase failed",
+            GitError::RebaseFailed {
+                target_branch: "main".into(),
+                error: "fatal: invalid upstream 'main'".into(),
+            }
+            .render(),
+        ),
+        (
             "conflicting changes",
             GitError::ConflictingChanges {
                 target_branch: "main".into(),

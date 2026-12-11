@@ -6628,6 +6628,37 @@ fn test_switch_pr_gitea_deleted_fork(#[from(repo_with_remote)] repo: TestRepo) {
     });
 }
 
+/// A PR whose base repository is null is a Gitea API fault, reported before the
+/// head repository is read.
+#[rstest]
+fn test_switch_pr_gitea_null_base_repo(#[from(repo_with_remote)] repo: TestRepo) {
+    repo.run_git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://gitea.example.com/owner/test-repo.git",
+    ]);
+
+    let tea_response = r#"{
+        "title": "Null base PR",
+        "user": {"login": "alice"},
+        "state": "open",
+        "draft": false,
+        "head": {"label": "feature", "ref": "feature", "repo": null},
+        "base": {"label": "main", "ref": "main", "repo": null},
+        "html_url": "https://gitea.example.com/owner/test-repo/pulls/101"
+    }"#;
+
+    let mock_bin = setup_mock_tea(&repo, "200 OK", tea_response);
+
+    let settings = setup_snapshot_settings(&repo);
+    settings.bind(|| {
+        let mut cmd = make_snapshot_cmd(&repo, "switch", &["pr:101"], None);
+        configure_mock_cli_env(&mut cmd, &mock_bin);
+        assert_cmd_snapshot!("switch_pr_gitea_null_base_repo", cmd);
+    });
+}
+
 /// An unauthenticated request reaches the user as Gitea's own message, which
 /// names the remedy a paraphrase would have restated.
 #[rstest]
@@ -8163,6 +8194,64 @@ fn test_switch_mr_fork_target_project_fetch_error(#[from(repo_with_remote)] repo
         assert_cmd_snapshot!("switch_mr_fork_target_project_fetch_error", cmd);
     });
 }
+
+/// A fork MR whose project lookups lack a URL wt needs to set up the branch
+/// says which one is missing.
+#[rstest]
+#[case::source_url("source_url", "{}", GITLAB_UPSTREAM_PROJECT)]
+#[case::target_url("target_url", GITLAB_FORK_PROJECT, "{}")]
+#[case::target_remote(
+    "target_remote",
+    GITLAB_FORK_PROJECT,
+    r#"{"http_url_to_repo": "https://gitlab.com/elsewhere/test-repo.git"}"#
+)]
+fn test_switch_mr_fork_project_url_missing(
+    #[from(repo_with_remote)] repo: TestRepo,
+    #[case] name: &str,
+    #[case] source_project: &str,
+    #[case] target_project: &str,
+) {
+    repo.run_git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://gitlab.com/owner/test-repo.git",
+    ]);
+
+    let mr_response = r#"{
+        "title": "Add feature fix for edge case",
+        "author": {"username": "contributor"},
+        "state": "opened",
+        "draft": false,
+        "source_branch": "feature-fix",
+        "source_project_id": 456,
+        "target_project_id": 123,
+        "web_url": "https://gitlab.com/owner/test-repo/-/merge_requests/42"
+    }"#;
+
+    let mock_bin = repo.root_path().join("mock-bin");
+    fs::create_dir_all(&mock_bin).unwrap();
+    MockConfig::new("glab")
+        .version("glab version 1.40.0 (mock)")
+        .command(
+            "api projects/:id/merge_requests/42",
+            MockResponse::output(mr_response),
+        )
+        .command("api projects/456", MockResponse::output(source_project))
+        .command("api projects/123", MockResponse::output(target_project))
+        .command("_default", MockResponse::exit(1))
+        .write(&mock_bin);
+
+    let settings = setup_snapshot_settings(&repo);
+    settings.bind(|| {
+        let mut cmd = make_snapshot_cmd(&repo, "switch", &["mr:42"], None);
+        configure_mock_cli_env(&mut cmd, &mock_bin);
+        assert_cmd_snapshot!(format!("switch_mr_fork_missing_{name}"), cmd);
+    });
+}
+
+const GITLAB_FORK_PROJECT: &str = r#"{"ssh_url_to_repo": "git@gitlab.com:contributor/test-repo.git", "http_url_to_repo": "https://gitlab.com/contributor/test-repo.git"}"#;
+const GITLAB_UPSTREAM_PROJECT: &str = r#"{"ssh_url_to_repo": "git@gitlab.com:owner/test-repo.git", "http_url_to_repo": "https://gitlab.com/owner/test-repo.git"}"#;
 
 /// A `glab api projects/<id>` response that isn't the expected shape names the
 /// project it came from, the same as the MR parse arm above it.
