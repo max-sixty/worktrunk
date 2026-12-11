@@ -1000,10 +1000,14 @@ fn format_stream_bounded(bytes: &[u8], prefix: &str) -> Vec<String> {
 /// own process group and [`kill_timed_out_tree`] signals the group.
 ///
 /// Isolating the group costs the kernel's tty broadcast: a Ctrl-C no longer reaches a
-/// timed child directly, so the user waits out the remaining timeout instead of
-/// interrupting it. That is bounded by the timeout the caller chose (seconds), whereas
-/// the orphan the alternative leaves behind — kill the child, stop waiting on the
-/// readers — holds a pipe for as long as its own operation takes, once per spawn.
+/// timed child, only wt. This function takes no foreground signal lease, so wt's idle
+/// default disposition ends it at once, and the timed tree — whose teardown wt was
+/// going to perform — is orphaned and runs until its own operation ends (for an
+/// unreachable `ls-remote`, the helper's full `connect()` wait). That is the price of
+/// bounding the uninterrupted case: without the group, Ctrl-C would reach the whole
+/// tree, but an expired timeout could kill only the child, leaving its helper to hold
+/// the readers until it exits or, if they stopped waiting, to be orphaned on every
+/// such spawn.
 fn run_with_timeout_impl(
     cmd: &mut Command,
     timeout: std::time::Duration,
@@ -1810,8 +1814,9 @@ impl Cmd {
     /// are interactive and should not be time-limited.
     ///
     /// A timed command runs in its own process group so expiry can tear down
-    /// its whole tree, which also means Ctrl-C no longer reaches it — see
-    /// `run_with_timeout_impl` for both halves of that.
+    /// its whole tree, which also means Ctrl-C reaches only wt: wt exits and the
+    /// timed tree is left running — see `run_with_timeout_impl` for both halves
+    /// of that.
     pub fn timeout(mut self, duration: std::time::Duration) -> Self {
         self.timeout = Some(duration);
         self
