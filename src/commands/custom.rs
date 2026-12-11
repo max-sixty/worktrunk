@@ -179,7 +179,7 @@ fn run_custom(path: &Path, args: &[OsString], working_dir: Option<&Path>) -> Res
     };
     trace.complete(status.success());
     if let Some(signal) = cancellation {
-        return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
+        return Err(WorktrunkError::Interrupted { signal }.into());
     }
 
     if status.success() {
@@ -195,11 +195,7 @@ fn run_custom(path: &Path, args: &[OsString], working_dir: Option<&Path>) -> Res
     // error line.
     #[cfg(unix)]
     if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
-        return Err(WorktrunkError::Interrupted {
-            signal: sig,
-            hint: None,
-        }
-        .into());
+        return Err(WorktrunkError::Interrupted { signal: sig }.into());
     }
 
     let exit = WorktrunkError::from_child_status(&status, None);
@@ -333,7 +329,7 @@ mod tests {
             .downcast_ref::<WorktrunkError>()
             .expect("signal should surface as WorktrunkError::Interrupted");
         match wt_err {
-            WorktrunkError::Interrupted { signal, hint: None } => {
+            WorktrunkError::Interrupted { signal } => {
                 assert_eq!(*signal, 15);
                 // The shell-style convention is 128 + signal.
                 assert_eq!(err.exit_status(), 143);

@@ -94,43 +94,6 @@ fn test_removal_shell_activation_advice(
     });
 }
 
-/// A PowerShell profile query that INT/TERM cancels while removal computes its
-/// change-directory warning stops the command before that warning or any
-/// activation hint.
-#[cfg(unix)]
-#[rstest]
-#[case::sigint("INT", 130)]
-#[case::sigterm("TERM", 143)]
-fn test_remove_stops_after_cancelled_powershell_query(
-    mut repo: TestRepo,
-    #[case] signal: &str,
-    #[case] exit_code: i32,
-) {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::CommandExt;
-
-    repo.setup_mock_ci_tools_unauthenticated();
-    let pwsh = repo.mock_bin_path().unwrap().join("pwsh");
-    fs::write(&pwsh, format!("#!/bin/sh\nkill -{signal} $$\n")).unwrap();
-    fs::set_permissions(&pwsh, fs::Permissions::from_mode(0o755)).unwrap();
-    let worktree_path = repo.add_worktree("feature");
-
-    let mut cmd = repo.wt_command();
-    cmd.env("WORKTRUNK_TEST_PARENT_SHELL", "pwsh")
-        .arg0("wt")
-        .args(["remove", "--foreground", "--yes"])
-        .current_dir(&worktree_path);
-    let output = cmd.output().unwrap();
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        crate::common::shell_exit_code(&output.status),
-        Some(exit_code),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("cannot change directory"), "{stderr}");
-}
-
 /// Installation advice must use the installer's wrapper-aware state: a
 /// legacy fish wrapper needs migration, while current fish/Nushell wrappers
 /// need activation. Exercise the real installer and removal output together.
@@ -1384,7 +1347,7 @@ fn test_remove_continues_after_execution_failures(
 }
 
 /// Cancellation retains completed removals in JSON and stops the batch before
-/// its next worktree. The hook signals its own shell, never the test process.
+/// its next worktree. The hook signals wt, as a supervisor would.
 #[cfg(unix)]
 #[rstest]
 #[case::sigint("INT", 130)]
@@ -1394,7 +1357,7 @@ fn test_remove_interrupt_stops_batch(
     #[case] signal: &str,
     #[case] exit_code: i32,
 ) {
-    let hook = format!("if [ '{{{{ branch }}}}' = interrupted ]; then kill -{signal} $$; fi");
+    let hook = format!("if [ '{{{{ branch }}}}' = interrupted ]; then kill -{signal} $PPID; fi");
     repo.write_project_config(&format!("pre-remove = {hook:?}"));
     repo.commit("Add interrupting pre-remove hook");
     let completed = repo.add_worktree("completed");
@@ -1472,132 +1435,49 @@ fn test_remove_ctrl_c_caught_by_hook_stops_batch(mut repo: TestRepo, #[case] hoo
     );
 }
 
-/// Signals from Git commands cancel removal just like hook signals. The hook
-/// arms the shim only after validation has succeeded, except in the
-/// validation case, which arms it before `wt` starts; everything except the
-/// selected Git boundary delegates to real Git.
+/// A Git child that a signal killed fails its target, like any Git failure:
+/// the target is kept and later targets are still removed.
 #[cfg(unix)]
 #[rstest]
-#[case::validation_status("validation", true, false, "TERM", 143)]
-#[case::validation_worktree_list("worktree list", true, false, "TERM", 143)]
-#[case::validation_ref_snapshot("for-each-ref", true, false, "INT", 130)]
-#[case::status_foreground("status", true, false, "INT", 130)]
-#[case::status_background("status", false, false, "TERM", 143)]
-#[case::delete_foreground("delete", true, false, "TERM", 143)]
-#[case::delete_background("delete", false, false, "INT", 130)]
-#[case::detached_status_foreground("status", true, true, "TERM", 143)]
-fn test_remove_git_interrupt_stops_batch(
-    mut repo: TestRepo,
-    #[case] boundary: &str,
-    #[case] foreground: bool,
-    #[case] detached: bool,
-    #[case] signal: &str,
-    #[case] exit_code: i32,
-) {
+fn test_remove_killed_git_child_fails_its_target(mut repo: TestRepo) {
     use std::os::unix::fs::PermissionsExt;
 
-    repo.write_project_config("pre-remove = 'touch \"$WORKTRUNK_TEST_INTERRUPT_ARMED\"'");
-    repo.commit("Add hook arming the Git interrupt shim");
-    let interrupted = repo.add_worktree("interrupted");
+    let target = repo.add_worktree("target");
     let later = repo.add_worktree("later");
-    if detached {
-        repo.detach_head_in_worktree("interrupted");
-    }
-    let armed = repo.home_path().join("interrupt-armed");
-    let triggered = repo.home_path().join("interrupt-triggered");
-    assert!(!armed.exists() && !triggered.exists());
-    // Validation cases arm the shim before `wt` starts. "validation" ends the
-    // target's clean check; the others end the first matching Git command,
-    // the inventory reads validation shares across targets.
-    let validation = !matches!(boundary, "status" | "delete");
-    if validation {
-        fs::write(&armed, "").unwrap();
-    }
-
     let bin_dir = repo.home_path().join("git-wrapper");
     fs::create_dir_all(&bin_dir).unwrap();
     let git = bin_dir.join("git");
     let real_git = which::which("git").unwrap();
-    let real_git = shell_escape::unix::escape(real_git.to_string_lossy());
     fs::write(
         &git,
         format!(
             r#"#!/bin/sh
-if [ -f "$WORKTRUNK_TEST_INTERRUPT_ARMED" ]; then
-  if {{ [ "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" = status ] && [ "$1" = status ] && [ "$PWD" = "$WORKTRUNK_TEST_INTERRUPT_WORKTREE" ]; }} ||
-     {{ [ "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" = delete ] && [ "$1" = update-ref ] && [ "$3" = refs/heads/interrupted ]; }} ||
-     {{ [ ! -f "$WORKTRUNK_TEST_INTERRUPT_TRIGGERED" ] && [ "first:$1 $2" = "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" ]; }} ||
-     {{ [ ! -f "$WORKTRUNK_TEST_INTERRUPT_TRIGGERED" ] && [ "first:$1" = "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" ]; }}; then
-    touch "$WORKTRUNK_TEST_INTERRUPT_TRIGGERED"
-    kill "-$WORKTRUNK_TEST_INTERRUPT_SIGNAL" "$$"
-  fi
-fi
+if [ "$1" = status ] && [ "$PWD" = {target} ]; then kill -TERM $$; fi
 exec {real_git} "$@"
-"#
+"#,
+            target = shell_escape::unix::escape(target.to_string_lossy()),
+            real_git = shell_escape::unix::escape(real_git.to_string_lossy()),
         ),
     )
     .unwrap();
     fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut paths = vec![bin_dir];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
 
-    let mut cmd = repo.wt_command();
-    let mut paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
-    paths.insert(0, bin_dir);
-    cmd.env("PATH", std::env::join_paths(paths).unwrap());
-    cmd.arg("remove")
-        .arg(&interrupted)
-        .args(["later", "--yes", "--format=json"])
-        .env("WORKTRUNK_TEST_INTERRUPT_ARMED", &armed)
-        .env("WORKTRUNK_TEST_INTERRUPT_TRIGGERED", &triggered)
-        .env(
-            "WORKTRUNK_TEST_INTERRUPT_BOUNDARY",
-            match boundary {
-                "validation" => "status".to_string(),
-                "status" | "delete" => boundary.to_string(),
-                first => format!("first:{first}"),
-            },
-        )
-        .env("WORKTRUNK_TEST_INTERRUPT_SIGNAL", signal)
-        .env("WORKTRUNK_TEST_INTERRUPT_WORKTREE", &interrupted);
-    if foreground {
-        cmd.arg("--foreground");
-    }
-    let output = cmd.output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        armed.exists() && triggered.exists(),
-        "the selected execution-time Git command must receive the signal; stderr:\n{stderr}"
-    );
-    assert!(
-        later.exists(),
-        "cancellation must preserve the later worktree; stderr:\n{stderr}"
-    );
-    assert_branch_exists(&repo, "later", true, &stderr);
-    assert_branch_exists(&repo, "interrupted", true, &stderr);
-    if boundary != "delete" {
-        assert!(interrupted.exists(), "the clean check precedes removal");
-    }
-    // wt dies by the signal itself, so an enclosing wt stops its pipeline too.
-    use std::os::unix::process::ExitStatusExt;
-    assert_eq!(
-        output.status.signal(),
-        Some(exit_code - 128),
-        "stderr:\n{stderr}"
-    );
-    if validation {
-        // Nothing ran, so there is no result.
-        assert!(output.stdout.is_empty(), "stderr:\n{stderr}");
-        return;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    if boundary == "status" {
-        assert_eq!(json, serde_json::json!([]), "{json}");
-    } else {
-        assert!(!interrupted.exists(), "branch deletion follows removal");
-        let items = json.as_array().unwrap();
-        assert_eq!(items.len(), 1, "{json}");
-        assert_eq!(items[0]["branch"], "interrupted");
-        assert_eq!(items[0]["branch_outcome"], "retained_failed");
-    }
+    let output = repo
+        .wt_command()
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .args(["remove", "target", "later", "--foreground", "--yes"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+    assert!(stderr.contains("killed by signal 15"), "{stderr}");
+    assert!(target.exists(), "{stderr}");
+    assert_branch_exists(&repo, "target", true, &stderr);
+    assert!(!later.exists(), "{stderr}");
 }
 
 #[rstest]
@@ -6992,24 +6872,22 @@ fn test_force_remove_with_corrupt_index_reports_unreadable_status(mut repo: Test
     });
 }
 
-/// An interrupted status probe must cancel force removal before data is staged
-/// for deletion, and before the next worktree in a removal batch is touched.
+/// A status probe that a signal killed says nothing about the worktree, so
+/// force removal refuses it rather than discard changes without their backup.
 #[cfg(unix)]
 #[rstest]
-#[case::foreground_sigint(true, false, 2)]
-#[case::background_sigint(false, false, 2)]
-#[case::foreground_sigterm(true, false, 15)]
-#[case::background_sigterm(false, false, 15)]
-#[case::detached_foreground_sigint(true, true, 2)]
-#[case::detached_foreground_sigterm(true, true, 15)]
-fn test_force_remove_interrupted_status_preserves_worktrees(
+#[case::foreground(true, false)]
+#[case::background(false, false)]
+#[case::detached_foreground(true, true)]
+fn test_force_remove_killed_status_preserves_worktrees(
     mut repo: TestRepo,
     #[case] foreground: bool,
     #[case] detached: bool,
-    #[case] signal: i32,
 ) {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
+
+    let signal = nix::libc::SIGKILL;
 
     let worktree = repo.add_worktree("interrupted-status");
     let later_worktree = repo.add_worktree("later-worktree");
@@ -7085,8 +6963,8 @@ fn test_force_remove_interrupted_status_preserves_worktrees(
     }
     let removal = command.output().unwrap();
     assert_eq!(
-        removal.status.signal(),
-        Some(signal),
+        removal.status.code(),
+        Some(5),
         "{}",
         String::from_utf8_lossy(&removal.stderr)
     );
@@ -7099,7 +6977,7 @@ fn test_force_remove_interrupted_status_preserves_worktrees(
     assert_eq!(
         worktrunk::git::staged_trash_entries(&trash_dir),
         Vec::<std::path::PathBuf>::new(),
-        "an interrupted removal must not stage either worktree"
+        "neither worktree may be staged for deletion"
     );
     assert_eq!(
         fs::read_to_string(later_worktree.join("untracked.txt")).unwrap(),

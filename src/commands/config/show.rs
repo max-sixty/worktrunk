@@ -26,9 +26,7 @@ use worktrunk::styling::{
 };
 
 use crate::cli::{SwitchFormat, version_str};
-use crate::commands::configure_shell::{
-    ConfigAction, ConfigureResult, ShellConfigError, scan_shell_configs,
-};
+use crate::commands::configure_shell::{ConfigAction, ConfigureResult, scan_shell_configs};
 use crate::commands::list::ci_status::{auth_host, tool_available};
 use crate::help_pager::show_help_in_pager;
 use crate::llm::test_commit_generation;
@@ -500,7 +498,7 @@ fn render_diagnostics(out: &mut String, repo: Option<&Repository>) -> anyhow::Re
             let host = auth_host(remote_url);
             let authenticated = installed
                 && match &host {
-                    Some(host) => remote_ref::is_authed_for(platform, host)?,
+                    Some(host) => remote_ref::is_authed_for(platform, host),
                     None => false,
                 };
             let name = match platform {
@@ -1279,8 +1277,7 @@ fn render_shell_status(out: &mut String) -> anyhow::Result<()> {
     let cmd = crate::binary_name();
     let scan_result = match scan_shell_configs(None, true, &cmd) {
         Ok(r) => r,
-        Err(e @ ShellConfigError::Interrupted(_)) => return Err(e.into()),
-        Err(ShellConfigError::Failed(e)) => {
+        Err(e) => {
             writeln!(
                 out,
                 "{}",
@@ -1290,9 +1287,7 @@ fn render_shell_status(out: &mut String) -> anyhow::Result<()> {
         }
     };
 
-    // Get detection details to show matched lines inline. The PowerShell
-    // profile query is answered once per process, so a cancelled one already
-    // ended the scan above and can't surface here.
+    // Get detection details to show matched lines inline.
     let detection_results = scan_for_detection_details(&cmd).unwrap_or_default();
 
     // Check for legacy fish conf.d path (deprecated location from before #566)

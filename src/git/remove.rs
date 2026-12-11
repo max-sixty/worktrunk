@@ -109,7 +109,9 @@ use std::time::Duration;
 use anyhow::Context as _;
 
 use crate::git::repository::WorkingTree;
-use crate::git::{ErrorExt, GitError, IntegrationReason, Repository, WorktreeInfo, path_dir_name};
+use crate::git::{
+    CommandError, ErrorExt, GitError, IntegrationReason, Repository, WorktreeInfo, path_dir_name,
+};
 use crate::path::format_path_for_display;
 use crate::progress::Progress;
 use crate::remove_dir::remove_dir_with_progress;
@@ -508,8 +510,9 @@ pub fn stage_worktree_removal(
     }
 
     if force_worktree {
-        // Disclosure does not veto the force removal, but an interrupted
-        // status command still cancels before any directory is removed.
+        // A worktree Git can't read is still removed, with the failure
+        // disclosed. A status that a signal killed says nothing about the
+        // worktree, whose changes would go without their backup.
         match worktree.dirty_files() {
             Ok(dirty_files) if !dirty_files.is_empty() => {
                 // `--force` waives the dirty gate, not recoverability. A
@@ -529,7 +532,7 @@ pub fn stage_worktree_removal(
             }
             Ok(_) => {}
             Err(error) => {
-                if error.interrupt_signal().is_some() {
+                if CommandError::find_in(&error).is_some_and(|error| error.signal.is_some()) {
                     return Err(error);
                 }
                 eprintln!(

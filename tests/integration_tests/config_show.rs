@@ -1809,48 +1809,6 @@ fn test_config_show_full_forge_diagnostics(
     );
 }
 
-/// Diagnostics stop after a tea login probe is natively interrupted, before
-/// starting the next tool's probe.
-#[cfg(unix)]
-#[rstest]
-fn test_config_show_full_tea_login_native_interruption(mut repo: TestRepo) {
-    use crate::common::mock_commands::MockConfig;
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::ExitStatusExt;
-
-    repo.setup_mock_ci_tools_unauthenticated();
-    let mock_bin = repo.mock_bin_path().unwrap();
-    let tea = mock_bin.join("tea");
-    fs::write(
-        &tea,
-        r#"#!/bin/sh
-if [ "$1" = --version ]; then exit 0; fi
-kill -INT $$
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&tea, fs::Permissions::from_mode(0o755)).unwrap();
-    MockConfig::new("az")
-        .command("_default", MockResponse::exit(1))
-        .write(mock_bin);
-    repo.run_git(&[
-        "remote",
-        "set-url",
-        "origin",
-        "https://gitea.example.com/example/repo.git",
-    ]);
-    let call_log = worktrunk::testing::tempdir().unwrap();
-    let output = repo
-        .wt_command()
-        .args(["config", "show", "--full"])
-        .env("WORKTRUNK_TEST_LATEST_VERSION", env!("CARGO_PKG_VERSION"))
-        .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
-        .output()
-        .unwrap();
-    assert_eq!(output.status.signal(), Some(2), "{output:?}");
-    assert!(!call_log.path().join("az.calls").exists());
-}
-
 /// `wt config show --full` against an Azure DevOps remote reports the `az` CLI
 /// row plus the `azure-devops` extension, which the whole `az repos` command
 /// group ships in: without it CI status stays blank however well `az` is
@@ -5145,51 +5103,7 @@ fn test_plugins_codex_install_plugin_add_fails(mut repo: TestRepo, temp_home: Te
     });
 }
 
-/// A PowerShell profile query that INT/TERM cancels stops `config show --full`
-/// at the shell section, before the forge diagnostics probe `gh`.
-#[cfg(unix)]
-#[rstest]
-#[case::sigint("INT", 130)]
-#[case::sigterm("TERM", 143)]
-fn test_config_show_full_stops_after_cancelled_powershell_query(
-    mut repo: TestRepo,
-    temp_home: TempDir,
-    #[case] signal: &str,
-    #[case] exit_code: i32,
-) {
-    use crate::common::mock_commands::mock_calls;
-    use std::os::unix::fs::PermissionsExt;
-
-    repo.setup_mock_ci_tools_unauthenticated();
-    repo.run_git(&[
-        "remote",
-        "set-url",
-        "origin",
-        "https://github.com/example/repo.git",
-    ]);
-    let pwsh = repo.mock_bin_path().unwrap().join("pwsh");
-    fs::write(&pwsh, format!("#!/bin/sh\nkill -{signal} $$\n")).unwrap();
-    fs::set_permissions(&pwsh, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let call_log = worktrunk::testing::tempdir().unwrap();
-    let mut cmd = repo.wt_command();
-    cmd.env("WORKTRUNK_TEST_LATEST_VERSION", env!("CARGO_PKG_VERSION"))
-        .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
-        .args(["config", "show", "--full"])
-        .current_dir(repo.root_path());
-    set_temp_home_env(&mut cmd, temp_home.path());
-    let output = cmd.output().unwrap();
-
-    assert_eq!(
-        crate::common::shell_exit_code(&output.status),
-        Some(exit_code),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(mock_calls(call_log.path(), "gh"), Vec::<String>::new());
-}
-
-/// A `pwsh` that fails without being cancelled leaves `config show --full` on
+/// A `pwsh` that fails leaves `config show --full` on
 /// its ordinary path, through to the forge diagnostics.
 #[cfg(unix)]
 #[rstest]

@@ -26,7 +26,7 @@ use anyhow::Context as _;
 use color_print::cformat;
 use std::sync::{Mutex, OnceLock};
 
-use worktrunk::git::{ErrorExt, WorktrunkError};
+use worktrunk::git::WorktrunkError;
 use worktrunk::shell_exec::Cmd;
 use worktrunk::shell_exec::{
     DIRECTIVE_CD_FILE_ENV_VAR, DIRECTIVE_EXEC_FILE_ENV_VAR, RETIRED_DIRECTIVE_FILE_ENV_VAR,
@@ -384,21 +384,17 @@ pub fn execute(
 }
 
 /// Preserve a user program's status without printing wt's own error afterward.
+/// wt ends by the signal that ended the program, as it does for an alias.
 fn suppress_child_exit_message(result: anyhow::Result<()>) -> anyhow::Result<()> {
-    if let Err(err) = result {
-        if let Some(signal) = err.interrupt_signal() {
-            return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
-        }
-        if let Some(WorktrunkError::ChildProcessExited { .. }) =
-            err.downcast_ref::<WorktrunkError>()
-        {
+    result.map_err(|err| match err.downcast_ref::<WorktrunkError>() {
+        Some(child) => match child.ending_signal() {
+            Some(signal) => WorktrunkError::Interrupted { signal }.into(),
             // Retain the typed child failure, whose status wt exits with, while
             // the context marker keeps the normal stderr presentation silent.
-            return Err(err.context(WorktrunkError::AlreadyDisplayed));
-        }
-        return Err(err);
-    }
-    Ok(())
+            None => err.context(WorktrunkError::AlreadyDisplayed),
+        },
+        None => err,
+    })
 }
 
 /// Terminate command output

@@ -57,8 +57,7 @@ impl RemovePlans {
         !self.others.is_empty() || !self.branch_only.is_empty() || self.current.is_some()
     }
 
-    fn record_error(&mut self, e: anyhow::Error) -> anyhow::Result<()> {
-        stop_if_interrupted(&e)?;
+    fn record_error(&mut self, e: anyhow::Error) {
         // The remove command collects per-target errors and surfaces each
         // individually (partial-success path). Render the typed
         // diagnostic block when present so locked/dirty/etc. errors
@@ -68,25 +67,6 @@ impl RemovePlans {
             eprintln!("{rendered}");
         }
         self.errors.push(e);
-        Ok(())
-    }
-}
-
-/// A validation child that Ctrl-C or SIGTERM ended cancels the removal before
-/// anything is removed, as a cancelled removal stops before its next target.
-fn stop_if_interrupted(error: &anyhow::Error) -> anyhow::Result<()> {
-    match error.interrupt_signal() {
-        Some(signal) => Err(WorktrunkError::Interrupted { signal, hint: None }.into()),
-        None => Ok(()),
-    }
-}
-
-/// A read validation can do without: `None` when it fails, unless a signal
-/// ended its child.
-fn best_effort<T>(result: anyhow::Result<T>) -> anyhow::Result<Option<T>> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error) => stop_if_interrupted(&error).map(|()| None),
     }
 }
 
@@ -170,7 +150,7 @@ fn validate_remove_targets(
     let current_worktree = match repo.current_worktree().root() {
         Ok(path) => dunce::canonicalize(&path).unwrap_or(path),
         Err(e) => {
-            plans.record_error(e)?;
+            plans.record_error(e);
             return Ok(plans);
         }
     };
@@ -185,20 +165,20 @@ fn validate_remove_targets(
     };
 
     let deletion_mode = BranchDeletionMode::from_flags(keep_branch, force_delete);
-    let worktrees = best_effort(repo.list_worktrees())?;
+    let worktrees = repo.list_worktrees().ok();
 
     // Capture once for the validation loop. Validation only reads — actual
     // removals run later in `handle_remove_output`, so ref state is stable
     // across candidates here. Errors propagate to per-candidate calls, which
     // fall back to capturing internally when None.
-    let snapshot = best_effort(repo.capture_refs())?;
+    let snapshot = repo.capture_refs().ok();
     let mut seen_targets = HashSet::new();
 
     for branch_name in branches {
         let resolved = match repo.resolve_worktree(&branch_name) {
             Ok(r) => r,
             Err(e) => {
-                plans.record_error(e)?;
+                plans.record_error(e);
                 continue;
             }
         };
@@ -236,7 +216,7 @@ fn validate_remove_targets(
             // `prepare_worktree_removal` with a branch read off a row, which is
             // nobody's path.
             ResolvedWorktree::NoWorktreeAtPath { path } => {
-                plans.record_error(GitError::WorktreeNotFoundAtPath { path }.into())?;
+                plans.record_error(GitError::WorktreeNotFoundAtPath { path }.into());
                 continue;
             }
         };
@@ -278,7 +258,7 @@ fn validate_remove_targets(
                     RemovalPlan::BranchOnly { .. } => plans.branch_only.push(result),
                 }
             }
-            Err(e) => plans.record_error(e)?,
+            Err(e) => plans.record_error(e),
         }
     }
 

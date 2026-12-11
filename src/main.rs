@@ -554,7 +554,7 @@ fn handle_config_shell_command(action: ConfigShellCommand, yes: bool) -> anyhow:
             // Auto-write to shell config files and completions
             let cmd = cmd.unwrap_or_else(binary_name);
             handle_configure_shell(shell, yes, dry_run, cmd.clone())
-                .map_err(anyhow::Error::from)
+                .map_err(|e| anyhow::anyhow!("{e}"))
                 .and_then(|scan_result| {
                     // Exit with error if no shells configured
                     // Show skipped shells first so user knows what was tried
@@ -585,7 +585,7 @@ fn handle_config_shell_command(action: ConfigShellCommand, yes: bool) -> anyhow:
         ConfigShellCommand::Uninstall { shell, dry_run } => {
             let explicit_shell = shell.is_some();
             handle_unconfigure_shell(shell, yes, dry_run)
-                .map_err(anyhow::Error::from)
+                .map_err(|e| anyhow::anyhow!("{e}"))
                 .map(|result| {
                     if !dry_run {
                         crate::output::print_shell_uninstall_result(&result, explicit_shell);
@@ -1145,9 +1145,10 @@ fn handle_command_failure(error: anyhow::Error, verbose_level: u8, command_line:
     // recovery hints. A parallel sibling may have failed before cancellation.
     let code = error.exit_status();
     finish_command(verbose_level, command_line, Some(&error));
-    // Preserve the canonical OS signal through nested wt invocations. Converting
-    // it to an ordinary 128+signal exit makes Warn pipelines continue afterward.
-    // Read after the status, so a signal arriving in between still re-raises.
+    // Die by the signal itself: a shell running wt in a loop or script stops
+    // for a command that SIGINT killed, and continues past an ordinary
+    // 128+signal exit. Read after the status, so a signal arriving in between
+    // still re-raises.
     #[cfg(unix)]
     if let Some(signal) = error.cancellation_signal() {
         match worktrunk::signal_forwarder::should_reraise(signal) {
@@ -1314,7 +1315,7 @@ fn main() {
     let result = dispatch_command(command, directory, yes);
     #[cfg(unix)]
     let result = result.and_then(|()| match operation.interrupt_signal() {
-        Some(signal) => Err(WorktrunkError::Interrupted { signal, hint: None }.into()),
+        Some(signal) => Err(WorktrunkError::Interrupted { signal }.into()),
         None => Ok(()),
     });
 

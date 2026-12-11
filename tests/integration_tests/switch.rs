@@ -6481,21 +6481,9 @@ fn test_switch_pr_tea_login_matches_distinct_ssh_host(repo: TestRepo) {
     );
 }
 
-/// Native child cancellation stops forge selection; an ordinary exit 130 still
-/// means an unavailable login and permits the GitHub fallback.
-#[cfg(unix)]
+/// A `tea` that fails has no known login, which permits the GitHub fallback.
 #[rstest]
-#[case::sigint("kill -INT $$", Some(2))]
-#[case::sigterm("kill -TERM $$", Some(15))]
-#[case::exit_130("exit 130", None)]
-fn test_switch_pr_tea_login_native_interruption(
-    repo: TestRepo,
-    #[case] tea_command: &str,
-    #[case] signal: Option<i32>,
-) {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::ExitStatusExt;
-
+fn test_switch_pr_failed_tea_login_falls_back_to_github(repo: TestRepo) {
     repo.run_git(&[
         "remote",
         "set-url",
@@ -6504,30 +6492,20 @@ fn test_switch_pr_tea_login_native_interruption(
     ]);
     let mock_bin = repo.home_path().join("mock-bin");
     fs::create_dir_all(&mock_bin).unwrap();
-    let tea = mock_bin.join("tea");
-    fs::write(
-        &tea,
-        format!(
-            "#!/bin/sh
-{tea_command}
-"
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&tea, fs::Permissions::from_mode(0o755)).unwrap();
+    MockConfig::new("tea")
+        .command("_default", MockResponse::exit(1))
+        .write(&mock_bin);
     MockConfig::new("gh")
         .command("_default", MockResponse::exit(1))
         .write(&mock_bin);
     let call_log = worktrunk::testing::tempdir().unwrap();
     let mut cmd = repo.wt_command();
     configure_mock_cli_env(&mut cmd, &mock_bin);
-    let output = cmd
-        .args(["switch", "pr:101"])
+    cmd.args(["switch", "pr:101"])
         .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
         .output()
         .unwrap();
-    assert_eq!(output.status.signal(), signal, "{output:?}");
-    assert_eq!(call_log.path().join("gh.calls").exists(), signal.is_none());
+    assert!(call_log.path().join("gh.calls").exists());
 }
 
 /// Gitea API returns malformed JSON — covers the JSON parse error path
@@ -9301,9 +9279,9 @@ fn test_switch_format_json_execute_signal(repo: TestRepo) {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["action"], "already_at");
 
-    // Hook interruption has its own typed signal error whose terminal display
-    // is deliberately silent. The exit status still reports the actual signal.
-    repo.write_test_config("pre-switch = \"kill -INT $$\"\n");
+    // A signal wt receives while a hook runs cancels the switch. Its terminal
+    // display is deliberately silent; the exit status reports the signal.
+    repo.write_test_config("pre-switch = \"kill -INT $PPID\"\n");
     let interrupted = repo
         .wt_command()
         .args([
@@ -9794,63 +9772,6 @@ fn switch_creation_preserves_literal_branch_name(repo: TestRepo, #[case] name: &
             &format!("refs/heads/{name}")
         ]),
         repo.git_output(&["rev-parse", "main"])
-    );
-}
-
-/// A validator subprocess cancellation is an interrupted operation, not an
-/// invalid branch name. Other Git commands still use real Git.
-#[cfg(unix)]
-#[rstest]
-fn switch_creation_preserves_validation_interrupt(repo: TestRepo) {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::ExitStatusExt;
-
-    let bin_dir = repo.home_path().join("validation-interrupt");
-    fs::create_dir_all(&bin_dir).unwrap();
-    let git = bin_dir.join("git");
-    let marker = bin_dir.join("interrupted");
-    let real_git = which::which("git").unwrap();
-    let real_git = shell_escape::unix::escape(real_git.to_string_lossy());
-    fs::write(
-        &git,
-        format!(
-            r#"#!/bin/sh
-if [ "$1" = check-ref-format ]; then
-  printf called > "$WORKTRUNK_TEST_VALIDATION_MARKER"
-  kill -TERM "$$"
-fi
-exec {real_git} "$@"
-"#
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
-    paths.insert(0, bin_dir);
-    let worktrees_before = repo.git_output(&["worktree", "list", "--porcelain"]);
-    assert!(!marker.exists());
-
-    let output = repo
-        .wt_command()
-        .args(["switch", "--create", "interrupted", "--no-hooks"])
-        .env("PATH", std::env::join_paths(paths).unwrap())
-        .env("WORKTRUNK_TEST_VALIDATION_MARKER", &marker)
-        .output()
-        .unwrap();
-    assert_eq!(fs::read_to_string(marker).unwrap(), "called");
-    assert_eq!(
-        output.status.signal(),
-        Some(nix::sys::signal::Signal::SIGTERM as i32),
-        "{output:?}"
-    );
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        repo.git_output(&["worktree", "list", "--porcelain"]),
-        worktrees_before
-    );
-    assert!(
-        repo.git_output(&["branch", "--list", "interrupted"])
-            .is_empty()
     );
 }
 

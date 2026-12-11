@@ -11,6 +11,7 @@ use crate::common::{
     repo, repo_with_remote, resolve_git_common_dir, setup_snapshot_settings, wait_for_file,
     wait_for_file_content, wait_for_file_count,
 };
+use ansi_str::AnsiStr;
 use insta::assert_snapshot;
 use insta_cmd::assert_cmd_snapshot;
 use path_slash::PathExt as _;
@@ -53,45 +54,6 @@ second = 'true'
     assert_eq!(
         labels,
         ["pre-start project:first", "pre-start project:second"]
-    );
-}
-
-/// A Git checkout hook interrupts its owned Git parent during worktree creation.
-/// The creation error's presentation must retain the command's native status.
-#[rstest]
-#[case::interrupt("INT", 130)]
-#[case::terminate("TERM", 143)]
-#[cfg(unix)]
-fn test_worktree_creation_preserves_git_hook_interrupt(
-    repo: TestRepo,
-    #[case] signal: &str,
-    #[case] expected: i32,
-) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let hook = resolve_git_common_dir(repo.root_path()).join("hooks/post-checkout");
-    let marker = repo.root_path().join("git-hook-ran");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(
-        &hook,
-        format!(
-            "#!/bin/sh\nprintf called > {}\nkill -{signal} \"$PPID\"\n",
-            shell_escape::escape(marker.to_string_lossy()),
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let output = repo
-        .wt_command()
-        .args(["switch", "--create", "interrupted", "--yes"])
-        .output()
-        .unwrap();
-    assert_eq!(fs::read_to_string(marker).unwrap(), "called");
-    assert_eq!(
-        crate::common::shell_exit_code(&output.status),
-        Some(expected),
-        "{output:?}",
     );
 }
 
@@ -608,55 +570,46 @@ long = "sh -c 'echo start >> hook.log; sleep 30; echo done >> hook.log'"
     );
 }
 
-/// A signal-derived exit in one hook step must abort the rest of the pipeline
-/// rather than treating the signal like an ordinary per-step failure. Drives
-/// the `handle_command_error` interrupt branch end-to-end through the hook
-/// path (the for-each test in `for_each.rs` covers the worktree-loop branch).
-///
-/// The first hook step's own shell self-signals via SIGTERM after touching a
-/// marker. SIGINT against the parent wt would kill the test harness, so we
-/// drive the same `ChildProcessExited { physical_signal: Some(_), .. }` path
-/// with an in-child signal. The signal must end the hook's shell itself: a
-/// nested `sh -c` that dies by it leaves the hook's shell exiting 143, an
-/// ordinary failure that exits 4.
+/// A signal wt receives stops a pipeline silently, as the parent shell reports
+/// it. One that ends the hook is that hook's failure, so wt names the hook.
 #[rstest]
+#[case::wt("$PPID", 143, "")]
+#[case::hook("$$", 4, "pre-merge project:first failed (killed by signal 15)")]
 #[cfg(unix)]
-fn test_pre_merge_pipeline_aborts_on_signal_exit(repo: TestRepo) {
-    repo.commit("Initial commit");
-
-    // Two pre-merge pipeline steps: the first writes a marker then
-    // self-signals with SIGTERM; the second (which must NOT run) would write
-    // its own marker.
-    repo.write_project_config(
+fn test_pre_merge_pipeline_signal(
+    repo: TestRepo,
+    #[case] target: &str,
+    #[case] exit_code: i32,
+    #[case] failure: &str,
+) {
+    repo.write_project_config(&format!(
         r#"pre-merge = [
-    { abort = "echo first >> hook.log; kill -TERM $$" },
-    { after = "echo second >> hook.log" },
+    {{ first = "echo first >> hook.log; kill -TERM {target}" }},
+    {{ second = "echo second >> hook.log" }},
 ]
-"#,
-    );
+"#
+    ));
     repo.commit("Add pre-merge hooks");
 
-    let output = crate::common::wt_command()
-        .current_dir(repo.root_path())
+    let output = repo
+        .wt_command()
         .args(["hook", "pre-merge", "--yes"])
         .output()
-        .expect("run wt hook pre-merge");
+        .unwrap();
 
-    // 128 + SIGTERM (15) = 143
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
     assert_eq!(
         crate::common::shell_exit_code(&output.status),
-        Some(143),
-        "expected exit 143 (SIGTERM); got {:?}\nstderr: {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr),
+        Some(exit_code),
+        "{stderr}"
     );
-
-    let hook_log = repo.root_path().join("hook.log");
-    let contents = std::fs::read_to_string(&hook_log).unwrap_or_default();
+    assert!(stderr.contains(failure), "{stderr}");
+    assert_eq!(stderr.contains("failed"), !failure.is_empty(), "{stderr}");
     assert_eq!(
-        contents.trim(),
-        "first",
-        "second hook step ran after the first was killed by signal; got: {contents:?}",
+        fs::read_to_string(repo.root_path().join("hook.log")).unwrap(),
+        "first\n"
     );
 }
 

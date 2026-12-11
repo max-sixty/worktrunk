@@ -931,124 +931,20 @@ input()
     // the descendant. Completion must not depend on releasing its output pipes.
 }
 
-/// A best-effort timed capture can consume its own child's TERM failure.
-/// It must not turn an independent healthy foreground stream into cancellation.
-#[cfg(unix)]
+/// A capture deadline covers output EOF: a descendant that holds the pipes of a
+/// child that already exited does not extend it.
 #[test]
-fn captured_child_signal_does_not_cancel_foreground_stream() {
-    use std::os::unix::process::ExitStatusExt;
-    use std::time::{Duration, Instant};
+fn captured_deadline_bounds_descendant_output() {
     use worktrunk::shell_exec::Cmd;
 
-    let dir = worktrunk::testing::tempdir().unwrap();
-    let ready = dir.path().join("ready");
-    let release = dir.path().join("release");
-    let body = format!(
-        "printf ready > {}; while [ ! -f {} ]; do :; done",
-        shell_escape::escape(ready.to_string_lossy()),
-        shell_escape::escape(release.to_string_lossy()),
-    );
-
-    // Release before thread::scope joins, including assertion unwinding.
-    struct ReleaseOnDrop(std::path::PathBuf);
-    impl Drop for ReleaseOnDrop {
-        fn drop(&mut self) {
-            let _ = std::fs::write(&self.0, "release");
-        }
-    }
-
-    std::thread::scope(|scope| {
-        let worker = scope.spawn(|| {
-            Cmd::new("sh")
-                .args(["-c", &body])
-                .forward_signals()
-                .stream()
-        });
-        let release_guard = ReleaseOnDrop(release);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !ready.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(ready.exists(), "foreground child did not become ready");
-
-        let captured = Cmd::new("sh")
-            .args(["-c", "kill -TERM $$"])
-            .timeout(Duration::from_secs(1))
-            .run()
-            .unwrap();
-        assert_eq!(captured.status.signal(), Some(15));
-        std::fs::write(&release_guard.0, "release").unwrap();
-        worker
-            .join()
-            .unwrap()
-            .expect("a consumed capture failure cancelled a healthy foreground stream");
-    });
-
-    Cmd::new("true")
-        .forward_signals()
-        .stream()
-        .expect("interruption leaked into the subsequent foreground operation");
-}
-
-/// Deadlines and native interruption cover output EOF, including descendants.
-#[test]
-fn captured_deadline_and_delayed_interrupt_bound_descendant_output() {
-    use worktrunk::git::ErrorExt;
-    use worktrunk::shell_exec::Cmd;
-
-    // Capture deadline, fully buffered interruption, and a quiet pre-threshold exit.
-    for delay in [None, Some(-1), Some(30_000)] {
-        let dir = worktrunk::testing::tempdir().unwrap();
-        let release = dir.path().join("release");
-        let finished = dir.path().join("finished");
-        let body = format!(
-            "(finish() {{ printf finished > {}; }}; trap 'finish; exit 0' TERM; while [ ! -f {} ]; do sleep .01; done; finish) & printf prior; {}",
-            shell_escape::escape(finished.to_string_lossy()),
-            shell_escape::escape(release.to_string_lossy()),
-            if delay.is_none() {
-                "exit 0"
-            } else {
-                "kill -TERM $$"
-            },
-        );
-        // A safety watchdog releases the pipe holder if the wait regresses.
-        let (release_tx, release_rx) = mpsc::channel();
-        std::thread::scope(|scope| {
-            let watchdog = scope.spawn(move || {
-                let fallback = release_rx.recv_timeout(Duration::from_secs(10)).is_err();
-                std::fs::write(&release, "release").unwrap();
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while !finished.exists() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                assert!(finished.exists(), "descendant did not finish after release");
-                fallback
-            });
-            if let Some(delay) = delay {
-                let error = Cmd::new("sh")
-                    .args(["-c", &body])
-                    .delayed_stream(delay, None)
-                    .unwrap_err();
-                assert_eq!(error.interrupt_signal(), Some(15));
-                let failure = error
-                    .downcast_ref::<worktrunk::shell_exec::StreamCommandError>()
-                    .unwrap();
-                assert_eq!(failure.output, "prior");
-            } else {
-                let error = Cmd::new("sh")
-                    .args(["-c", &body])
-                    .timeout(Duration::from_millis(200))
-                    .run()
-                    .expect_err("a retained output pipe must respect the capture deadline");
-                assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-            }
-            release_tx.send(()).unwrap();
-            assert!(
-                !watchdog.join().unwrap(),
-                "output wait required watchdog release"
-            );
-        });
-    }
+    let start = Instant::now();
+    let error = Cmd::new("sh")
+        .args(["-c", "sleep 60 & exit 0"])
+        .timeout(Duration::from_millis(200))
+        .run()
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(start.elapsed() < Duration::from_secs(30));
 }
 
 fn wrapper_prompt(shell: &mut Shell, marker: &str) {

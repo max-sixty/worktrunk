@@ -36,8 +36,8 @@ fn is_tool_available(platform: ForgeKind) -> bool {
 }
 
 /// Whether the platform's CLI holds a login for the branch's forge host
-/// (cached). A host that can't be resolved, or a check that can't finish,
-/// counts as logged in, leaving the failure on display.
+/// (cached). A host that can't be resolved counts as logged in, leaving the
+/// failure on display.
 fn is_logged_in(platform: ForgeKind, repo: &Repository, branch: &CiBranchName) -> bool {
     // A `gh` call without a login never reaches here: the backend reads its
     // exit code, which follows SSH host aliases where a check by host can't.
@@ -49,7 +49,7 @@ fn is_logged_in(platform: ForgeKind, repo: &Repository, branch: &CiBranchName) -
     };
     *LOGGED_IN
         .entry((platform, host.clone()))
-        .or_insert_with(|| remote_ref::is_authed_for(platform, &host).unwrap_or(true))
+        .or_insert_with(|| remote_ref::is_authed_for(platform, &host))
 }
 
 /// Detect CI status from a PR/MR.

@@ -53,19 +53,6 @@ use super::super::repository_ext::{RemoveTarget, RepositoryCliExt};
 use super::super::worktree::{BranchFate, RemovalPlan};
 use crate::output::{BackgroundFallbackMode, RemovalExecution, handle_remove_output};
 
-/// Stop queued removals and retain cancellation independently of which error
-/// supplies the command's diagnostic. Captures do not publish this themselves.
-fn abort_removals(_error: &anyhow::Error, abort: &AtomicBool) {
-    #[cfg(unix)]
-    {
-        use worktrunk::git::ErrorExt as _;
-        if let Some(signal) = _error.interrupt_signal() {
-            worktrunk::signal_forwarder::cancel_foreground(signal);
-        }
-    }
-    abort.store(true, Ordering::Relaxed);
-}
-
 /// A candidate worktree or branch selected for removal.
 #[derive(Clone)]
 struct Candidate {
@@ -328,7 +315,7 @@ fn try_remove(
     };
     #[cfg(unix)]
     if let Some(signal) = worktrunk::signal_forwarder::operation_interrupt_signal() {
-        return Err(worktrunk::git::WorktrunkError::Interrupted { signal, hint: None }.into());
+        return Err(worktrunk::git::WorktrunkError::Interrupted { signal }.into());
     }
 
     if matches!(candidate.kind, CandidateKind::StaleDetached) {
@@ -1348,7 +1335,7 @@ pub fn step_prune(
                                 |mut failure| {
                                     failure.error =
                                         failure.error.context(candidate.removal_context());
-                                    abort_removals(&failure.error, abort_ref);
+                                    abort_ref.store(true, Ordering::Relaxed);
                                     failure
                                 },
                             );
@@ -1381,7 +1368,7 @@ pub fn step_prune(
             let outcome = match outcome.context("checking branch integration") {
                 Ok(outcome) => outcome,
                 Err(error) => {
-                    abort_removals(&error, abort_ref);
+                    abort_ref.store(true, Ordering::Relaxed);
                     first_err.get_or_insert(error);
                     continue;
                 }

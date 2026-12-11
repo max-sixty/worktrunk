@@ -136,13 +136,13 @@ pub fn github_pull_url_repo(input: &str) -> Option<(String, String, String)> {
 /// Each CLI answers from its own local state, so the answer needs no network
 /// and a lost connection never reads as logged out. Azure CLI logins aren't
 /// per host, so `host` doesn't apply to Azure DevOps.
-pub fn is_authed_for(forge: ForgeKind, host: &str) -> anyhow::Result<bool> {
-    Ok(match forge {
+pub fn is_authed_for(forge: ForgeKind, host: &str) -> bool {
+    match forge {
         ForgeKind::GitHub => github::is_authed_for(host),
         ForgeKind::GitLab => gitlab::is_authed_for(host),
-        ForgeKind::Gitea => gitea::is_authed_for(host)?,
+        ForgeKind::Gitea => gitea::is_authed_for(host),
         ForgeKind::AzureDevOps => azure::is_logged_in(),
-    })
+    }
 }
 
 /// Get the fetch ref path for a forge PR/MR.
