@@ -1576,15 +1576,15 @@ exec {real_git} "$@"
     if boundary != "delete" {
         assert!(interrupted.exists(), "the clean check precedes removal");
     }
+    // wt dies by the signal itself, so an enclosing wt stops its pipeline too.
+    use std::os::unix::process::ExitStatusExt;
     assert_eq!(
-        crate::common::shell_exit_code(&output.status),
-        Some(exit_code),
+        output.status.signal(),
+        Some(exit_code - 128),
         "stderr:\n{stderr}"
     );
     if validation {
-        // wt dies by the signal itself, and nothing ran, so there is no result.
-        use std::os::unix::process::ExitStatusExt;
-        assert_eq!(output.status.signal(), Some(exit_code - 128), "{stderr}");
+        // Nothing ran, so there is no result.
         assert!(output.stdout.is_empty(), "stderr:\n{stderr}");
         return;
     }
