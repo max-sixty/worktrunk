@@ -294,31 +294,6 @@ mod tests {
         // ETXTBSY, surfacing as a spawn error instead of the signal error we
         // assert on. `/bin/sh` is never written by the test, so it can't race.
         // The production code path (spawn, wait, signal handling) is identical.
-        const CHILD_ENV: &str = "WORKTRUNK_RUN_CUSTOM_SIGNAL_TEST_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            // A SIGTERM child exit cancels every live foreground scope in the
-            // process, so a concurrent test's spawn would see it as an
-            // interruption. Run this test alone in its own process.
-            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-            command
-                .args([
-                    "--exact",
-                    "commands::custom::tests::run_custom_propagates_signal_exit_code",
-                ])
-                .env(CHILD_ENV, "1")
-                .stdout(std::process::Stdio::piped());
-            let output = worktrunk::shell_exec::spawn(&mut command)
-                .unwrap()
-                .wait_with_output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(output.status.success(), "{stdout}");
-            // `--exact` matching nothing also exits 0; require that the child
-            // actually ran this test.
-            assert!(stdout.contains(" 1 passed;"), "{stdout}");
-            return;
-        }
-
         let sh = Path::new("/bin/sh");
         let args = [OsString::from("-c"), OsString::from("kill -TERM $$")];
 

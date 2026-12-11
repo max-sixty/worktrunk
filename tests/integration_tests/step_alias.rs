@@ -1346,8 +1346,8 @@ fn test_alias_pid_signal_policy(repo: TestRepo, #[case] concurrent: bool, #[case
     }
 }
 
-/// Kernel group delivery reaches both children; actual interrupted status
-/// stops the following alias step.
+/// Kernel group delivery reaches both children and wt, so the following alias
+/// step never starts.
 #[rstest]
 #[cfg(unix)]
 fn test_alias_concurrent_receives_sigint(repo: TestRepo) {

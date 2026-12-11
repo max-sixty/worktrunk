@@ -139,7 +139,7 @@ fn validate_remove_targets(
     keep_branch: bool,
     force_delete: bool,
     force: bool,
-) -> anyhow::Result<RemovePlans> {
+) -> RemovePlans {
     let mut plans = RemovePlans {
         others: Vec::new(),
         branch_only: Vec::new(),
@@ -151,7 +151,7 @@ fn validate_remove_targets(
         Ok(path) => dunce::canonicalize(&path).unwrap_or(path),
         Err(e) => {
             plans.record_error(e);
-            return Ok(plans);
+            return plans;
         }
     };
 
@@ -285,7 +285,7 @@ fn validate_remove_targets(
         }
     }
 
-    Ok(plans)
+    plans
 }
 
 /// Terminate processes whose working directory is under a worktree, for
@@ -473,7 +473,7 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         !delete_branch,
         args.force_delete,
         args.force,
-    )?;
+    );
 
     if !plans.has_valid_plans() {
         return Err(WorktrunkError::already_displayed(plans.errors));
@@ -582,8 +582,7 @@ mod tests {
             true,
             false,
             false,
-        )
-        .unwrap();
+        );
 
         assert!(plans.errors.is_empty());
         assert_eq!(plans.others.len(), 1);
@@ -610,8 +609,7 @@ mod tests {
             false,
             false,
             false,
-        )
-        .unwrap();
+        );
 
         assert!(plans.errors.is_empty());
         assert!(plans.others.is_empty());

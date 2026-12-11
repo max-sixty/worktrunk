@@ -208,18 +208,13 @@ pub struct CommandError {
     /// Process exit code; `None` if the child was killed by a signal.
     pub exit_code: Option<i32>,
     /// Terminating signal (Unix), e.g. `Some(2)` for SIGINT — `None` when the
-    /// child exited normally or on non-Unix. Capture mode (`Cmd::run`) reads
-    /// the raw `ExitStatus`, so a Ctrl-C/SIGTERM delivered to the child (which
-    /// shares the foreground process group) surfaces here; `interrupt_signal`
-    /// recovers SIGINT/SIGTERM before higher-level classification runs, while
-    /// other signals (a crash, an external kill) stay on the visible error
-    /// path.
+    /// child exited normally or on non-Unix.
     pub signal: Option<i32>,
 }
 
 /// POSIX signal numbers, defined locally so the interrupt classification
-/// compiles on Windows too (where [`CommandError::signal`] is always `None`);
-/// the `nix`/`signal-hook` crates that export these are unix-gated.
+/// compiles on Windows too; the `nix`/`signal-hook` crates that export these
+/// are unix-gated.
 pub(super) const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 

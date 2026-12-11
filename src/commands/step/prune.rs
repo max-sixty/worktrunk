@@ -13,9 +13,8 @@
 //! both removals and skip lines means a single worker (`RAYON_NUM_THREADS=1`)
 //! reproduces the serial total order the deterministic-output tests pin. The
 //! first failing removal
-//! flips an abort flag that drains the remaining queue unexecuted; the
-//! command's cancellation latch also stops admission before an interrupted
-//! sibling's cleanup completes. The
+//! flips an abort flag that drains the remaining queue unexecuted; a signal wt
+//! receives also stops admission, before the running hooks finish. The
 //! current worktree is removed last, after the fan-out, because its removal
 //! cd's the shell to the primary. Completed removals travel with execution
 //! errors through the worker channel, so aborting a scan or removal preserves

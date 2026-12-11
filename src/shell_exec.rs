@@ -1908,7 +1908,7 @@ impl Cmd {
     ///
     /// The child shares the caller's foreground group, so it receives the key
     /// alongside wt. wt's own receipt of SIGINT cancels the command once the
-    /// child exits ([`TerminalInterrupt::Cancels`]); signal exits do too.
+    /// child exits ([`TerminalInterrupt::Cancels`]).
     /// Only affects `.stream()` on Unix. No-op on Windows.
     pub fn forward_signals(mut self) -> Self {
         self.forward_signals = Some(TerminalInterrupt::Cancels);

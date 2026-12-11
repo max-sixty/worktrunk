@@ -1404,9 +1404,9 @@ sys.exit({'zero': 0, 'three': 3}.get(sys.argv[1], 130))
         );
         assert_wrapper_directives_removed(&repo);
     }
-    // A foreground hook uses an exec leaf, so actual wt propagates a real
-    // SIGINT rather than a shell intermediary's ordinary exit code 130.
-    repo.write_project_config("post-start = 'exec python3 -c \"import os,signal; signal.signal(2,signal.SIG_DFL); signal.pthread_sigmask(signal.SIG_UNBLOCK,{2}); os.kill(os.getpid(),2)\"'");
+    // The hook sends wt the SIGINT, and actual wt ends by it rather than with
+    // an ordinary exit code 130.
+    repo.write_project_config("post-start = 'kill -INT $PPID'");
     let binary = quote(&recording_wrapper_binary(&repo, &wt_bin()));
     let binary = if name == "fish" {
         format!("set -gx WORKTRUNK_BIN {binary}")

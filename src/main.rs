@@ -1304,8 +1304,8 @@ fn main() {
         return;
     };
 
-    // Cancellation belongs to this command, including work admitted by a
-    // parallel worker after another child's interruption was already observed.
+    // Cancellation belongs to this command, including work a parallel worker
+    // would admit after wt has received the signal.
     // The guard leaves idle terminal defaults enabled between foreground waits.
     #[cfg(unix)]
     let operation = match worktrunk::signal_forwarder::CommandOperation::start() {
