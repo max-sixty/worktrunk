@@ -3761,3 +3761,35 @@ fn test_configure_shell_fish_honors_xdg_config_home(repo: TestRepo, temp_home: T
         "uninstall should remove {completion:?}"
     );
 }
+
+/// Uninstall that finds only a fish completion file — its wrapper already
+/// gone — still removed fish's integration, so the summary counts one shell.
+#[rstest]
+fn test_uninstall_fish_completion_only_counts_shell(repo: TestRepo, temp_home: TempDir) {
+    let run = |args: &[&str]| {
+        let mut cmd = wt_command();
+        repo.configure_wt_cmd(&mut cmd);
+        set_temp_home_env(&mut cmd, temp_home.path());
+        cmd.env("SHELL", "/bin/fish");
+        cmd.args(args).current_dir(repo.root_path());
+        let output = cmd.output().expect("command should run");
+        let stderr = String::from_utf8_lossy(&output.stderr)
+            .ansi_strip()
+            .into_owned();
+        assert!(output.status.success(), "{args:?} failed: {stderr}");
+        stderr
+    };
+
+    run(&["config", "shell", "install", "fish", "--yes"]);
+    let fish = temp_home.path().join(".config/fish");
+    fs::remove_file(fish.join("functions/wt.fish")).unwrap();
+    let completion = fish.join("completions/wt.fish");
+    assert!(completion.exists());
+
+    let stderr = run(&["config", "shell", "uninstall", "fish", "--yes"]);
+    assert!(!completion.exists(), "{stderr}");
+    assert!(
+        stderr.contains("Removed integration from 1 shell\n"),
+        "{stderr}"
+    );
+}
