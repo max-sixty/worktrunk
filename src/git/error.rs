@@ -2335,6 +2335,18 @@ mod tests {
         assert_eq!(child(None, None).interrupt_signal(), None);
         assert_eq!(child(Some(15), None).interrupt_signal(), None);
         assert_eq!(interrupted(9).interrupt_signal(), None);
+
+        // A program wt ran as the command itself ends wt by either signal.
+        let ending = |error: anyhow::Error| {
+            error
+                .downcast_ref::<WorktrunkError>()
+                .and_then(WorktrunkError::ending_signal)
+        };
+        assert_eq!(ending(child(Some(9), None)), Some(9));
+        assert_eq!(ending(child(Some(9), Some(15))), Some(15));
+        assert_eq!(ending(interrupted(15)), Some(15));
+        assert_eq!(ending(WorktrunkError::AlreadyDisplayed.into()), None);
+
         let captured = CommandError {
             program: "git".into(),
             args: vec!["status".into()],
