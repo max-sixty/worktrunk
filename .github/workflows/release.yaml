@@ -187,7 +187,6 @@ jobs:
           # this one; build.rs sets it from the crate version.
           parameters: |
             version: ${{ toJSON(fromJson(needs.plan.outputs.val).releases[0].app_version) }}
-          wait-for-completion: true
           # Approval waits on a person, so allow most of the job's six hours.
           wait-for-completion-timeout-in-seconds: 18000
           # A scratch directory, not target/distrib: SignPath names the
@@ -212,11 +211,17 @@ jobs:
           # A signing request can complete while the signed file never
           # reaches the release, so check the bytes that will ship.
           python .github/verify-windows-signature.py "${signed[0]}"
-          mv "${signed[0]}" target/distrib/worktrunk-x86_64-pc-windows-msvc.zip
-          cd target/distrib
-          # -b matches cargo-dist's own checksum format (`<hash> *<filename>`);
-          # sha256sum's default text mode omits the asterisk.
-          sha256sum -b worktrunk-x86_64-pc-windows-msvc.zip > worktrunk-x86_64-pc-windows-msvc.zip.sha256
+          zip=worktrunk-x86_64-pc-windows-msvc.zip
+          mv "${signed[0]}" "target/distrib/$zip"
+          # The sidecar, sha256.sum and the release's dist-manifest.json all
+          # need the signed zip's digest. dist builds the last two from this
+          # build's manifest, which still holds the unsigned zip's.
+          digest=$(sha256sum "target/distrib/$zip" | cut -d' ' -f1)
+          # cargo-dist's own checksum format.
+          echo "$digest *$zip" > "target/distrib/$zip.sha256"
+          jq --arg zip "$zip" --arg digest "$digest" \
+            '.artifacts[$zip].checksums.sha256 = $digest' dist-manifest.json > dist-manifest.json.tmp
+          mv dist-manifest.json.tmp dist-manifest.json
       - id: cargo-dist
         name: Post-build
         # We force bash here just because github makes it really hard to get values up

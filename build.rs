@@ -9,10 +9,14 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .build();
     Emitter::default().add_instructions(&git)?.emit()?;
     // SignPath Foundation signs only binaries whose version metadata names the
-    // product and its version; SignPath checks both before signing.
+    // product and its version; SignPath checks both before signing. The
+    // resource compiler is a dependency only on Windows hosts, and only
+    // Windows targets take a resource.
     #[cfg(windows)]
-    winresource::WindowsResource::new()
-        .set("ProductName", "Worktrunk")
-        .compile()?;
+    if std::env::var("CARGO_CFG_TARGET_OS")? == "windows" {
+        winresource::WindowsResource::new()
+            .set("ProductName", "Worktrunk")
+            .compile()?;
+    }
     Ok(())
 }

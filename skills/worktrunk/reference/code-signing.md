@@ -1,6 +1,6 @@
 # Code Signing Policy
 
-Worktrunk's Windows release binaries are signed with SignPath Foundation's certificate, through its open-source program.
+Worktrunk's Windows binaries released after v0.84.0 are signed with SignPath Foundation's certificate, through its open-source program.
 
 ## Why signing matters
 

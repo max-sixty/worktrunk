@@ -63,7 +63,7 @@ metadata:
     ```bash
     gh run list --workflow=release.yaml --event=push --branch=vX.Y.Z --limit 1 --json databaseId --jq '.[0].databaseId'
     ```
-    Nothing publishes until max-sixty approves the Windows build's SignPath signing request. Send max-sixty the request's URL, which the `Submit SignPath signing request` step logs as "You can view the signing request here". A rejected or expired request fails the job; re-running the failed jobs submits a new one.
+    Nothing publishes until max-sixty approves the Windows build's SignPath signing request. When the Windows build reaches the `Submit SignPath signing request` step, send max-sixty that job's link: its live log shows the request's URL ("You can view the signing request here"), and `gh` shows no log until the job ends. A rejected or expired request fails the job; re-running the failed jobs submits a new one.
 
     If the run fails, re-run its failed jobs when the cause is transient. Otherwise land the fix on `main` and release it as the next patch version, leaving the vX.Y.Z tag in place. Installers such as aqua check that the signing certificate names `release.yaml@refs/tags/<version>`, so each version's release has to come from the run its own tag push started.
 
