@@ -2289,6 +2289,41 @@ fn test_switch_detached_worktree_by_path(mut repo: TestRepo) {
     );
 }
 
+/// When the shell can't follow a switch to a detached worktree, the
+/// explicit-path hint addresses the worktree by path, not by its label.
+#[rstest]
+fn test_switch_detached_worktree_hint_uses_path(mut repo: TestRepo) {
+    let worktree_path = repo.add_worktree("feature-detached");
+    repo.detach_head_in_worktree("feature-detached");
+    // Installed integration plus the test binary's path-qualified argv[0]
+    // selects the explicit-path hint.
+    repo.configure_shell_integration();
+
+    let worktree_str = worktree_path.to_string_lossy().to_string();
+    let output = make_snapshot_cmd(&repo, "switch", &[&worktree_str], None)
+        .env("SHELL", "/bin/zsh")
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Worktree for detached worktree @")
+            && stderr.contains("but cannot change directory"),
+        "{stderr}"
+    );
+    // Windows invokes `wt.exe`, which gets its own, more targeted hint.
+    if cfg!(not(windows)) {
+        assert!(
+            stderr.contains("To change directory, run wt switch ")
+                && !stderr.contains("switch detached worktree"),
+            "{stderr}"
+        );
+    }
+}
+
 /// Switch to a detached worktree by relative path (#1661).
 /// Relative paths with directory separators (e.g., "../repo.feature") resolve
 /// against the directory wt was pointed at, which here is the process cwd.
