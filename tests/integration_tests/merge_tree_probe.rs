@@ -1,8 +1,12 @@
 //! `wt _merge-tree-probe`: the hidden supervisor that runs `git merge-tree`
 //! and records its conflict bit before relaying git's result (#4585).
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Stdio;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use crate::common::TestRepo;
@@ -37,6 +41,7 @@ fn bit_path(repo: &TestRepo, a: &str, b: &str) -> PathBuf {
 }
 
 /// Route every merge through a shell merge driver.
+#[cfg(unix)]
 fn install_merge_driver(repo: &TestRepo, driver: &str) {
     repo.run_git(&["config", "merge.slow.driver", driver]);
     let info = repo.root_path().join(".git/info");
@@ -44,6 +49,7 @@ fn install_merge_driver(repo: &TestRepo, driver: &str) {
     std::fs::write(info.join("attributes"), "* merge=slow\n").unwrap();
 }
 
+#[cfg(unix)]
 fn wait_for(path: &Path, what: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !path.exists() {

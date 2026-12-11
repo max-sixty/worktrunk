@@ -233,6 +233,9 @@ const STD_STDERR_ALLOWED_PATHS: &[&str] = &[
     // Relays a stub's captured stderr verbatim; the bytes are the fixture's
     // data, so stripping their escapes would change what the test replays.
     "testing/mock_stub.rs",
+    // `wt _merge-tree-probe` relays git's captured stderr verbatim to the wt
+    // that spawned it, which reads it from a pipe as git's own output.
+    "git/merge_tree_probe.rs",
     // A `#[cfg(test)]` skip diagnostic, not narration a user ever redirects.
     "remove_dir.rs",
 ];
@@ -248,6 +251,9 @@ const RAW_STDERR_ALLOWED_PATHS: &[&str] = &[
     // write is tty-gated (`is_terminal()`), so no escape of theirs ever
     // reaches a redirected stderr for anstream to strip.
     "progress.rs",
+    // Relays git's captured stderr bytes unchanged to the wt that spawned the
+    // probe; see the `STD_STDERR_ALLOWED_PATHS` entry.
+    "git/merge_tree_probe.rs",
 ];
 
 /// Every allowlist entry names a file that still exists.
