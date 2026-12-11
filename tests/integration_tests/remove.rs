@@ -2607,6 +2607,32 @@ fn test_remove_foreground_detached_head(mut repo: TestRepo) {
     ));
 }
 
+/// A file with a second hard link outside the worktree frees no disk when
+/// removed, so the summary reports its bytes as not freed.
+#[rstest]
+#[cfg(unix)]
+fn test_remove_foreground_reports_hardlinked_bytes(mut repo: TestRepo) {
+    let worktree_path = repo.add_worktree("feature-hardlinked");
+    // Ignored, so removal needs no `--force`.
+    std::fs::write(repo.root_path().join(".git/info/exclude"), "shared.bin\n").unwrap();
+    // 2,048 bytes, reported as `2.0 KiB`.
+    std::fs::write(worktree_path.join("shared.bin"), [0u8; 2048]).unwrap();
+    // The second link sits outside the worktree, so removal leaves the data
+    // in use, as with a uv venv linked into uv's cache.
+    std::fs::hard_link(
+        worktree_path.join("shared.bin"),
+        repo.root_path().join("../shared-outside.bin"),
+    )
+    .unwrap();
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "remove",
+        &["--foreground", "feature-hardlinked"],
+        None
+    ));
+}
+
 ///
 /// This should behave identically to `wt remove` (no args) - path-based removal
 /// without branch deletion. The `@` symbol refers to the current worktree.

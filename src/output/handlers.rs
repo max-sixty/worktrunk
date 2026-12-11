@@ -63,16 +63,17 @@ use super::shell_integration::{
 /// `Progress::start`) or when verbosity ≥ 1 (verbose mode prefers structured
 /// output over live updates). The walk itself is best-effort — see
 /// [`remove_dir_with_progress`].
-fn cleanup_staged_with_progress(staged: &Path) -> (usize, u64) {
+fn cleanup_staged_with_progress(staged: &Path) -> (usize, u64, u64) {
     let progress = if verbosity() >= 1 {
         Progress::disabled()
     } else {
         Progress::start("Removing")
     };
     remove_dir_with_progress(staged, &progress);
-    let totals = progress.totals();
+    let (files, bytes) = progress.totals();
+    let hardlinked_bytes = progress.hardlinked_bytes();
     progress.finish();
-    totals
+    (files, bytes, hardlinked_bytes)
 }
 
 // ============================================================================
@@ -1688,7 +1689,7 @@ impl RemovalDisplayInfo {
         &self,
         branch_name: &str,
         foreground: bool,
-        stats: Option<(usize, u64)>,
+        stats: Option<(usize, u64, u64)>,
     ) -> anyhow::Result<()> {
         let flag_note = flag_note(
             if self.branch_deleted() {
@@ -1705,7 +1706,7 @@ impl RemovalDisplayInfo {
             ""
         };
         let stats_paren = stats
-            .map(|(f, b)| format_stats_paren(f, b))
+            .map(|(f, b, h)| format_stats_paren(f, b, h))
             .unwrap_or_default();
 
         let msg = if foreground {
@@ -1938,12 +1939,12 @@ fn handle_detached_removed_worktree_output(
                 force_worktree: ctx.force_worktree,
             },
         )?;
-        let (files, bytes) = output
+        let (files, bytes, hardlinked_bytes) = output
             .staged_path
             .as_deref()
             .map(cleanup_staged_with_progress)
-            .unwrap_or((0, 0));
-        let stats_paren = format_stats_paren(files, bytes);
+            .unwrap_or((0, 0, 0));
+        let stats_paren = format_stats_paren(files, bytes, hardlinked_bytes);
         eprintln!(
             "{}",
             success_message(cformat!(
@@ -2025,7 +2026,7 @@ fn handle_named_removed_worktree_foreground(
         .staged_path
         .as_deref()
         .map(cleanup_staged_with_progress)
-        .unwrap_or((0, 0));
+        .unwrap_or((0, 0, 0));
 
     // The worktree is gone even when branch deletion or hook setup failed.
     let fate = BranchFate::from_result(output.branch_result.as_ref());
