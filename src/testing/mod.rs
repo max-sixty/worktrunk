@@ -532,7 +532,7 @@ pub fn allow_network_transports(cmd: &mut Command) {
     cmd.env_remove("GIT_ALLOW_PROTOCOL");
 }
 
-/// Overrides for each agent CLI's `is_*_available()` check: "1" or "0" stands
+/// Overrides for each agent CLI's `agent_cli_installed` check: "1" or "0" stands
 /// in for the `which` lookup. [`configure_cli_command`] sets each to "0".
 const AGENT_CLI_DETECTION_VARS: [&str; 6] = [
     "WORKTRUNK_TEST_AGY_INSTALLED",
@@ -1319,7 +1319,7 @@ pub struct TestRepo {
     /// Whether OpenCode CLI should be treated as installed
     opencode_installed: bool,
     /// Whether to drop the `WORKTRUNK_TEST_*_INSTALLED` overrides so
-    /// `is_*_available()` exercises its real `which::which` PATH lookup
+    /// `agent_cli_installed` exercises its real `which::which` PATH lookup
     detect_clis_via_path: bool,
 }
 
@@ -2417,7 +2417,7 @@ impl TestRepo {
     ///
     /// The `setup_mock_*_installed` helpers force detection through the
     /// `WORKTRUNK_TEST_*_INSTALLED` env overrides, so the `which::which`
-    /// lookup inside each `is_*_available()` never runs under test. This
+    /// lookup inside `agent_cli_installed` never runs under test. This
     /// helper instead drops those overrides and prepends real mock
     /// executables, exercising the production PATH-detection path for all
     /// six AI CLIs at once. Call `setup_mock_ci_tools_unauthenticated()`
@@ -3126,7 +3126,7 @@ impl TestRepo {
         }
 
         // AI CLI detection. `setup_mock_clis_on_path()` drops the
-        // `WORKTRUNK_TEST_*_INSTALLED` overrides so `is_*_available()`
+        // `WORKTRUNK_TEST_*_INSTALLED` overrides so `agent_cli_installed`
         // exercises its real `which::which` PATH lookup against the mock
         // executables prepended above. Otherwise each override forces
         // detection on for the CLIs whose `setup_mock_*_installed()` ran.

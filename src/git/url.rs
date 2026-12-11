@@ -276,13 +276,6 @@ impl GitRemoteUrl {
         ForgeKind::from_host(&self.host)
     }
 
-    /// Check if this URL points to a GitHub host.
-    ///
-    /// Matches github.com and GitHub Enterprise hosts (e.g., github.mycompany.com).
-    pub fn is_github(&self) -> bool {
-        self.forge_kind() == Some(ForgeKind::GitHub)
-    }
-
     /// Check if this URL points to a Gitea host.
     ///
     /// Matches gitea.com and self-hosted Gitea instances (e.g., gitea.example.com).
@@ -754,7 +747,7 @@ mod tests {
     fn test_git_protocol_urls() {
         let url = GitRemoteUrl::parse("git://github.com/owner/repo.git").unwrap();
         assert_eq!(url.project_identifier(), "github.com/owner/repo");
-        assert!(url.is_github());
+        assert_eq!(url.forge_kind(), Some(ForgeKind::GitHub));
 
         let url = GitRemoteUrl::parse("git://gitlab.example.com/owner/repo.git").unwrap();
         assert_eq!(url.forge_kind(), Some(ForgeKind::GitLab));
@@ -959,45 +952,6 @@ mod tests {
                 "input: {input}"
             );
         }
-    }
-
-    #[test]
-    fn test_is_github() {
-        // GitHub.com
-        assert!(
-            GitRemoteUrl::parse("https://github.com/owner/repo.git")
-                .unwrap()
-                .is_github()
-        );
-        assert!(
-            GitRemoteUrl::parse("git@github.com:owner/repo.git")
-                .unwrap()
-                .is_github()
-        );
-        assert!(
-            GitRemoteUrl::parse("ssh://git@github.com/owner/repo.git")
-                .unwrap()
-                .is_github()
-        );
-
-        // GitHub Enterprise
-        assert!(
-            GitRemoteUrl::parse("https://github.mycompany.com/owner/repo.git")
-                .unwrap()
-                .is_github()
-        );
-
-        // Not GitHub
-        assert!(
-            !GitRemoteUrl::parse("https://gitlab.com/owner/repo.git")
-                .unwrap()
-                .is_github()
-        );
-        assert!(
-            !GitRemoteUrl::parse("https://bitbucket.org/owner/repo.git")
-                .unwrap()
-                .is_github()
-        );
     }
 
     #[test]
@@ -1651,7 +1605,6 @@ mod tests {
         // HTTPS dev.azure.com
         let url = GitRemoteUrl::parse("https://dev.azure.com/myorg/myproject/_git/myrepo").unwrap();
         assert!(url.is_azure_devops());
-        assert!(!url.is_github());
 
         // SSH ssh.dev.azure.com
         let url = GitRemoteUrl::parse("git@ssh.dev.azure.com:v3/myorg/myproject/myrepo").unwrap();

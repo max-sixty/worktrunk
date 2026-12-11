@@ -32,11 +32,10 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 
 use anyhow::Context;
 use color_print::cformat;
-use shell_escape::unix::escape;
 
 use super::template_analysis::TemplateVars;
 use crate::config::WorktrunkConfig;
-use crate::shell_exec::Cmd;
+use crate::shell_exec::{Cmd, shell_join};
 use crate::styling::{
     eprint, eprintln, format_with_gutter, hint_message, info_message, suggest_command_in_dir,
     warning_message,
@@ -1485,14 +1484,6 @@ fn merge_args_into_command(table: &mut toml_edit::Table) {
         *command = toml_edit::Value::from(merged);
     }
     table.remove("args");
-}
-
-/// Join arguments with proper shell quoting using shell_escape
-fn shell_join(args: &[&str]) -> String {
-    args.iter()
-        .map(|arg| escape(Cow::Borrowed(*arg)).into_owned())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Information about deprecated config patterns that were found.
@@ -3375,21 +3366,6 @@ command = "old-command"
             !result.has_top_level,
             "Should not flag empty deprecated section"
         );
-    }
-
-    #[test]
-    fn test_shell_join_simple() {
-        assert_eq!(shell_join(&["-m", "haiku"]), "-m haiku");
-    }
-
-    #[test]
-    fn test_shell_join_with_spaces() {
-        assert_eq!(shell_join(&["-m", "claude haiku"]), "-m 'claude haiku'");
-    }
-
-    #[test]
-    fn test_shell_join_with_quotes() {
-        assert_eq!(shell_join(&["echo", "it's"]), r"echo 'it'\''s'");
     }
 
     #[test]

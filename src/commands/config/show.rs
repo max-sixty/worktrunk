@@ -25,6 +25,7 @@ use worktrunk::styling::{
     format_with_gutter, hint_message, info_message, warning_message,
 };
 
+use super::agent_cli_installed;
 use crate::cli::{SwitchFormat, version_str};
 use crate::commands::configure_shell::{
     ConfigAction, ConfigureResult, ShellConfigError, scan_shell_configs,
@@ -73,19 +74,19 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
     render_shell_status(&mut show_output)?;
 
     // Render Claude Code status (only when claude CLI is available)
-    if super::plugins::is_claude_available() {
+    if agent_cli_installed("claude") {
         show_output.push('\n');
         render_claude_code_status(&mut show_output)?;
     }
 
     // Render Codex status (only when codex CLI is available)
-    if is_codex_available() {
+    if agent_cli_installed("codex") {
         show_output.push('\n');
         render_codex_status(&mut show_output)?;
     }
 
     // Render OpenCode status (only when opencode CLI is available)
-    if is_opencode_available() {
+    if agent_cli_installed("opencode") {
         show_output.push('\n');
         show_output.push_str(&file_plugin_status(
             "OPENCODE",
@@ -96,7 +97,7 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
     }
 
     // Render oh-my-pi status (only when the oh-my-pi CLI is available)
-    if super::omp::is_omp_available() {
+    if agent_cli_installed("omp") {
         show_output.push('\n');
         show_output.push_str(&file_plugin_status(
             "OH-MY-PI",
@@ -107,7 +108,7 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
     }
 
     // Render Pi status (only when the Pi CLI is available)
-    if super::pi::is_pi_available() {
+    if agent_cli_installed("pi") {
         show_output.push('\n');
         show_output.push_str(&file_plugin_status(
             "PI",
@@ -118,7 +119,7 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
     }
 
     // Render Antigravity status (only when agy CLI is available)
-    if super::antigravity::is_antigravity_available() {
+    if agent_cli_installed("agy") {
         show_output.push('\n');
         render_antigravity_status(&mut show_output)?;
     }
@@ -318,15 +319,6 @@ fn parse_project_config_json(
 
 // ==================== Helper Functions ====================
 
-/// Check if Codex CLI is available
-pub(super) fn is_codex_available() -> bool {
-    // Allow tests to override detection
-    if let Ok(val) = std::env::var("WORKTRUNK_TEST_CODEX_INSTALLED") {
-        return val == "1";
-    }
-    which::which("codex").is_ok()
-}
-
 // ==================== Render Functions ====================
 
 /// Existing state is neutral; an action the reader can take belongs on its own row.
@@ -340,7 +332,7 @@ fn state_with_advice(state: &str, advice: Option<String>) -> String {
 }
 
 /// Render CLAUDE CODE section (plugin and statusline status).
-/// Caller must check `is_claude_available()` first.
+/// Caller must check `agent_cli_installed("claude")` first.
 fn render_claude_code_status(out: &mut String) -> anyhow::Result<()> {
     writeln!(out, "{}", format_heading("CLAUDE CODE", None))?;
 
@@ -383,7 +375,7 @@ fn render_claude_code_status(out: &mut String) -> anyhow::Result<()> {
 }
 
 /// Render CODEX section (plugin install hint).
-/// Caller must check `is_codex_available()` first.
+/// Caller must check `agent_cli_installed("codex")` first.
 fn render_codex_status(out: &mut String) -> anyhow::Result<()> {
     writeln!(out, "{}", format_heading("CODEX", None))?;
     writeln!(out, "{}", info_message("Codex CLI available"))?;
@@ -398,15 +390,6 @@ fn render_codex_status(out: &mut String) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Check if OpenCode CLI is available
-fn is_opencode_available() -> bool {
-    // Allow tests to override detection
-    if let Ok(val) = std::env::var("WORKTRUNK_TEST_OPENCODE_INSTALLED") {
-        return val == "1";
-    }
-    which::which("opencode").is_ok()
-}
-
 /// The section for a plugin the installer writes as a plain file: a heading,
 /// then neutral state and, when needed, separate installation/update advice.
 /// Includes the trailing newline the caller would add.
@@ -414,7 +397,7 @@ fn is_opencode_available() -> bool {
 /// OpenCode, Pi, and oh-my-pi each install one file and each report the same
 /// three states, differing only in the heading and the command that writes the
 /// file — so they share this rather than keeping a copy apiece. Callers check
-/// their own `is_*_available()` first, and answer `installed` / `file_exists`
+/// `agent_cli_installed` first, and answer `installed` / `file_exists`
 /// from their own module.
 fn file_plugin_status(
     heading: &str,
@@ -439,7 +422,7 @@ fn file_plugin_status(
 }
 
 /// Render ANTIGRAVITY section (plugin status).
-/// Caller must check `is_antigravity_available()` first.
+/// Caller must check `agent_cli_installed("agy")` first.
 fn render_antigravity_status(out: &mut String) -> anyhow::Result<()> {
     writeln!(out, "{}", format_heading("ANTIGRAVITY", None))?;
 

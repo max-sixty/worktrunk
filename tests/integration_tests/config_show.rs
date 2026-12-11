@@ -2838,7 +2838,7 @@ fn test_config_show_antigravity_plugin_installed(mut repo: TestRepo, temp_home: 
     });
 }
 
-/// Each `is_*_available()` short-circuits on the `WORKTRUNK_TEST_*_INSTALLED`
+/// `agent_cli_installed` short-circuits on the `WORKTRUNK_TEST_*_INSTALLED`
 /// override the harness sets, so the production `which::which` PATH lookup is
 /// otherwise never exercised. `setup_mock_clis_on_path()` drops the overrides
 /// and prepends real mock executables, so this single run covers the

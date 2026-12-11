@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 use super::template_analysis::TemplateVars;
 use crate::git::{Diagnostic, HookType, Repository};
 use crate::path::to_posix_path;
-use crate::shell_exec::{ShellEscapeMode, shell_escape_for};
+use crate::shell_exec::{ShellEscapeMode, shell_escape_for, shell_join};
 use crate::styling::{
     eprintln, error_message, format_bash_with_gutter, format_with_gutter, hint_message,
     info_message, verbosity,
@@ -570,16 +570,6 @@ pub enum VarsMode {
     Resolve,
     /// Render each reference back as `{{ vars.<key> }}`, for a preview.
     Literal,
-}
-
-/// Space-join POSIX-shell-escaped args — the canonical rendering of
-/// `{{ args }}` used by both `ShellArgs::render` (template expansion) and the
-/// alias `-v` variable table. Always POSIX: see [`ShellArgs`].
-fn shell_join(args: &[String]) -> String {
-    args.iter()
-        .map(|a| shell_escape_for(ShellEscapeMode::Posix, a))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Hash a string to a port in range 10000-19999.

@@ -179,32 +179,8 @@ static HTML_FIGURE_TO_IMAGE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 enum OutputFormat {
     /// Docs: framework-neutral console fence.
     DocsMarkdown,
-    /// Unwrapped: raw markdown content (help commands, doc sections)
+    /// Unwrapped: raw markdown content (doc sections)
     Unwrapped,
-}
-
-/// Marker ID type, detected from the ID string
-#[derive(Clone, Copy)]
-enum MarkerType {
-    /// Snapshot (.snap extension) - content wrapped in ```console```
-    Snapshot,
-    /// Help command (backticks) - unwrapped content
-    Help,
-    /// Doc section (#anchor) - unwrapped content
-    Section,
-}
-
-impl MarkerType {
-    /// Detect marker type from ID string
-    fn from_id(id: &str) -> Self {
-        if id.starts_with('`') && id.ends_with('`') {
-            Self::Help
-        } else if id.contains('#') {
-            Self::Section
-        } else {
-            Self::Snapshot
-        }
-    }
 }
 
 /// Parse a snapshot file, returning the user-facing output content
@@ -751,109 +727,6 @@ fn test_styled_snapshot_lines_preserve_text_and_ansi_roles() {
     assert!(error.contains("unsupported ANSI foreground color Rgb(1, 2, 3)"));
 }
 
-/// Get help output for a command
-///
-/// Expected format: `wt <subcommand> --help-md` (ID includes backticks from marker)
-fn help_output(id: &str, project_root: &Path) -> Result<String, String> {
-    // Strip backticks from ID (captured by MARKER_PATTERN)
-    let command = id.trim_matches('`');
-    let args: Vec<&str> = command.split_whitespace().collect();
-    if args.is_empty() {
-        return Err("Empty command".to_string());
-    }
-
-    // Validate command format
-    if args.first() != Some(&"wt") {
-        return Err(format!("Command must start with 'wt': {}", command));
-    }
-
-    // Validate it ends with --help-md
-    if args.last() != Some(&"--help-md") {
-        return Err(format!("Command must end with '--help-md': {}", command));
-    }
-
-    // Use the already-built binary from cargo test (wt_command provides isolation)
-    let output = wt_command()
-        .env("NO_COLOR", "1") // Plain text for README
-        .args(&args[1..]) // Skip "wt" prefix
-        .current_dir(project_root)
-        .output()
-        .map_err(|e| format!("Failed to run command: {}", e))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    // Help goes to stdout
-    let help_output = if !stdout.is_empty() {
-        stdout.to_string()
-    } else {
-        stderr.to_string()
-    };
-
-    // Trim trailing whitespace from each line and join
-    let help_output = help_output
-        .lines()
-        .map(|line| line.trim_end())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string();
-
-    // Format for README display:
-    // 1. Replace " - " with em dash in first line (command description)
-    // 2. Split at first ## header - synopsis in code block, rest as markdown
-    // 3. Increase heading levels in docs section (## -> ###, ### -> ####)
-    //    so they become children of the command heading (which is ##)
-    let result = if let Some(first_newline) = help_output.find('\n') {
-        let (first_line, rest) = help_output.split_at(first_newline);
-        // Replace hyphen-minus with em dash in command description
-        let first_line = first_line.replacen(" - ", " — ", 1);
-
-        if let Some(header_pos) = rest.find("\n## ") {
-            // Split at first H2 header
-            let (synopsis, docs) = rest.split_at(header_pos);
-            let docs = docs.trim_start_matches('\n');
-            // Increase heading levels so docs headings become children of command heading
-            let docs = increase_heading_levels(docs);
-            format!("```\n{}{}\n```\n\n{}", first_line, synopsis, docs)
-        } else {
-            // No documentation section, wrap everything in code block
-            format!("```\n{}{}\n```", first_line, rest)
-        }
-    } else {
-        // Single line output
-        help_output.replacen(" - ", " — ", 1)
-    };
-
-    Ok(result)
-}
-
-/// Increase markdown heading levels by one (## -> ###, ### -> ####, etc.)
-/// This makes help output headings children of the command heading in docs.
-/// Only transforms actual markdown headings, not code block content.
-fn increase_heading_levels(content: &str) -> String {
-    let mut result = Vec::new();
-    let mut in_code_block = false;
-
-    for line in content.lines() {
-        // Track code block boundaries (``` or ````+)
-        if line.trim_start().starts_with("```") {
-            in_code_block = !in_code_block;
-            result.push(line.to_string());
-            continue;
-        }
-
-        // Only transform headings outside code blocks
-        if !in_code_block && line.starts_with('#') {
-            result.push(format!("#{}", line));
-        } else {
-            result.push(line.to_string());
-        }
-    }
-
-    result.join("\n")
-}
-
 /// Extract templates from llm.rs source
 fn extract_templates(content: &str) -> std::collections::HashMap<String, String> {
     RUST_RAW_STRING_PATTERN
@@ -983,26 +856,10 @@ fn docs_section_for_readme(id: &str, project_root: &Path) -> Result<String, Stri
     Ok(transform_docs_to_github(&section))
 }
 
-/// Get content for a README marker based on its type
-///
-/// Handles help (`cmd`) and section (#anchor) markers.
-fn generate_readme_content(
-    id: &str,
-    _current_content: &str,
-    project_root: &Path,
-) -> Result<String, String> {
-    match MarkerType::from_id(id) {
-        MarkerType::Snapshot => unreachable!("README has no snapshot markers"),
-        MarkerType::Help => help_output(id, project_root),
-        MarkerType::Section => docs_section_for_readme(id, project_root).map(|c| trim_lines(&c)),
-    }
-}
-
 /// Sync all README markers in a single pass
 ///
-/// Processes all AUTO-GENERATED markers in one regex traversal:
-/// - Help commands (`cmd`) - rendered markdown from --help-md
-/// - Doc sections (#anchor) - extracted content from docs
+/// Every AUTO-GENERATED marker in the README names a docs section (#anchor)
+/// whose content it embeds, processed in one regex traversal.
 fn sync_readme_markers(
     readme_content: &str,
     project_root: &Path,
@@ -1024,20 +881,18 @@ fn sync_readme_markers(
 
     let total = matches.len();
 
-    // Process in reverse order to preserve positions. README markers are always
-    // Help/Section (unwrapped); generated snapshot marker comments are removed
-    // when docs sections are embedded.
+    // Process in reverse order to preserve positions. Snapshot marker comments
+    // inside an embedded docs section are stripped by transform_docs_to_github.
     for (start, end, id, current) in matches.into_iter().rev() {
-        if matches!(MarkerType::from_id(&id), MarkerType::Snapshot) {
+        if !id.contains('#') {
             errors.push(format!(
-                "❌ {id}: README must not contain snapshot markers — \
-                 transform_docs_to_github should have stripped this"
+                "❌ {id}: README markers must name a docs section (#anchor)"
             ));
             continue;
         }
 
-        let expected = match generate_readme_content(&id, &current, project_root) {
-            Ok(content) => content,
+        let expected = match docs_section_for_readme(&id, project_root) {
+            Ok(content) => trim_lines(&content),
             Err(e) => {
                 errors.push(format!("❌ {}: {}", id, e));
                 continue;

@@ -1163,7 +1163,7 @@ pub fn execute_user_command(
     redirect_stdout_to_stderr: bool,
 ) -> anyhow::Result<()> {
     super::global::print_outdated_execute_wrapper_warning();
-    let command = super::global::format_exec_argv(argv);
+    let command = worktrunk::shell_exec::shell_join(argv);
 
     // Show what command is being executed (section header + gutter content)
     // Include path when user's shell won't be there (shell integration not active)
@@ -2331,29 +2331,22 @@ pub fn execute_shell_command(
 /// Selector for which directive file env vars to pass through to a child shell.
 ///
 /// `Default` (no fields set) scrubs all directive env vars from the child;
-/// [`DirectivePassthrough::inherit_from_env`] reads the current process
-/// environment and re-adds CD.
+/// [`DirectivePassthrough::inherit_from_env`] re-adds the CD file this process
+/// honors.
 #[derive(Debug, Default, Clone)]
 pub struct DirectivePassthrough {
     pub cd_file: Option<std::path::PathBuf>,
 }
 
 impl DirectivePassthrough {
-    /// Pass the CD directive file through to the child, reading the current
-    /// process environment. Used by project aliases and foreground hooks that
-    /// may legitimately emit a `cd` directive.
+    /// Pass through the CD directive file this process honors, so a child
+    /// sees the same file wt would write. Used by project aliases and
+    /// foreground hooks that may legitimately emit a `cd` directive.
     pub fn inherit_from_env() -> Self {
-        use worktrunk::shell_exec::DIRECTIVE_CD_FILE_ENV_VAR;
         Self {
-            cd_file: read_directive_env(DIRECTIVE_CD_FILE_ENV_VAR),
+            cd_file: super::global::cd_directive_file(),
         }
     }
-}
-
-fn read_directive_env(var: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os(var)
-        .map(std::path::PathBuf::from)
-        .filter(|p| !p.as_os_str().is_empty())
 }
 
 #[cfg(test)]

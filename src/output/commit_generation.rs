@@ -5,7 +5,6 @@
 //! and offers to auto-configure the recommended settings.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -135,21 +134,6 @@ fn parse_recommended_commands(config: &str) -> HashMap<String, String> {
     commands
 }
 
-/// Check if a command is available in PATH.
-fn command_exists(cmd: &str) -> bool {
-    command_exists_in(cmd, std::env::var_os("PATH").as_deref())
-}
-
-/// Inner implementation that takes an explicit PATH-style search list.
-///
-/// Split out so tests can verify the lookup against a controlled directory
-/// rather than the inherited PATH, which can omit even `which`/`where` in
-/// minimal sandboxes (e.g., the Nix flake build sandbox).
-fn command_exists_in(cmd: &str, paths: Option<&OsStr>) -> bool {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    which::which_in(cmd, paths, &cwd).is_ok()
-}
-
 /// Format a command string as TOML for display.
 ///
 /// Uses the toml crate for proper escaping. The result may wrap in terminal
@@ -176,7 +160,7 @@ fn detect_llm_tool_with(checker: impl Fn(&str) -> bool) -> Option<LlmTool> {
 /// Checks for claude first (preferred), then codex, then opencode.
 /// Returns None if none are found.
 pub fn detect_llm_tool() -> Option<LlmTool> {
-    detect_llm_tool_with(command_exists)
+    detect_llm_tool_with(crate::commands::config::agent_cli_installed)
 }
 
 /// Prompt for commit generation configuration.
@@ -429,41 +413,6 @@ mod tests {
     fn test_format_command_special_chars() {
         let result = format_command_for_display(r#"echo "hello""#);
         assert_snapshot!(result, @r#"'echo "hello"'"#);
-    }
-
-    #[test]
-    fn test_command_exists_in_finds_binary_on_explicit_path() {
-        // Provide our own search path so the positive case doesn't depend
-        // on which standard tools the inherited PATH happens to ship.
-        let tmp = worktrunk::testing::tempdir().unwrap();
-        #[cfg(windows)]
-        let bin_name = "wt-fake-bin.exe";
-        #[cfg(not(windows))]
-        let bin_name = "wt-fake-bin";
-        let bin_path = tmp.path().join(bin_name);
-        std::fs::write(&bin_path, "").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        assert!(command_exists_in(bin_name, Some(tmp.path().as_os_str())));
-    }
-
-    #[test]
-    fn test_command_exists_nonexistent() {
-        // A command that definitely doesn't exist
-        assert!(!command_exists("__nonexistent_command_12345__"));
-    }
-
-    #[test]
-    fn test_command_exists_in_returns_false_when_paths_empty() {
-        let tmp = worktrunk::testing::tempdir().unwrap();
-        assert!(!command_exists_in(
-            "__nonexistent__",
-            Some(tmp.path().as_os_str()),
-        ));
     }
 
     #[test]
