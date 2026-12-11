@@ -310,11 +310,12 @@ preview = true                   # Show the preview panel on open (Alt-p toggles
 
 ```toml
 [step.copy-ignored]
+include = [".env", "target/"]   # Used in place of .worktreeinclude; unset by default
 exclude = []           # Additional excludes (e.g., [".cache/", ".turbo/"])
 reflink-only = false   # Skip copying when copy-on-write reflinks are not supported
 ```
 
-Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.
+Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `include` and `reflink-only`, user config overrides project config. When set, `include` is used in place of `.worktreeinclude`.
 
 ### User aliases
 
@@ -580,15 +581,16 @@ The first time the fragment is used (and whenever it changes), `wt` prompts the 
 
 ## Copy-ignored excludes
 
-Additional excludes and copy-on-write settings for `wt step copy-ignored`:
+Include patterns, additional excludes, and copy-on-write settings for `wt step copy-ignored`:
 
 ```toml
 [step.copy-ignored]
+include = [".env", "node_modules/", "target/"]   # Used in place of .worktreeinclude
 exclude = [".cache/", ".turbo/"]
 reflink-only = false   # Skip copying when copy-on-write reflinks are not supported
 ```
 
-Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.
+Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `include` and `reflink-only`, user config overrides project config. When set, `include` is used in place of `.worktreeinclude`.
 
 ## Project aliases
 

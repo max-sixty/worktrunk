@@ -107,6 +107,16 @@
           },
           "type": "array"
         },
+        "include": {
+          "description": "Gitignore-style patterns selecting what `wt step copy-ignored` copies,\nused in place of `.worktreeinclude` when set.\n\nEach entry is one `.worktreeinclude` line, anchored at the source\nworktree root; selected paths must still be gitignored. An empty list\nselects nothing. The most specific layer replaces the others rather\nthan combining with them.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "reflink-only": {
           "description": "Skip copying when copy-on-write reflinks are not supported (default: false).\n\nWhen true, `wt step copy-ignored` skips copying on filesystems without\ncopy-on-write cloning (such as ext4 or NTFS) or across devices, and skips\nindividual files that cannot be reflinked (such as nested mounts or btrfs\n`nodatacow` files) instead of falling back to a full byte copy.",
           "type": [

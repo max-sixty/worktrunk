@@ -5,7 +5,7 @@
 //!   used by `copy_ignored` and `promote`.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -79,11 +79,13 @@ fn default_copy_ignored_excludes() -> Vec<String> {
 /// Resolve the full copy-ignored config by merging built-in defaults, project
 /// config (`.config/wt.toml`), and user config (global + per-project overrides).
 ///
-/// `exclude` lists are unioned across all layers. For `reflink-only`, user
-/// config (including per-project entries, `WORKTRUNK_*` env vars, and
-/// `--config-set`) overrides project config, defaulting to `false`.
+/// `exclude` lists are unioned across all layers. For `include` and
+/// `reflink-only`, user config (including per-project entries, `WORKTRUNK_*`
+/// env vars, and `--config-set`) overrides project config; `include` defaults
+/// to unset (`.worktreeinclude` selects) and `reflink-only` to `false`.
 pub(super) fn resolve_copy_ignored_config(repo: &Repository) -> anyhow::Result<CopyIgnoredConfig> {
     let mut config = CopyIgnoredConfig {
+        include: None,
         exclude: default_copy_ignored_excludes(),
         reflink_only: None,
     };
@@ -101,14 +103,62 @@ pub(super) fn resolve_copy_ignored_config(repo: &Repository) -> anyhow::Result<C
     Ok(config)
 }
 
-/// List gitignored entries in a worktree, filtered by `.worktreeinclude` and excluding
-/// configured patterns, VCS metadata directories, and other worktrees.
+/// The include lines that select what copies: `configured`
+/// (`step.copy-ignored.include`) when set, else the contents of
+/// `worktree_path`'s `.worktreeinclude`. `None` when neither exists, which
+/// selects every ignored entry.
 ///
-/// Git decides both what is ignored and what `.worktreeinclude` selects:
+/// The file is read once here and its text handed to git from a private copy,
+/// so a `.worktreeinclude` that disappears after this check cannot widen the
+/// selection to everything.
+pub(super) fn load_include_lines(
+    worktree_path: &Path,
+    configured: Option<&[String]>,
+) -> anyhow::Result<Option<String>> {
+    if let Some(patterns) = configured {
+        // Each entry becomes one line of the file git reads, so a line break
+        // would smuggle in a second pattern.
+        if let Some(pattern) = patterns
+            .iter()
+            .find(|pattern| pattern.contains(['\n', '\r', '\0']))
+        {
+            anyhow::bail!(
+                "Invalid [step.copy-ignored].include pattern {pattern:?}: a pattern cannot contain a line break or NUL"
+            );
+        }
+        return Ok(Some(
+            patterns
+                .iter()
+                .map(|pattern| format!("{pattern}\n"))
+                .collect(),
+        ));
+    }
+    let include_path = worktree_path.join(".worktreeinclude");
+    match fs::read_to_string(&include_path) {
+        // Git skips a leading byte-order mark, so the first line is read without it.
+        Ok(lines) => Ok(Some(
+            lines
+                .strip_prefix('\u{feff}')
+                .map(str::to_owned)
+                .unwrap_or(lines),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error)
+            .with_context(|| format!("Failed to read {}", format_path_for_display(&include_path))),
+    }
+}
+
+/// List gitignored entries in a worktree, filtered by the include lines from
+/// [`load_include_lines`] and excluding configured patterns, VCS metadata
+/// directories, and other worktrees.
+///
+/// Git decides both what is ignored and what the include lines select:
 /// [`list_ignored_entries`] runs once with git's standard exclude sources and,
-/// when the include file exists, once more with that file as the only source,
-/// and [`overlap`] keeps what both listings cover. Git applies gitignore rules,
-/// so a pattern naming a path inside a wholly ignored directory
+/// when there are include lines, once more with them as the only source, and
+/// [`overlap`] keeps what both listings cover. The lines reach git as a file,
+/// not `--exclude=` arguments, so git reads them exactly as it reads
+/// `.worktreeinclude`, anchored at the worktree root. Git applies gitignore
+/// rules, so a pattern naming a path inside a wholly ignored directory
 /// (`.cache/types/`) finds it, and a negation can't re-include a path inside a
 /// selected directory. Like every git listing, both stop at a nested
 /// repository: a path inside one belongs to that repository.
@@ -126,46 +176,40 @@ pub(super) fn resolve_copy_ignored_config(repo: &Repository) -> anyhow::Result<C
 /// directories, and other worktrees.
 pub(super) fn list_and_filter_ignored_entries(
     worktree_path: &Path,
+    include_lines: Option<&str>,
     context: &str,
     worktree_paths: &[PathBuf],
     exclude_patterns: &[String],
 ) -> anyhow::Result<Vec<(PathBuf, bool)>> {
     let ignored = list_ignored_entries(worktree_path, context, &["--exclude-standard"])?;
-    let include_path = worktree_path.join(".worktreeinclude");
-    let entries = match fs::read_to_string(&include_path) {
-        Ok(lines) => {
-            let included =
-                list_ignored_entries(worktree_path, context, &["--exclude-from=.worktreeinclude"])?;
-            // Git skips a leading byte-order mark, so the first line is read without it.
-            let lines = lines.strip_prefix('\u{feff}').unwrap_or(&lines);
+    let entries = match include_lines {
+        Some(lines) => {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "production code; the disallowed-methods rule targets the test suite (#4692)"
+            )]
+            let dir = tempfile::tempdir().context("Failed to create a temporary directory")?;
+            let list_with = |name: &str, lines: &str| -> anyhow::Result<Vec<(PathBuf, bool)>> {
+                let path = dir.path().join(name);
+                fs::write(&path, lines).context("Failed to write include lines")?;
+                let mut exclude_from = OsString::from("--exclude-from=");
+                exclude_from.push(&path);
+                list_ignored_entries(worktree_path, context, &[exclude_from])
+            };
+            let included = list_with("include", lines)?;
             let named = if lines.lines().any(names_path) {
-                // A file, not `--exclude=` arguments, so git reads these lines
-                // exactly as it reads `.worktreeinclude`.
                 let naming: String = lines
                     .lines()
                     .filter(|line| names_path(line) || line.starts_with('!'))
                     .map(|line| format!("{line}\n"))
                     .collect();
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "production code; the disallowed-methods rule targets the test suite (#4692)"
-                )]
-                let dir = tempfile::tempdir().context("Failed to create a temporary directory")?;
-                let naming_path = dir.path().join("worktreeinclude");
-                fs::write(&naming_path, naming).context("Failed to write include lines")?;
-                let exclude_from = format!("--exclude-from={}", naming_path.display());
-                list_ignored_entries(worktree_path, context, &[&exclude_from])?
+                list_with("naming", &naming)?
             } else {
                 Vec::new()
             };
             overlap(&ignored, &included, &named)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => ignored,
-        Err(error) => {
-            return Err(error).with_context(|| {
-                format!("Failed to read {}", format_path_for_display(&include_path))
-            });
-        }
+        None => ignored,
     };
     let boundaries = Boundaries::new(worktree_path, worktree_paths, exclude_patterns)?;
     Ok(entries
@@ -336,12 +380,13 @@ fn relative_entry<'a>(path: &'a Path, worktree_path: &Path) -> &'a Path {
 fn list_ignored_entries(
     worktree_path: &Path,
     context: &str,
-    excludes: &[&str],
+    excludes: &[impl AsRef<OsStr>],
 ) -> anyhow::Result<Vec<(std::path::PathBuf, bool)>> {
-    let args: Vec<&str> = ["ls-files", "-z", "--ignored"]
+    let args: Vec<&OsStr> = ["ls-files", "-z", "--ignored"]
         .into_iter()
-        .chain(excludes.iter().copied())
-        .chain(["-o", "--directory"])
+        .map(OsStr::new)
+        .chain(excludes.iter().map(AsRef::as_ref))
+        .chain(["-o", "--directory"].map(OsStr::new))
         .collect();
     let output = Cmd::new("git")
         .args(&args)

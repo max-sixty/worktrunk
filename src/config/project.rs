@@ -366,11 +366,16 @@ url = "http://localhost:{{ branch | hash_port }}"
     fn test_deserialize_step_copy_ignored() {
         let contents = r#"
 [step.copy-ignored]
+include = ["target/", ".env"]
 exclude = [".conductor/", ".entire/"]
 reflink-only = true
 "#;
         let config: ProjectConfig = toml::from_str(contents).unwrap();
         let copy_ignored = config.copy_ignored().unwrap();
+        assert_eq!(
+            copy_ignored.include,
+            Some(vec!["target/".to_string(), ".env".to_string()])
+        );
         assert_eq!(
             copy_ignored.exclude,
             vec![".conductor/".to_string(), ".entire/".to_string()]
