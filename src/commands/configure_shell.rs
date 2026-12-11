@@ -8,7 +8,7 @@ use fs2::FileExt;
 use worktrunk::path::format_path_for_display;
 use worktrunk::shell::{self, Shell};
 use worktrunk::styling::{
-    INFO_SYMBOL, SUCCESS_SYMBOL, eprint, eprintln, format_bash_with_gutter, format_toml,
+    INFO_SYMBOL, SUCCESS_SYMBOL, eprintln, format_bash_with_gutter, format_toml,
     format_with_gutter, hint_message, println, prompt_message, warning_message,
 };
 use worktrunk::utils::{write_atomically, write_new_atomically};
@@ -1183,25 +1183,6 @@ pub fn prompt_for_install(
     Ok(response == PromptResponse::Accepted)
 }
 
-/// Prompt user for yes/no confirmation (simple [y/N] prompt)
-fn prompt_yes_no() -> Result<bool, String> {
-    // One write for the whole prompt, trailing space included.
-    let prompt = format!(
-        "{} ",
-        prompt_message(color_print::cformat!("Proceed? <bold>[y/N]</>"))
-    );
-    eprint!("{prompt}");
-    io::stderr().flush().map_err(|e| e.to_string())?;
-
-    let mut input = String::new();
-    io::stdin()
-        .read_line(&mut input)
-        .map_err(|e| e.to_string())?;
-
-    let response = input.trim().to_lowercase();
-    Ok(response == "y" || response == "yes")
-}
-
 /// Fish completion content - finds command in PATH, with WORKTRUNK_BIN as optional override
 pub(crate) fn fish_completion_content(cmd: &str) -> String {
     format!(
@@ -1641,7 +1622,7 @@ fn prompt_for_uninstall_confirmation(
     // Separate the prompt from the preview above; the prompt emits no leading
     // blank of its own.
     eprintln!();
-    prompt_yes_no()
+    crate::output::prompt::prompt_yes_no("Proceed?").map_err(|e| e.to_string())
 }
 
 /// Show samples of all output message types
