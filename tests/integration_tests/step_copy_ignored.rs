@@ -2603,6 +2603,21 @@ fn setup_copy_ignored_include_fixture(repo: &mut TestRepo) -> PathBuf {
     feature_path
 }
 
+#[rstest]
+fn test_copy_ignored_worktreeinclude_accepts_non_utf8_patterns(mut repo: TestRepo) {
+    let feature_path = setup_copy_ignored_include_fixture(&mut repo);
+    fs::write(
+        repo.root_path().join(".worktreeinclude"),
+        b"target/debug/[a\xff]pp\n",
+    )
+    .unwrap();
+
+    run_copy_ignored_single_entry(&repo, &feature_path);
+
+    assert!(feature_path.join("target/debug/app").is_file());
+    assert!(!feature_path.join(".env").exists());
+}
+
 /// A configured `include` is used in place of `.worktreeinclude`, not beside
 /// it, and still copies only gitignored paths.
 #[rstest]

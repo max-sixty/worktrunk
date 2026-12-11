@@ -108,13 +108,13 @@ pub(super) fn resolve_copy_ignored_config(repo: &Repository) -> anyhow::Result<C
 /// `worktree_path`'s `.worktreeinclude`. `None` when neither exists, which
 /// selects every ignored entry.
 ///
-/// The file is read once here and its text handed to git from a private copy,
+/// The file is read once here and its bytes handed to git from a private copy,
 /// so a `.worktreeinclude` that disappears after this check cannot widen the
 /// selection to everything.
 pub(super) fn load_include_lines(
     worktree_path: &Path,
     configured: Option<&[String]>,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<Vec<u8>>> {
     if let Some(patterns) = configured {
         // Each entry becomes one line of the file git reads, so a line break
         // would smuggle in a second pattern.
@@ -126,22 +126,16 @@ pub(super) fn load_include_lines(
                 "Invalid [step.copy-ignored].include pattern {pattern:?}: a pattern cannot contain a line break or NUL"
             );
         }
-        return Ok(Some(
-            patterns
-                .iter()
-                .map(|pattern| format!("{pattern}\n"))
-                .collect(),
-        ));
+        let mut lines = Vec::new();
+        for pattern in patterns {
+            lines.extend_from_slice(pattern.as_bytes());
+            lines.push(b'\n');
+        }
+        return Ok(Some(lines));
     }
     let include_path = worktree_path.join(".worktreeinclude");
-    match fs::read_to_string(&include_path) {
-        // Git skips a leading byte-order mark, so the first line is read without it.
-        Ok(lines) => Ok(Some(
-            lines
-                .strip_prefix('\u{feff}')
-                .map(str::to_owned)
-                .unwrap_or(lines),
-        )),
+    match fs::read(&include_path) {
+        Ok(lines) => Ok(Some(lines)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error)
             .with_context(|| format!("Failed to read {}", format_path_for_display(&include_path))),
@@ -176,7 +170,7 @@ pub(super) fn load_include_lines(
 /// directories, and other worktrees.
 pub(super) fn list_and_filter_ignored_entries(
     worktree_path: &Path,
-    include_lines: Option<&str>,
+    include_lines: Option<&[u8]>,
     context: &str,
     worktree_paths: &[PathBuf],
     exclude_patterns: &[String],
@@ -189,7 +183,7 @@ pub(super) fn list_and_filter_ignored_entries(
                 reason = "production code; the disallowed-methods rule targets the test suite (#4692)"
             )]
             let dir = tempfile::tempdir().context("Failed to create a temporary directory")?;
-            let list_with = |name: &str, lines: &str| -> anyhow::Result<Vec<(PathBuf, bool)>> {
+            let list_with = |name: &str, lines: &[u8]| -> anyhow::Result<Vec<(PathBuf, bool)>> {
                 let path = dir.path().join(name);
                 fs::write(&path, lines).context("Failed to write include lines")?;
                 let mut exclude_from = OsString::from("--exclude-from=");
@@ -197,11 +191,16 @@ pub(super) fn list_and_filter_ignored_entries(
                 list_ignored_entries(worktree_path, context, &[exclude_from])
             };
             let included = list_with("include", lines)?;
-            let named = if lines.lines().any(names_path) {
-                let naming: String = lines
-                    .lines()
-                    .filter(|line| names_path(line) || line.starts_with('!'))
-                    .map(|line| format!("{line}\n"))
+            // Git skips a leading byte-order mark. Classify lines without it,
+            // but pass the original pattern bytes to Git, including non-UTF-8.
+            let lines = lines.strip_prefix(b"\xef\xbb\xbf").unwrap_or(lines);
+            let lines = lines.split_inclusive(|&byte| byte == b'\n');
+            let is_named = |line: &[u8]| names_path(&String::from_utf8_lossy(line));
+            let named = if lines.clone().any(is_named) {
+                let naming: Vec<u8> = lines
+                    .filter(|line| is_named(line) || line.starts_with(b"!"))
+                    .flatten()
+                    .copied()
                     .collect();
                 list_with("naming", &naming)?
             } else {
