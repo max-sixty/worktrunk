@@ -374,6 +374,14 @@ fn integration_errors_render() {
             .render(),
         ),
         (
+            "rebase failed",
+            GitError::RebaseFailed {
+                target_branch: "main".into(),
+                error: "fatal: invalid upstream 'main'".into(),
+            }
+            .render(),
+        ),
+        (
             "conflicting changes",
             GitError::ConflictingChanges {
                 target_branch: "main".into(),
@@ -557,7 +565,7 @@ fn rejects_git_older_than_the_supported_minimum() {
     let output = cmd.output().unwrap();
 
     assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"[31m✗[39m [31mGit 2.42.4 is unsupported; Worktrunk requires Git 2.43.0 or newer[39m");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
 }
 

@@ -728,7 +728,7 @@ pub fn hook_error_wrapper(
 
 /// Build the standard `ErrorWrapper` for alias steps.
 ///
-/// Children that exit with a code surface as `AlreadyDisplayed` so `wt`
+/// Children that exit with a code surface under `AlreadyDisplayed` so `wt`
 /// propagates the alias's exit status; the child reported its own failure.
 /// A child killed by any other signal than INT/TERM (those short-circuit in
 /// [`handle_command_error`]) surfaces as `Interrupted`, which renders
@@ -738,22 +738,22 @@ pub fn hook_error_wrapper(
 /// and configured member names.
 pub fn alias_error_wrapper(alias_name: String) -> ErrorWrapper {
     Box::new(move |cmd, error| {
-        if let Some(WorktrunkError::ChildProcessExited {
-            physical_signal: Some(signal),
-            ..
-        }) = error
+        match error
             .chain()
             .find_map(|cause| cause.downcast_ref::<WorktrunkError>())
         {
-            return WorktrunkError::Interrupted {
+            Some(WorktrunkError::ChildProcessExited {
+                physical_signal: Some(signal),
+                ..
+            }) => WorktrunkError::Interrupted {
                 signal: *signal,
                 hint: None,
             }
-            .into();
-        }
-        match error.exit_code() {
-            Some(code) => WorktrunkError::AlreadyDisplayed { exit_code: code }.into(),
-            None => error.context(match &cmd.name {
+            .into(),
+            Some(
+                WorktrunkError::ChildProcessExited { .. } | WorktrunkError::Interrupted { .. },
+            ) => error.context(WorktrunkError::AlreadyDisplayed),
+            _ => error.context(match &cmd.name {
                 Some(name) => format!("Failed to run alias '{alias_name}' command '{name}'"),
                 None => format!("Failed to run alias '{alias_name}'"),
             }),
@@ -946,24 +946,12 @@ mod tests {
         let err = result.unwrap_err();
         let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
         assert!(matches!(wt_err, WorktrunkError::HookCommandFailed { .. }));
-        assert_eq!(err.exit_code(), Some(42));
+        // A failed hook exits 4 whatever status the hook exited with.
+        assert_eq!(err.exit_status(), 4);
     }
 
     #[test]
-    fn test_handle_command_error_hook_failfast_non_child_worktrunk_error() {
-        // WorktrunkError that isn't ChildProcessExited
-        let err: anyhow::Error = WorktrunkError::CommandNotApproved.into();
-        let cmd = make_cmd(Some("build"));
-        let wrapper = hook_error_wrapper(HookType::PreMerge, HookSource::User, false);
-        let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::FailFast);
-        let err = result.unwrap_err();
-        let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
-        assert!(matches!(wt_err, WorktrunkError::HookCommandFailed { .. }));
-        assert_eq!(err.exit_code(), None);
-    }
-
-    #[test]
-    fn test_hook_spawn_failure_retains_io_error_and_has_no_child_exit_code() {
+    fn test_hook_spawn_failure_retains_io_error_and_exits_as_a_hook_failure() {
         let missing = worktrunk::testing::tempdir()
             .unwrap()
             .path()
@@ -981,7 +969,7 @@ mod tests {
             FailureStrategy::FailFast,
         )
         .unwrap_err();
-        assert_eq!(error.exit_code(), None);
+        assert_eq!(error.exit_status(), 4);
         assert_eq!(error.to_string(), "pre-merge user:check failed");
         let detail = format!("{error:#}");
         assert!(detail.contains("Failed to execute"));
@@ -1013,10 +1001,7 @@ mod tests {
         let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::FailFast);
         let err = result.unwrap_err();
         let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
-        assert!(matches!(
-            wt_err,
-            WorktrunkError::AlreadyDisplayed { exit_code: 1 }
-        ));
+        assert!(matches!(wt_err, WorktrunkError::AlreadyDisplayed));
     }
 
     #[test]

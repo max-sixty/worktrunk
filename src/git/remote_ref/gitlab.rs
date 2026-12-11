@@ -28,7 +28,7 @@ use super::{
     CliApiRequest, PlatformData, RemoteRefInfo, cli_api_error, cli_config_value, host_remote_url,
     run_cli_api,
 };
-use crate::git::{ForgeKind, Repository};
+use crate::git::{ErrorCategory, ForgeKind, Repository};
 use crate::shell_exec::Cmd;
 
 /// Raw JSON response from `glab api projects/:id/merge_requests/<number>`.
@@ -84,30 +84,36 @@ pub(super) fn fetch_mr_info(mr_number: u32, repo: &Repository) -> anyhow::Result
     }
 
     let response: GlabMrResponse = serde_json::from_slice(&output.stdout).with_context(|| {
-        format!(
+        ErrorCategory::ExternalFailed.error(format!(
             "Failed to parse GitLab API response for MR !{}. \
-             This may indicate a GitLab API change.",
+                 This may indicate a GitLab API change.",
             mr_number
-        )
+        ))
     })?;
 
     if response.source_branch.is_empty() {
-        bail!(
-            "MR !{} has empty branch name; the MR may be in an invalid state",
-            mr_number
-        );
+        return Err(ErrorCategory::InvalidInput
+            .error(format!(
+                "MR !{} has empty branch name; the MR may be in an invalid state",
+                mr_number
+            ))
+            .into());
     }
 
     let is_cross_repo = response.source_project_id != response.target_project_id;
 
     // Parse host/owner/repo from the web URL (always available from the MR API).
     // e.g., "https://gitlab.com/owner/repo/-/merge_requests/101" → host/owner/repo
-    let (project_url, _) = response
-        .web_url
-        .split_once("/-/")
-        .with_context(|| format!("GitLab MR URL missing /-/ separator: {}", response.web_url))?;
+    let (project_url, _) = response.web_url.split_once("/-/").ok_or_else(|| {
+        ErrorCategory::ExternalFailed.error(format!(
+            "GitLab MR URL missing /-/ separator: {}",
+            response.web_url
+        ))
+    })?;
     let parsed_url = crate::git::GitRemoteUrl::parse(project_url).ok_or_else(|| {
-        anyhow::anyhow!("Failed to parse GitLab project from MR URL: {project_url}")
+        ErrorCategory::ExternalFailed.error(format!(
+            "Failed to parse GitLab project from MR URL: {project_url}"
+        ))
     })?;
 
     // Don't fetch project URLs here - defer until after branch_tracks_ref check
@@ -238,11 +244,11 @@ fn fetch_project_urls(
     }
 
     let response: GlabProject = serde_json::from_slice(&output.stdout).with_context(|| {
-        format!(
+        ErrorCategory::ExternalFailed.error(format!(
             "Failed to parse GitLab API response for project {}. \
-             This may indicate a GitLab API change.",
+                 This may indicate a GitLab API change.",
             project_id
-        )
+        ))
     })?;
     Ok((response.ssh_url_to_repo, response.http_url_to_repo))
 }

@@ -137,7 +137,7 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
     show_help_in_pager(&show_output, true)?;
 
     if invalid {
-        return Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into());
+        return Err(WorktrunkError::AlreadyDisplayed.into());
     }
 
     Ok(())
@@ -240,7 +240,7 @@ fn handle_config_show_json() -> anyhow::Result<()> {
     eprint!("{diagnostics}");
 
     if invalid {
-        return Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into());
+        return Err(WorktrunkError::AlreadyDisplayed.into());
     }
 
     Ok(())

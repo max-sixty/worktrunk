@@ -1356,7 +1356,9 @@ fn test_remove_continues_after_execution_failures(
     }
     let output = cmd.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "stderr:\n{stderr}");
+    // Failed hooks exit 4 and uncommitted changes exit 2, whichever target hits them.
+    let status = if failure.starts_with("exit") { 4 } else { 2 };
+    assert_eq!(output.status.code(), Some(status), "stderr:\n{stderr}");
     assert!(
         failed_a.exists() && failed_b.exists(),
         "failed targets must survive"
@@ -1470,11 +1472,15 @@ fn test_remove_ctrl_c_caught_by_hook_stops_batch(mut repo: TestRepo, #[case] hoo
     );
 }
 
-/// Signals from execution-time Git commands cancel removal just like hook
-/// signals. The hook arms the shim only after validation has succeeded;
-/// everything except the selected Git boundary delegates to real Git.
+/// Signals from Git commands cancel removal just like hook signals. The hook
+/// arms the shim only after validation has succeeded, except in the
+/// validation case, which arms it before `wt` starts; everything except the
+/// selected Git boundary delegates to real Git.
 #[cfg(unix)]
 #[rstest]
+#[case::validation_status("validation", true, false, "TERM", 143)]
+#[case::validation_worktree_list("worktree list", true, false, "TERM", 143)]
+#[case::validation_ref_snapshot("for-each-ref", true, false, "INT", 130)]
 #[case::status_foreground("status", true, false, "INT", 130)]
 #[case::status_background("status", false, false, "TERM", 143)]
 #[case::delete_foreground("delete", true, false, "TERM", 143)]
@@ -1500,6 +1506,13 @@ fn test_remove_git_interrupt_stops_batch(
     let armed = repo.home_path().join("interrupt-armed");
     let triggered = repo.home_path().join("interrupt-triggered");
     assert!(!armed.exists() && !triggered.exists());
+    // Validation cases arm the shim before `wt` starts. "validation" ends the
+    // target's clean check; the others end the first matching Git command,
+    // the inventory reads validation shares across targets.
+    let validation = !matches!(boundary, "status" | "delete");
+    if validation {
+        fs::write(&armed, "").unwrap();
+    }
 
     let bin_dir = repo.home_path().join("git-wrapper");
     fs::create_dir_all(&bin_dir).unwrap();
@@ -1512,7 +1525,9 @@ fn test_remove_git_interrupt_stops_batch(
             r#"#!/bin/sh
 if [ -f "$WORKTRUNK_TEST_INTERRUPT_ARMED" ]; then
   if {{ [ "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" = status ] && [ "$1" = status ] && [ "$PWD" = "$WORKTRUNK_TEST_INTERRUPT_WORKTREE" ]; }} ||
-     {{ [ "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" = delete ] && [ "$1" = update-ref ] && [ "$3" = refs/heads/interrupted ]; }}; then
+     {{ [ "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" = delete ] && [ "$1" = update-ref ] && [ "$3" = refs/heads/interrupted ]; }} ||
+     {{ [ ! -f "$WORKTRUNK_TEST_INTERRUPT_TRIGGERED" ] && [ "first:$1 $2" = "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" ]; }} ||
+     {{ [ ! -f "$WORKTRUNK_TEST_INTERRUPT_TRIGGERED" ] && [ "first:$1" = "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" ]; }}; then
     touch "$WORKTRUNK_TEST_INTERRUPT_TRIGGERED"
     kill "-$WORKTRUNK_TEST_INTERRUPT_SIGNAL" "$$"
   fi
@@ -1533,7 +1548,14 @@ exec {real_git} "$@"
         .args(["later", "--yes", "--format=json"])
         .env("WORKTRUNK_TEST_INTERRUPT_ARMED", &armed)
         .env("WORKTRUNK_TEST_INTERRUPT_TRIGGERED", &triggered)
-        .env("WORKTRUNK_TEST_INTERRUPT_BOUNDARY", boundary)
+        .env(
+            "WORKTRUNK_TEST_INTERRUPT_BOUNDARY",
+            match boundary {
+                "validation" => "status".to_string(),
+                "status" | "delete" => boundary.to_string(),
+                first => format!("first:{first}"),
+            },
+        )
         .env("WORKTRUNK_TEST_INTERRUPT_SIGNAL", signal)
         .env("WORKTRUNK_TEST_INTERRUPT_WORKTREE", &interrupted);
     if foreground {
@@ -1551,14 +1573,21 @@ exec {real_git} "$@"
     );
     assert_branch_exists(&repo, "later", true, &stderr);
     assert_branch_exists(&repo, "interrupted", true, &stderr);
-    if boundary == "status" {
+    if boundary != "delete" {
         assert!(interrupted.exists(), "the clean check precedes removal");
     }
+    // wt dies by the signal itself, so an enclosing wt stops its pipeline too.
+    use std::os::unix::process::ExitStatusExt;
     assert_eq!(
-        crate::common::shell_exit_code(&output.status),
-        Some(exit_code),
+        output.status.signal(),
+        Some(exit_code - 128),
         "stderr:\n{stderr}"
     );
+    if validation {
+        // Nothing ran, so there is no result.
+        assert!(output.stdout.is_empty(), "stderr:\n{stderr}");
+        return;
+    }
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     if boundary == "status" {
         assert_eq!(json, serde_json::json!([]), "{json}");
@@ -1930,7 +1959,7 @@ fn test_remove_force_refuses_when_backup_fails(mut repo: TestRepo) {
         .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
     assert!(
         stderr.contains("Failed to back up uncommitted changes; worktree not removed"),
         "{stderr}"
@@ -7122,7 +7151,7 @@ fn test_remove_branch_deletion_failure_context(
     let output = command.output().unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     let plain = stderr.ansi_strip();
-    assert_eq!(output.status.code(), Some(1), "{plain}");
+    assert_eq!(output.status.code(), Some(5), "{plain}");
     assert_eq!(
         plain.contains("Worktree removed @"),
         with_worktree,

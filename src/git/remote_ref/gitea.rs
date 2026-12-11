@@ -30,14 +30,14 @@
 //! and pass an already-expanded path so the call works regardless of how `tea`
 //! resolves its own context.
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use serde::Deserialize;
 
 use super::{
     CliApiRequest, PlatformData, RemoteRefInfo, cli_api_error, extract_host_from_html_url,
     run_cli_api,
 };
-use crate::git::{CommandError, ErrorExt, ForgeKind, Repository, WorktrunkError};
+use crate::git::{CommandError, ErrorCategory, ErrorExt, ForgeKind, Repository, WorktrunkError};
 use crate::shell_exec::Cmd;
 
 /// Raw JSON response from `tea api repos/{owner}/{repo}/pulls/{number}`.
@@ -139,7 +139,7 @@ pub(super) fn fetch_pr_info(pr_number: u32, repo: &Repository) -> anyhow::Result
     // See module docstring for the raw-URL rationale.
     let parsed = repo
         .forge_remote_parsed_url(|u| u.is_gitea())
-        .ok_or_else(|| anyhow::anyhow!("No Gitea remote configured"))?;
+        .ok_or_else(|| ErrorCategory::InvalidInput.error("No Gitea remote configured"))?;
 
     let api_path = format!(
         "repos/{}/{}/pulls/{}",
@@ -175,43 +175,46 @@ pub(super) fn fetch_pr_info(pr_number: u32, repo: &Repository) -> anyhow::Result
     // A 404, 401, 403, or 500 therefore arrives here as a successful spawn
     // carrying Gitea's `APIError` body instead of the PR, and the status line
     // from `--include` is what says so.
-    let status = api_status(&output.stderr).with_context(|| {
-        format!(
+    let status = api_status(&output.stderr).ok_or_else(|| {
+        ErrorCategory::ExternalFailed.error(format!(
             "tea api --include wrote no HTTP status line for PR #{pr_number}, \
              so a PR can't be told from an API error"
-        )
+        ))
     })?;
 
     if status >= 400 {
         let (owner, repo_name) = (parsed.owner(), parsed.repo());
         let context =
             format!("Gitea API error {status} for PR #{pr_number} on {owner}/{repo_name}");
-        match api_error_message(&output.stdout) {
-            Some(message) if !message.is_empty() => bail!("{context}: {message}"),
-            Some(_) => bail!(
+        let message = match api_error_message(&output.stdout) {
+            Some(message) if !message.is_empty() => format!("{context}: {message}"),
+            Some(_) => format!(
                 "{context}, but the response carried no message — Gitea hides 5xx messages \
                  from non-admin tokens"
             ),
-            None => bail!("{context}, and the response body is not one Gitea sends"),
-        }
+            None => format!("{context}, and the response body is not one Gitea sends"),
+        };
+        return Err(ErrorCategory::ExternalFailed.error(message).into());
     }
 
     // A 2xx that isn't the resource: report the parse failure, whose source
     // names where the body diverged.
     let response: TeaApiPrResponse = serde_json::from_slice(&output.stdout).with_context(|| {
-        format!(
+        ErrorCategory::ExternalFailed.error(format!(
             "Failed to parse Gitea API response for PR #{}. \
-             This may indicate a Gitea API change.",
+                 This may indicate a Gitea API change.",
             pr_number
-        )
+        ))
     })?;
 
     // Check head.repo before extract_source_branch so deleted-source PRs hit
     // the specific "source repository was deleted" message instead of falling
     // back to the generic "no source branch" path.
-    let base_repo = response.base.repo.context(
-        "Gitea PR base repository is null; this is unexpected and may indicate a Gitea API issue",
-    )?;
+    let base_repo = response.base.repo.ok_or_else(|| {
+        ErrorCategory::ExternalFailed.error(
+            "Gitea PR base repository is null; this is unexpected and may indicate a Gitea API issue",
+        )
+    })?;
 
     let TeaPrRef {
         label: head_label,
@@ -220,21 +223,21 @@ pub(super) fn fetch_pr_info(pr_number: u32, repo: &Repository) -> anyhow::Result
     } = response.head;
 
     let head_repo = head_repo_opt.ok_or_else(|| {
-        anyhow::anyhow!(
+        ErrorCategory::InvalidInput.error(format!(
             "Gitea PR #{} source repository was deleted. \
              The fork that this PR was opened from no longer exists, \
              so the branch cannot be checked out.",
             pr_number
-        )
+        ))
     })?;
 
     let source_branch =
         extract_source_branch_from_parts(&head_label, &head_ref_name).ok_or_else(|| {
-            anyhow::anyhow!(
+            ErrorCategory::InvalidInput.error(format!(
                 "Gitea PR #{} has no usable source branch — head.label/head.ref \
                  carry placeholders, so the PR may be in an invalid state",
                 pr_number
-            )
+            ))
         })?;
 
     let is_cross_repo = !base_repo

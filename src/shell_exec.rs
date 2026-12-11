@@ -3663,7 +3663,8 @@ print(*counts)
                     .contains(&cwd.to_string_lossy().to_string()),
                 "{error}"
             );
-            assert_eq!(error.exit_code(), None);
+            // A spawn failure has no child status.
+            assert!(error.downcast_ref::<WorktrunkError>().is_none(), "{error}");
             assert!(
                 error
                     .chain()

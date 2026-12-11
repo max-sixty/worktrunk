@@ -6,7 +6,7 @@ use anyhow::Context;
 use color_print::cformat;
 use std::path::PathBuf;
 use worktrunk::config::{ConfigFileKind, require_config_path};
-use worktrunk::git::{Repository, WorktrunkError};
+use worktrunk::git::{ErrorCategory, Repository, WorktrunkError};
 use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{
     eprintln, error_message, hint_message, info_message, success_message, suggest_command,
@@ -41,6 +41,12 @@ pub(super) fn comment_out_config(content: &str) -> String {
     }
 }
 
+/// The failure of a refusal this command already printed.
+fn refused(message: String) -> anyhow::Error {
+    anyhow::Error::from(ErrorCategory::InvalidInput.error(message))
+        .context(WorktrunkError::AlreadyDisplayed)
+}
+
 /// Handle the config create command
 pub fn handle_config_create(project: bool) -> anyhow::Result<()> {
     if project {
@@ -49,19 +55,17 @@ pub fn handle_config_create(project: bool) -> anyhow::Result<()> {
             // An empty override disables project config before any worktree
             // is consulted, so no worktree state explains the `None`.
             if std::env::var_os("WORKTRUNK_PROJECT_CONFIG_PATH").is_some_and(|p| p.is_empty()) {
-                eprintln!(
-                    "{}",
-                    error_message(cformat!(
-                        "Cannot create project config — <bold>WORKTRUNK_PROJECT_CONFIG_PATH</> is empty, which disables project config"
-                    ))
+                let error = cformat!(
+                    "Cannot create project config — <bold>WORKTRUNK_PROJECT_CONFIG_PATH</> is empty, which disables project config"
                 );
+                eprintln!("{}", error_message(&error));
                 eprintln!(
                     "{}",
                     hint_message(cformat!(
                         "Unset <underline>WORKTRUNK_PROJECT_CONFIG_PATH</> or set it to a file path"
                     ))
                 );
-                return Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into());
+                return Err(refused(error));
             }
             if repo.is_bare().unwrap_or(false) {
                 // At a bare root the project config path is the default
@@ -85,9 +89,9 @@ pub fn handle_config_create(project: bool) -> anyhow::Result<()> {
                         "Run from inside a worktree".to_string(),
                     ),
                 };
-                eprintln!("{}", error_message(error));
+                eprintln!("{}", error_message(&error));
                 eprintln!("{}", hint_message(hint));
-                return Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into());
+                return Err(refused(error));
             }
             anyhow::bail!("Cannot determine project config location — no worktree found");
         };

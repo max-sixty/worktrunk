@@ -613,10 +613,12 @@ long = "sh -c 'echo start >> hook.log; sleep 30; echo done >> hook.log'"
 /// the `handle_command_error` interrupt branch end-to-end through the hook
 /// path (the for-each test in `for_each.rs` covers the worktree-loop branch).
 ///
-/// Implementation mirrors `test_for_each_aborts_on_signal_exit`: the first
-/// hook step self-signals via SIGTERM after touching a marker. SIGINT against
-/// the parent wt would kill the test harness, so we drive the same
-/// `ChildProcessExited { physical_signal: Some(_), .. }` path with an in-child signal.
+/// The first hook step's own shell self-signals via SIGTERM after touching a
+/// marker. SIGINT against the parent wt would kill the test harness, so we
+/// drive the same `ChildProcessExited { physical_signal: Some(_), .. }` path
+/// with an in-child signal. The signal must end the hook's shell itself: a
+/// nested `sh -c` that dies by it leaves the hook's shell exiting 143, an
+/// ordinary failure that exits 4.
 #[rstest]
 #[cfg(unix)]
 fn test_pre_merge_pipeline_aborts_on_signal_exit(repo: TestRepo) {
@@ -627,8 +629,8 @@ fn test_pre_merge_pipeline_aborts_on_signal_exit(repo: TestRepo) {
     // its own marker.
     repo.write_project_config(
         r#"pre-merge = [
-    { abort = "sh -c 'echo first >> hook.log; kill -TERM $$'" },
-    { after = "sh -c 'echo second >> hook.log'" },
+    { abort = "echo first >> hook.log; kill -TERM $$" },
+    { after = "echo second >> hook.log" },
 ]
 "#,
     );
@@ -1626,7 +1628,7 @@ fn test_background_concurrent_template_failure_reaps_admitted_child(repo: TestRe
     assert_eq!(outcomes, [false], "{trace}");
     let status = runner.child.wait().unwrap();
     runner.waited = true;
-    assert_eq!(status.code(), Some(1));
+    assert_eq!(status.code(), Some(2));
 }
 
 /// Filtered background hooks keep each source's execution and logs independent.
@@ -3445,7 +3447,7 @@ copy = "echo copy > project-hook-ran.txt"
     }
 
     let output = command.output().unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(
         anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
@@ -3478,7 +3480,7 @@ setup = "echo SETUP"
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(
         anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
         format!("✗ No command named {filter} (hook has no named commands)\n")
@@ -5540,7 +5542,8 @@ fn test_concurrent_hook_does_not_inherit_git_discovery_vars(repo: TestRepo) {
     assert_git_env_scrubbed(&marker);
 }
 
-/// A serial project hook and a concurrent user hook share status and source grammar.
+/// A serial project hook and a concurrent user hook share status and source
+/// grammar. wt exits 4 for a failed hook, and the message keeps its own status.
 #[rstest]
 #[case(false, "project")]
 #[case(true, "user")]
@@ -5565,7 +5568,7 @@ fn test_hook_failure_status_and_source(
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(7), "{stderr}");
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
     setup_snapshot_settings(&repo).bind(|| {
         assert_snapshot!(format!("hook_failure_status_{source}"), stderr);
     });
@@ -5608,7 +5611,7 @@ fn test_foreground_hook_spawn_failure_has_one_io_detail(
         .unwrap();
     assert_eq!(
         output.status.code(),
-        Some(if warn { 0 } else { 1 }),
+        Some(if warn { 0 } else { 4 }),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );

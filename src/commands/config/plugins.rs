@@ -335,7 +335,7 @@ pub fn handle_claude_approve_enter_worktree() -> anyhow::Result<()> {
     if approves_enter_worktree(&request)? {
         return print_allow_decision();
     }
-    Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into())
+    Err(WorktrunkError::AlreadyDisplayed.into())
 }
 
 /// Prints the `PermissionRequest` decision that allows the call.
@@ -428,10 +428,8 @@ fn run_wt(cmd: Cmd) -> anyhow::Result<Vec<u8>> {
         .write_all(&output.stderr)
         .context("Failed to write wt's stderr")?;
     if !output.status.success() {
-        return Err(WorktrunkError::AlreadyDisplayed {
-            exit_code: output.status.code().unwrap_or(1),
-        }
-        .into());
+        let exit = WorktrunkError::from_child_status(&output.status, None);
+        return Err(anyhow::Error::from(exit).context(WorktrunkError::AlreadyDisplayed));
     }
     Ok(output.stdout)
 }

@@ -1,4 +1,5 @@
 use super::collect::TaskKind;
+use worktrunk::git::ErrorCategory;
 
 /// Logical identifier for each column rendered by `wt list`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -301,10 +302,14 @@ pub fn parse_selected_columns(
                 valid.push_str("; custom columns: ");
                 valid.push_str(&custom_names.join(", "));
             }
-            anyhow::anyhow!("Unknown column {name:?} in [list] columns. Valid columns: {valid}")
+            ErrorCategory::InvalidInput.error(format!(
+                "Unknown column {name:?} in [list] columns. Valid columns: {valid}"
+            ))
         })?;
         if selected.contains(&kind) {
-            anyhow::bail!("Duplicate column {name:?} in [list] columns");
+            return Err(ErrorCategory::InvalidInput
+                .error(format!("Duplicate column {name:?} in [list] columns"))
+                .into());
         }
         selected.push(kind);
     }

@@ -172,7 +172,7 @@ mod tests {
                 .unwrap_err()
                 .context("branch removal");
             assert_eq!(error.interrupt_signal(), Some(2));
-            assert_eq!(error.exit_code(), Some(130));
+            assert_eq!(error.exit_status(), 130);
         }
         assert_eq!(test.git_output(&["rev-parse", "candidate"]), sha);
     }

@@ -563,10 +563,10 @@ fn test_unparsable_user_config_errors_legibly(
     let output = cmd.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
 
-    // 101 is the debug_assert panic; 1 is the error this should be.
+    // 101 is the debug_assert panic; 2 is the invalid-input error this should be.
     assert_eq!(
         output.status.code(),
-        Some(1),
+        Some(2),
         "{args:?} should fail cleanly, not panic; stderr:\n{stderr}"
     );
     assert!(

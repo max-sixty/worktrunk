@@ -50,7 +50,7 @@ info:
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
 ---
 success: false
-exit_code: 1
+exit_code: 3
 ----- stdout -----
 
 ----- stderr -----

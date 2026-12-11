@@ -59,7 +59,7 @@ use crate::output::DirectivePassthrough;
 /// for project-config aliases.
 ///
 /// On success (child exit code 0), returns `Ok(())`. On non-zero exit, returns
-/// `WorktrunkError::AlreadyDisplayed` with the child's exit code (or
+/// the child's exit under `WorktrunkError::AlreadyDisplayed` (or
 /// `Interrupted` for a signal kill) so `main`
 /// can propagate it without printing an extra error line. When the command
 /// isn't found on PATH, returns `AlreadyDisplayed` via `enhance_clap_error`
@@ -189,10 +189,10 @@ fn run_custom(path: &Path, args: &[OsString], working_dir: Option<&Path>) -> Res
     // Propagate the exact exit status so `wt foo` behaves like running
     // `wt-foo` directly. A signal kill surfaces as `Interrupted` (exit
     // `128 + sig`, with native INT/TERM passed on to the parent shell).
-    // A plain non-zero exit surfaces as
-    // `AlreadyDisplayed` (not `ChildProcessExited`): the custom command
-    // already reported its own failure, so `wt` just forwards the code
-    // without adding a second error line.
+    // A plain non-zero exit surfaces under
+    // `AlreadyDisplayed`: the custom command already reported its own
+    // failure, so `wt` just forwards the code without adding a second
+    // error line.
     #[cfg(unix)]
     if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
         return Err(WorktrunkError::Interrupted {
@@ -202,8 +202,8 @@ fn run_custom(path: &Path, args: &[OsString], working_dir: Option<&Path>) -> Res
         .into());
     }
 
-    let code = status.code().unwrap_or(1);
-    Err(WorktrunkError::AlreadyDisplayed { exit_code: code }.into())
+    let exit = WorktrunkError::from_child_status(&status, None);
+    Err(anyhow::Error::from(exit).context(WorktrunkError::AlreadyDisplayed))
 }
 
 #[cfg(test)]
@@ -336,7 +336,7 @@ mod tests {
             WorktrunkError::Interrupted { signal, hint: None } => {
                 assert_eq!(*signal, 15);
                 // The shell-style convention is 128 + signal.
-                assert_eq!(err.exit_code(), Some(143));
+                assert_eq!(err.exit_status(), 143);
             }
             other => panic!("unexpected WorktrunkError variant: {other:?}"),
         }

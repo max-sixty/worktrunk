@@ -236,9 +236,10 @@ fn entries_for_name(
 /// the error. Plural `subcommands` is rewritten before singular `subcommand`
 /// because `"similar subcommand"` is a prefix of `"similar subcommands"`.
 ///
-/// Returns `AlreadyDisplayed { exit_code: 2 }` rather than calling
-/// `process::exit`, so `main`'s `finish_command` still runs `terminate_output`
-/// (ANSI reset for shell integration) and `diagnostic::write_if_verbose`.
+/// Returns clap's error under `AlreadyDisplayed` rather than
+/// calling `process::exit`, so `main`'s `finish_command` still runs
+/// `terminate_output` (ANSI reset for shell integration) and
+/// `diagnostic::write_if_verbose`.
 fn unknown_alias_error(name: &str, sub: &str, aliases: BTreeSet<String>) -> anyhow::Error {
     let suggestions = did_you_mean(name, aliases);
 
@@ -265,7 +266,7 @@ fn unknown_alias_error(name: &str, sub: &str, aliases: BTreeSet<String>) -> anyh
         .replace("similar subcommand", "similar alias");
 
     eprint!("{rewritten}");
-    WorktrunkError::AlreadyDisplayed { exit_code: 2 }.into()
+    anyhow::Error::from(err).context(WorktrunkError::AlreadyDisplayed)
 }
 
 /// Format one alias entry: `○ Alias <name> (<source>)[ <verb>]:` header

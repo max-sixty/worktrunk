@@ -126,8 +126,9 @@ fn classify_rebase_failure(e: anyhow::Error, is_rebasing: bool, target: &str) ->
         }
         .into();
     }
-    worktrunk::git::GitError::Other {
-        message: cformat!("Failed to rebase onto <bold>{target}</>: {detail}"),
+    worktrunk::git::GitError::RebaseFailed {
+        target_branch: target.to_string(),
+        error: detail,
     }
     .into()
 }
@@ -172,7 +173,7 @@ mod tests {
         // true (git left the worktree REBASING), the old code fell through to
         // RebaseConflict; the interrupt must win.
         let err = classify_rebase_failure(capture_signal_failure(2), true, "main");
-        assert_eq!(err.exit_code(), Some(130));
+        assert_eq!(err.exit_status(), 130);
         // Downcasts are bound (and the variant imported) so each `matches!`
         // stays on one line: a passing positive `matches!` never runs its
         // generated false arm, and with a multi-line opener that region makes
@@ -218,7 +219,7 @@ mod tests {
         let killed = classify_rebase_failure(capture_signal_failure(9), false, "main");
         assert!(matches!(
             killed.downcast_ref::<GitError>(),
-            Some(GitError::Other { .. })
+            Some(GitError::RebaseFailed { .. })
         ));
     }
 
@@ -229,7 +230,7 @@ mod tests {
         // with resolution guidance. Before the interrupt check this returned a
         // GitError::RebaseConflict, whose exit_code() is None.
         let err = classify_rebase_failure(child_exit(130, Some(2)), true, "main");
-        assert_eq!(err.exit_code(), Some(130));
+        assert_eq!(err.exit_status(), 130);
         let wt_err = err.downcast_ref::<WorktrunkError>();
         assert!(
             matches!(wt_err, Some(Interrupted { signal: 2, .. })),
@@ -260,11 +261,11 @@ mod tests {
     }
 
     #[test]
-    fn non_rebasing_failure_is_other_error() {
+    fn non_rebasing_failure_is_a_rebase_failure() {
         let err = classify_rebase_failure(child_exit(1, None), false, "main");
         assert!(matches!(
             err.downcast_ref::<GitError>(),
-            Some(GitError::Other { .. })
+            Some(GitError::RebaseFailed { .. })
         ));
     }
 }

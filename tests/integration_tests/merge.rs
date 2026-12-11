@@ -4355,6 +4355,32 @@ command = "cat >/dev/null; echo 'simulated LLM failure' >&2 && exit 1"
     );
 }
 
+/// A message generator that SIGTERM terminates cancels the command, exiting
+/// 128 + the signal, as any foreground child Ctrl-C or SIGTERM ends does.
+#[rstest]
+#[cfg(unix)]
+fn test_step_squash_dry_run_llm_terminated(repo_with_multi_commit_feature: TestRepo) {
+    let repo = repo_with_multi_commit_feature;
+    let feature_wt = repo.worktree_path("feature");
+    let worktrunk_config = r#"
+[commit.generation]
+command = "cat >/dev/null; kill -TERM $$"
+"#;
+    fs::write(repo.test_config_path(), worktrunk_config).unwrap();
+
+    let output = make_snapshot_cmd(&repo, "step", &["squash", "--dry-run"], Some(feature_wt))
+        .output()
+        .expect("wt step squash --dry-run failed to spawn");
+    // wt dies by the signal itself, so an enclosing wt stops its pipeline too.
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(
+        output.status.signal(),
+        Some(nix::libc::SIGTERM),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
 // =============================================================================
 // --branch (commit another worktree) tests
 // =============================================================================

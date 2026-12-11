@@ -29,7 +29,7 @@ use std::process::Stdio;
 
 use anyhow::Context;
 use worktrunk::config::{UserConfig, VarScope};
-use worktrunk::git::{ErrorExt, Repository, WorktreeInfo, WorktrunkError};
+use worktrunk::git::{ErrorCategory, ErrorExt, Repository, WorktreeInfo, WorktrunkError};
 use worktrunk::shell_exec::{Cmd, ShellEscapeMode};
 use worktrunk::styling::{
     eprint, eprintln, error_message, format_with_gutter, progress_message, stderr, success_message,
@@ -59,7 +59,8 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
         .collect();
     let config = UserConfig::load().context("Failed to load config")?;
 
-    let mut failed: Vec<String> = Vec::new();
+    // Each failed worktree's display name and error.
+    let mut failed: Vec<(String, anyhow::Error)> = Vec::new();
     let mut json_results: Vec<serde_json::Value> = Vec::new();
     // The signal a child died from (Ctrl-C / SIGTERM), if any. We abort the
     // loop and propagate `Interrupted` rather than visiting the remaining
@@ -74,7 +75,7 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
             progress_message(format!("Running in {display_name}..."))
         );
 
-        let result = (|| {
+        let prepared = (|| {
             // Pass the branch, not its display name: a detached worktree
             // leaves `{{ branch }}` unset.
             let ctx = CommandContext::new(&repo, &config, wt.branch.as_deref(), &wt.path, false);
@@ -88,9 +89,14 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                     context_map.expand(arg, ShellEscapeMode::Literal, &repo, "for-each argument")
                 })
                 .collect::<Result<_, _>>()?;
-
-            run_argv(&wt.path, expanded, &context_map.to_json())
+            anyhow::Ok((expanded, context_map))
         })();
+        // Whether the failure came from running the command, which couldn't
+        // start or exited nonzero, rather than from preparing it.
+        let ran = prepared.is_ok();
+        let result = prepared.and_then(|(expanded, context_map)| {
+            run_argv(&wt.path, expanded, &context_map.to_json())
+        });
 
         match result {
             Ok(()) => {
@@ -130,7 +136,17 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                 if let Some(detail) = &stderr_detail {
                     eprintln!("{}", format_with_gutter(detail, None));
                 }
-                failed.push(display_name.to_string());
+                // The command runs as a step of for-each's own work, so its exit
+                // status would collide with wt's; its failure exits with the
+                // status of a failed user command instead.
+                let err = if ran {
+                    err.context(
+                        ErrorCategory::UserCommandFailed.error(format!("Failed in {display_name}")),
+                    )
+                } else {
+                    err
+                };
+                failed.push((display_name.to_string(), err));
                 if json_mode {
                     json_results.push(serde_json::json!({
                         "branch": wt.branch,
@@ -165,23 +181,20 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
         print_json(&json_results)?;
         if failed.is_empty() {
             return Ok(());
-        } else {
-            return Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into());
         }
-    }
-
-    // Summary
-    eprintln!();
-    if failed.is_empty() {
-        eprintln!(
-            "{}",
-            success_message(format!(
-                "Completed in {total} worktree{}",
-                if total == 1 { "" } else { "s" }
-            ))
-        );
-        Ok(())
     } else {
+        // Summary
+        eprintln!();
+        if failed.is_empty() {
+            eprintln!(
+                "{}",
+                success_message(format!(
+                    "Completed in {total} worktree{}",
+                    if total == 1 { "" } else { "s" }
+                ))
+            );
+            return Ok(());
+        }
         eprintln!(
             "{}",
             warning_message(format!(
@@ -190,11 +203,17 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                 if total == 1 { "" } else { "s" }
             ))
         );
-        let failed_list = failed.join("\n");
+        let failed_list = failed
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         eprintln!("{}", format_with_gutter(&failed_list, None));
-        // Return silent error so main exits with code 1 without duplicate message
-        Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into())
     }
+    // Every failure is already printed, so main exits without repeating one.
+    Err(WorktrunkError::already_displayed(
+        failed.into_iter().map(|(_, error)| error).collect(),
+    ))
 }
 
 /// Run argv directly (no shell) with streaming output, signal forwarding,

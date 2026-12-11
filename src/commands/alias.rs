@@ -639,7 +639,9 @@ fn alias_needs_repo_error(name: &str, err: anyhow::Error) -> anyhow::Result<Opti
             "Run wt inside a repository, or to target one, run <underline>{targeted}</>"
         ))
     );
-    Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into())
+    // Exit 128 doesn't say whether the repository is missing or unreadable, so
+    // the failure stays unclassified.
+    Err(WorktrunkError::AlreadyDisplayed.into())
 }
 
 /// Execute the alias body for `opts.name`. Caller must have already verified

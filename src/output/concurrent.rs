@@ -667,7 +667,6 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn test_real_concurrent_process_failure_descriptions() {
-        use worktrunk::git::ErrorExt;
         for (script, description, code) in [
             ("exit 7", "exit code 7", 7),
             ("kill -9 $$", "killed by signal 9", 137),
@@ -685,7 +684,12 @@ mod tests {
             .unwrap();
             let error = outcomes.pop().unwrap().unwrap_err();
             assert_eq!(error.to_string(), description);
-            assert_eq!(error.exit_code(), Some(code));
+            assert_eq!(
+                error
+                    .downcast_ref::<WorktrunkError>()
+                    .and_then(WorktrunkError::exit_code),
+                Some(code)
+            );
         }
     }
 

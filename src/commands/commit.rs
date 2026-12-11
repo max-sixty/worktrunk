@@ -2,6 +2,7 @@ use anyhow::Context;
 use color_print::cformat;
 use worktrunk::HookType;
 use worktrunk::config::CommitGenerationConfig;
+use worktrunk::git::ErrorCategory;
 use worktrunk::styling::{
     eprintln, format_with_gutter, hint_message, info_message, progress_message, success_message,
 };
@@ -162,7 +163,10 @@ impl<'a> CommitGenerator<'a> {
     ) -> crate::output::CommandResult<CommitOutcome> {
         // Fail early if nothing is staged (avoids confusing LLM prompt with empty diff)
         if !wt.has_staged_changes()? {
-            return Err(anyhow::anyhow!("Nothing to commit").into());
+            return Err(anyhow::Error::from(
+                ErrorCategory::InvalidInput.error("Nothing to commit"),
+            )
+            .into());
         }
 
         if show_progress {
