@@ -59,8 +59,8 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
         .collect();
     let config = UserConfig::load().context("Failed to load config")?;
 
-    let mut failed: Vec<String> = Vec::new();
-    let mut errors: Vec<anyhow::Error> = Vec::new();
+    // Each failed worktree's display name and error.
+    let mut failed: Vec<(String, anyhow::Error)> = Vec::new();
     let mut json_results: Vec<serde_json::Value> = Vec::new();
     // The signal a child died from (Ctrl-C / SIGTERM), if any. We abort the
     // loop and propagate `Interrupted` rather than visiting the remaining
@@ -131,7 +131,7 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                 if let Some(detail) = &stderr_detail {
                     eprintln!("{}", format_with_gutter(detail, None));
                 }
-                failed.push(display_name.to_string());
+                failed.push((display_name.to_string(), err));
                 if json_mode {
                     json_results.push(serde_json::json!({
                         "branch": wt.branch,
@@ -141,7 +141,6 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                         "error": json_detail,
                     }));
                 }
-                errors.push(err);
                 if let Some(signal) = signal_exit {
                     interrupted = Some(signal);
                     break;
@@ -167,23 +166,20 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
         print_json(&json_results)?;
         if failed.is_empty() {
             return Ok(());
-        } else {
-            return Err(WorktrunkError::already_displayed(errors));
         }
-    }
-
-    // Summary
-    eprintln!();
-    if failed.is_empty() {
-        eprintln!(
-            "{}",
-            success_message(format!(
-                "Completed in {total} worktree{}",
-                if total == 1 { "" } else { "s" }
-            ))
-        );
-        Ok(())
     } else {
+        // Summary
+        eprintln!();
+        if failed.is_empty() {
+            eprintln!(
+                "{}",
+                success_message(format!(
+                    "Completed in {total} worktree{}",
+                    if total == 1 { "" } else { "s" }
+                ))
+            );
+            return Ok(());
+        }
         eprintln!(
             "{}",
             warning_message(format!(
@@ -192,11 +188,17 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                 if total == 1 { "" } else { "s" }
             ))
         );
-        let failed_list = failed.join("\n");
+        let failed_list = failed
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         eprintln!("{}", format_with_gutter(&failed_list, None));
-        // Return silent error so main exits with code 1 without duplicate message
-        Err(WorktrunkError::already_displayed(errors))
     }
+    // Every failure is already printed, so main exits 1 without repeating one.
+    Err(WorktrunkError::already_displayed(
+        failed.into_iter().map(|(_, error)| error).collect(),
+    ))
 }
 
 /// Run argv directly (no shell) with streaming output, signal forwarding,

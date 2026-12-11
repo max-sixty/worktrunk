@@ -50,7 +50,7 @@ use worktrunk::config::{
     ALIAS_ARGS_KEY, CommandConfig, ProjectConfig, UserConfig, VarScope, alias_context_filter,
     binds_cli_var, format_alias_variables, referenced_vars_for_config,
 };
-use worktrunk::git::{CommandError, ErrorCategory, Repository, WorktrunkError};
+use worktrunk::git::{CommandError, Repository, WorktrunkError};
 use worktrunk::styling::{
     eprintln, error_message, format_with_gutter, hint_message, info_message, progress_message,
     verbosity, warning_message,
@@ -617,9 +617,12 @@ fn alias_needs_repo_error(name: &str, err: anyhow::Error) -> anyhow::Result<Opti
     let Some(git_err) = CommandError::find_in(&err).filter(|e| e.exit_code == Some(128)) else {
         return Err(err);
     };
-    let error =
-        cformat!("<bold>{name}</> is an alias, but aliases only run inside a git repository");
-    eprintln!("{}", error_message(&error));
+    eprintln!(
+        "{}",
+        error_message(cformat!(
+            "<bold>{name}</> is an alias, but aliases only run inside a git repository"
+        ))
+    );
     // git's own line says which fatal error this was — "not a git repository"
     // in the common case, dubious ownership or an unreadable config in the
     // others, where the alias message alone would misreport the cause.
@@ -636,9 +639,9 @@ fn alias_needs_repo_error(name: &str, err: anyhow::Error) -> anyhow::Result<Opti
             "Run wt inside a repository, or to target one, run <underline>{targeted}</>"
         ))
     );
-    Err(err
-        .context(ErrorCategory::InvalidInput.error(error))
-        .context(WorktrunkError::AlreadyDisplayed { exit_code: 1 }))
+    // Exit 128 doesn't say whether the repository is missing or unreadable, so
+    // the failure stays unclassified.
+    Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into())
 }
 
 /// Execute the alias body for `opts.name`. Caller must have already verified

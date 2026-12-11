@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use dashmap::mapref::entry::Entry;
 
-use crate::git::{CommandError, ErrorCode, PlumbingDiff};
+use crate::git::{CommandError, PlumbingDiff};
 use crate::shell_exec::Cmd;
 
 use super::integration::MergeTreeOutcome;
@@ -251,9 +251,7 @@ impl TempIndex {
     pub fn stream_diff(&self, base: &str, extra_args: &[String]) -> anyhow::Result<()> {
         let mut args = vec!["diff".to_string(), base.to_string()];
         args.extend_from_slice(extra_args);
-        self.command(args)
-            .stream()
-            .context(ErrorCode::GitFailed.error("git diff failed"))
+        self.command(args).stream()
     }
 }
 

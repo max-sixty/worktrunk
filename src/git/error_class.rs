@@ -191,11 +191,11 @@ impl WorktrunkError {
         use ErrorCategory::*;
         match self {
             WorktrunkError::HookCommandFailed { .. } => Some(ErrorCode::HookFailed.into()),
-            // `Cmd::stream` runs the user's commands, and `ErrorExt::class`
+            // `Cmd::stream` runs the user's commands, including `wt step diff`'s
+            // `git diff` with the user's arguments, and `ErrorExt::class`
             // decides cancellation before reading the chain, so a child status
-            // or signal that reaches here is a user command's failure. A
-            // program wt streams on its own account gives its failure a class
-            // with context (`stream_diff`).
+            // or signal that reaches here is a user command's failure. The help
+            // pager gives its failure a class with context.
             WorktrunkError::ChildProcessExited { .. } | WorktrunkError::Interrupted { .. } => {
                 Some(UserCommandFailed.into())
             }
@@ -248,10 +248,6 @@ fn class_of_cause(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorClas
         } else {
             ExternalFailed.into()
         });
-    }
-    // Only `Repository::run_command_delayed_stream` produces one.
-    if cause.is::<crate::shell_exec::StreamCommandError>() {
-        return Some(ErrorCode::GitFailed.into());
     }
     if let Some(error) = cause.downcast_ref::<crate::config::ConfigError>() {
         return Some(match error {
@@ -379,9 +375,9 @@ mod tests {
         );
 
         // Categorized context wraps the typed error beneath it.
-        let err = anyhow::Error::from(child_exit(129, None))
-            .context(ErrorCode::GitFailed.error("git diff failed"));
-        assert_eq!(err.class(), ErrorCode::GitFailed.into());
+        let err = anyhow::Error::from(child_exit(137, None))
+            .context(ExternalFailed.error("Help pager `less` failed"));
+        assert_eq!(err.class(), ExternalFailed.into());
     }
 
     #[test]

@@ -25,7 +25,7 @@
 use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
-use worktrunk::git::{ErrorExt, WorktrunkError};
+use worktrunk::git::{ErrorCategory, ErrorExt, WorktrunkError};
 use worktrunk::shell_exec::Cmd;
 use worktrunk::styling::print;
 
@@ -104,7 +104,9 @@ fn pipe_through_pager(pager_cmd: &str, help_text: &str) -> Result<bool> {
                 Some(WorktrunkError::ChildProcessExited {
                     physical_signal: Some(_),
                     ..
-                }) => Err(error).with_context(|| format!("Help pager `{pager_cmd}` failed")),
+                }) => Err(error).with_context(|| {
+                    ErrorCategory::ExternalFailed.error(format!("Help pager `{pager_cmd}` failed"))
+                }),
                 Some(WorktrunkError::ChildProcessExited { code, .. })
                     if !matches!(*code, 126 | 127) =>
                 {
