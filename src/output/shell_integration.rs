@@ -156,9 +156,9 @@ pub(crate) fn git_subcommand_warning() -> String {
 
 /// Hint when shell integration IS configured but user ran an explicit path.
 /// Suggests using the shell-wrapped command for automatic cd.
-pub(crate) fn explicit_path_hint(branch: &str) -> String {
+pub(crate) fn explicit_path_hint(switch_arg: &str) -> String {
     let wraps = crate::binary_name();
-    cformat!("To change directory, run <underline>{wraps} switch {branch}</>")
+    cformat!("To change directory, run <underline>{wraps} switch {switch_arg}</>")
 }
 
 /// Check if we should show the explicit path hint.

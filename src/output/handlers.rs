@@ -572,6 +572,9 @@ struct SwitchOutputContext {
     path: PathBuf,
     path_display: String,
     branch: String,
+    /// What `wt switch` takes to reach this worktree: its branch, or its path
+    /// when detached.
+    switch_arg: String,
     shell_warning_reason: Option<String>,
     user_wont_be_in_worktree: bool,
     is_git_subcommand: bool,
@@ -588,6 +591,10 @@ fn build_switch_output_context(
         .branch
         .clone()
         .unwrap_or_else(|| "detached worktree".to_string());
+    let switch_arg = branch_info
+        .branch
+        .clone()
+        .unwrap_or_else(|| path_display.clone());
 
     let is_git_subcommand = crate::is_git_subcommand();
     let is_shell_integration_active = super::is_shell_integration_active();
@@ -604,19 +611,20 @@ fn build_switch_output_context(
         path,
         path_display,
         branch,
+        switch_arg,
         shell_warning_reason,
         user_wont_be_in_worktree,
         is_git_subcommand,
     })
 }
 
-fn print_switch_directory_hint(branch: &str, is_git_subcommand: bool) -> anyhow::Result<()> {
+fn print_switch_directory_hint(switch_arg: &str, is_git_subcommand: bool) -> anyhow::Result<()> {
     if is_git_subcommand {
         eprintln!("{}", hint_message(git_subcommand_warning()));
     } else if super::retired_shell_wrapper_active() {
         super::print_outdated_shell_wrapper_hint_once();
     } else if should_show_explicit_path_hint()? {
-        eprintln!("{}", hint_message(explicit_path_hint(branch)));
+        eprintln!("{}", hint_message(explicit_path_hint(switch_arg)));
     }
     Ok(())
 }
@@ -643,7 +651,7 @@ fn handle_switch_existing_output(ctx: &SwitchOutputContext) -> anyhow::Result<Op
                 ctx.path_display
             ))
         );
-        print_switch_directory_hint(&ctx.branch, ctx.is_git_subcommand)?;
+        print_switch_directory_hint(&ctx.switch_arg, ctx.is_git_subcommand)?;
     } else if ctx.user_wont_be_in_worktree {
         eprintln!(
             "{}",
@@ -720,7 +728,7 @@ fn handle_switch_created_output(
             "{}",
             warning_message(cformat!("Cannot change directory — {reason}"))
         );
-        print_switch_directory_hint(&ctx.branch, ctx.is_git_subcommand)?;
+        print_switch_directory_hint(&ctx.switch_arg, ctx.is_git_subcommand)?;
     }
 
     Ok(ctx.user_wont_be_in_worktree.then(|| ctx.path.clone()))
