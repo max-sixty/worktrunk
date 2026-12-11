@@ -944,4 +944,32 @@ mod tests {
             "{expanded}"
         );
     }
+
+    /// An unclosed marker ends the scan and stays in the text.
+    #[test]
+    fn replace_markers_leaves_an_unclosed_marker() {
+        let replaced = replace_markers(
+            "<!-- demo: a.gif --> then <!-- demo: b.gif",
+            DEMO_MARKER_PREFIX,
+            |inner| format!("[{inner}]"),
+        );
+        assert_eq!(replaced, "[a.gif] then <!-- demo: b.gif");
+    }
+
+    /// A subdoc marker naming no subcommand becomes a visible error comment.
+    #[test]
+    fn subdoc_placeholder_for_a_missing_subcommand() {
+        let mut kept_global_options = false;
+        let expanded = expand_subdoc_placeholders(
+            "<!-- subdoc: missing -->",
+            &clap::Command::new("wt"),
+            "wt",
+            PageMode::Web,
+            &mut kept_global_options,
+        );
+        assert_eq!(
+            expanded,
+            "<!-- subdoc error: subcommand 'missing' not found -->"
+        );
+    }
 }
