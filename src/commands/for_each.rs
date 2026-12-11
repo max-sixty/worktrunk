@@ -93,9 +93,8 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
         })();
         // Whether the failure came from running the command, which couldn't
         // start or exited nonzero, rather than from preparing it.
-        let mut ran = false;
+        let ran = prepared.is_ok();
         let result = prepared.and_then(|(expanded, context_map)| {
-            ran = true;
             run_argv(&wt.path, expanded, &context_map.to_json())
         });
 

@@ -1479,6 +1479,8 @@ fn test_remove_ctrl_c_caught_by_hook_stops_batch(mut repo: TestRepo, #[case] hoo
 #[cfg(unix)]
 #[rstest]
 #[case::validation_status("validation", true, false, "TERM", 143)]
+#[case::validation_worktree_list("worktree list", true, false, "TERM", 143)]
+#[case::validation_ref_snapshot("for-each-ref", true, false, "INT", 130)]
 #[case::status_foreground("status", true, false, "INT", 130)]
 #[case::status_background("status", false, false, "TERM", 143)]
 #[case::delete_foreground("delete", true, false, "TERM", 143)]
@@ -1504,7 +1506,10 @@ fn test_remove_git_interrupt_stops_batch(
     let armed = repo.home_path().join("interrupt-armed");
     let triggered = repo.home_path().join("interrupt-triggered");
     assert!(!armed.exists() && !triggered.exists());
-    let validation = boundary == "validation";
+    // Validation cases arm the shim before `wt` starts. "validation" ends the
+    // target's clean check; the others end the first matching Git command,
+    // the inventory reads validation shares across targets.
+    let validation = !matches!(boundary, "status" | "delete");
     if validation {
         fs::write(&armed, "").unwrap();
     }
@@ -1520,7 +1525,9 @@ fn test_remove_git_interrupt_stops_batch(
             r#"#!/bin/sh
 if [ -f "$WORKTRUNK_TEST_INTERRUPT_ARMED" ]; then
   if {{ [ "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" = status ] && [ "$1" = status ] && [ "$PWD" = "$WORKTRUNK_TEST_INTERRUPT_WORKTREE" ]; }} ||
-     {{ [ "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" = delete ] && [ "$1" = update-ref ] && [ "$3" = refs/heads/interrupted ]; }}; then
+     {{ [ "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" = delete ] && [ "$1" = update-ref ] && [ "$3" = refs/heads/interrupted ]; }} ||
+     {{ [ ! -f "$WORKTRUNK_TEST_INTERRUPT_TRIGGERED" ] && [ "first:$1 $2" = "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" ]; }} ||
+     {{ [ ! -f "$WORKTRUNK_TEST_INTERRUPT_TRIGGERED" ] && [ "first:$1" = "$WORKTRUNK_TEST_INTERRUPT_BOUNDARY" ]; }}; then
     touch "$WORKTRUNK_TEST_INTERRUPT_TRIGGERED"
     kill "-$WORKTRUNK_TEST_INTERRUPT_SIGNAL" "$$"
   fi
@@ -1543,7 +1550,11 @@ exec {real_git} "$@"
         .env("WORKTRUNK_TEST_INTERRUPT_TRIGGERED", &triggered)
         .env(
             "WORKTRUNK_TEST_INTERRUPT_BOUNDARY",
-            if validation { "status" } else { boundary },
+            match boundary {
+                "validation" => "status".to_string(),
+                "status" | "delete" => boundary.to_string(),
+                first => format!("first:{first}"),
+            },
         )
         .env("WORKTRUNK_TEST_INTERRUPT_SIGNAL", signal)
         .env("WORKTRUNK_TEST_INTERRUPT_WORKTREE", &interrupted);
@@ -1571,7 +1582,9 @@ exec {real_git} "$@"
         "stderr:\n{stderr}"
     );
     if validation {
-        // Nothing ran, so there is no result to print.
+        // wt dies by the signal itself, and nothing ran, so there is no result.
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(output.status.signal(), Some(exit_code - 128), "{stderr}");
         assert!(output.stdout.is_empty(), "stderr:\n{stderr}");
         return;
     }

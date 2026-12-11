@@ -57,7 +57,8 @@ impl RemovePlans {
         !self.others.is_empty() || !self.branch_only.is_empty() || self.current.is_some()
     }
 
-    fn record_error(&mut self, e: anyhow::Error) {
+    fn record_error(&mut self, e: anyhow::Error) -> anyhow::Result<()> {
+        stop_if_interrupted(&e)?;
         // The remove command collects per-target errors and surfaces each
         // individually (partial-success path). Render the typed
         // diagnostic block when present so locked/dirty/etc. errors
@@ -67,6 +68,16 @@ impl RemovePlans {
             eprintln!("{rendered}");
         }
         self.errors.push(e);
+        Ok(())
+    }
+}
+
+/// A validation child that Ctrl-C or SIGTERM ended cancels the removal before
+/// anything is removed, as a cancelled removal stops before its next target.
+fn stop_if_interrupted(error: &anyhow::Error) -> anyhow::Result<()> {
+    match error.interrupt_signal() {
+        Some(signal) => Err(WorktrunkError::Interrupted { signal, hint: None }.into()),
+        None => Ok(()),
     }
 }
 
@@ -139,7 +150,7 @@ fn validate_remove_targets(
     keep_branch: bool,
     force_delete: bool,
     force: bool,
-) -> RemovePlans {
+) -> anyhow::Result<RemovePlans> {
     let mut plans = RemovePlans {
         others: Vec::new(),
         branch_only: Vec::new(),
@@ -150,8 +161,8 @@ fn validate_remove_targets(
     let current_worktree = match repo.current_worktree().root() {
         Ok(path) => dunce::canonicalize(&path).unwrap_or(path),
         Err(e) => {
-            plans.record_error(e);
-            return plans;
+            plans.record_error(e)?;
+            return Ok(plans);
         }
     };
 
@@ -165,29 +176,32 @@ fn validate_remove_targets(
     };
 
     let deletion_mode = BranchDeletionMode::from_flags(keep_branch, force_delete);
-    let worktrees = repo.list_worktrees().ok();
+    let worktrees = match repo.list_worktrees() {
+        Ok(worktrees) => Some(worktrees),
+        Err(error) => {
+            stop_if_interrupted(&error)?;
+            None
+        }
+    };
 
     // Capture once for the validation loop. Validation only reads — actual
     // removals run later in `handle_remove_output`, so ref state is stable
     // across candidates here. Errors propagate to per-candidate calls, which
     // fall back to capturing internally when None.
-    let snapshot = repo.capture_refs().ok();
+    let snapshot = match repo.capture_refs() {
+        Ok(snapshot) => Some(snapshot),
+        Err(error) => {
+            stop_if_interrupted(&error)?;
+            None
+        }
+    };
     let mut seen_targets = HashSet::new();
 
     for branch_name in branches {
-        // A validation child that Ctrl-C or SIGTERM terminated stops the loop,
-        // and the caller cancels the removal.
-        if plans
-            .errors
-            .last()
-            .is_some_and(|error| error.interrupt_signal().is_some())
-        {
-            break;
-        }
         let resolved = match repo.resolve_worktree(&branch_name) {
             Ok(r) => r,
             Err(e) => {
-                plans.record_error(e);
+                plans.record_error(e)?;
                 continue;
             }
         };
@@ -225,7 +239,7 @@ fn validate_remove_targets(
             // `prepare_worktree_removal` with a branch read off a row, which is
             // nobody's path.
             ResolvedWorktree::NoWorktreeAtPath { path } => {
-                plans.record_error(GitError::WorktreeNotFoundAtPath { path }.into());
+                plans.record_error(GitError::WorktreeNotFoundAtPath { path }.into())?;
                 continue;
             }
         };
@@ -267,7 +281,7 @@ fn validate_remove_targets(
                     RemovalPlan::BranchOnly { .. } => plans.branch_only.push(result),
                 }
             }
-            Err(e) => plans.record_error(e),
+            Err(e) => plans.record_error(e)?,
         }
     }
 
@@ -294,7 +308,7 @@ fn validate_remove_targets(
         }
     }
 
-    plans
+    Ok(plans)
 }
 
 /// Terminate processes whose working directory is under a worktree, for
@@ -482,17 +496,8 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         !delete_branch,
         args.force_delete,
         args.force,
-    );
+    )?;
 
-    // A cancelled validation removes nothing, as a cancelled removal stops
-    // before its next target.
-    if let Some(signal) = plans
-        .errors
-        .iter()
-        .find_map(|error| error.interrupt_signal())
-    {
-        return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
-    }
     if !plans.has_valid_plans() {
         return Err(WorktrunkError::already_displayed(plans.errors));
     }
@@ -600,7 +605,8 @@ mod tests {
             true,
             false,
             false,
-        );
+        )
+        .unwrap();
 
         assert!(plans.errors.is_empty());
         assert_eq!(plans.others.len(), 1);
@@ -627,7 +633,8 @@ mod tests {
             false,
             false,
             false,
-        );
+        )
+        .unwrap();
 
         assert!(plans.errors.is_empty());
         assert!(plans.others.is_empty());

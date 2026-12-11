@@ -855,9 +855,10 @@ mod unix_tests {
         let output = exec_through_wrapper(shell, &repo, "switch", &["--create", "existing"]);
 
         // Shell-agnostic assertions: these must be true for ALL shells
+        // An existing branch is invalid input, which exits 2.
         assert_eq!(
-            output.exit_code, 1,
-            "{}: Command should fail with exit code 1",
+            output.exit_code, 2,
+            "{}: Command should fail with exit code 2",
             shell
         );
         output.assert_no_directive_leaks();
@@ -920,8 +921,8 @@ mod unix_tests {
         );
 
         assert_eq!(
-            output.exit_code, 1,
-            "failure should propagate as exit 1.\nOutput:\n{}",
+            output.exit_code, 2,
+            "failure should propagate as exit 2.\nOutput:\n{}",
             output.combined
         );
         assert!(

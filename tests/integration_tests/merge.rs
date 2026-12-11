@@ -4371,9 +4371,11 @@ command = "cat >/dev/null; kill -TERM $$"
     let output = make_snapshot_cmd(&repo, "step", &["squash", "--dry-run"], Some(feature_wt))
         .output()
         .expect("wt step squash --dry-run failed to spawn");
+    // wt dies by the signal itself, so an enclosing wt stops its pipeline too.
+    use std::os::unix::process::ExitStatusExt;
     assert_eq!(
-        crate::common::shell_exit_code(&output.status),
-        Some(143),
+        output.status.signal(),
+        Some(nix::libc::SIGTERM),
         "stderr:\n{}",
         String::from_utf8_lossy(&output.stderr),
     );

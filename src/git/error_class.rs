@@ -258,14 +258,10 @@ pub(super) fn class_and_status(error: &anyhow::Error) -> (ErrorClass, i32) {
         .find_map(|cause| {
             let class = class_of_cause(cause)?;
             // A program wt ran as the command itself exits with its own status.
-            let status = match cause.downcast_ref::<WorktrunkError>() {
-                Some(
-                    error @ (WorktrunkError::ChildProcessExited { .. }
-                    | WorktrunkError::Interrupted { .. }),
-                ) => error.exit_code(),
-                _ => None,
-            };
-            let status = status.unwrap_or_else(|| class.exit_status());
+            let status = cause
+                .downcast_ref::<WorktrunkError>()
+                .and_then(WorktrunkError::exit_code)
+                .unwrap_or_else(|| class.exit_status());
             Some((class, status))
         })
         .unwrap_or_else(|| {

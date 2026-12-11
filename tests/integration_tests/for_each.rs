@@ -252,8 +252,10 @@ fn test_for_each_json_spawn_failure(repo: TestRepo) {
     ]);
     let output = cmd.output().unwrap();
 
-    assert!(
-        !output.status.success(),
+    // A command that can't start fails as a user command.
+    assert_eq!(
+        output.status.code(),
+        Some(4),
         "for-each should fail when shell spawn fails: stdout={} stderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
