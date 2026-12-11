@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 
 use color_print::cformat;
-use worktrunk::styling::{PROMPT_SYMBOL, eprint};
+use worktrunk::styling::{PROMPT_SYMBOL, eprint, prompt_message};
 
 /// Response from a `[y/N/?]` prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,18 +59,32 @@ pub fn prompt_yes_no_preview(
         let mut input = String::new();
         io::stdin().read_line(&mut input)?;
 
-        let response = input.trim().to_lowercase();
-        match response.as_str() {
-            "y" | "yes" => {
-                return Ok(PromptResponse::Accepted);
-            }
-            "?" => {
-                show_preview();
-                // Loop back to prompt again
-            }
-            _ => {
-                return Ok(PromptResponse::Declined);
-            }
+        match input.trim() {
+            "?" => show_preview(), // Loop back to prompt again
+            answer if is_yes(answer) => return Ok(PromptResponse::Accepted),
+            _ => return Ok(PromptResponse::Declined),
         }
     }
+}
+
+/// Prompt with `[y/N]` options; true when the user enters `y` or `yes`.
+///
+/// Like `prompt_yes_no_preview`, emits no leading blank line. The prompt is
+/// one write, trailing space included: a split write lets typed input echo
+/// between the pieces.
+pub fn prompt_yes_no(prompt_text: &str) -> io::Result<bool> {
+    eprint!(
+        "{} ",
+        prompt_message(cformat!("{prompt_text} <bold>[y/N]</>"))
+    );
+    io::stderr().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    Ok(is_yes(input.trim()))
+}
+
+/// The answers every `[y/N]` prompt accepts.
+fn is_yes(answer: &str) -> bool {
+    answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
 }
