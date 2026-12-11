@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use color_print::cformat;
+use worktrunk::shell_exec::program_installed;
 use worktrunk::styling::{eprintln, info_message, progress_message, success_message};
 
 use crate::output::print_json;
@@ -160,7 +161,7 @@ pub fn handle_antigravity_hook() -> Result<()> {
 
 /// Bail if `agy` CLI is not available.
 fn require_agy_cli() -> Result<()> {
-    if super::agent_cli_installed("agy") {
+    if program_installed("agy") {
         return Ok(());
     }
     bail!("agy CLI not found. Install Antigravity first: https://antigravity.google/download");

@@ -19,13 +19,12 @@ use worktrunk::path::format_path_for_display;
 use worktrunk::shell::{
     FileDetectionResult, Shell, ZshStartupScope, probe_zsh_compdef, scan_for_detection_details,
 };
-use worktrunk::shell_exec::Cmd;
+use worktrunk::shell_exec::{Cmd, program_installed};
 use worktrunk::styling::{
     FormattedMessage, eprint, error_message, format_bash_with_gutter, format_heading, format_toml,
     format_with_gutter, hint_message, info_message, warning_message,
 };
 
-use super::agent_cli_installed;
 use crate::cli::{SwitchFormat, version_str};
 use crate::commands::configure_shell::{
     ConfigAction, ConfigureResult, ShellConfigError, scan_shell_configs,
@@ -74,19 +73,19 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
     render_shell_status(&mut show_output)?;
 
     // Render Claude Code status (only when claude CLI is available)
-    if agent_cli_installed("claude") {
+    if program_installed("claude") {
         show_output.push('\n');
         render_claude_code_status(&mut show_output)?;
     }
 
     // Render Codex status (only when codex CLI is available)
-    if agent_cli_installed("codex") {
+    if program_installed("codex") {
         show_output.push('\n');
         render_codex_status(&mut show_output)?;
     }
 
     // Render OpenCode status (only when opencode CLI is available)
-    if agent_cli_installed("opencode") {
+    if program_installed("opencode") {
         show_output.push('\n');
         show_output.push_str(&file_plugin_status(
             "OPENCODE",
@@ -97,7 +96,7 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
     }
 
     // Render oh-my-pi status (only when the oh-my-pi CLI is available)
-    if agent_cli_installed("omp") {
+    if program_installed("omp") {
         show_output.push('\n');
         show_output.push_str(&file_plugin_status(
             "OH-MY-PI",
@@ -108,7 +107,7 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
     }
 
     // Render Pi status (only when the Pi CLI is available)
-    if agent_cli_installed("pi") {
+    if program_installed("pi") {
         show_output.push('\n');
         show_output.push_str(&file_plugin_status(
             "PI",
@@ -119,7 +118,7 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
     }
 
     // Render Antigravity status (only when agy CLI is available)
-    if agent_cli_installed("agy") {
+    if program_installed("agy") {
         show_output.push('\n');
         render_antigravity_status(&mut show_output)?;
     }
@@ -332,7 +331,7 @@ fn state_with_advice(state: &str, advice: Option<String>) -> String {
 }
 
 /// Render CLAUDE CODE section (plugin and statusline status).
-/// Caller must check `agent_cli_installed("claude")` first.
+/// Caller must check `program_installed("claude")` first.
 fn render_claude_code_status(out: &mut String) -> anyhow::Result<()> {
     writeln!(out, "{}", format_heading("CLAUDE CODE", None))?;
 
@@ -375,7 +374,7 @@ fn render_claude_code_status(out: &mut String) -> anyhow::Result<()> {
 }
 
 /// Render CODEX section (plugin install hint).
-/// Caller must check `agent_cli_installed("codex")` first.
+/// Caller must check `program_installed("codex")` first.
 fn render_codex_status(out: &mut String) -> anyhow::Result<()> {
     writeln!(out, "{}", format_heading("CODEX", None))?;
     writeln!(out, "{}", info_message("Codex CLI available"))?;
@@ -397,7 +396,7 @@ fn render_codex_status(out: &mut String) -> anyhow::Result<()> {
 /// OpenCode, Pi, and oh-my-pi each install one file and each report the same
 /// three states, differing only in the heading and the command that writes the
 /// file — so they share this rather than keeping a copy apiece. Callers check
-/// `agent_cli_installed` first, and answer `installed` / `file_exists`
+/// `program_installed` first, and answer `installed` / `file_exists`
 /// from their own module.
 fn file_plugin_status(
     heading: &str,
@@ -422,7 +421,7 @@ fn file_plugin_status(
 }
 
 /// Render ANTIGRAVITY section (plugin status).
-/// Caller must check `agent_cli_installed("agy")` first.
+/// Caller must check `program_installed("agy")` first.
 fn render_antigravity_status(out: &mut String) -> anyhow::Result<()> {
     writeln!(out, "{}", format_heading("ANTIGRAVITY", None))?;
 

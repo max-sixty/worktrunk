@@ -532,7 +532,7 @@ pub fn allow_network_transports(cmd: &mut Command) {
     cmd.env_remove("GIT_ALLOW_PROTOCOL");
 }
 
-/// Overrides for each agent CLI's `agent_cli_installed` check: "1" or "0" stands
+/// Overrides for each agent CLI's `program_installed` check: "1" or "0" stands
 /// in for the `which` lookup. [`configure_cli_command`] sets each to "0".
 const AGENT_CLI_DETECTION_VARS: [&str; 6] = [
     "WORKTRUNK_TEST_AGY_INSTALLED",
@@ -578,11 +578,12 @@ pub const STATIC_TEST_ENV_VARS: &[(&str, &str)] = &[
     // Treat shells as not installed by default so the "Skipped …; rc not found"
     // filter in scan_shell_configs is deterministic across hosts. Tests that need
     // a shell to count as installed (e.g., to assert the Skipped path) set "1".
-    // Nushell uses the historical env-var name `_ENV` (see Shell::is_installed).
+    // One variable per program `Shell::is_installed` looks up.
     ("WORKTRUNK_TEST_BASH_INSTALLED", "0"),
     ("WORKTRUNK_TEST_ZSH_INSTALLED", "0"),
     ("WORKTRUNK_TEST_FISH_INSTALLED", "0"),
-    ("WORKTRUNK_TEST_NUSHELL_ENV", "0"),
+    ("WORKTRUNK_TEST_NU_INSTALLED", "0"),
+    ("WORKTRUNK_TEST_PWSH_INSTALLED", "0"),
     ("WORKTRUNK_TEST_POWERSHELL_INSTALLED", "0"),
     // Disable the process-tree shell walk (see `shell::ancestor_shell`): the
     // real ancestry of a spawned test wt is the test harness → nextest →
@@ -1319,7 +1320,7 @@ pub struct TestRepo {
     /// Whether OpenCode CLI should be treated as installed
     opencode_installed: bool,
     /// Whether to drop the `WORKTRUNK_TEST_*_INSTALLED` overrides so
-    /// `agent_cli_installed` exercises its real `which::which` PATH lookup
+    /// `program_installed` exercises its real `which::which` PATH lookup
     detect_clis_via_path: bool,
 }
 
@@ -2417,7 +2418,7 @@ impl TestRepo {
     ///
     /// The `setup_mock_*_installed` helpers force detection through the
     /// `WORKTRUNK_TEST_*_INSTALLED` env overrides, so the `which::which`
-    /// lookup inside `agent_cli_installed` never runs under test. This
+    /// lookup inside `program_installed` never runs under test. This
     /// helper instead drops those overrides and prepends real mock
     /// executables, exercising the production PATH-detection path for all
     /// six AI CLIs at once. Call `setup_mock_ci_tools_unauthenticated()`
@@ -3126,7 +3127,7 @@ impl TestRepo {
         }
 
         // AI CLI detection. `setup_mock_clis_on_path()` drops the
-        // `WORKTRUNK_TEST_*_INSTALLED` overrides so `agent_cli_installed`
+        // `WORKTRUNK_TEST_*_INSTALLED` overrides so `program_installed`
         // exercises its real `which::which` PATH lookup against the mock
         // executables prepended above. Otherwise each override forces
         // detection on for the CLIs whose `setup_mock_*_installed()` ran.

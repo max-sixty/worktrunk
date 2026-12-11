@@ -7,7 +7,7 @@ use anyhow::{Context, bail};
 use color_print::cformat;
 use worktrunk::git::{CommandError, Repository, WorktrunkError};
 use worktrunk::path::paths_match;
-use worktrunk::shell_exec::Cmd;
+use worktrunk::shell_exec::{Cmd, program_installed};
 use worktrunk::styling::{eprintln, info_message, println, progress_message, success_message};
 
 use crate::commands::is_worktree_at_expected_path;
@@ -560,7 +560,7 @@ fn require_settings_path() -> anyhow::Result<PathBuf> {
 
 /// Bail if `claude` CLI is not available
 fn require_claude_cli() -> anyhow::Result<()> {
-    if super::agent_cli_installed("claude") {
+    if program_installed("claude") {
         return Ok(());
     }
     bail!("claude CLI not found. Install Claude Code first: https://code.claude.com/docs/en/setup");
