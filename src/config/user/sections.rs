@@ -269,9 +269,7 @@ impl Merge for ListConfig {
     }
 }
 
-/// Configuration for the `wt step commit` command
-///
-/// Also used by `wt merge` for shared settings like `stage`.
+/// Configuration for `wt step commit`, `wt step squash`, and `wt merge`
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default, JsonSchema)]
 pub struct CommitConfig {
     /// What to stage before committing (default: all)
@@ -279,9 +277,6 @@ pub struct CommitConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<StageMode>,
 
-    /// LLM commit message generation settings
-    ///
-    /// Nested under `[commit.generation]` in TOML.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<CommitGenerationConfig>,
 }
@@ -452,7 +447,6 @@ pub struct SwitchConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cd: Option<bool>,
 
-    /// Picker settings for the interactive selector
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picker: Option<SwitchPickerConfig>,
 }
@@ -523,7 +517,6 @@ impl Merge for CopyIgnoredConfig {
 /// Configuration for `wt step` subcommands.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default, JsonSchema)]
 pub struct StepConfig {
-    /// Configuration for `wt step copy-ignored`.
     #[serde(
         default,
         rename = "copy-ignored",

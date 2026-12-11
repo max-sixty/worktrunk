@@ -52,7 +52,7 @@
     },
     "ProjectCiConfig": {
       "additionalProperties": false,
-      "description": "Project-level CI configuration.\n\nNames the CI platform explicitly, for repos where URL-based detection can't\ndetermine it (e.g., GitHub Enterprise or self-hosted GitLab with custom\ndomains).\n\n# Example\n\n```toml\n[ci]\nplatform = \"github\"  # or \"gitlab\"\n```",
+      "description": "Project-level CI configuration. Deprecated: use `[forge]` instead.\n\nNames the CI platform explicitly, for repos where URL-based detection can't\ndetermine it (e.g., GitHub Enterprise or self-hosted GitLab with custom\ndomains).\n\n# Example\n\n```toml\n[ci]\nplatform = \"github\"  # or \"gitlab\"\n```",
       "properties": {
         "platform": {
           "default": null,
@@ -77,8 +77,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Commit message generation settings shared across the team."
+          ]
         }
       },
       "type": "object"
@@ -140,8 +139,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Configuration for `wt step copy-ignored`."
+          ]
         }
       },
       "type": "object"
@@ -160,20 +158,16 @@
       "type": "object"
     },
     "ci": {
-      "$ref": "#/$defs/ProjectCiConfig",
-      "description": "CI configuration (platform). Deprecated: use `[forge]` instead."
+      "$ref": "#/$defs/ProjectCiConfig"
     },
     "commit": {
-      "$ref": "#/$defs/ProjectCommitConfig",
-      "description": "Project-wide commit message settings (shared across teammates)"
+      "$ref": "#/$defs/ProjectCommitConfig"
     },
     "forge": {
-      "$ref": "#/$defs/ProjectForgeConfig",
-      "description": "Forge configuration (platform)"
+      "$ref": "#/$defs/ProjectForgeConfig"
     },
     "list": {
-      "$ref": "#/$defs/ProjectListConfig",
-      "description": "Configuration for `wt list` output"
+      "$ref": "#/$defs/ProjectListConfig"
     },
     "post-commit": {
       "anyOf": [
@@ -286,8 +280,7 @@
       "description": "Commands to execute before switch begins (blocking, fail-fast)"
     },
     "step": {
-      "$ref": "#/$defs/StepConfig",
-      "description": "Configuration for `wt step` subcommands."
+      "$ref": "#/$defs/StepConfig"
     }
   },
   "title": "Worktrunk project config",

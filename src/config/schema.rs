@@ -12,6 +12,13 @@
 //! them. That includes the deprecated `pre-create`/`post-create` hook
 //! aliases: serde still accepts them, but schemars only sees the canonical
 //! names, so an editor flags them for migration.
+//!
+//! Section structs own their schema descriptions, so fields referencing one
+//! omit doc comments unless they need context-specific wording (such as
+//! `UserProjectOverrides::forge`). Taplo ignores sibling `description` on
+//! `$ref` nodes and concatenates both descriptions on nullable `anyOf`
+//! wrappers, while Tombi replaces the target struct's description with the
+//! field's.
 
 use schemars::JsonSchema;
 use serde_json::Value;

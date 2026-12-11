@@ -37,7 +37,7 @@ pub struct ProjectListConfig {
     pub url: Option<String>,
 }
 
-/// Project-level CI configuration.
+/// Project-level CI configuration. Deprecated: use `[forge]` instead.
 ///
 /// Names the CI platform explicitly, for repos where URL-based detection can't
 /// determine it (e.g., GitHub Enterprise or self-hosted GitLab with custom
@@ -67,7 +67,6 @@ pub struct ProjectCiConfig {
 /// they prefer).
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, JsonSchema)]
 pub struct ProjectCommitConfig {
-    /// Commit message generation settings shared across the team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<ProjectCommitGenerationConfig>,
 }
@@ -179,23 +178,18 @@ pub struct ProjectConfig {
     #[serde(flatten, default)]
     pub hooks: HooksConfig,
 
-    /// Configuration for `wt list` output
     #[serde(default, skip_serializing_if = "is_default")]
     pub list: ProjectListConfig,
 
-    /// CI configuration (platform). Deprecated: use `[forge]` instead.
     #[serde(default, skip_serializing_if = "is_default")]
     pub ci: ProjectCiConfig,
 
-    /// Forge configuration (platform)
     #[serde(default, skip_serializing_if = "is_default")]
     pub forge: ProjectForgeConfig,
 
-    /// Project-wide commit message settings (shared across teammates)
     #[serde(default, skip_serializing_if = "is_default")]
     pub commit: ProjectCommitConfig,
 
-    /// Configuration for `wt step` subcommands.
     #[serde(default, skip_serializing_if = "is_default")]
     pub step: StepConfig,
 
