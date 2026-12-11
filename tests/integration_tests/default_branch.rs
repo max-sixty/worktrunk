@@ -497,7 +497,6 @@ fn test_effective_remote_url_insteadof(repo: TestRepo) {
     assert_eq!(effective, "git@github.com:org/repo.git");
 
     let parsed = GitRemoteUrl::parse(&effective).unwrap();
-    assert!(parsed.is_github());
     assert_eq!(parsed.host(), "github.com");
     assert_eq!(parsed.owner(), "org");
     assert_eq!(parsed.repo(), "repo");
@@ -693,8 +692,8 @@ fn test_find_remote_by_url_insteadof(repo: TestRepo) {
 
 /// `push_remote_url`: resolves through `insteadOf` on the push remote.
 ///
-/// CI-status detection composes this with a per-platform host check (e.g.
-/// `is_github`) — here we assert the URL resolves and points at GitHub.
+/// CI-status detection composes this with a per-platform host check
+/// (`forge_kind`) — here we assert the URL resolves and points at GitHub.
 #[rstest]
 fn test_push_remote_url_insteadof_fallback(repo: TestRepo) {
     setup_insteadof(
@@ -711,12 +710,11 @@ fn test_push_remote_url_insteadof_fallback(repo: TestRepo) {
         .push_remote_url()
         .expect("push_remote_url should resolve via insteadOf");
     let parsed = GitRemoteUrl::parse(&url).unwrap();
-    assert!(parsed.is_github());
     assert_eq!(parsed.host(), "github.com");
 }
 
 /// `push_remote_url`: returns a non-GitHub URL untouched. CI-status callers
-/// filter via `GitRemoteUrl::is_github` etc. — the primitive itself is
+/// filter via `GitRemoteUrl::forge_kind` — the primitive itself is
 /// platform-agnostic.
 #[rstest]
 fn test_push_remote_url_returns_non_github_url(repo: TestRepo) {
@@ -729,7 +727,6 @@ fn test_push_remote_url_returns_non_github_url(repo: TestRepo) {
         .push_remote_url()
         .expect("push_remote_url resolves the configured remote regardless of host");
     let parsed = GitRemoteUrl::parse(&url).unwrap();
-    assert!(!parsed.is_github());
     assert_eq!(parsed.host(), "gitlab.com");
 }
 
@@ -783,7 +780,6 @@ fn test_push_remote_url_insteadof_resolves_to_non_github(repo: TestRepo) {
         .expect("push_remote_url resolves through insteadOf regardless of host");
     let parsed = GitRemoteUrl::parse(&url).unwrap();
     assert_eq!(parsed.host(), "gitlab.com");
-    assert!(!parsed.is_github());
 }
 
 // --- `-C` and discovery-path independence ---

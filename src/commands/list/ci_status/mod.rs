@@ -158,7 +158,7 @@ fn parse_json<T: DeserializeOwned>(stdout: &[u8], command: &str, branch: &str) -
 /// platform was already chosen upstream by [`Repository::ci_platform`] —
 /// either from explicit `forge.platform` config or from the URL host —
 /// so backends don't re-filter here. Re-checking via the host heuristic
-/// (`is_gitea` / `is_github`) would silently drop legitimate hosts that
+/// (`GitRemoteUrl::forge_kind`) would silently drop legitimate hosts that
 /// rely on the explicit override (e.g. `codeberg.org` for Forgejo,
 /// `git.mycompany.com` for self-hosted GHE).
 fn branch_owner_repo(repo: &Repository, branch: &CiBranchName) -> Option<(String, String)> {
