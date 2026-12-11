@@ -586,13 +586,18 @@ pub fn prompt_shell_integration(
 ///
 /// Shows removed extensions/completions, not-found warnings, summary, and restart hint.
 pub fn print_shell_uninstall_result(scan_result: &UninstallScanResult, explicit_shell: bool) {
-    // Count unique shells, not file results (fish may have 2 files: functions/ and legacy conf.d/)
-    let mut shells: Vec<_> = scan_result.results.iter().map(|r| r.shell).collect();
+    // Count unique shells, not file results: fish may have a functions/ wrapper,
+    // a legacy conf.d/ file and a completion, and a completion whose wrapper is
+    // already gone still counts as removing that shell's integration.
+    let mut shells: Vec<_> = scan_result
+        .results
+        .iter()
+        .chain(&scan_result.completion_results)
+        .map(|r| r.shell)
+        .collect();
     shells.sort_by_key(|s| s.to_string());
     shells.dedup();
     let shell_count = shells.len();
-    let completion_count = scan_result.completion_results.len();
-    let total_changes = shell_count + completion_count;
 
     // Show shell extension results, each with the rc-file lines it took. With
     // --yes there is no confirmation, so this is the only place the user sees
@@ -665,7 +670,7 @@ pub fn print_shell_uninstall_result(scan_result: &UninstallScanResult, explicit_
 
     // Exit with info if nothing was found
     let all_not_found = scan_result.not_found.len() + scan_result.completion_not_found.len();
-    if total_changes == 0 {
+    if shell_count == 0 {
         if all_not_found == 0 {
             eprintln!();
             eprintln!("{}", hint_message("No shell integration found to remove"));
