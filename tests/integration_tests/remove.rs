@@ -4963,6 +4963,17 @@ fn test_drain_trash_derives_the_trash_from_the_repository(repo: TestRepo) {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!staged.exists());
+
+    // A repository deleted before its drain starts took the trash with it.
+    let output = repo
+        .wt_command()
+        .arg("-C")
+        .arg(outside.path().join("deleted/.git"))
+        .arg("_drain-trash")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
 }
 
 /// Run as a `!wt` alias, `wt remove` inherits a `GIT_DIR` naming the invoking
