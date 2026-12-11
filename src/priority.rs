@@ -57,7 +57,8 @@ use crate::shell_exec::Cmd;
 /// Whether `ionice` is available on PATH. Probed once per process so we don't
 /// stat `$PATH` on every call.
 #[cfg(all(unix, not(target_os = "macos")))]
-static HAS_IONICE: LazyLock<bool> = LazyLock::new(|| which::which("ionice").is_ok());
+static HAS_IONICE: LazyLock<bool> =
+    LazyLock::new(|| crate::shell_exec::program_installed("ionice"));
 
 /// Environment variable wt sets on background hook pipelines so descendants
 /// can tell whether they're running in the foreground or inside a background

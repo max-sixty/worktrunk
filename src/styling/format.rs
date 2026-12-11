@@ -144,8 +144,7 @@ pub fn format_with_gutter(content: &str, max_width: Option<usize>) -> String {
     // with no detectable width, wrap nothing
     let term_width = max_width.or_else(terminal_width).unwrap_or(usize::MAX);
 
-    // Account for gutter (1) + space (1)
-    let available_width = term_width.saturating_sub(2);
+    let available_width = term_width.saturating_sub(GUTTER_OVERHEAD);
 
     // Build lines without trailing newline - caller is responsible for element separation
     let lines: Vec<String> = content
@@ -314,7 +313,7 @@ fn format_bash_with_gutter_impl(
 
     // Calculate available width for content; with no detectable width, wrap nothing
     let term_width = width_override.or_else(terminal_width).unwrap_or(usize::MAX);
-    let available_width = term_width.saturating_sub(2);
+    let available_width = term_width.saturating_sub(GUTTER_OVERHEAD);
 
     // Set up tree-sitter bash highlighting
     let highlight_names = vec![
@@ -526,7 +525,7 @@ pub fn format_bash_with_gutter(content: &str) -> String {
 pub fn format_bash_with_gutter_chopped(content: &str) -> String {
     let gutter = super::GUTTER;
     let term_width = terminal_width().unwrap_or(usize::MAX);
-    let available_width = term_width.saturating_sub(2);
+    let available_width = term_width.saturating_sub(GUTTER_OVERHEAD);
     content
         .lines()
         .map(|line| {
