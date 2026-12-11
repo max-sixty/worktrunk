@@ -81,6 +81,15 @@ fn stop_if_interrupted(error: &anyhow::Error) -> anyhow::Result<()> {
     }
 }
 
+/// A read validation can do without: `None` when it fails, unless a signal
+/// ended its child.
+fn best_effort<T>(result: anyhow::Result<T>) -> anyhow::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => stop_if_interrupted(&error).map(|()| None),
+    }
+}
+
 /// The detached worktree sitting where `branch`'s worktree would go, if any —
 /// the one thing a branch-only removal of `branch` can't otherwise mention.
 ///
@@ -176,25 +185,13 @@ fn validate_remove_targets(
     };
 
     let deletion_mode = BranchDeletionMode::from_flags(keep_branch, force_delete);
-    let worktrees = match repo.list_worktrees() {
-        Ok(worktrees) => Some(worktrees),
-        Err(error) => {
-            stop_if_interrupted(&error)?;
-            None
-        }
-    };
+    let worktrees = best_effort(repo.list_worktrees())?;
 
     // Capture once for the validation loop. Validation only reads — actual
     // removals run later in `handle_remove_output`, so ref state is stable
     // across candidates here. Errors propagate to per-candidate calls, which
     // fall back to capturing internally when None.
-    let snapshot = match repo.capture_refs() {
-        Ok(snapshot) => Some(snapshot),
-        Err(error) => {
-            stop_if_interrupted(&error)?;
-            None
-        }
-    };
+    let snapshot = best_effort(repo.capture_refs())?;
     let mut seen_targets = HashSet::new();
 
     for branch_name in branches {

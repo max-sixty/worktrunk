@@ -606,6 +606,7 @@ mod tests {
             }
         }
         let err = anyhow::Error::from(Wrapper(InvalidInput.error("Nothing to commit").into()));
+        assert_eq!(err.to_string(), "wrapped");
         assert_eq!(err.class(), InvalidInput.into());
     }
 }
