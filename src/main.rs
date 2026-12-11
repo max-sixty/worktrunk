@@ -1174,15 +1174,8 @@ fn main() {
     // setup, the thread pool, logging, repository discovery and config. wt
     // spawns it only as `wt _merge-tree-probe …`, with no global options. See
     // `worktrunk::git::merge_tree_probe`.
-    {
-        let mut args = std::env::args_os().skip(1);
-        if args
-            .next()
-            .is_some_and(|arg| arg == worktrunk::git::merge_tree_probe::SUBCOMMAND)
-        {
-            let args: Vec<_> = args.collect();
-            std::process::exit(worktrunk::git::merge_tree_probe::run(&args));
-        }
+    if let Some(code) = worktrunk::git::merge_tree_probe::dispatch(std::env::args_os()) {
+        std::process::exit(code);
     }
     worktrunk::git::merge_tree_probe::enable();
 

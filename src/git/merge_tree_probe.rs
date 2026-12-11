@@ -84,9 +84,19 @@ pub(crate) fn supervisor_args(
     ]
 }
 
+/// Run the supervisor when `argv` (including the program name) invokes it,
+/// returning its exit code; `None` for any other command.
+pub fn dispatch(argv: impl IntoIterator<Item = OsString>) -> Option<i32> {
+    let mut argv = argv.into_iter().skip(1);
+    if argv.next()? != SUBCOMMAND {
+        return None;
+    }
+    Some(run(&argv.collect::<Vec<_>>()))
+}
+
 /// Run `wt _merge-tree-probe <cache-dir> <a> <b> <cache-a> <cache-b>` and
 /// return the process exit code. `args` excludes the subcommand name.
-pub fn run(args: &[OsString]) -> i32 {
+fn run(args: &[OsString]) -> i32 {
     let [cache_dir, a, b, cache_a, cache_b] = args else {
         eprintln!("usage: wt {SUBCOMMAND} <cache-dir> <a> <b> <cache-a> <cache-b>");
         return 2;
@@ -150,4 +160,29 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
         }
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_ignores_other_commands() {
+        assert_eq!(dispatch(["wt".into(), "list".into()]), None);
+        assert_eq!(dispatch(["wt".into()]), None);
+    }
+
+    /// A signal the supervisor ignores (Rust ignores SIGPIPE) can't be
+    /// re-raised, so it is reported the way a shell would.
+    #[cfg(unix)]
+    #[test]
+    fn exit_code_encodes_an_unraisable_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        let sigpipe = nix::sys::signal::Signal::SIGPIPE as i32;
+        assert_eq!(
+            exit_code(std::process::ExitStatus::from_raw(sigpipe)),
+            128 + sigpipe
+        );
+        assert_eq!(exit_code(std::process::ExitStatus::from_raw(3 << 8)), 3);
+    }
 }

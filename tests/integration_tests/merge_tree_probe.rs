@@ -112,6 +112,38 @@ fn test_merge_tree_probe_records_bit_and_relays_result() {
         .output()
         .unwrap();
     assert_eq!(usage.status.code(), Some(2));
+
+    // Without git on PATH, the supervisor fails like a failed spawn would.
+    let empty_path = crate::common::test_tempdir();
+    let no_git = repo
+        .wt_command()
+        .arg("_merge-tree-probe")
+        .arg(&dir)
+        .args([&main_sha, &feature_sha, "eeee", "ffff"])
+        .env("PATH", empty_path.path())
+        .output()
+        .unwrap();
+    assert_eq!(no_git.status.code(), Some(128));
+    assert!(String::from_utf8_lossy(&no_git.stderr).contains("Failed to execute"));
+    assert!(!bit_path(&repo, "eeee", "ffff").exists());
+}
+
+/// Cache keys become file names and git arguments, so they must be UTF-8.
+#[cfg(unix)]
+#[test]
+fn test_merge_tree_probe_rejects_non_utf8_arguments() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let (repo, main_sha, _) = conflicting_repo();
+    let output = repo
+        .wt_command()
+        .arg("_merge-tree-probe")
+        .arg(cache_dir(&repo))
+        .args([&main_sha, &main_sha, &main_sha])
+        .arg(std::ffi::OsStr::from_bytes(b"\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
 }
 
 /// The #4585 case. The caller stops reading and exits while a merge driver is
