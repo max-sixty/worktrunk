@@ -1,6 +1,6 @@
 # Code Signing Policy
 
-Worktrunk's SignPath Foundation application is under review. The Windows signing pipeline currently uses a self-signed test certificate and allows unsigned releases if signing fails.
+Worktrunk is in SignPath Foundation's open-source program. Until the release workflow switches to the Foundation's certificate, it submits Windows binaries for signing with a self-signed test certificate, which Windows does not trust, and publishes them unsigned when signing fails.
 
 ## Why signing matters
 
@@ -36,7 +36,9 @@ Under this policy, each signing request requires manual approval after confirmin
 
 ## Privacy
 
-Worktrunk collects no telemetry or analytics. It transfers information to other systems only for operations requested or configured by the user.
+Worktrunk collects no telemetry or analytics. This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+Worktrunk reaches the network through the tools it runs for the user, such as Git, forge CLIs (`gh`, `glab`), the configured LLM command and hooks. The privacy policies of the services those tools contact apply. `wt config show --full` also asks GitHub's API for the latest release, under [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 ## Reporting a problem
 
