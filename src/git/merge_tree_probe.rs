@@ -143,9 +143,6 @@ fn run(args: &[OsString]) -> i32 {
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
-    if let Some(code) = status.code() {
-        return code;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -159,7 +156,7 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
             return 128 + signal;
         }
     }
-    1
+    status.code().unwrap_or(1)
 }
 
 #[cfg(test)]
