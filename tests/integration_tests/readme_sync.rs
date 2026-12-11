@@ -43,8 +43,7 @@ fn wrap_in_marker(id: &str, source_label: &str, body: &str) -> String {
 
 /// Unified pattern for all AUTO-GENERATED markers.
 /// Format: `<!-- ⚠️ AUTO-GENERATED from <id> — edit <source> to update -->`
-/// ID types: path.snap (snapshot), `cmd` (help), path#anchor (section).
-/// Content may be wrapped in ```console``` (snapshots) or unwrapped (help/sections).
+/// README markers name a docs section (`path#anchor`), with unwrapped content.
 static MARKER_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?s){}([^\n]+?) — edit [^\n]+ to update -->\n+([\s\S]*?)\n*{}",
