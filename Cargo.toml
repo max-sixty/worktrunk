@@ -387,6 +387,11 @@ dirs = "7.0"
 [build-dependencies]
 vergen-gitcl = { version = "10.0.0", features = ["build"] }
 
+# Windows version metadata for wt.exe and git-wt.exe; see build.rs. A
+# host-platform table, since build scripts run on the host.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
 [dev-dependencies]
 insta = { version = "1.47.2", features = ["yaml", "redactions", "filters"] }
 insta-cmd = "0.7"

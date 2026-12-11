@@ -8,5 +8,11 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .describe(true, true, Some("v[0-9]*"))
         .build();
     Emitter::default().add_instructions(&git)?.emit()?;
+    // SignPath Foundation signs only binaries whose version metadata names the
+    // product and its version; SignPath checks both before signing.
+    #[cfg(windows)]
+    winresource::WindowsResource::new()
+        .set("ProductName", "Worktrunk")
+        .compile()?;
     Ok(())
 }

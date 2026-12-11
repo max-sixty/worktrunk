@@ -159,13 +159,12 @@ jobs:
           # Actually do builds and make zips and whatnot
           dist build ${{ needs.plan.outputs.tag-flag }} --print=linkage --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
           echo "dist ran successfully"
-      # SignPath is on a self-signed test certificate while the project's OSS
-      # application is under review, so signing failures are expected and must
-      # not block crates.io/homebrew/winget/AUR publishing.
+      # The release publishes only once SignPath has signed the Windows
+      # binaries with SignPath Foundation's certificate, and an Approver
+      # approves each signing request by hand in SignPath.
       - name: Upload unsigned Windows artifact
         if: contains(matrix.targets, 'x86_64-pc-windows-msvc')
         id: upload-unsigned-windows-artifact
-        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           # The file is already a zip, and upload-artifact wraps its uploads
@@ -176,17 +175,21 @@ jobs:
           archive: false
           path: target/distrib/worktrunk-x86_64-pc-windows-msvc.zip
       - name: Submit SignPath signing request
-        id: signpath
-        if: contains(matrix.targets, 'x86_64-pc-windows-msvc') && steps.upload-unsigned-windows-artifact.outcome == 'success'
-        continue-on-error: true
+        if: contains(matrix.targets, 'x86_64-pc-windows-msvc')
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
           organization-id: '56bf7020-7661-4b4e-ad77-b627278eaefd'
           project-slug: 'worktrunk'
-          signing-policy-slug: 'test-signing'
+          signing-policy-slug: 'release-signing'
           github-artifact-id: '${{ steps.upload-unsigned-windows-artifact.outputs.artifact-id }}'
+          # SignPath refuses executables whose product version differs from
+          # this one; build.rs sets it from the crate version.
+          parameters: |
+            version: ${{ toJSON(fromJson(needs.plan.outputs.val).releases[0].app_version) }}
           wait-for-completion: true
+          # Approval waits on a person, so allow most of the job's six hours.
+          wait-for-completion-timeout-in-seconds: 18000
           # A scratch directory, not target/distrib: SignPath names the
           # download after the artifact, so it would land beside the build as
           # …zip.zip and leave the unsigned original in place — how v0.69.1
@@ -196,8 +199,7 @@ jobs:
           # instead of saving it back whole.
           skip-decompress: true
       - name: Replace the Windows artifact with the signed one
-        if: contains(matrix.targets, 'x86_64-pc-windows-msvc') && steps.signpath.outcome == 'success'
-        continue-on-error: true
+        if: contains(matrix.targets, 'x86_64-pc-windows-msvc')
         shell: bash
         run: |
           set -euo pipefail
@@ -207,32 +209,14 @@ jobs:
             echo "::error::expected one signed artifact, found ${#signed[@]}: ${signed[*]-}"
             exit 1
           fi
-          # Check the replacement before it overwrites the build: shipping an
-          # unsigned zip is tolerable while the certificate is a test one,
-          # shipping a corrupt one never is.
+          # A signing request can complete while the signed file never
+          # reaches the release, so check the bytes that will ship.
           python .github/verify-windows-signature.py "${signed[0]}"
           mv "${signed[0]}" target/distrib/worktrunk-x86_64-pc-windows-msvc.zip
-      # Deliberately not continue-on-error, unlike the signing steps: shipping
-      # unsigned is tolerable while the certificate is a test one, shipping a
-      # checksum that doesn't match the zip is not. That is also why this
-      # doesn't fold into the step above.
-      - name: Recompute checksum for signed Windows artifact
-        if: contains(matrix.targets, 'x86_64-pc-windows-msvc')
-        shell: bash
-        run: |
           cd target/distrib
           # -b matches cargo-dist's own checksum format (`<hash> *<filename>`);
           # sha256sum's default text mode omits the asterisk.
           sha256sum -b worktrunk-x86_64-pc-windows-msvc.zip > worktrunk-x86_64-pc-windows-msvc.zip.sha256
-      # Records what the release actually ships. The step above gates the
-      # overwrite; this one answers the question the logs never could — a
-      # signing request can complete while the signed file never reaches the
-      # release, which is how v0.69.1 shipped unsigned.
-      - name: Report whether the shipped Windows artifact is signed
-        if: contains(matrix.targets, 'x86_64-pc-windows-msvc')
-        continue-on-error: true
-        shell: bash
-        run: python .github/verify-windows-signature.py target/distrib/worktrunk-x86_64-pc-windows-msvc.zip
       - id: cargo-dist
         name: Post-build
         # We force bash here just because github makes it really hard to get values up

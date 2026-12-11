@@ -4,7 +4,7 @@ description: "Windows code signing, release approval, and privacy."
 sidebar:
   order: 27
 ---
-Worktrunk is in SignPath Foundation's open-source program. Until the release workflow switches to the Foundation's certificate, it submits Windows binaries for signing with a self-signed test certificate, which Windows does not trust, and publishes them unsigned when signing fails.
+Worktrunk's Windows release binaries are signed with SignPath Foundation's certificate, through its open-source program.
 
 ## Why signing matters
 
@@ -18,11 +18,11 @@ SignPath holds the private key in a hardware security module; maintainers do not
 
 ## What is signed
 
-The signing pipeline covers `wt.exe` and `git-wt.exe` in the `x86_64-pc-windows-msvc` archive on [GitHub Releases](https://github.com/max-sixty/worktrunk/releases), also distributed through winget.
+The signing pipeline covers `wt.exe` and `git-wt.exe` in the `x86_64-pc-windows-msvc` archive on [GitHub Releases](https://github.com/max-sixty/worktrunk/releases), also distributed through winget. Both executables carry the product name Worktrunk and the release's version in their file properties, and SignPath signs them only when both match.
 
 ## Build and signing pipeline
 
-The [`release` workflow](https://github.com/max-sixty/worktrunk/blob/main/.github/workflows/release.yaml) builds tagged commits with [cargo-dist](https://axodotdev.github.io/cargo-dist/) on GitHub-hosted runners. It submits the Windows archive to SignPath and publishes the signed archive when signing succeeds.
+The [`release` workflow](https://github.com/max-sixty/worktrunk/blob/main/.github/workflows/release.yaml) builds tagged commits with [cargo-dist](https://axodotdev.github.io/cargo-dist/) on GitHub-hosted runners. It submits the Windows archive to SignPath and publishes the release only once SignPath has signed it.
 
 ## Project roles
 
