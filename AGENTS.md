@@ -6,7 +6,7 @@ Run cargo run -- hook pre-merge --yes for the project test and lint gate. Claude
 
 ## Project Status
 
-Worktrunk is a CLI with a growing user base. New commands, flags, and config keys are product decisions. Config formats and CLI arguments are protected interfaces; internal APIs and output formatting are flexible. MSRV is latest stable minus one.
+Worktrunk is a CLI with a growing user base. New commands, flags, and config keys are product decisions. Config formats, CLI arguments and exit statuses are protected interfaces; internal APIs and output formatting are flexible. MSRV is latest stable minus one.
 
 ## Terminology
 

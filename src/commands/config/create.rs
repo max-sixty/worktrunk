@@ -44,7 +44,7 @@ pub(super) fn comment_out_config(content: &str) -> String {
 /// The failure of a refusal this command already printed.
 fn refused(message: String) -> anyhow::Error {
     anyhow::Error::from(ErrorCategory::InvalidInput.error(message))
-        .context(WorktrunkError::AlreadyDisplayed { exit_code: 1 })
+        .context(WorktrunkError::AlreadyDisplayed)
 }
 
 /// Handle the config create command

@@ -112,9 +112,8 @@ pub(crate) fn enhance_and_exit_error(err: clap::Error) -> ! {
 /// can propagate it through normal error handling, letting `finish_command`
 /// run (diagnostic writes, ANSI reset for shell integration).
 pub(crate) fn enhance_clap_error(err: clap::Error) -> anyhow::Error {
-    let exit_code = err.exit_code();
     print_enhanced_clap_error(&err);
-    anyhow::Error::from(err).context(WorktrunkError::AlreadyDisplayed { exit_code })
+    anyhow::Error::from(err).context(WorktrunkError::AlreadyDisplayed)
 }
 
 fn warn_select_deprecated() {
@@ -1016,7 +1015,7 @@ fn format_command_error(error: &anyhow::Error) -> String {
     // AlreadyDisplayed retains the source error without printing its diagnostic again.
     if matches!(
         error.downcast_ref::<WorktrunkError>(),
-        Some(WorktrunkError::AlreadyDisplayed { .. })
+        Some(WorktrunkError::AlreadyDisplayed)
     ) {
         return out;
     }
@@ -1145,10 +1144,7 @@ fn handle_command_failure(error: anyhow::Error, verbose_level: u8, command_line:
     // Cancellation governs exit independently of the error's diagnostic and
     // recovery hints. A parallel sibling may have failed before cancellation.
     let signal = error.cancellation_signal();
-    let code = signal
-        .map(|signal| 128 + signal)
-        .or_else(|| error.exit_code())
-        .unwrap_or(1);
+    let code = error.exit_status();
     finish_command(verbose_level, command_line, Some(&error));
     // Preserve the canonical OS signal through nested wt invocations. Converting
     // it to an ordinary 128+signal exit makes Warn pipelines continue afterward.

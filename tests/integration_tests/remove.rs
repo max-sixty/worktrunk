@@ -1356,7 +1356,9 @@ fn test_remove_continues_after_execution_failures(
     }
     let output = cmd.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "stderr:\n{stderr}");
+    // Failed hooks exit 4 and uncommitted changes exit 2, whichever target hits them.
+    let status = if failure.starts_with("exit") { 4 } else { 2 };
+    assert_eq!(output.status.code(), Some(status), "stderr:\n{stderr}");
     assert!(
         failed_a.exists() && failed_b.exists(),
         "failed targets must survive"
@@ -1930,7 +1932,7 @@ fn test_remove_force_refuses_when_backup_fails(mut repo: TestRepo) {
         .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
     assert!(
         stderr.contains("Failed to back up uncommitted changes; worktree not removed"),
         "{stderr}"
@@ -7122,7 +7124,7 @@ fn test_remove_branch_deletion_failure_context(
     let output = command.output().unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     let plain = stderr.ansi_strip();
-    assert_eq!(output.status.code(), Some(1), "{plain}");
+    assert_eq!(output.status.code(), Some(5), "{plain}");
     assert_eq!(
         plain.contains("Worktree removed @"),
         with_worktree,

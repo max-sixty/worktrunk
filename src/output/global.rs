@@ -389,13 +389,12 @@ fn suppress_child_exit_message(result: anyhow::Result<()>) -> anyhow::Result<()>
         if let Some(signal) = err.interrupt_signal() {
             return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
         }
-        if let Some(WorktrunkError::ChildProcessExited { code, .. }) =
+        if let Some(WorktrunkError::ChildProcessExited { .. }) =
             err.downcast_ref::<WorktrunkError>()
         {
-            let exit_code = *code;
-            // Retain the typed child failure for structured output while the
-            // context marker keeps the normal stderr presentation silent.
-            return Err(err.context(WorktrunkError::AlreadyDisplayed { exit_code }));
+            // Retain the typed child failure, whose status wt exits with, while
+            // the context marker keeps the normal stderr presentation silent.
+            return Err(err.context(WorktrunkError::AlreadyDisplayed));
         }
         return Err(err);
     }

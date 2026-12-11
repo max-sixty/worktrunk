@@ -29,7 +29,7 @@ use std::process::Stdio;
 
 use anyhow::Context;
 use worktrunk::config::{UserConfig, VarScope};
-use worktrunk::git::{ErrorExt, Repository, WorktreeInfo, WorktrunkError};
+use worktrunk::git::{ErrorCategory, ErrorExt, Repository, WorktreeInfo, WorktrunkError};
 use worktrunk::shell_exec::{Cmd, ShellEscapeMode};
 use worktrunk::styling::{
     eprint, eprintln, error_message, format_with_gutter, progress_message, stderr, success_message,
@@ -131,6 +131,19 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                 if let Some(detail) = &stderr_detail {
                     eprintln!("{}", format_with_gutter(detail, None));
                 }
+                // The command runs as a step of for-each's own work, so its exit
+                // status would collide with wt's; its failure exits with the
+                // status of a failed user command instead.
+                let err = if matches!(
+                    err.downcast_ref::<WorktrunkError>(),
+                    Some(WorktrunkError::ChildProcessExited { .. })
+                ) {
+                    err.context(
+                        ErrorCategory::UserCommandFailed.error(format!("Failed in {display_name}")),
+                    )
+                } else {
+                    err
+                };
                 failed.push((display_name.to_string(), err));
                 if json_mode {
                     json_results.push(serde_json::json!({
@@ -195,7 +208,7 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
             .join("\n");
         eprintln!("{}", format_with_gutter(&failed_list, None));
     }
-    // Every failure is already printed, so main exits 1 without repeating one.
+    // Every failure is already printed, so main exits without repeating one.
     Err(WorktrunkError::already_displayed(
         failed.into_iter().map(|(_, error)| error).collect(),
     ))

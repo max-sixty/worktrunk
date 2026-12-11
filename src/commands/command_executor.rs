@@ -752,7 +752,7 @@ pub fn alias_error_wrapper(alias_name: String) -> ErrorWrapper {
             .into();
         }
         match error.exit_code() {
-            Some(code) => error.context(WorktrunkError::AlreadyDisplayed { exit_code: code }),
+            Some(_) => error.context(WorktrunkError::AlreadyDisplayed),
             None => error.context(match &cmd.name {
                 Some(name) => format!("Failed to run alias '{alias_name}' command '{name}'"),
                 None => format!("Failed to run alias '{alias_name}'"),
@@ -1000,10 +1000,7 @@ mod tests {
         let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::FailFast);
         let err = result.unwrap_err();
         let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
-        assert!(matches!(
-            wt_err,
-            WorktrunkError::AlreadyDisplayed { exit_code: 1 }
-        ));
+        assert!(matches!(wt_err, WorktrunkError::AlreadyDisplayed));
     }
 
     #[test]

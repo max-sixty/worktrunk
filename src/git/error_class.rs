@@ -10,7 +10,15 @@
 //! describes is raised with [`ErrorCategory::error`], whose value also serves as
 //! `.context(…)` to give an existing error a class.
 //!
-//! Stability: categories are a closed set, so adding one is a breaking change.
+//! wt exits with the class's status ([`ErrorClass::exit_status`]), except that
+//! a program wt runs as the command itself (an alias, a custom subcommand, an
+//! `--execute` program) exits with its own status, and a cancelled command
+//! exits 128 + the signal. A hook's or `step for-each` command's failure is a
+//! step of wt's own work, so it exits with its class's status rather than the
+//! program's, which could collide with one of wt's.
+//!
+//! Stability: the exit statuses are documented, so a status never changes
+//! meaning. Categories are a closed set, so adding one is a breaking change.
 //! Codes are an open set: a code is never renamed or reused, and keeps covering
 //! every failure it covered. A failure's category changes only from
 //! `Unclassified`. The variant names here are independent of the error enums',
@@ -78,6 +86,27 @@ impl ErrorCode {
 pub struct ErrorClass {
     pub category: ErrorCategory,
     pub code: Option<ErrorCode>,
+}
+
+impl ErrorClass {
+    /// The status wt exits with for a failure of this class, as the FAQ's
+    /// exit-status table documents.
+    pub fn exit_status(&self) -> i32 {
+        use ErrorCategory::*;
+        if let Some(ErrorCode::WorktreePathOccupied { .. }) = self.code {
+            return 6;
+        }
+        match self.category {
+            Unclassified => 1,
+            InvalidInput => 2,
+            ApprovalRequired => 3,
+            UserCommandFailed => 4,
+            ExternalFailed => 5,
+            // A cancelled command exits 128 + the signal that cancelled it;
+            // the category doesn't hold the signal, and Ctrl-C is the usual one.
+            Cancelled => 128 + super::error::SIGINT,
+        }
+    }
 }
 
 impl From<ErrorCategory> for ErrorClass {
@@ -199,7 +228,7 @@ impl WorktrunkError {
             WorktrunkError::ChildProcessExited { .. } | WorktrunkError::Interrupted { .. } => {
                 Some(UserCommandFailed.into())
             }
-            WorktrunkError::AlreadyDisplayed { .. } => None,
+            WorktrunkError::AlreadyDisplayed => None,
         }
     }
 }
@@ -215,19 +244,36 @@ fn load_error_class(error: &crate::config::LoadError) -> ErrorClass {
     }
 }
 
-/// The class `error` carries, read as [`ErrorExt::class`] documents.
+/// The class `error` carries and the status wt exits with for it, unless it
+/// was cancelled, read as [`ErrorExt::class`] documents.
 ///
 /// [`ErrorExt::class`]: super::ErrorExt::class
-pub(super) fn class_of(error: &anyhow::Error) -> ErrorClass {
+pub(super) fn class_and_status(error: &anyhow::Error) -> (ErrorClass, i32) {
     // `downcast_ref` reads `.context(…)` values, which `chain()` skips. A
     // context value wraps everything beneath it, so it is the outermost.
     if let Some(error) = error.downcast_ref::<CategorizedError>() {
-        return error.class.clone();
+        return (error.class.clone(), error.class.exit_status());
     }
     error
         .chain()
-        .find_map(class_of_cause)
-        .unwrap_or_else(|| ErrorCategory::Unclassified.into())
+        .find_map(|cause| {
+            let class = class_of_cause(cause)?;
+            // A program wt ran as the command itself exits with its own status.
+            let status = match cause.downcast_ref::<WorktrunkError>() {
+                Some(
+                    error @ (WorktrunkError::ChildProcessExited { .. }
+                    | WorktrunkError::Interrupted { .. }),
+                ) => error.exit_code(),
+                _ => None,
+            };
+            let status = status.unwrap_or_else(|| class.exit_status());
+            Some((class, status))
+        })
+        .unwrap_or_else(|| {
+            let class = ErrorClass::from(ErrorCategory::Unclassified);
+            let status = class.exit_status();
+            (class, status)
+        })
 }
 
 /// The class one error in a chain carries, or `None` to read the next.
@@ -405,25 +451,31 @@ mod tests {
 
     #[test]
     fn already_displayed_defers_to_the_failure_it_wraps() {
-        let err = anyhow::Error::from(uncommitted())
-            .context(WorktrunkError::AlreadyDisplayed { exit_code: 1 });
+        let err = anyhow::Error::from(uncommitted()).context(WorktrunkError::AlreadyDisplayed);
         assert_eq!(err.class(), InvalidInput.into());
 
-        let err = anyhow::Error::from(WorktrunkError::AlreadyDisplayed { exit_code: 1 });
+        let err = anyhow::Error::from(WorktrunkError::AlreadyDisplayed);
         assert_eq!(err.class(), Unclassified.into());
     }
 
     #[test]
-    fn already_displayed_keeps_a_single_cause_unless_it_cancels() {
+    fn already_displayed_keeps_a_shared_class_unless_it_cancels() {
         let one = WorktrunkError::already_displayed(vec![uncommitted().into()]);
         assert_eq!(one.class(), InvalidInput.into());
-        assert_eq!(one.exit_code(), Some(1));
+        assert_eq!(one.exit_status(), 2);
 
         let several =
             WorktrunkError::already_displayed(vec![uncommitted().into(), uncommitted().into()]);
-        assert_eq!(several.class(), Unclassified.into());
+        assert_eq!(several.class(), InvalidInput.into());
+        let mixed = WorktrunkError::already_displayed(vec![
+            uncommitted().into(),
+            command_error("git").into(),
+        ]);
+        assert_eq!(mixed.class(), Unclassified.into());
+        assert_eq!(mixed.exit_status(), 1);
 
-        // A validation child killed by SIGTERM keeps the exit status it had.
+        // A validation child killed by SIGTERM doesn't make the removal read
+        // as cancelled.
         let killed = CommandError {
             exit_code: None,
             signal: Some(15),
@@ -431,15 +483,46 @@ mod tests {
         };
         let err = WorktrunkError::already_displayed(vec![killed.into()]);
         assert_eq!(err.cancellation_signal(), None);
-        assert_eq!(err.exit_code(), Some(1));
+        assert_eq!(err.exit_status(), 1);
     }
 
     #[test]
-    fn already_displayed_sets_the_exit_status_over_its_cause() {
-        let err = hook_failed(child_exit(37, None).into());
-        assert_eq!(err.exit_code(), Some(37));
-        let err = err.context(WorktrunkError::AlreadyDisplayed { exit_code: 1 });
-        assert_eq!(err.exit_code(), Some(1));
+    fn each_class_exits_with_its_status() {
+        let status = |err: anyhow::Error| err.exit_status();
+        assert_eq!(status(anyhow::anyhow!("Failed to resolve branch")), 1);
+        assert_eq!(status(uncommitted().into()), 2);
+        assert_eq!(status(GitError::NotInteractive.into()), 3);
+        // A failed hook exits 4 whatever status the hook itself exited with.
+        assert_eq!(status(hook_failed(child_exit(37, None).into())), 4);
+        assert_eq!(status(command_error("git").into()), 5);
+        assert_eq!(status(command_error("gh").into()), 5);
+        let occupied = GitError::WorktreePathOccupied {
+            branch: "feature".into(),
+            path: PathBuf::from("/repo.feature"),
+            occupant: None,
+        };
+        assert_eq!(status(occupied.into()), 6);
+        assert_eq!(ErrorClass::from(Cancelled).exit_status(), 130);
+
+        // A program wt ran as the command itself exits with its own status,
+        // under the marker too.
+        let program = || anyhow::Error::from(child_exit(37, None));
+        assert_eq!(status(program()), 37);
+        assert_eq!(
+            status(program().context(WorktrunkError::AlreadyDisplayed)),
+            37
+        );
+        let killed = WorktrunkError::Interrupted {
+            signal: 9,
+            hint: None,
+        };
+        assert_eq!(status(killed.into()), 137);
+        // A class given above the program's failure decides instead.
+        let step = program().context(UserCommandFailed.error("Failed in feature"));
+        assert_eq!(status(step), 4);
+
+        // A cancelled command exits 128 + the signal.
+        assert_eq!(status(hook_failed(child_exit(0, Some(15)).into())), 143);
     }
 
     #[test]

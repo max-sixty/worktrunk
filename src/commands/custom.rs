@@ -203,8 +203,7 @@ fn run_custom(path: &Path, args: &[OsString], working_dir: Option<&Path>) -> Res
     }
 
     let exit = WorktrunkError::from_child_status(&status, None);
-    let exit_code = exit.exit_code().unwrap_or(1);
-    Err(anyhow::Error::from(exit).context(WorktrunkError::AlreadyDisplayed { exit_code }))
+    Err(anyhow::Error::from(exit).context(WorktrunkError::AlreadyDisplayed))
 }
 
 #[cfg(test)]

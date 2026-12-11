@@ -2749,7 +2749,7 @@ elif branch == 'b':
             "{output:?}"
         );
     } else {
-        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert_eq!(output.status.code(), Some(4), "{output:?}");
     }
     let stderr = String::from_utf8_lossy(&output.stderr)
         .ansi_strip()
@@ -2850,7 +2850,7 @@ elif branch == 'a':
             "{output:?}"
         );
     } else {
-        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert_eq!(output.status.code(), Some(4), "{output:?}");
     }
     let stderr = String::from_utf8_lossy(&output.stderr)
         .ansi_strip()

@@ -2,7 +2,7 @@
 source: tests/integration_tests/approval_ui.rs
 expression: combined
 ---
-exit_code: 1
+exit_code: 3
 ----- stdout -----
 
 ----- stderr -----
