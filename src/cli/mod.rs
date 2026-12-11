@@ -177,12 +177,13 @@ pub(crate) fn version_str() -> &'static str {
 
 /// Choose between the git-describe version and the cargo package version.
 ///
-/// Falls back to `cargo_version` when git describe is unavailable (`None`,
-/// from a non-git build) or idempotent (vergen's placeholder for a
-/// non-reproducible build).
+/// Falls back to `cargo_version` when git describe is absent (`None`, from a
+/// non-git build) or a vergen placeholder: `VERGEN_UNAVAILABLE` when a build
+/// with `VERGEN_IDEMPOTENT` has no git history, or `VERGEN_IDEMPOTENT_OUTPUT`
+/// from vergen before 10.1.
 fn resolve_version(git_version: Option<&str>, cargo_version: &str) -> String {
     match git_version {
-        Some(git_version) if !git_version.contains("IDEMPOTENT") => git_version.to_string(),
+        Some(git_version) if !git_version.starts_with("VERGEN_") => git_version.to_string(),
         _ => cargo_version.to_string(),
     }
 }
@@ -320,6 +321,52 @@ impl HookFlags {
         } else {
             self.verify
         }
+    }
+}
+
+/// How a worktree removal runs, shared by `wt remove` and `wt step prune`.
+///
+/// Each flag means the same thing for one removal as for a bulk one, so prune
+/// flattens exactly this set and stays flag-for-flag with `wt remove`. Flags
+/// that only make sense for named targets (`-D`, `--force`, positional
+/// branches) stay on `RemoveArgs`.
+#[derive(Args)]
+pub(crate) struct RemovalFlags {
+    /// Keep branch after removal
+    #[arg(long = "no-delete-branch", overrides_with = "delete_branch")]
+    pub(crate) no_delete_branch: bool,
+
+    /// Delete branch after removal (overrides config `[remove] delete-branch = false`)
+    #[arg(long = "delete-branch", overrides_with = "no_delete_branch")]
+    pub(crate) delete_branch: bool,
+
+    /// Run removal in foreground (block until complete)
+    #[arg(long)]
+    pub(crate) foreground: bool,
+
+    /// Kill processes started in the worktree \[experimental\]
+    ///
+    /// Before removal, terminate processes whose working directory is under
+    /// the worktree — dev servers, watchers, language servers. Processes
+    /// holding a controlling terminal (interactive shells, terminal editors)
+    /// are left alone. Unix only.
+    #[arg(long)]
+    pub(crate) reap: bool,
+
+    #[command(flatten)]
+    pub(crate) hooks: HookFlags,
+}
+
+impl RemovalFlags {
+    /// Whether removals delete the branch: `--[no-]delete-branch` when given,
+    /// otherwise `[remove] delete-branch` (default true).
+    pub(crate) fn delete_branch(
+        &self,
+        config: &worktrunk::config::UserConfig,
+        project: Option<&worktrunk::config::ProjectId>,
+    ) -> bool {
+        crate::commands::flag_pair(self.delete_branch, self.no_delete_branch)
+            .unwrap_or_else(|| config.remove(project).delete_branch())
     }
 }
 
@@ -477,6 +524,16 @@ pub(crate) struct ListArgs {
     #[arg(long)]
     pub(crate) full: bool,
 
+    /// Skip per-worktree status, diffs, and CI
+    ///
+    /// Leaves each worktree's branch, path, commit, and custom columns, and
+    /// skips the work behind status, diffs, divergence, the dev-server URL, and
+    /// the CI status and summaries that `[list] full` would add. That work
+    /// takes most of the listing's time in repos with many worktrees. JSON
+    /// omits the skipped fields, and schema 2 reports `collected.minimal`.
+    #[arg(long, conflicts_with = "full")]
+    pub(crate) minimal: bool,
+
     /// Show fast info immediately, update with slow info
     ///
     /// Displays local data (branches, paths, status) first, then updates
@@ -496,33 +553,12 @@ pub(crate) struct RemoveArgs {
     #[arg(add = crate::completion::local_branches_completer(), value_parser = crate::cli::non_empty_branch)]
     pub(crate) branches: Vec<String>,
 
-    /// Keep branch after removal
-    #[arg(long = "no-delete-branch", overrides_with = "delete_branch")]
-    pub(crate) no_delete_branch: bool,
-
-    /// Delete branch after removal (overrides config `[remove] delete-branch = false`)
-    #[arg(long = "delete-branch", overrides_with = "no_delete_branch")]
-    pub(crate) delete_branch: bool,
+    #[command(flatten)]
+    pub(crate) removal: RemovalFlags,
 
     /// Delete unmerged branches
     #[arg(short = 'D', long = "force-delete")]
     pub(crate) force_delete: bool,
-
-    /// Run removal in foreground (block until complete)
-    #[arg(long)]
-    pub(crate) foreground: bool,
-
-    /// Kill processes started in the worktree \[experimental\]
-    ///
-    /// Before removal, terminate processes whose working directory is under
-    /// the worktree — dev servers, watchers, language servers. Processes
-    /// holding a controlling terminal (interactive shells, terminal editors)
-    /// are left alone. Unix only.
-    #[arg(long)]
-    pub(crate) reap: bool,
-
-    #[command(flatten)]
-    pub(crate) hooks: HookFlags,
 
     /// Force worktree removal
     ///
@@ -800,6 +836,8 @@ To change which branch a worktree is on, use `git switch` inside that worktree.
 
 `--full` adds the [CI status](#ci-status) column, fetched from the forge over the network, and [LLM-generated summaries](#llm-summaries) of each branch's changes.
 
+`--minimal` goes the other way, for a fast listing in repos with many worktrees: it shows only each worktree's branch, path, commit, and custom columns, skipping status, diffs, divergence, URLs, CI, and summaries.
+
 ## Examples
 
 List all worktrees:
@@ -879,7 +917,7 @@ The leftmost column marks each row by physical presence, from most present to le
 
 The Status column packs five subcolumns, left to right. Working-tree flags combine (`+!?`); each other subcolumn shows only its highest-priority symbol, top row first, and is blank when nothing applies. [JSON output](#json-output) carries each as independent fields.
 
-When space permits, the footer rotates through visible status explanations.
+When the terminal has room, the footer explains some of the visible symbols, different ones on each run.
 
 #### Working tree
 
@@ -986,7 +1024,7 @@ Examples:
 
 ```console
 # Current worktree path (for scripts)
-$ wt list --format=json | jq -r '.items[] | select(.worktree.current) | .worktree.path'
+$ wt list --format=json --minimal | jq -r '.items[] | select(.worktree.current) | .worktree.path'
 
 # Branches with uncommitted changes
 $ wt list --format=json | jq '.items[] | select(.worktree.changes.modified)'
@@ -1095,7 +1133,7 @@ Envelope fields:
 |-------|------|-------------|
 | `schema` | number | Format version; always `2` |
 | `repo` | object | `{default_branch, forge}` — the branch every `default_branch` object measures against (absent when detection failed), and forge metadata derived from the primary remote (absent when no remote URL parses; see [repo object](#repo-object)) |
-| `collected` | object | `{ci, summary}` — which gated fact families this run requested, so an absent `pr`/`checks`/`summary` reads as "not requested" rather than "none" |
+| `collected` | object | `{ci, summary}` — which gated fact families this run requested, so an absent `pr`/`checks`/`summary` reads as "not requested" rather than "none". Under `--minimal` it also carries `minimal: true`, and items omit `default_branch`, `upstream`, `pr`, `checks`, `dev_server`, `summary`, `marker`, and the worktree's `modified_at`, `operation`, and `changes` |
 | `items` | array | One object per row: a worktree, a local branch, or a remote-only branch |
 
 Item fields:
@@ -1229,7 +1267,6 @@ Presentation only — every value here renders facts that appear elsewhere in th
 | `url` | string | Repository web URL |
 | `provider` | string | `"github"`, `"gitlab"`, `"gitea"`, `"azure-devops"`, or `"unknown"` |
 | `host` | string | Repository web host |
-| `api_host` | string | API host from `forge.hostname`, only on `repo.forge` when set |
 | `owner` | string | Owner, organization, or namespace path |
 | `name` | string | Repository name |
 | `project` | string | Azure DevOps project name; absent for other providers |
@@ -1931,7 +1968,7 @@ $ wt hook pre-start --branch=feature/test    # Override a template variable
 $ wt hook pre-merge -- --extra args     # Forward tokens into {{ args }}
 ```
 
-The `user:` and `project:` prefixes filter by source. Use `user:` or `project:` alone to run all hooks from that source, or `user:name` / `project:name` to run a specific hook.
+The `user:` and `project:` prefixes filter by source. Use `user:` or `project:` alone to run all hooks from that source, or `user:name` / `project:name` to run a specific hook. A name that matches no configured hook is an error, and nothing runs, even if other filters match; a bare `user:` or `project:` with no hooks only warns, so use it for hooks that may be absent.
 
 <!-- wt hook pre-merge (docs-example) -->
 ```console
@@ -2176,7 +2213,7 @@ timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables
 ```
 
 `columns` selects and orders the columns the `wt list` table and the `wt switch`
-picker render; `--format json` ignores it and always emits every field. Omit it
+picker render; `--format json` ignores it. Omit it
 for the default set. It is meant to drive a per-invocation
 [alias](/extending/#aliases) (`wt --config-set 'list.columns=[…]' list`),
 giving a named view without disturbing the default `wt list`. A static setting
@@ -2189,7 +2226,7 @@ Valid built-in names:
 - `status` — Git status symbols, plus any user-defined status
 - `working-diff` — Uncommitted line changes against `HEAD`, including untracked files (header `@±`)
 - `ahead-behind` — Commits ahead of and behind the default branch (header `^↕`)
-- `branch-diff` — Line changes against the default branch (header `^…±`)
+- `branch-diff` — Lines merging into the default branch would add and delete (header `^…±`)
 - `summary` — An LLM-generated summary of the branch
 - `upstream` — Commits ahead of and behind the upstream tracking branch (header `Remote⇅`)
 - `ci` — CI status of the head commit
@@ -2275,7 +2312,7 @@ ff = true          # Fast-forward merge (--no-ff to create a merge commit instea
 
 ### Remove
 
-Persistent flag values for `wt remove`. Override on command line as needed.
+Persistent flag values for `wt remove` and `wt step prune`. Override on command line as needed.
 
 ```toml
 [remove]
@@ -2297,10 +2334,11 @@ preview = true                   # Show the preview panel on open (Alt-p toggles
 
 ```toml
 [step.copy-ignored]
-exclude = []   # Additional excludes (e.g., [".cache/", ".turbo/"])
+exclude = []           # Additional excludes (e.g., [".cache/", ".turbo/"])
+reflink-only = false   # Skip copying when copy-on-write reflinks are not supported
 ```
 
-Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.
+Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.
 
 ### User aliases
 
@@ -2351,17 +2389,16 @@ Every matching entry applies, least- to most-specific, following the rule above:
 
 Entries in `approvals.toml` match the same way, so a hand-written pattern entry approves its commands for every repository it covers.
 
-#### Forge platform and hostname
+#### Forge platform per host
 
 `forge` names the forge for the matched repositories — the user-level counterpart of the project config's [forge platform](/config/#forge-platform) block, for a self-hosted host whose name carries no `github`, `gitlab`, or `gitea` for detection to read.
 
 ```toml
 [projects."git.company.example/*"]
-forge.platform = "gitlab"                    # or "github", "gitea" (experimental), "azure-devops" (experimental)
-forge.hostname = "api.git.company.example"   # API host, when the remote's own host isn't it
+forge.platform = "gitlab"  # or "github", "gitea" (experimental), "azure-devops" (experimental)
 ```
 
-A repository's own `[forge]` block still wins over any entry here, field by field.
+A repository's own `[forge]` block still wins over any entry here.
 
 Hooks support all three [hook forms](/hook/#hook-forms). A table runs multiple commands concurrently; an array-of-tables pipeline runs steps in sequence:
 
@@ -2545,10 +2582,11 @@ The forge is read from the remote's hostname: any host carrying `github`, `gitla
 ```toml
 [forge]
 platform = "github"  # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
-hostname = "github.example.com"  # Example: API host (GHE / self-hosted GitLab)
 ```
 
-When many repositories share one self-hosted host, name it once in user config with a [pattern-keyed `[projects]` entry](/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins, field by field.
+`gh` and `glab` find the forge host from the remote URL, following an SSH host alias to its `HostName` in `~/.ssh/config`. CI status for a GitHub branch without a PR is the exception: it reaches a GitHub Enterprise host only when the remote URL names that host and `gh` is logged in there.
+
+When many repositories share one self-hosted host, name it once in user config with a [pattern-keyed `[projects]` entry](/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins.
 
 ## Commit-message append
 
@@ -2566,14 +2604,15 @@ The first time the fragment is used (and whenever it changes), `wt` prompts the 
 
 ## Copy-ignored excludes
 
-Additional excludes for `wt step copy-ignored`:
+Additional excludes and copy-on-write settings for `wt step copy-ignored`:
 
 ```toml
 [step.copy-ignored]
 exclude = [".cache/", ".turbo/"]
+reflink-only = false   # Skip copying when copy-on-write reflinks are not supported
 ```
 
-Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.
+Built-in excludes (VCS metadata and tool-state directories) always apply; [the `wt step copy-ignored` docs](/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.
 
 ## Project aliases
 
@@ -2732,6 +2771,16 @@ mod tests {
         // vergen emits an IDEMPOTENT placeholder for non-reproducible builds.
         assert_eq!(
             resolve_version(Some("VERGEN_IDEMPOTENT_OUTPUT"), "0.8.5"),
+            "0.8.5"
+        );
+    }
+
+    #[test]
+    fn resolve_version_falls_back_when_git_describe_unavailable() {
+        // vergen 10.1+ emits this placeholder when a `VERGEN_IDEMPOTENT` build
+        // has no git history (e.g. nixpkgs building from a source tarball).
+        assert_eq!(
+            resolve_version(Some("VERGEN_UNAVAILABLE"), "0.8.5"),
             "0.8.5"
         );
     }

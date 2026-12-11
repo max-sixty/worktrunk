@@ -555,6 +555,169 @@ fn test_list_json_schema_2_envelope(mut repo: TestRepo) {
     });
 }
 
+/// `--minimal` lists the same rows, in the same order and with the same
+/// identity, as an ordinary listing, and omits everything the skipped tasks
+/// would have produced. Inherited config that would otherwise fetch CI and
+/// generate summaries doesn't bring them back.
+#[rstest]
+fn test_list_json_minimal_keeps_identity(mut repo: TestRepo) {
+    repo.add_worktree("feature");
+    let detached = repo.add_worktree("detached");
+    repo.git_command()
+        .current_dir(&detached)
+        .args(["switch", "--detach"])
+        .run()
+        .unwrap();
+    repo.add_worktree("locked");
+    repo.lock_worktree("locked", Some("Testing"));
+    std::fs::write(repo.root_path().join("dirty.txt"), "dirty").unwrap();
+
+    let list = |extra: &[&str]| {
+        let output = repo
+            .wt_command()
+            .args(["list", "--format=json", "--branches"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let skipped = [
+        "default_branch",
+        "upstream",
+        "marker",
+        "pr",
+        "checks",
+        "summary",
+    ];
+    let skipped_worktree = ["modified_at", "operation", "changes"];
+    let identity = |envelope: &serde_json::Value| -> Vec<serde_json::Value> {
+        envelope["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let mut item = item.clone();
+                let object = item.as_object_mut().unwrap();
+                object.remove("display");
+                for key in skipped {
+                    object.remove(key);
+                }
+                if let Some(worktree) = object.get_mut("worktree") {
+                    for key in skipped_worktree {
+                        worktree.as_object_mut().unwrap().remove(key);
+                    }
+                }
+                item
+            })
+            .collect()
+    };
+
+    let ordinary = list(&[]);
+    repo.write_test_config(
+        r#"
+[list]
+full = true
+summary = true
+
+[commit.generation]
+command = "echo unused"
+"#,
+    );
+    let minimal = list(&["--minimal"]);
+
+    assert_eq!(
+        minimal["collected"],
+        serde_json::json!({"minimal": true, "ci": false, "summary": false})
+    );
+    assert_eq!(identity(&minimal), identity(&ordinary));
+    let items = minimal["items"].as_array().unwrap();
+    assert!(items.iter().any(|item| item["branch"].is_null()));
+    for item in items {
+        for key in skipped {
+            assert!(item.get(key).is_none(), "{key} in {item}");
+        }
+        if let Some(worktree) = item.get("worktree") {
+            for key in skipped_worktree {
+                assert!(worktree.get(key).is_none(), "{key} in {item}");
+            }
+        }
+    }
+}
+
+#[rstest]
+fn test_list_minimal_table(mut repo: TestRepo) {
+    repo.add_worktree("feature");
+
+    assert_cmd_snapshot!({
+        let mut cmd = list_snapshots::command(&repo, repo.root_path());
+        cmd.arg("--minimal");
+        cmd
+    });
+}
+
+/// `--minimal` runs none of the per-worktree probes, nor the post-skeleton
+/// ref snapshot and priming that only those probes consume.
+#[rstest]
+fn test_list_minimal_skips_probes(mut repo: TestRepo) {
+    use worktrunk::trace::{TraceEntryKind, emit::DIAGNOSTIC_CONTEXT, parse_lines};
+
+    repo.add_worktree("feature");
+    let commands = |extra: &[&str]| -> Vec<String> {
+        let output = repo
+            .wt_command()
+            .args(["-vv", "list", "--format=json"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let trace = std::fs::read_to_string(repo.root_path().join(".git/wt/logs/trace.jsonl"))
+            .expect("-vv should write trace.jsonl");
+        parse_lines(&trace)
+            .into_iter()
+            .filter(|entry| entry.context.as_deref() != Some(DIAGNOSTIC_CONTEXT))
+            .filter_map(|entry| match entry.kind {
+                TraceEntryKind::Command { command, .. } => Some(command),
+                _ => None,
+            })
+            .collect()
+    };
+    let probes = |commands: &[String]| -> Vec<String> {
+        commands
+            .iter()
+            .filter(|command| {
+                command.split_whitespace().any(|arg| {
+                    matches!(arg, "status" | "merge-base" | "rev-list" | "merge-tree")
+                        || arg.starts_with("diff-")
+                        || arg.starts_with("fsmonitor")
+                        || arg == "refs/remotes/"
+                })
+            })
+            .cloned()
+            .collect()
+    };
+
+    // Control: an ordinary listing runs the probes.
+    assert!(!probes(&commands(&[])).is_empty());
+
+    let minimal = commands(&["--minimal"]);
+    assert!(
+        minimal
+            .iter()
+            .any(|command| command.contains("worktree list")),
+        "{minimal:?}"
+    );
+    assert_eq!(probes(&minimal), Vec::<String>::new());
+}
+
 #[rstest]
 fn test_list_json_modified_at(repo: TestRepo) {
     let list = || {
@@ -722,66 +885,6 @@ fn test_list_json_repo_url_from_ssh_remote(repo: TestRepo) {
         row["repo"].get("project").is_none(),
         "GitHub repo metadata should not include project"
     );
-}
-
-/// The checkout's remote supplies its web host, while project-scoped forge
-/// settings can independently name an API endpoint.
-#[rstest]
-#[case::default_schema("", "/repo/forge")]
-#[case::schema_one("[list]\njson-schema = 1\n", "/0/repo")]
-fn test_list_json_forge_api_host(repo: TestRepo, #[case] schema: &str, #[case] forge_path: &str) {
-    let list = || {
-        let output = repo
-            .wt_command()
-            .args(["list", "--format=json"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        json.pointer(forge_path).cloned()
-    };
-    let user_override = r#"[projects."git.company.example/team/app".forge]
-hostname = "user-api.example"
-"#;
-    repo.run_git(&[
-        "remote",
-        "set-url",
-        "origin",
-        "git@git.company.example:team/app.git",
-    ]);
-    for (user, project_host, expected) in [
-        ("", None, None),
-        (user_override, None, Some("user-api.example")),
-        (
-            user_override,
-            Some("api.company.example"),
-            Some("api.company.example"),
-        ),
-        (
-            user_override,
-            Some("git.company.example"),
-            Some("git.company.example"),
-        ),
-    ] {
-        repo.write_test_config(&format!("{schema}{user}"));
-        let mut project = String::from("[forge]\nplatform = \"gitea\"\n");
-        if let Some(host) = project_host {
-            project.push_str(&format!("hostname = \"{host}\"\n"));
-        }
-        repo.write_project_config(&project);
-        let forge = list().expect("primary remote has forge metadata");
-        assert_eq!(forge["host"], "git.company.example");
-        assert_eq!(
-            forge.get("api_host"),
-            expected.map(serde_json::Value::from).as_ref()
-        );
-    }
-    repo.run_git(&["remote", "remove", "origin"]);
-    assert!(list().is_none());
 }
 
 /// A self-hosted instance names its forge however it likes — its own label, a

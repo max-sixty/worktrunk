@@ -6,7 +6,7 @@ use crate::git::{ForgeKind, RefType};
 
 /// Platform-specific data for a remote ref.
 ///
-/// Contains fields that differ between GitHub, GitLab, and Azure DevOps.
+/// Contains fields that differ between GitHub, Gitea, GitLab, and Azure DevOps.
 #[derive(Debug, Clone)]
 pub enum PlatformData {
     /// GitHub-specific data.
@@ -15,8 +15,6 @@ pub enum PlatformData {
         host: String,
         /// Owner of the head (source) repository.
         head_owner: String,
-        /// Name of the head (source) repository.
-        head_repo: String,
         /// Owner of the base (target) repository.
         base_owner: String,
         /// Name of the base (target) repository.
@@ -26,8 +24,6 @@ pub enum PlatformData {
     Gitea {
         /// Owner of the head (source) repository.
         head_owner: String,
-        /// Name of the head (source) repository.
-        head_repo: String,
         /// Owner of the base (target) repository.
         base_owner: String,
         /// Name of the base (target) repository.
@@ -173,7 +169,6 @@ mod tests {
             platform_data: PlatformData::GitHub {
                 host: "github.com".to_string(),
                 head_owner: "owner".to_string(),
-                head_repo: "repo".to_string(),
                 base_owner: "owner".to_string(),
                 base_repo: "repo".to_string(),
             },
@@ -196,7 +191,6 @@ mod tests {
             fork_push_url: Some("https://git.example.com/contributor/repo.git".to_string()),
             platform_data: PlatformData::Gitea {
                 head_owner: "contributor".to_string(),
-                head_repo: "repo".to_string(),
                 base_owner: "owner".to_string(),
                 base_repo: "repo".to_string(),
                 base_clone_url: "https://git.example.com/owner/repo.git".to_string(),
@@ -221,7 +215,6 @@ mod tests {
             platform_data: PlatformData::GitHub {
                 host: "github.com".to_string(),
                 head_owner: "contributor".to_string(),
-                head_repo: "repo".to_string(),
                 base_owner: "owner".to_string(),
                 base_repo: "repo".to_string(),
             },
@@ -268,7 +261,6 @@ mod tests {
             platform_data: PlatformData::GitHub {
                 host: "github.com".to_string(),
                 head_owner: "contributor".to_string(),
-                head_repo: "repo".to_string(),
                 base_owner: "owner".to_string(),
                 base_repo: "repo".to_string(),
             },
@@ -293,7 +285,6 @@ mod tests {
             fork_push_url: Some("https://git.example.com/contributor/repo.git".to_string()),
             platform_data: PlatformData::Gitea {
                 head_owner: "contributor".to_string(),
-                head_repo: "repo".to_string(),
                 base_owner: "owner".to_string(),
                 base_repo: "repo".to_string(),
                 base_clone_url: "https://git.example.com/owner/repo.git".to_string(),

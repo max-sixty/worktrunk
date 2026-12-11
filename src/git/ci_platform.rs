@@ -369,7 +369,6 @@ mod tests {
                 .or_default()
                 .forge = crate::config::ProjectForgeConfig {
                 platform: Some((*platform).to_string()),
-                hostname: None,
             };
         }
 

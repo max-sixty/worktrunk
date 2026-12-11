@@ -3027,7 +3027,10 @@ fn test_concurrent_hook_single_failure(repo: TestRepo) {
     let cmd_log = fs::read_dir(&post_start_dir)
         .unwrap_or_else(|e| panic!("reading {post_start_dir:?}: {e}"))
         .filter_map(|e| e.ok())
-        .find(|e| e.file_name().to_string_lossy().contains("cmd-0"))
+        .find(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.ends_with(".log") && name.contains("cmd-0")
+        })
         .expect("Should have a cmd-0 log file");
 
     // Wait for content to be written (command runs async)
@@ -3083,7 +3086,10 @@ second = "echo SECOND_OUTPUT"
     for (task, expected) in [("first", "FIRST_OUTPUT"), ("second", "SECOND_OUTPUT")] {
         let log_file = log_files
             .iter()
-            .find(|e| e.file_name().to_string_lossy().starts_with(task))
+            .find(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.ends_with(".log") && name.starts_with(task)
+            })
             .unwrap_or_else(|| panic!("should have log file for {task}"));
 
         wait_for_file_content(&log_file.path());
@@ -3370,78 +3376,112 @@ broken = "{excluded_template}"
     );
 }
 
-/// A bare source filter that matches nothing means the source configures no
-/// hooks of this type — there is no name to have misspelled, so the error says
-/// so and points at the invocation that works.
 #[rstest]
-fn test_hook_bare_source_filter_reports_unconfigured_source(repo: TestRepo) {
-    repo.write_project_config(
-        r#"[pre-merge]
-test = "echo TEST"
-lint = "echo LINT"
-"#,
-    );
-    repo.commit("Add pre-merge hooks");
+fn test_hook_empty_bare_source_selection_is_noop(
+    repo: TestRepo,
+    #[values(HookSource::User, HookSource::Project)] source: HookSource,
+    #[values(false, true)] dry_run: bool,
+) {
+    let other_hooks = r#"[pre-start]
+setup = "echo setup > other-hook-ran.txt"
+"#;
+    match source {
+        HookSource::User => {
+            repo.write_project_config(other_hooks);
+            repo.commit("Add project setup hook");
+        }
+        HookSource::Project => repo.write_test_config(other_hooks),
+    }
 
-    assert_cmd_snapshot!(
-        "hook_bare_user_filter_without_user_hooks",
-        make_snapshot_cmd(&repo, "hook", &["pre-merge", "user:", "--yes"], None)
+    let filter = format!("{source}:");
+    let mut command = repo.wt_command();
+    command.args(["hook", "pre-start", &filter, "--yes"]);
+    if dry_run {
+        command.arg("--dry-run");
+    }
+
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
+        format!("▲ No {source} pre-start hooks configured\n")
     );
+    assert!(!repo.root_path().join("other-hook-ran.txt").exists());
 }
 
-/// A filter list that also names a command is answered about that name, not
-/// about a source. `user:` alone would report the unconfigured source, but
-/// alongside `project:nope` that answer would leave `nope` unmentioned and
-/// offer an invocation the user didn't ask for — so the mixed list falls
-/// through to `HookCommandNotFound`, which lists what the named scopes hold.
+/// Every named filter must match even when another filter in the same
+/// invocation matches; failure happens before approval or execution.
 #[rstest]
-fn test_hook_mixed_source_and_name_filter_reports_the_name(repo: TestRepo) {
-    repo.write_project_config(
-        r#"[pre-merge]
-test = "echo TEST"
-"#,
-    );
-    repo.commit("Add pre-merge hooks");
-
-    assert_cmd_snapshot!(
-        "hook_mixed_filter_falls_through_to_name_error",
-        make_snapshot_cmd(
-            &repo,
-            "hook",
-            &["pre-merge", "user:", "project:nope", "--yes"],
-            None
-        )
-    );
-}
-
-/// The mirror of the above: `project:` against a repo whose hooks are all in
-/// user config.
-#[rstest]
-fn test_hook_bare_project_filter_reports_unconfigured_source(repo: TestRepo) {
+#[case::named_and_missing(&["copy", "nope"], "nope", "user:other, project:copy")]
+#[case::bare_source_and_missing(&["user:", "project:nope"], "project:nope", "project:copy")]
+#[case::scoped_missing_beside_matched(&["user:nope", "project:copy"], "user:nope", "user:other")]
+fn test_hook_partial_named_filter_miss_errors_before_execution(
+    repo: TestRepo,
+    #[case] filters: &[&str],
+    #[case] expected_missing: &str,
+    #[case] expected_available: &str,
+    #[values(false, true)] dry_run: bool,
+) {
     repo.write_test_config(
-        r#"[pre-merge]
-fmt = "echo FMT"
+        r#"[pre-start]
+other = "echo other > user-hook-ran.txt"
 "#,
     );
-
-    assert_cmd_snapshot!(
-        "hook_bare_project_filter_without_project_hooks",
-        make_snapshot_cmd(&repo, "hook", &["pre-merge", "project:", "--yes"], None)
+    repo.write_project_config(
+        r#"[pre-start]
+copy = "echo copy > project-hook-ran.txt"
+"#,
     );
+    repo.commit("Add project pre-start hook");
+
+    // Omit `--yes` so cases matching an unapproved project hook also prove
+    // validation runs before approval (which would error `NotInteractive`).
+    let mut command = repo.wt_command();
+    command.args(["hook", "pre-start"]);
+    command.args(filters);
+    if dry_run {
+        command.arg("--dry-run");
+    }
+
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
+        format!("✗ No command named {expected_missing} (available: {expected_available})\n")
+    );
+    assert!(!repo.root_path().join("user-hook-ran.txt").exists());
+    assert!(!repo.root_path().join("project-hook-ran.txt").exists());
 }
 
-/// With neither source configuring the hook type, there is no working
-/// invocation to suggest — an empty `[pre-merge]` table is a project config
-/// that exists but contributes no commands, so this misses without the
-/// "no hooks configured at all" early exit taking over.
 #[rstest]
-fn test_hook_bare_source_filter_omits_hint_when_neither_source_configured(repo: TestRepo) {
-    repo.write_project_config("[pre-merge]\n");
-    repo.commit("Add empty pre-merge table");
+#[case::no_hooks_anywhere(false, "project:setup")]
+#[case::only_other_source(true, "user:setup")]
+fn test_hook_named_filter_errors_without_configured_hooks(
+    repo: TestRepo,
+    #[case] configure_project_hook: bool,
+    #[case] filter: &str,
+) {
+    if configure_project_hook {
+        repo.write_project_config(
+            r#"[pre-start]
+setup = "echo SETUP"
+"#,
+        );
+        repo.commit("Add project pre-start hook");
+    }
 
-    assert_cmd_snapshot!(
-        "hook_bare_project_filter_no_hooks_anywhere",
-        make_snapshot_cmd(&repo, "hook", &["pre-merge", "project:", "--yes"], None)
+    let output = repo
+        .wt_command()
+        .args(["hook", "pre-start", filter])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
+        format!("✗ No command named {filter} (hook has no named commands)\n")
     );
 }
 

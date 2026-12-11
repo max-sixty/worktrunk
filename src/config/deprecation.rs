@@ -369,6 +369,9 @@ pub enum DeprecationKind {
     /// `task-timeout-ms` under `[list]` (removed — `[list] timeout-ms` bounds
     /// the collect phase).
     ListTaskTimeout,
+    /// `hostname` under `[forge]` (removed — the forge CLI finds the host from
+    /// the remote).
+    ForgeHostname,
 }
 
 /// All deprecation patterns detected in a config file, in the order their
@@ -393,6 +396,11 @@ type MigrateFn = fn(&mut toml_edit::DocumentMut) -> Deprecations;
 /// document changed.
 type SilentMigrateFn = fn(&mut toml_edit::DocumentMut) -> bool;
 
+/// A [`MigrateFn`] that also receives the config file kind, for a pattern
+/// whose valid location differs between project config and user or system
+/// config.
+type KindMigrateFn = fn(&mut toml_edit::DocumentMut, ConfigFileKind) -> Deprecations;
+
 /// One deprecated config pattern: a single function that detects, rewrites,
 /// and reports, plus when the rewrite applies.
 enum DeprecationRule {
@@ -409,13 +417,23 @@ enum DeprecationRule {
     /// Silently-migrated rename: rewritten on every load like `Structural`,
     /// but with no warning by construction.
     Silent(SilentMigrateFn),
+    /// `Structural`, but only for project config: the pattern's destination
+    /// is a project-config section, so in user or system config the rewrite
+    /// would trade one misplaced key for another. There the unknown-field
+    /// check names the key as belonging in project config instead.
+    ProjectStructural(MigrateFn),
+    /// `Structural`, but the function picks the scopes it rewrites from the
+    /// file kind: one deprecation whose section lives at the top level in
+    /// project config and under `[projects."<id>"]` in user and system config.
+    /// Rewriting the other scope would leave a misplaced section behind.
+    KindStructural(KindMigrateFn),
 }
 
 /// Which pass rules run under.
 ///
-/// `Load` is the structural rewrite before serde parses — `Structural` and
-/// `Silent` rows only. `Update` is what `wt config update` materializes —
-/// every row. Detection always runs the `Update` pass against a scratch copy,
+/// `Load` is the structural rewrite before serde parses — `Structural`,
+/// `ProjectStructural`, `KindStructural`, and `Silent` rows only. `Update` is what
+/// `wt config update` materializes — every row. Detection always runs the `Update` pass against a scratch copy,
 /// so a rule's detection and migration share one predicate and cannot drift.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RulePass {
@@ -474,15 +492,17 @@ const DEPRECATION_RULES: &[DeprecationRule] = &[
     DeprecationRule::Structural(migrate_select_doc),
     // pre-create/post-create → pre-start/post-start. Silent: the creation
     // hook rename is paused (see #2838) — both names load via serde aliases,
-    // but in-memory migration to canonical keeps round-trip analysis
+    // but in-memory migration to canonical keeps unknown-key analysis
     // (`unknown_tree`) coherent for the table and array-of-tables forms,
     // where serde aliases on the field don't cover every shape.
     DeprecationRule::Silent(canonicalize_hook_keys),
-    // [ci] → [forge]. Moves `platform` only; unrelated `[ci]` keys stay where
+    // [ci] → [forge], project config only (user config sets the forge under
+    // `[projects."<id>"]`, so a top-level `[forge]` there is just as invalid
+    // as `[ci]`). Moves `platform` only; unrelated `[ci]` keys stay where
     // the user wrote them, so they keep warning at their own path rather than
     // being relocated (contrast the wholesale-move rules above, which drop
     // what the destination can't hold).
-    DeprecationRule::Structural(migrate_ci_doc),
+    DeprecationRule::ProjectStructural(migrate_ci_doc),
     // merge.no-ff → merge.ff (inverted).
     DeprecationRule::Structural(|doc| {
         migrate_negated_bool_doc(doc, "merge", "no-ff", "ff", DeprecationKind::NoFf)
@@ -502,6 +522,27 @@ const DEPRECATION_RULES: &[DeprecationRule] = &[
             Vec::new()
         }
     }),
+    // forge.hostname — removed; the forge CLI finds the host from the remote
+    // (see `git::repository::remotes`). `[forge]` is valid at the top level
+    // only in project config and under `[projects."<id>"]` only in user and
+    // system config. Removing `hostname` from the misplaced scope would leave a
+    // bare `[forge]` or `[projects."<id>"]` that still warns as belonging in
+    // the other config (as with `[ci]` above), so each kind rewrites only its
+    // own scope and the misplaced one is left to the wrong-config warning.
+    DeprecationRule::KindStructural(|doc, file| {
+        let removed = if file == ConfigFileKind::Project {
+            remove_section_key_in(doc.as_table_mut(), None, "forge", "hostname")
+        } else {
+            for_each_config_table_mut(doc, |scope, table| {
+                scope.is_some() && remove_section_key_in(table, scope, "forge", "hostname")
+            })
+        };
+        if removed {
+            vec![DeprecationKind::ForgeHostname]
+        } else {
+            Vec::new()
+        }
+    }),
 ];
 
 /// Test helper: detect deprecations in config content without I/O.
@@ -510,7 +551,7 @@ fn detect_deprecations(content: &str) -> Deprecations {
     let Ok(doc) = content.parse::<toml_edit::DocumentMut>() else {
         return Vec::new();
     };
-    detect_deprecations_from_doc(&doc)
+    detect_deprecations_from_doc(&doc, ConfigFileKind::Project)
 }
 
 /// Detect deprecations from an already-parsed document.
@@ -519,10 +560,13 @@ fn detect_deprecations(content: &str) -> Deprecations {
 /// a warning fires exactly when `wt config update` would change the file.
 /// Pushes kinds in [`DEPRECATION_RULES`] order — the warning-emission order —
 /// so iterating the returned `Vec` reproduces the warning text byte-for-byte.
-fn detect_deprecations_from_doc(doc: &toml_edit::DocumentMut) -> Deprecations {
+fn detect_deprecations_from_doc(
+    doc: &toml_edit::DocumentMut,
+    file: ConfigFileKind,
+) -> Deprecations {
     let mut scratch = doc.clone();
     let mut kinds = Vec::new();
-    apply_rules(&mut scratch, RulePass::Update, &mut kinds);
+    apply_rules(&mut scratch, RulePass::Update, file, &mut kinds);
     kinds
 }
 
@@ -532,7 +576,14 @@ fn detect_deprecations_from_doc(doc: &toml_edit::DocumentMut) -> Deprecations {
 /// The load pass excludes [`DeprecationRule::UpdateOnly`] rewrites (still-valid
 /// serde fields, so serde doesn't need them applied).
 /// Detection and [`compute_migrated_content`] run the update pass.
-fn apply_rules(doc: &mut toml_edit::DocumentMut, pass: RulePass, kinds: &mut Deprecations) -> bool {
+/// [`DeprecationRule::ProjectStructural`] rows run only when `file` is project
+/// config; [`DeprecationRule::KindStructural`] rows receive `file`.
+fn apply_rules(
+    doc: &mut toml_edit::DocumentMut,
+    pass: RulePass,
+    file: ConfigFileKind,
+    kinds: &mut Deprecations,
+) -> bool {
     let mut modified = false;
     for rule in DEPRECATION_RULES {
         match rule {
@@ -549,6 +600,18 @@ fn apply_rules(doc: &mut toml_edit::DocumentMut, pass: RulePass, kinds: &mut Dep
                 }
             }
             DeprecationRule::Silent(migrate) => modified |= migrate(doc),
+            DeprecationRule::ProjectStructural(migrate) => {
+                if file == ConfigFileKind::Project {
+                    let new_kinds = migrate(doc);
+                    modified |= !new_kinds.is_empty();
+                    kinds.extend(new_kinds);
+                }
+            }
+            DeprecationRule::KindStructural(migrate) => {
+                let new_kinds = migrate(doc, file);
+                modified |= !new_kinds.is_empty();
+                kinds.extend(new_kinds);
+            }
         }
     }
     modified
@@ -784,12 +847,13 @@ fn can_host_subtable(item: Option<&toml_edit::Item>) -> bool {
     item.is_none_or(is_table_like)
 }
 
-fn has_table_like_child(item: Option<&toml_edit::Item>, key: &str) -> bool {
+/// Whether a section rename's destination key is already occupied, in any
+/// shape. A table there takes precedence over the deprecated section; a scalar
+/// is left for serde's type error rather than overwritten by the moved section.
+fn has_child(item: Option<&toml_edit::Item>, key: &str) -> bool {
     match item {
-        Some(toml_edit::Item::Table(t)) => t.get(key).is_some_and(is_table_like),
-        Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(t))) => t
-            .get(key)
-            .is_some_and(|v| matches!(v, toml_edit::Value::InlineTable(_))),
+        Some(toml_edit::Item::Table(t)) => t.contains_key(key),
+        Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(t))) => t.contains_key(key),
         _ => false,
     }
 }
@@ -879,10 +943,11 @@ fn into_table(item: toml_edit::Item) -> Option<toml_edit::Table> {
 
 /// Migrate one scope's `[commit-generation]` → `[commit.generation]`.
 ///
-/// Skips when a canonical `[commit.generation]` already exists (new format takes
-/// precedence). Peeks before removing so a malformed value (e.g. a bare string)
-/// is left in place rather than silently dropped when a sibling migration also
-/// serializes the doc; an empty section is likewise left alone — it contributes
+/// Skips when `commit.generation` already exists: a canonical table takes
+/// precedence, and any other value is left for serde's type error. Peeks
+/// before removing so a malformed value (e.g. a bare string) is left in place
+/// rather than silently dropped when a sibling migration also serializes the
+/// doc; an empty section is likewise left alone — it contributes
 /// no config, so rewriting it isn't worth a warning. Requires `commit` be
 /// absent or a table — a scalar `commit = "x"` blocks insertion of
 /// `[commit.generation]`, and removing the source then would silently drop the
@@ -896,7 +961,7 @@ fn migrate_commit_generation_in(
     table: &mut toml_edit::Table,
     scope: Option<&str>,
 ) -> SectionMigration {
-    if has_table_like_child(table.get("commit"), "generation")
+    if has_child(table.get("commit"), "generation")
         || !table
             .get("commit-generation")
             .is_some_and(is_nonempty_table_like)
@@ -987,7 +1052,7 @@ fn remove_approved_commands_doc(doc: &mut toml_edit::DocumentMut) -> Deprecation
 }
 
 /// Migrate a non-empty `select` key to `switch.picker` within a table.
-/// Skips when `[switch.picker]` already exists.
+/// Skips when `switch.picker` already exists, in any shape (see [`has_child`]).
 ///
 /// Leaves a malformed `select` (e.g., a string) in place rather than removing
 /// it — silently dropping it would lose user config when a sibling migration
@@ -999,7 +1064,7 @@ fn remove_approved_commands_doc(doc: &mut toml_edit::DocumentMut) -> Deprecation
 /// reject them. A `[select]` left empty by those drops writes no
 /// `[switch.picker]` at all — removing the source is the whole change.
 fn migrate_select_table(table: &mut toml_edit::Table, scope: Option<&str>) -> SectionMigration {
-    let has_new_section = has_table_like_child(table.get("switch"), "picker");
+    let has_new_section = has_child(table.get("switch"), "picker");
 
     if has_new_section {
         return SectionMigration::none();
@@ -1230,8 +1295,8 @@ fn migrate_negated_bool_doc(
 ///
 /// [`DeprecationRule::UpdateOnly`] rules are excluded — `approved-commands`
 /// is still a valid serde field. They apply in [`compute_migrated_content`].
-fn migrate_content_doc(doc: &mut toml_edit::DocumentMut) -> bool {
-    apply_rules(doc, RulePass::Load, &mut Vec::new())
+fn migrate_content_doc(doc: &mut toml_edit::DocumentMut, file: ConfigFileKind) -> bool {
+    apply_rules(doc, RulePass::Load, file, &mut Vec::new())
 }
 
 /// Apply the load-path migrations to `doc`, reporting what they changed.
@@ -1239,9 +1304,9 @@ fn migrate_content_doc(doc: &mut toml_edit::DocumentMut) -> bool {
 /// The config mutations use this where [`migrate_content_doc`]'s bool isn't
 /// enough: writing an edit into a migrated file removes the keys the
 /// destinations have no field for, which the mutation names to the user.
-pub(crate) fn migrate_doc(doc: &mut toml_edit::DocumentMut) -> Deprecations {
+pub(crate) fn migrate_doc(doc: &mut toml_edit::DocumentMut, file: ConfigFileKind) -> Deprecations {
     let mut deprecations = Vec::new();
-    apply_rules(doc, RulePass::Load, &mut deprecations);
+    apply_rules(doc, RulePass::Load, file, &mut deprecations);
     deprecations
 }
 
@@ -1276,12 +1341,9 @@ fn rename_hook_key(table: &mut toml_edit::Table, old_key: &str, new_key: &str) -
 /// Remove `key` from a top-level `section` in a table, dropping a
 /// `[projects."<id>"]`-scoped section that the removal empties.
 ///
-/// A default section serializes away, so an empty one is absent from the
-/// round-trip `unknown_tree` compares against; `seed_schema_skeleton` puts the
-/// valid keys back at both levels, so an emptied section reads as known in
-/// either scope. The project scope still drops the section it empties, leaving
-/// nothing behind at a path the user's remaining config never mentions, while a
-/// top-level one keeps its position and the comments above its header.
+/// The project scope drops the section it empties, leaving nothing behind at a
+/// path the user's remaining config never mentions, while a top-level one keeps
+/// its position and the comments above its header.
 ///
 /// A section can be written as a section table (`[list]`) or inline
 /// (`list = { … }`); `toml_edit` surfaces these as different node types, so
@@ -1306,8 +1368,12 @@ fn remove_section_key_in(
     removed
 }
 
-fn migrate_content_from_doc(content: &str, mut doc: toml_edit::DocumentMut) -> String {
-    if migrate_content_doc(&mut doc) {
+fn migrate_content_from_doc(
+    content: &str,
+    mut doc: toml_edit::DocumentMut,
+    file: ConfigFileKind,
+) -> String {
+    if migrate_content_doc(&mut doc, file) {
         doc.to_string()
     } else {
         content.to_string()
@@ -1319,11 +1385,11 @@ fn migrate_content_from_doc(content: &str, mut doc: toml_edit::DocumentMut) -> S
 /// Parses the TOML, applies all structural migrations, and returns the result.
 /// Called by load paths that only need structural migration. `check_and_migrate()`
 /// reuses the same migration path when it also needs to emit warnings.
-pub fn migrate_content(content: &str) -> String {
+pub fn migrate_content(content: &str, file: ConfigFileKind) -> String {
     let Ok(doc) = content.parse::<toml_edit::DocumentMut>() else {
         return content.to_string();
     };
-    migrate_content_from_doc(content, doc)
+    migrate_content_from_doc(content, doc, file)
 }
 
 /// Copy approved-commands from config.toml to approvals.toml.
@@ -1516,8 +1582,8 @@ pub fn check_and_migrate(
     // `info` is `Some`) can assume the content parses.
     let (deprecations, migrated_content) = match content.parse::<toml_edit::DocumentMut>() {
         Ok(doc) => {
-            let deprecations = detect_deprecations_from_doc(&doc);
-            let migrated_content = migrate_content_from_doc(content, doc);
+            let deprecations = detect_deprecations_from_doc(&doc, kind);
+            let migrated_content = migrate_content_from_doc(content, doc, kind);
             (deprecations, migrated_content)
         }
         Err(_) => (Vec::new(), content.to_string()),
@@ -1608,14 +1674,14 @@ pub fn check_and_migrate(
 /// Pure function — no filesystem access. Idempotent: feeding its own output
 /// back in is a no-op. Callers materialize the result via `wt config update`
 /// or display it via `wt config show`.
-pub fn compute_migrated_content(content: &str) -> String {
+pub fn compute_migrated_content(content: &str, file: ConfigFileKind) -> String {
     // Callers (`wt config show`, `wt config update`, `format_deprecation_details`)
     // all run content through `check_and_migrate` first, so it is known to parse.
     let mut doc = content
         .parse::<toml_edit::DocumentMut>()
         .expect("compute_migrated_content called with content that failed TOML parse; callers must funnel through check_and_migrate first");
 
-    if apply_rules(&mut doc, RulePass::Update, &mut Vec::new()) {
+    if apply_rules(&mut doc, RulePass::Update, file, &mut Vec::new()) {
         doc.to_string()
     } else {
         content.to_string()
@@ -1850,6 +1916,15 @@ fn format_warning_lines<'a>(
                     ))
                 );
             }
+            DeprecationKind::ForgeHostname => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    warning_message(cformat!(
+                        "{label}: <bold>forge.hostname</> is no longer used — the forge CLI finds the host from the remote"
+                    ))
+                );
+            }
         }
     }
 
@@ -1916,6 +1991,9 @@ pub(crate) fn format_applied_lines<'a>(
             DeprecationKind::ListTaskTimeout => line(cformat!(
                 "Removed <bold>list.task-timeout-ms</>, which nothing reads"
             )),
+            DeprecationKind::ForgeHostname => line(cformat!(
+                "Removed <bold>forge.hostname</>, which nothing reads"
+            )),
         }
     }
 
@@ -1955,7 +2033,7 @@ pub fn format_deprecation_details(info: &DeprecationInfo, original_content: &str
         ))
     );
 
-    let migrated = compute_migrated_content(original_content);
+    let migrated = compute_migrated_content(original_content, info.kind);
     let label = info
         .config_path
         .file_name()
@@ -1993,7 +2071,7 @@ pub fn key_belongs_in<C: WorktrunkConfig>(key: &str) -> Option<&'static str> {
 ///
 /// `is_valid_key` only knows top-level keys, so misplaced *nested* keys can't
 /// be classified by [`key_belongs_in`]. Since `commit` is now a legitimate
-/// project section, the round-trip flags just these offending leaves; without
+/// project section, `unknown_tree` flags just these offending leaves; without
 /// this list they'd surface as a bare "unknown field" instead of a redirect.
 ///
 /// These paths are schema-valid in user config, so they only ever surface as
@@ -2186,6 +2264,17 @@ pub fn with_scope_note(message: String, other_description: &str, key: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Most rule tests exercise every row, so these shadow the glob-imported
+    // functions with project-config wrappers; a test about the file kind calls
+    // the `super::` version with an explicit kind.
+    fn migrate_content(content: &str) -> String {
+        super::migrate_content(content, ConfigFileKind::Project)
+    }
+
+    fn compute_migrated_content(content: &str) -> String {
+        super::compute_migrated_content(content, ConfigFileKind::Project)
+    }
     use ansi_str::AnsiStr;
     use insta::assert_snapshot;
 
@@ -3370,8 +3459,9 @@ commit-generation = { command = "llm", args = ["-m", "haiku"] }
     }
 
     #[test]
-    fn test_find_deprecations_malformed_generation_not_table() {
-        // If commit.generation is a string (malformed), should still warn about old format
+    fn test_malformed_generation_blocks_migration() {
+        // Moving [commit-generation] would overwrite the string, so the rule
+        // stands aside and serde reports the malformed value instead.
         let content = r#"
 [commit]
 generation = "not a table"
@@ -3380,10 +3470,8 @@ generation = "not a table"
 command = "llm -m haiku"
 "#;
         let result = find_commit_generation_deprecations(content);
-        assert!(
-            result.has_top_level,
-            "Should flag deprecated section when new section is malformed"
-        );
+        assert!(!result.has_top_level);
+        assert_eq!(migrate_content(content), content);
     }
 
     #[test]
@@ -3791,7 +3879,8 @@ json-schema = 1
     /// This is the shape a self-hosted GitLab or GHE user lands in by adding
     /// `[forge] hostname` to a config that already carried `[ci] platform`;
     /// suppressing on the table's mere existence left them un-migrated and
-    /// unwarned. `[ci]` was consumed entirely, so it goes.
+    /// unwarned. `[ci]` was consumed entirely, so it goes, and the retired
+    /// `hostname` goes with it.
     #[test]
     fn test_ci_migration_fills_free_slot_in_existing_forge() {
         let content = r#"[ci]
@@ -3802,11 +3891,11 @@ hostname = "gitlab.example.com"
 "#;
         assert!(matches!(
             detect_deprecations(content).as_slice(),
-            [DeprecationKind::CiSection]
+            [DeprecationKind::CiSection, DeprecationKind::ForgeHostname]
         ));
         insta::assert_snapshot!(migrate_content(content), @r#"
+
         [forge]
-        hostname = "gitlab.example.com"
         platform = "gitlab"
         "#);
     }
@@ -3829,7 +3918,6 @@ hostname = "gitlab.example.com"
         [ci]
 
         [forge]
-        hostname = "gitlab.example.com"
         platform = "gitlab"
         "#);
     }
@@ -3850,7 +3938,6 @@ hostname = "forge.example"
         hostname = "ci.example"
 
         [forge]
-        hostname = "forge.example"
         platform = "gitea"
         "#);
     }
@@ -3872,13 +3959,19 @@ hostname = "forge.example"
             // the destination key is occupied, or `forge` is not a table
             "[forge]\nplatform = \"gitlab\"\n\n[ci]\nplatform = \"github\"\n",
             "forge = \"x\"\n\n[ci]\nplatform = \"github\"\n",
-            "forge = { hostname = \"ghe.example\" }\n\n[ci]\nplatform = \"github\"\n",
+            "forge = {}\n\n[ci]\nplatform = \"github\"\n",
             // empty deprecated sections contribute no config
             "[commit-generation]\n",
             "[select]\n",
             // a scalar occupant blocks the destination
             "switch = \"x\"\n\n[select]\npreview = \"p\"\n",
             "commit = \"x\"\n\n[commit-generation]\ncommand = \"llm\"\n",
+            // a scalar already at the destination key is left for serde's
+            // type error rather than overwritten by the moved section
+            "[commit]\ngeneration = \"x\"\n\n[commit-generation]\ncommand = \"llm\"\n",
+            "commit = { generation = \"x\" }\n\n[commit-generation]\ncommand = \"llm\"\n",
+            "[switch]\npicker = \"x\"\n\n[select]\npager = \"delta\"\n",
+            "switch = { picker = 1 }\n\n[select]\npager = \"delta\"\n",
             // non-bool negated key is left for the unknown-field warning,
             // whether or not the new key is present (section or inline form)
             "[merge]\nno-ff = \"yes\"\n",
@@ -3915,15 +4008,34 @@ hostname = "forge.example"
             "worktree-path = \"{{ worktree_path }}\"\n",
             "post-start = \"ln -sf {{ primary_worktree_path }}/node_modules .\"\n",
         ];
-        for content in untouched {
+        // `forge` is valid at the top level only in project config and under
+        // `[projects."<id>"]` only in user and system config; the misplaced
+        // scope is left to the wrong-config warning.
+        let untouched_by_kind = [
+            (
+                ConfigFileKind::Project,
+                "[projects.\"github.com/u/r\".forge]\nhostname = \"ghe.example\"\n",
+            ),
+            (
+                ConfigFileKind::User,
+                "[forge]\nhostname = \"ghe.example\"\n",
+            ),
+            (
+                ConfigFileKind::System,
+                "[forge]\nhostname = \"ghe.example\"\n",
+            ),
+        ];
+        let project = |content| (ConfigFileKind::Project, content);
+        for (kind, content) in untouched.map(project).into_iter().chain(untouched_by_kind) {
+            let doc: toml_edit::DocumentMut = content.parse().unwrap();
             assert!(
-                detect_deprecations(content).is_empty(),
-                "no warning expected for:\n{content}"
+                detect_deprecations_from_doc(&doc, kind).is_empty(),
+                "no warning expected for {kind:?}:\n{content}"
             );
             assert_eq!(
-                compute_migrated_content(content),
+                super::compute_migrated_content(content, kind),
                 content,
-                "no rewrite expected for:\n{content}"
+                "no rewrite expected for {kind:?}:\n{content}"
             );
         }
 
@@ -3933,6 +4045,7 @@ hostname = "forge.example"
             // not a blocker — with and without a comment holding `[ci]` open
             "[ci]\nplatform = \"github\"\n\n[forge]\nhostname = \"ghe.example\"\n",
             "# internal\n[ci]\nplatform = \"github\"\n\n[forge]\nhostname = \"ghe.example\"\n",
+            "[forge]\nhostname = \"ghe.example\"\n",
             "[merge]\nff = true\nno-ff = true\n",
             // negated bool written inline (`merge = { no-ff = true }`) migrates
             // like the section form
@@ -3976,18 +4089,33 @@ hostname = "forge.example"
             "worktree-path = \"{% set x | default(repo_root) %}b{% endset %}{{ repo_root }}\"\n",
             "[projects.\"github.com/u/r\"]\napproved-commands = [\"npm test\"]\n",
         ];
-        for content in rewritten {
+        let rewritten_by_kind = [
+            (
+                ConfigFileKind::User,
+                "[projects.\"github.com/u/r\".forge]\nhostname = \"ghe.example\"\n",
+            ),
+            (
+                ConfigFileKind::System,
+                "[projects.\"github.com/u/r\"]\nforge = { hostname = \"ghe.example\" }\n",
+            ),
+        ];
+        for (kind, content) in rewritten.map(project).into_iter().chain(rewritten_by_kind) {
+            let detect =
+                |content: &str| detect_deprecations_from_doc(&content.parse().unwrap(), kind);
             assert!(
-                !detect_deprecations(content).is_empty(),
-                "warning expected for:\n{content}"
+                !detect(content).is_empty(),
+                "warning expected for {kind:?}:\n{content}"
             );
-            let migrated = compute_migrated_content(content);
-            assert_ne!(&migrated, content, "rewrite expected for:\n{content}");
+            let migrated = super::compute_migrated_content(content, kind);
+            assert_ne!(
+                &migrated, content,
+                "rewrite expected for {kind:?}:\n{content}"
+            );
             // The user-visible loop closes: applying the update silences the
             // warning.
             assert!(
-                detect_deprecations(&migrated).is_empty(),
-                "no warning expected after update for:\n{migrated}"
+                detect(&migrated).is_empty(),
+                "no warning expected after update for {kind:?}:\n{migrated}"
             );
             // …and closes it for the *other* warning channel too: the update
             // must not write a key that the unknown-field check then flags
@@ -4010,6 +4138,131 @@ hostname = "forge.example"
                 "update must not write unknown fields, got {unknown:?} for:\n{migrated}"
             );
         }
+    }
+
+    /// `[ci]` → `[forge]` is a project-config migration. In user or system
+    /// config a top-level `[forge]` is as misplaced as `[ci]` (the forge is
+    /// set under `[projects."<id>"]`), so the rule doesn't fire there: no
+    /// deprecation warning, no rewrite on load or update, and the
+    /// unknown-field check alone points the key at project config.
+    #[test]
+    fn test_ci_section_in_user_config_is_not_migrated() {
+        let content = "[ci]\nplatform = \"github\"\n";
+        for kind in [ConfigFileKind::User, ConfigFileKind::System] {
+            let result = check_and_migrate(
+                Path::new("/tmp/test-user-ci.toml"),
+                content,
+                true,
+                kind,
+                None,
+                false,
+            )
+            .unwrap();
+            assert!(
+                result.info.is_none(),
+                "no deprecation expected for {kind:?}"
+            );
+            assert_eq!(result.migrated_content, content);
+            assert_eq!(super::compute_migrated_content(content, kind), content);
+        }
+
+        let warnings =
+            crate::config::collect_unknown_warnings::<crate::config::UserConfig>(content);
+        assert!(
+            matches!(
+                warnings.as_slice(),
+                [crate::config::UnknownWarning::TopLevelDeprecatedWrongConfig { other_description, .. }]
+                    if *other_description == "project config"
+            ),
+            "expected the wrong-config warning alone, got {warnings:?}"
+        );
+
+        // Project config still migrates.
+        let result = check_and_migrate(
+            Path::new("/tmp/test-project-ci.toml"),
+            content,
+            true,
+            ConfigFileKind::Project,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(result.info.is_some());
+        assert_eq!(result.migrated_content, "[forge]\nplatform = \"github\"\n");
+    }
+
+    /// `forge.hostname` follows the same split as `[ci]`: a top-level `[forge]`
+    /// in user or system config is misplaced, so removing only `hostname` would
+    /// leave a bare `[forge]` that warns on every load after `wt config update`.
+    /// The rule leaves it to the unknown-field check there, while
+    /// `[projects."<id>".forge]` in user config still migrates. Project config
+    /// is the mirror image: its top-level `[forge]` migrates and a
+    /// `[projects."<id>"]` scope is left to the wrong-config warning.
+    #[test]
+    fn test_forge_hostname_migrates_only_in_its_valid_scope() {
+        let content = "[forge]\nhostname = \"ghe.example\"\n";
+        for kind in [ConfigFileKind::User, ConfigFileKind::System] {
+            let result = check_and_migrate(
+                Path::new("/tmp/test-user-forge-hostname.toml"),
+                content,
+                true,
+                kind,
+                None,
+                false,
+            )
+            .unwrap();
+            assert!(
+                result.info.is_none(),
+                "no deprecation expected for {kind:?}"
+            );
+            assert_eq!(result.migrated_content, content);
+            assert_eq!(super::compute_migrated_content(content, kind), content);
+        }
+
+        let warnings =
+            crate::config::collect_unknown_warnings::<crate::config::UserConfig>(content);
+        assert!(
+            matches!(
+                warnings.as_slice(),
+                [crate::config::UnknownWarning::TopLevelWrongConfig { key, other_description }]
+                    if key == "forge" && *other_description == "project config"
+            ),
+            "expected the wrong-config warning alone, got {warnings:?}"
+        );
+
+        let scoped = "[projects.\"github.com/u/r\".forge]\nhostname = \"ghe.example\"\n";
+        assert_eq!(
+            super::compute_migrated_content(scoped, ConfigFileKind::User),
+            ""
+        );
+        assert_eq!(
+            super::compute_migrated_content(content, ConfigFileKind::Project),
+            "[forge]\n"
+        );
+
+        // In project config the scoped form is left alone, so a file holding
+        // both forms reports the deprecation once and keeps `[projects]` for
+        // the wrong-config warning.
+        let both = format!("{content}\n{scoped}");
+        let doc: toml_edit::DocumentMut = both.parse().unwrap();
+        assert!(matches!(
+            detect_deprecations_from_doc(&doc, ConfigFileKind::Project).as_slice(),
+            [DeprecationKind::ForgeHostname]
+        ));
+        assert_eq!(
+            super::compute_migrated_content(&both, ConfigFileKind::Project),
+            format!("[forge]\n\n{scoped}")
+        );
+        let warnings =
+            crate::config::collect_unknown_warnings::<crate::config::ProjectConfig>(scoped);
+        assert!(
+            matches!(
+                warnings.as_slice(),
+                [crate::config::UnknownWarning::TopLevelWrongConfig { key, .. }]
+                    if key == "projects"
+            ),
+            "expected the wrong-config warning alone, got {warnings:?}"
+        );
     }
 
     /// A retired `timeout-ms` key under `[select]` is removed instead of
@@ -5087,6 +5340,7 @@ timeout-ms = 500
                 DeprecationKind::NoFf,
                 DeprecationKind::NoCd,
                 DeprecationKind::ListTaskTimeout,
+                DeprecationKind::ForgeHostname,
             ],
             kind: ConfigFileKind::User,
             main_worktree_path: None,
@@ -5103,6 +5357,7 @@ timeout-ms = 500
         ▲ User config: merge.no-ff is deprecated in favor of merge.ff (inverted)
         ▲ User config: switch.no-cd is deprecated in favor of switch.cd (inverted)
         ▲ User config: list.task-timeout-ms is no longer used — list.timeout-ms bounds the collect phase
+        ▲ User config: forge.hostname is no longer used — the forge CLI finds the host from the remote
         "#);
     }
 
@@ -5132,6 +5387,7 @@ timeout-ms = 500
             DeprecationKind::NoFf,
             DeprecationKind::NoCd,
             DeprecationKind::ListTaskTimeout,
+            DeprecationKind::ForgeHostname,
         ];
         assert_snapshot!(format_applied_lines(&kinds).ansi_strip(), @r#"
         ▲ Renamed template variable repo_root to repo_path
@@ -5145,6 +5401,7 @@ timeout-ms = 500
         ▲ Replaced merge.no-ff with merge.ff (inverted)
         ▲ Replaced switch.no-cd with switch.cd (inverted)
         ▲ Removed list.task-timeout-ms, which nothing reads
+        ▲ Removed forge.hostname, which nothing reads
         "#);
     }
 
@@ -5473,7 +5730,7 @@ ff = true
         );
 
         // A scalar occupant (`switch = "x"`) is a *type* error for a known
-        // field, so the round-trip analysis is unreliable and serde's own
+        // field, so the unknown-key analysis is unreliable and serde's own
         // message is the diagnostic — this channel stays out of it.
         assert!(
             collect_unknown_warnings::<UserConfig>("switch = \"x\"\n\n[select]\npreview = \"p\"\n")

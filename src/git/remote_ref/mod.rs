@@ -26,22 +26,18 @@
 //!
 //! When a forge CLI reports a failure, the message the user sees is the CLI's
 //! own, in a gutter under one line of our context — see `cli_api_error` below.
-//! `gh` and `glab` both render an API failure as the API's own message plus the
-//! status (`gh: Not Found (HTTP 404)`, `glab: 401 Unauthorized (HTTP 401)`);
-//! `az` writes its own prose, which names the remedy where there is one. Either
-//! way that line stays accurate across locale, CLI version, and API rewording in
-//! a way our paraphrase of it would not.
+//! `gh pr view` renders a failure as the API's own message (`GraphQL: Could not
+//! resolve to a PullRequest …`), `glab` as the message plus the status
+//! (`glab: 401 Unauthorized (HTTP 401)`); `az` writes its own prose, which names
+//! the remedy where there is one. Either way that line stays accurate across
+//! locale, CLI version, and API rewording in a way our paraphrase of it would
+//! not.
 //!
 //! A backend writes a message of its own only where the CLI structurally cannot
-//! report the condition:
-//!
-//! - **GitHub's 404** answers about an owner/repo that is *our* choice — from
-//!   `gh repo set-default` or from a remote — so it often means the choice was
-//!   wrong rather than that the PR is missing. `gh` reports the miss; only we
-//!   know what we asked for and where the question came from.
-//! - **Azure DevOps' missing extension** is a precondition, not a guess: the
-//!   whole `az repos` command group ships in the `azure-devops` extension, and
-//!   `az extension list` answers for it. `az` itself never names it.
+//! report the condition. **Azure DevOps' missing extension** is the one such
+//! condition: it is a precondition, not a guess — the whole `az repos` command
+//! group ships in the `azure-devops` extension, and `az extension list` answers
+//! for it. `az` itself never names it.
 //!
 //! Everything else forwards. Reading more nicely than the CLI does not qualify:
 //! "GitLab CLI not authenticated" restated `glab: 401 Unauthorized (HTTP 401)`
@@ -49,18 +45,19 @@
 //! to select it.
 //!
 //! Where a backend still classifies, it keys on structure and falls through to
-//! forwarding when the structure isn't there: `gh` puts a `status` field in its
-//! error body, while `glab` puts the status only inside the message text, so
-//! there is nothing there to key on. Gitea is the one backend whose response
-//! *shape* is the error channel at all, because `tea api` copies the body to
-//! stdout and exits 0 whatever the status — see [`gitea`].
+//! forwarding when the structure isn't there: `glab` puts the status only
+//! inside the message text, so there is nothing there to key on. Gitea is the
+//! one backend whose response *shape* is the error channel at all, because
+//! `tea api` copies the body to stdout and exits 0 whatever the status — see
+//! [`gitea`].
 //!
 //! # Platform-Specific Notes
 //!
 //! ## GitHub
 //!
-//! Uses `gh api repos/{owner}/{repo}/pulls/<number>` which returns head/base repo info.
-//! For fork workflows, `gh repo set-default` controls which repo is queried.
+//! Uses `gh pr view <number|url> --json …`, so `gh` picks the repository and
+//! host the same way its own commands do: a PR URL's, else
+//! `gh repo set-default`'s, else the remotes', with SSH host aliases resolved.
 //!
 //! ## GitLab
 //!
@@ -94,9 +91,9 @@ use std::process::Output;
 
 use anyhow::{Context, bail};
 
-use crate::git::ci_platform::{host_is_within, normalized_hostname};
+use crate::git::ci_platform::normalized_hostname;
 use crate::git::error::GitError;
-use crate::git::url::authority_host;
+use crate::git::url::{GitRemoteUrl, authority_host};
 use crate::git::{ForgeKind, GitRepoInfo, GitRepoProvider, RefType, Repository};
 use crate::shell_exec::Cmd;
 
@@ -105,28 +102,33 @@ pub fn fetch_info(
     forge: ForgeKind,
     number: u32,
     repo: &Repository,
-    url_host: Option<&str>,
+    pr_url: Option<&str>,
 ) -> anyhow::Result<RemoteRefInfo> {
     match forge {
-        // A GitHub `/pull/N` URL names its host. `pr:N` has none (`url_host` is
-        // `None`) and keeps the remote-host lookup.
-        ForgeKind::GitHub => github::fetch_pr_info(number, repo, url_host),
+        // A GitHub `/pull/N` URL names its repository; `pr:N` leaves the
+        // choice to `gh`.
+        ForgeKind::GitHub => github::fetch_pr_info(number, repo, pr_url),
         ForgeKind::GitLab => gitlab::fetch_mr_info(number, repo),
         ForgeKind::Gitea => gitea::fetch_pr_info(number, repo),
         ForgeKind::AzureDevOps => azure::fetch_pr_info(number, repo),
     }
 }
 
-/// Host named by a GitHub `/pull/N` web URL.
+/// Host, owner, and repository named by a GitHub
+/// `https://<host>/<owner>/<repo>/pull/<N>` web URL.
 ///
 /// Literal `pr:N` and the other forges' URL shapes (`/pulls/`, `/pullrequest/`,
 /// `/-/merge_requests/`) return `None`. A port in the authority is kept.
-pub fn github_pull_url_host(input: &str) -> Option<String> {
+pub fn github_pull_url_repo(input: &str) -> Option<(String, String, String)> {
     let parts = parse_ref_url_parts(input)?;
-    if parts.segments.get(parts.marker_index).copied() != Some("pull") {
+    let [host, owner, repo, "pull", ..] = parts.segments.as_slice() else {
         return None;
-    }
-    authority_host(parts.segments.first().copied()?).map(str::to_string)
+    };
+    Some((
+        authority_host(host)?.to_string(),
+        owner.to_string(),
+        repo.to_string(),
+    ))
 }
 
 /// Whether `forge`'s CLI holds a login for `host`.
@@ -222,9 +224,8 @@ pub(super) fn cli_api_error(
     .into()
 }
 
-/// Extract the host (e.g. `github.com`) from a PR/MR `html_url` returned by
-/// the forge API. Both GitHub and Gitea responses use the same `https://host/...`
-/// shape, so we share the parser.
+/// Extract the host (e.g. `gitea.example.com`) from an `http(s)://host/...`
+/// web URL, such as the server URL of a `tea` login.
 pub(super) fn extract_host_from_html_url(html_url: &str) -> anyhow::Result<String> {
     html_url
         .strip_prefix("https://")
@@ -236,11 +237,24 @@ pub(super) fn extract_host_from_html_url(html_url: &str) -> anyhow::Result<Strin
 }
 
 /// The clone URL for `owner/repo` on `host`, over SSH or HTTPS.
+///
+/// `host` comes from a web URL, so a port in it is the web port: HTTPS keeps
+/// it, and SSH drops it. An SCP-style URL has no port syntax, and the web
+/// port says nothing about the SSH port, so the SSH form names the host alone.
 pub(super) fn host_remote_url(host: &str, owner: &str, repo: &str, ssh: bool) -> String {
     if ssh {
+        let host = host_without_port(host);
         format!("git@{host}:{owner}/{repo}.git")
     } else {
         format!("https://{host}/{owner}/{repo}.git")
+    }
+}
+
+/// `host` without a trailing `:port`, keeping a bracketed IPv6 literal whole.
+fn host_without_port(host: &str) -> &str {
+    match host.strip_prefix('[') {
+        Some(rest) => rest.find(']').map_or(host, |end| &host[..end + 2]),
+        None => host.split_once(':').map_or(host, |(name, _port)| name),
     }
 }
 
@@ -443,6 +457,7 @@ pub fn repo_info_from_ref_url_with_provider(
         repo_segments[1..].join("/")
     );
     let marker = parts.segments[parts.marker_index];
+    let configured_platform = provider_override;
     let provider_override = provider_override.and_then(|value| value.parse::<ForgeKind>().ok());
 
     let provider = match marker {
@@ -470,20 +485,24 @@ pub fn repo_info_from_ref_url_with_provider(
     };
 
     if provider == GitRepoProvider::AzureDevOps {
-        let allow_generic_host = provider_override == Some(ForgeKind::AzureDevOps);
-        if let Some((owner, project, name)) =
-            azure_repo_segments(&host, &repo_segments[1..], allow_generic_host)
+        // The repository URL has the shape of an Azure remote URL, so the
+        // remote parser reads its organization, project and name. A PR web
+        // URL names its repository through `_git/{repo}`, or through
+        // `v3/{org}/{project}/{repo}` on an SSH host; a path without that
+        // marker names no project, so it is not read as Azure.
+        if let Some(parsed) = GitRemoteUrl::parse(&url)
+            && let owner = parsed.owner()
+            && (owner == "_git"
+                || owner.ends_with("/_git")
+                || matches!(
+                    normalized_hostname(parsed.host()).as_str(),
+                    "ssh.dev.azure.com" | "vs-ssh.visualstudio.com"
+                ))
+            && let Some(info) = parsed
+                .repo_info(configured_platform)
+                .filter(|info| info.provider == GitRepoProvider::AzureDevOps)
         {
-            return Some(GitRepoInfo {
-                url,
-                provider,
-                host,
-                api_host: None,
-                owner,
-                name,
-                project: Some(project),
-                remote: None,
-            });
+            return Some(GitRepoInfo { url, host, ..info });
         }
 
         let name = repo_segments.last()?.to_string();
@@ -492,7 +511,6 @@ pub fn repo_info_from_ref_url_with_provider(
             url,
             provider: GitRepoProvider::Unknown,
             host,
-            api_host: None,
             owner,
             name,
             project: None,
@@ -506,53 +524,11 @@ pub fn repo_info_from_ref_url_with_provider(
         url,
         provider,
         host,
-        api_host: None,
         owner,
         name,
         project: None,
         remote: None,
     })
-}
-
-fn azure_repo_segments(
-    host: &str,
-    segments: &[&str],
-    allow_generic_host: bool,
-) -> Option<(String, String, String)> {
-    let host_lower = normalized_hostname(host);
-    if host_lower == "ssh.dev.azure.com" {
-        if segments.len() >= 4 && segments.first() == Some(&"v3") {
-            return Some((
-                segments[1].to_string(),
-                segments[2].to_string(),
-                segments[3].to_string(),
-            ));
-        }
-    } else if host_is_within(&host_lower, "dev.azure.com") {
-        if segments.len() >= 4 && segments.get(2) == Some(&"_git") {
-            return Some((
-                segments[0].to_string(),
-                segments[1].to_string(),
-                segments[3].to_string(),
-            ));
-        }
-    } else if host_is_within(&host_lower, "visualstudio.com") {
-        if segments.len() >= 3 && segments.get(1) == Some(&"_git") {
-            let organization = host.split('.').next()?.to_string();
-            return Some((
-                organization,
-                segments[0].to_string(),
-                segments[2].to_string(),
-            ));
-        }
-    } else if allow_generic_host && segments.len() >= 4 && segments.get(2) == Some(&"_git") {
-        return Some((
-            segments[0].to_string(),
-            segments[1].to_string(),
-            segments[3].to_string(),
-        ));
-    }
-    None
 }
 
 #[cfg(test)]
@@ -568,6 +544,26 @@ mod tests {
         assert_eq!(
             host_remote_url("gitlab.example.com", "org", "project", false),
             "https://gitlab.example.com/org/project.git"
+        );
+    }
+
+    #[test]
+    fn host_remote_url_keeps_a_web_port_out_of_ssh_urls() {
+        assert_eq!(
+            host_remote_url("github.example.com:8443", "acme", "app", true),
+            "git@github.example.com:acme/app.git"
+        );
+        assert_eq!(
+            host_remote_url("github.example.com:8443", "acme", "app", false),
+            "https://github.example.com:8443/acme/app.git"
+        );
+        assert_eq!(
+            host_remote_url("[::1]:8443", "acme", "app", true),
+            "git@[::1]:acme/app.git"
+        );
+        assert_eq!(
+            host_remote_url("[::1]", "acme", "app", true),
+            "git@[::1]:acme/app.git"
         );
     }
 
@@ -647,30 +643,29 @@ mod tests {
     }
 
     #[test]
-    fn github_pull_url_host_keeps_only_github_pull_urls() {
+    fn github_pull_url_repo_keeps_only_github_pull_urls() {
+        let repo = |host: &str, owner: &str, name: &str| {
+            Some((host.to_string(), owner.to_string(), name.to_string()))
+        };
         assert_eq!(
-            github_pull_url_host("https://github.example.com/acme/app/pull/62").as_deref(),
-            Some("github.example.com")
+            github_pull_url_repo("https://github.example.com:8443/acme/app/pull/62"),
+            repo("github.example.com:8443", "acme", "app")
         );
         assert_eq!(
-            github_pull_url_host("https://github.com/owner/repo/pull/123/files").as_deref(),
-            Some("github.com")
+            github_pull_url_repo("https://github.com/owner/repo/pull/123/files#r1"),
+            repo("github.com", "owner", "repo")
         );
+        assert_eq!(github_pull_url_repo("pr:62"), None);
         assert_eq!(
-            github_pull_url_host("https://ghe.acme.internal/acme/app/pull/7").as_deref(),
-            Some("ghe.acme.internal")
-        );
-        assert_eq!(github_pull_url_host("pr:62"), None);
-        assert_eq!(
-            github_pull_url_host("https://codeberg.org/owner/repo/pulls/55"),
+            github_pull_url_repo("https://codeberg.org/owner/repo/pulls/55"),
             None
         );
         assert_eq!(
-            github_pull_url_host("https://gitlab.com/group/repo/-/merge_requests/42"),
+            github_pull_url_repo("https://gitlab.com/group/repo/-/merge_requests/42"),
             None
         );
         assert_eq!(
-            github_pull_url_host("https://dev.azure.com/org/project/_git/repo/pullrequest/9"),
+            github_pull_url_repo("https://dev.azure.com/org/project/_git/repo/pullrequest/9"),
             None
         );
     }
@@ -839,6 +834,26 @@ mod tests {
                 "org",
                 "repo",
                 Some("project"),
+            ),
+            // Legacy collection segment before the project.
+            (
+                "https://org.visualstudio.com/DefaultCollection/project/_git/repo/pullrequest/9",
+                "https://org.visualstudio.com/DefaultCollection/project/_git/repo",
+                GitRepoProvider::AzureDevOps,
+                "org.visualstudio.com",
+                "org",
+                "repo",
+                Some("project"),
+            ),
+            // A project's default repository omits the project.
+            (
+                "https://dev.azure.com/org/_git/repo/pullrequest/9",
+                "https://dev.azure.com/org/_git/repo",
+                GitRepoProvider::AzureDevOps,
+                "dev.azure.com",
+                "org",
+                "repo",
+                Some("repo"),
             ),
         ];
 

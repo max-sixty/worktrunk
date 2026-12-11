@@ -39,13 +39,20 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "reflink-only": {
+          "description": "Skip copying when copy-on-write reflinks are not supported (default: false).\n\nWhen true, `wt step copy-ignored` skips copying on filesystems without\ncopy-on-write cloning (such as ext4 or NTFS) or across devices, and skips\nindividual files that cannot be reflinked (such as nested mounts or btrfs\n`nodatacow` files) instead of falling back to a full byte copy.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
     },
     "ProjectCiConfig": {
       "additionalProperties": false,
-      "description": "Project-level CI configuration.\n\nNames the CI platform explicitly, for repos where URL-based detection can't\ndetermine it (e.g., GitHub Enterprise or self-hosted GitLab with custom\ndomains).\n\n# Example\n\n```toml\n[ci]\nplatform = \"github\"  # or \"gitlab\"\n```",
+      "description": "Project-level CI configuration. Deprecated: use `[forge]` instead.\n\nNames the CI platform explicitly, for repos where URL-based detection can't\ndetermine it (e.g., GitHub Enterprise or self-hosted GitLab with custom\ndomains).\n\n# Example\n\n```toml\n[ci]\nplatform = \"github\"  # or \"gitlab\"\n```",
       "properties": {
         "platform": {
           "default": null,
@@ -70,8 +77,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Commit message generation settings shared across the team."
+          ]
         }
       },
       "type": "object"
@@ -93,16 +99,8 @@
     },
     "ProjectForgeConfig": {
       "additionalProperties": false,
-      "description": "Project-level forge configuration.\n\nNames the forge explicitly, for a remote whose hostname doesn't name its\nforge (a Forgejo instance at `forge.example.com`, a company git server).\n\n# Example\n\n```toml\n[forge]\nplatform = \"github\"              # or \"gitlab\", \"gitea\" (experimental), \"azure-devops\" (experimental)\nhostname = \"github.example.com\"  # API hostname for GHE / self-hosted GitLab\n```",
+      "description": "Project-level forge configuration.\n\nNames the forge explicitly, for a remote whose hostname doesn't name its\nforge (a Forgejo instance at `forge.example.com`, a company git server).\n\n# Example\n\n```toml\n[forge]\nplatform = \"github\"  # or \"gitlab\", \"gitea\" (experimental), \"azure-devops\" (experimental)\n```",
       "properties": {
-        "hostname": {
-          "default": null,
-          "description": "API hostname for GitHub Enterprise or self-hosted GitLab.\n\nOnly needed when the remote URL uses an SSH host alias that doesn't\nresolve to the real API hostname. For standard github.com/gitlab.com\nsetups, this is not needed.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "platform": {
           "default": null,
           "description": "Forge platform. When unset, the platform is detected from the remote URL.\n\nValues: \"github\", \"gitlab\", \"gitea\" (experimental), or \"azure-devops\"\n(experimental). Both the `wt switch pr:` shortcut and `wt list --full`\nCI status detection use `forge.platform` to pick the forge CLI (`gh`,\n`glab`, `tea`, or `az`).",
@@ -141,8 +139,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Configuration for `wt step copy-ignored`."
+          ]
         }
       },
       "type": "object"
@@ -161,20 +158,16 @@
       "type": "object"
     },
     "ci": {
-      "$ref": "#/$defs/ProjectCiConfig",
-      "description": "CI configuration (platform). Deprecated: use `[forge]` instead."
+      "$ref": "#/$defs/ProjectCiConfig"
     },
     "commit": {
-      "$ref": "#/$defs/ProjectCommitConfig",
-      "description": "Project-wide commit message settings (shared across teammates)"
+      "$ref": "#/$defs/ProjectCommitConfig"
     },
     "forge": {
-      "$ref": "#/$defs/ProjectForgeConfig",
-      "description": "Forge configuration (platform, API hostname)"
+      "$ref": "#/$defs/ProjectForgeConfig"
     },
     "list": {
-      "$ref": "#/$defs/ProjectListConfig",
-      "description": "Configuration for `wt list` output"
+      "$ref": "#/$defs/ProjectListConfig"
     },
     "post-commit": {
       "anyOf": [
@@ -287,8 +280,7 @@
       "description": "Commands to execute before switch begins (blocking, fail-fast)"
     },
     "step": {
-      "$ref": "#/$defs/StepConfig",
-      "description": "Configuration for `wt step` subcommands."
+      "$ref": "#/$defs/StepConfig"
     }
   },
   "title": "Worktrunk project config",

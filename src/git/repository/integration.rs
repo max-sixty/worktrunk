@@ -630,12 +630,12 @@ impl Repository {
         let target = self.default_branch()?;
         let upstream = snapshot.upstream_of(&target).map(str::to_string);
 
-        let target_sha = snapshot_resolve(self, snapshot, &target).ok()?;
+        let target_sha = self.resolve_through(Some(snapshot), &target).ok()?;
 
         let (primary, secondary) = match upstream {
             None => (target, None),
             Some(u) => {
-                let upstream_sha = snapshot_resolve(self, snapshot, &u).ok()?;
+                let upstream_sha = self.resolve_through(Some(snapshot), &u).ok()?;
                 if target_sha == upstream_sha {
                     (target, None)
                 } else if self
@@ -706,7 +706,7 @@ impl Repository {
         // `worktrunk.default-branch` pointing at a deleted branch) — return
         // `None` so the panes skip the branch diff rather than render a
         // guaranteed-empty range against a missing ref.
-        let sha = snapshot_resolve(self, snapshot, &name).ok()?;
+        let sha = self.resolve_through(Some(snapshot), &name).ok()?;
         Some(ComparisonBase { name, sha })
     }
 
@@ -809,15 +809,30 @@ impl Repository {
     /// Resolve a ref to its commit SHA. Uncached — callers that want
     /// SHA-stable lookups for an entire command should capture a
     /// [`RefSnapshot`] up front and resolve through it.
-    pub(super) fn rev_parse_commit(&self, r: &str) -> anyhow::Result<String> {
+    pub fn rev_parse_commit(&self, r: &str) -> anyhow::Result<String> {
         Ok(self
             .run_command(&["rev-parse", "--verify", "--end-of-options", r])?
             .trim()
             .to_string())
     }
 
+    /// Resolve a ref name to its commit SHA through `snapshot`, falling back
+    /// to an uncached `git rev-parse` for refs the snapshot doesn't
+    /// carry (HEAD, raw SHAs, tags, transient rebase commits) or when there is
+    /// no snapshot.
+    pub fn resolve_through(
+        &self,
+        snapshot: Option<&RefSnapshot>,
+        name: &str,
+    ) -> anyhow::Result<String> {
+        match snapshot.and_then(|snapshot| snapshot.resolve(name)) {
+            Some(sha) => Ok(sha.to_string()),
+            None => self.rev_parse_commit(name),
+        }
+    }
+
     /// Resolve a ref to its commit SHA, skipping git when the input already
-    /// looks like a 40-char hex SHA.
+    /// looks like a full hex SHA (SHA-1 or SHA-256).
     pub(super) fn resolve_to_commit_sha(&self, r: &str) -> anyhow::Result<String> {
         if is_hex_commit_sha(r) {
             return Ok(r.to_string());
@@ -933,12 +948,12 @@ impl Repository {
         // captured snapshot post-`update-ref` observes the new local target
         // SHA correctly. (PR #2507's `ref_is_ancestor` workaround dissolves
         // here.)
-        let target_sha = snapshot_resolve(self, snapshot, target)?;
+        let target_sha = self.resolve_through(Some(snapshot), target)?;
 
         let (check_local, fallback_upstream) = match upstream {
             None => (true, None),
             Some(u) => {
-                let upstream_sha = snapshot_resolve(self, snapshot, &u)?;
+                let upstream_sha = self.resolve_through(Some(snapshot), &u)?;
                 if target_sha == upstream_sha {
                     (true, None)
                 } else if self.is_ancestor_by_sha(&target_sha, &upstream_sha)? {
@@ -974,30 +989,14 @@ impl Repository {
     }
 }
 
-/// Resolve a ref name through `snapshot`, falling back to an uncached
-/// `git rev-parse` for refs the snapshot doesn't carry.
-fn snapshot_resolve(
-    repo: &Repository,
-    snapshot: &RefSnapshot,
-    name: &str,
-) -> anyhow::Result<String> {
-    if let Some(sha) = snapshot.resolve(name) {
-        return Ok(sha.to_string());
-    }
-    Ok(repo
-        .run_command(&["rev-parse", "--verify", "--end-of-options", name])?
-        .trim()
-        .to_string())
-}
-
-/// Returns true when `s` is a 40-character hex string — the canonical form
-/// of a git commit SHA-1.
+/// Returns true when `s` is a full hex object name — 40 characters for a
+/// SHA-1 repository, 64 for a SHA-256 one.
 fn is_hex_commit_sha(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
-mod snapshot_resolve_tests {
+mod resolve_through_tests {
     use super::*;
     use crate::testing::TestRepo;
 
@@ -1024,13 +1023,16 @@ mod snapshot_resolve_tests {
 
         // `HEAD` isn't captured into the snapshot; the fallback resolves it
         // through git, producing the same SHA HEAD points at.
-        let head_sha_via_fallback = snapshot_resolve(&repo, &snapshot, "HEAD").unwrap();
+        let head_sha_via_fallback = repo.resolve_through(Some(&snapshot), "HEAD").unwrap();
         let head_sha_direct = repo.run_command(&["rev-parse", "HEAD"]).unwrap();
         assert_eq!(head_sha_via_fallback, head_sha_direct.trim());
 
         // Bogus ref → error (not a confusing "unknown option" — `--verify`
         // surfaces a clean "Needed a single revision" / "bad revision").
-        assert!(snapshot_resolve(&repo, &snapshot, "no-such-ref").is_err());
+        assert!(
+            repo.resolve_through(Some(&snapshot), "no-such-ref")
+                .is_err()
+        );
     }
 }
 
@@ -1086,6 +1088,13 @@ mod hex_sha_tests {
     fn detects_full_hex_sha() {
         assert!(is_hex_commit_sha(
             "273f078bd20a09f1a524aae48fcb1771ceac9b5d"
+        ));
+    }
+
+    #[test]
+    fn detects_full_sha256() {
+        assert!(is_hex_commit_sha(
+            "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"
         ));
     }
 

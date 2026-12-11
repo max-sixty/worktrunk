@@ -29,6 +29,7 @@
 use crate::common::mock_commands::{MockConfig, MockResponse, mock_calls};
 use crate::common::{TEST_EPOCH, TestRepo, wt_bin};
 use insta::assert_snapshot;
+use path_slash::PathExt as _;
 use portable_pty::CommandBuilder;
 use rstest::rstest;
 use std::io::Write;
@@ -2095,6 +2096,77 @@ fn test_switch_picker_pre_switch_hook_requires_approval(mut repo: TestRepo) {
     assert!(!marker.exists(), "a declined pre-switch hook must not run");
 }
 
+/// `wt switch --no-hooks` with no branch skips hooks for the picked worktree,
+/// as `wt switch <branch> --no-hooks` does. The picker previously hardcoded
+/// `verify: true`, so the flag was accepted and then ignored (#5016).
+#[rstest]
+fn test_switch_picker_no_hooks_skips_hooks(mut repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    repo.add_worktree("target-branch");
+
+    let marker_dir = worktrunk::testing::tempdir().unwrap();
+    let marker = marker_dir.path().join("pre-switch-ran");
+    repo.write_project_config(&format!(
+        "pre-switch = {:?}\n",
+        format!("touch {}", marker.to_slash_lossy())
+    ));
+
+    let env_vars = repo.test_env_vars();
+    let result = exec_in_pty_with_input_expectations(
+        wt_bin().to_str().unwrap(),
+        &["switch", "--no-hooks"],
+        repo.root_path(),
+        &env_vars,
+        &[("\x1b[B", Some("target-branch")), ("\r", None)],
+    );
+
+    let screen = result.screen();
+    assert_eq!(result.exit_code, 0, "Screen:\n{screen}");
+    assert!(
+        !screen.contains("needs approval"),
+        "--no-hooks must not prompt for hook approval.\nScreen:\n{screen}"
+    );
+    assert!(
+        !marker.exists(),
+        "--no-hooks must not run the pre-switch hook"
+    );
+}
+
+/// The global `--yes` approves the picked worktree's project hooks, as it does
+/// for `wt switch <branch> --yes` (#5016).
+#[rstest]
+fn test_switch_picker_yes_approves_hooks(mut repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    repo.add_worktree("target-branch");
+
+    let marker_dir = worktrunk::testing::tempdir().unwrap();
+    let marker = marker_dir.path().join("pre-switch-ran");
+    repo.write_project_config(&format!(
+        "pre-switch = {:?}\n",
+        format!("touch {}", marker.to_slash_lossy())
+    ));
+
+    let env_vars = repo.test_env_vars();
+    let result = exec_in_pty_with_input_expectations(
+        wt_bin().to_str().unwrap(),
+        &["--yes", "switch"],
+        repo.root_path(),
+        &env_vars,
+        &[("\x1b[B", Some("target-branch")), ("\r", None)],
+    );
+
+    let screen = result.screen();
+    assert_eq!(result.exit_code, 0, "Screen:\n{screen}");
+    assert!(
+        !screen.contains("needs approval"),
+        "--yes must not prompt for hook approval.\nScreen:\n{screen}"
+    );
+    assert!(
+        marker.exists(),
+        "--yes must run the approved pre-switch hook"
+    );
+}
+
 /// alt-x lands the cursor on the row that slides up — the *immediate* next row —
 /// not one past it, even when the removed row has several rows below it.
 ///
@@ -2847,6 +2919,9 @@ fn test_switch_picker_preview_split_follows_terminal_resize(repo: TestRepo) {
         repo.root_path(),
         &env_vars,
     );
+    // The tab header comes from the preview callback, which can paint after
+    // the list frame has already gone quiet, so wait for the header itself.
+    wait_for_stable_with_content(&rx, &mut parser, Some("1: diff"));
     let before = separator_col(parser.screen()).expect("startup split");
 
     const WIDE_COLS: u16 = 200;

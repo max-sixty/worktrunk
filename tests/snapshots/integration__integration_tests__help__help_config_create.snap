@@ -24,13 +24,13 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
     WORKTRUNK_TEST_NUSHELL_ENV: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
@@ -183,7 +183,7 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# `columns` selects and orders the columns the `wt list` table and the `wt switch`[0m
-[107m [0m [2m# picker render; `--format json` ignores it and always emits every field. Omit it[0m
+[107m [0m [2m# picker render; `--format json` ignores it. Omit it[0m
 [107m [0m [2m# for the default set. It is meant to drive a per-invocation[0m
 [107m [0m [2m# alias (https://worktrunk.dev/extending/#aliases) (`wt --config-set 'list.columns=[…]' list`),[0m
 [107m [0m [2m# giving a named view without disturbing the default `wt list`. A static setting[0m
@@ -196,7 +196,7 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# - `status` — Git status symbols, plus any user-defined status[0m
 [107m [0m [2m# - `working-diff` — Uncommitted line changes against `HEAD`, including untracked files (header `@±`)[0m
 [107m [0m [2m# - `ahead-behind` — Commits ahead of and behind the default branch (header `^↕`)[0m
-[107m [0m [2m# - `branch-diff` — Line changes against the default branch (header `^…±`)[0m
+[107m [0m [2m# - `branch-diff` — Lines merging into the default branch would add and delete (header `^…±`)[0m
 [107m [0m [2m# - `summary` — An LLM-generated summary of the branch[0m
 [107m [0m [2m# - `upstream` — Commits ahead of and behind the upstream tracking branch (header `Remote⇅`)[0m
 [107m [0m [2m# - `ci` — CI status of the head commit[0m
@@ -274,7 +274,7 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# ### Remove[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Persistent flag values for `wt remove`. Override on command line as needed.[0m
+[107m [0m [2m# Persistent flag values for `wt remove` and `wt step prune`. Override on command line as needed.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [remove][0m
 [107m [0m [2m# delete-branch = true   # Delete branch after removal (--no-delete-branch to keep)[0m
@@ -291,9 +291,10 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# ### Step[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [step.copy-ignored][0m
-[107m [0m [2m# exclude = []   # Additional excludes (e.g., [".cache/", ".turbo/"])[0m
+[107m [0m [2m# exclude = []           # Additional excludes (e.g., [".cache/", ".turbo/"])[0m
+[107m [0m [2m# reflink-only = false   # Skip copying when copy-on-write reflinks are not supported[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.[0m
+[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### User aliases[0m
 [107m [0m [2m#[0m
@@ -339,15 +340,14 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# Entries in `approvals.toml` match the same way, so a hand-written pattern entry approves its commands for every repository it covers.[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# #### Forge platform and hostname[0m
+[107m [0m [2m# #### Forge platform per host[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# `forge` names the forge for the matched repositories — the user-level counterpart of the project config's forge platform (https://worktrunk.dev/config/#forge-platform) block, for a self-hosted host whose name carries no `github`, `gitlab`, or `gitea` for detection to read.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [projects."git.company.example/*"][0m
-[107m [0m [2m# forge.platform = "gitlab"                    # or "github", "gitea" (experimental), "azure-devops" (experimental)[0m
-[107m [0m [2m# forge.hostname = "api.git.company.example"   # API host, when the remote's own host isn't it[0m
+[107m [0m [2m# forge.platform = "gitlab"  # or "github", "gitea" (experimental), "azure-devops" (experimental)[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# A repository's own `[forge]` block still wins over any entry here, field by field.[0m
+[107m [0m [2m# A repository's own `[forge]` block still wins over any entry here.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# Hooks support all three hook forms (https://worktrunk.dev/hook/#hook-forms). A table runs multiple commands concurrently; an array-of-tables pipeline runs steps in sequence:[0m
 [107m [0m [2m#[0m
@@ -521,9 +521,10 @@ With [2m--project[0m, creates [2m.config/wt.toml[0m in the current repositor
 [107m [0m [2m#[0m
 [107m [0m [2m# [forge][0m
 [107m [0m [2m# platform = "github"  # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)[0m
-[107m [0m [2m# hostname = "github.example.com"  # Example: API host (GHE / self-hosted GitLab)[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# When many repositories share one self-hosted host, name it once in user config with a pattern-keyed `[projects]` entry (https://worktrunk.dev/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins, field by field.[0m
+[107m [0m [2m# `gh` and `glab` find the forge host from the remote URL, following an SSH host alias to its `HostName` in `~/.ssh/config`. CI status for a GitHub branch without a PR is the exception: it reaches a GitHub Enterprise host only when the remote URL names that host and `gh` is logged in there.[0m
+[107m [0m [2m#[0m
+[107m [0m [2m# When many repositories share one self-hosted host, name it once in user config with a pattern-keyed `[projects]` entry (https://worktrunk.dev/config/#user-project-specific-settings) instead of repeating this block in each repo. A repository's own `[forge]` still wins.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Commit-message append[0m
 [107m [0m [2m#[0m
@@ -539,12 +540,13 @@ With [2m--project[0m, creates [2m.config/wt.toml[0m in the current repositor
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Copy-ignored excludes[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Additional excludes for `wt step copy-ignored`:[0m
+[107m [0m [2m# Additional excludes and copy-on-write settings for `wt step copy-ignored`:[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [step.copy-ignored][0m
 [107m [0m [2m# exclude = [".cache/", ".turbo/"][0m
+[107m [0m [2m# reflink-only = false   # Skip copying when copy-on-write reflinks are not supported[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.[0m
+[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Project aliases[0m
 [107m [0m [2m#[0m

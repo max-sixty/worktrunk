@@ -595,41 +595,42 @@ impl<'a> WorkingTree<'a> {
     /// Get the branch checked out in this worktree, or None if in detached HEAD state.
     ///
     /// Result is cached process-wide in `CURRENT_BRANCHES` (keyed by worktree
-    /// path). Errors (e.g., permission denied, corrupted `.git`) are
-    /// propagated, not swallowed.
+    /// path). A git failure also reads as `None` and is cached the same way;
+    /// this never returns `Err`.
     pub fn branch(&self) -> anyhow::Result<Option<String>> {
         match super::CURRENT_BRANCHES.entry(self.path.clone()) {
             Entry::Occupied(e) => Ok(e.get().clone()),
-            Entry::Vacant(e) => {
-                // rev-parse --symbolic-full-name returns "refs/heads/<branch>" on a branch,
-                // or "HEAD" when detached. Fails on unborn branches (no commits yet),
-                // so fall back to symbolic-ref which works in all cases except detached HEAD.
-                let result = match self.run_command(&["rev-parse", "--symbolic-full-name", "HEAD"])
-                {
-                    Ok(stdout) => stdout.trim().strip_prefix("refs/heads/").map(str::to_owned),
-                    Err(_) => self
-                        .run_command(&["symbolic-ref", "--short", "HEAD"])
-                        .ok()
-                        .map(|s| s.trim().to_owned()),
-                };
+            Entry::Vacant(e) => Ok(e.insert(self.read_branch()).clone()),
+        }
+    }
 
-                Ok(e.insert(result).clone())
-            }
+    /// The branch HEAD names, read from git rather than the
+    /// `CURRENT_BRANCHES` cache. `None` when HEAD is detached or git fails.
+    fn read_branch(&self) -> Option<String> {
+        // rev-parse --symbolic-full-name returns "refs/heads/<branch>" on a branch,
+        // or "HEAD" when detached. Fails on unborn branches (no commits yet),
+        // so fall back to symbolic-ref which works in all cases except detached HEAD.
+        match self.run_command(&["rev-parse", "--symbolic-full-name", "HEAD"]) {
+            Ok(stdout) => stdout.trim().strip_prefix("refs/heads/").map(str::to_owned),
+            Err(_) => self
+                .run_command(&["symbolic-ref", "--short", "HEAD"])
+                .ok()
+                .map(|s| s.trim().to_owned()),
         }
     }
 
     /// Get the HEAD commit SHA for this worktree, or `None` on an unborn branch.
     ///
-    /// Always reads fresh via `git rev-parse HEAD` — HEAD moves mid-command in
+    /// Always reads fresh via `git rev-parse --verify HEAD` — HEAD moves mid-command in
     /// any flow that commits, rebases, or merges, and a cached SHA would
     /// surface stale in template variables (`{{ commit }}`) for hooks that
     /// fire after the move. The fork is cheap (~5 ms) and only fires on the
-    /// few paths that need a HEAD SHA. Errors from `rev-parse` (unborn
-    /// branches) are mapped to `None` so detached and unborn callers look the
-    /// same.
+    /// few paths that need a HEAD SHA. A detached HEAD resolves to its
+    /// SHA; any `rev-parse` failure, an unborn branch included, maps to `None`,
+    /// so this never returns `Err`.
     pub fn head_sha(&self) -> anyhow::Result<Option<String>> {
         Ok(self
-            .run_command(&["rev-parse", "HEAD"])
+            .run_command(&["rev-parse", "--verify", "--end-of-options", "HEAD"])
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty()))
@@ -1374,17 +1375,9 @@ impl<'a> WorkingTree<'a> {
             .to_string();
 
         // Read fresh rather than through the cached `branch()`: HEAD can have
-        // moved since it was cached. `rev-parse` fails on an unborn branch,
-        // which `symbolic-ref` still names. Detached HEAD backs up to
+        // moved since it was cached. Detached HEAD backs up to
         // `refs/wt-backup/HEAD`.
-        let branch = match self.run_command(&["rev-parse", "--symbolic-full-name", "HEAD"]) {
-            Ok(stdout) => stdout.trim().strip_prefix("refs/heads/").map(str::to_owned),
-            Err(_) => self
-                .run_command(&["symbolic-ref", "--short", "HEAD"])
-                .ok()
-                .map(|s| s.trim().to_owned()),
-        }
-        .unwrap_or_else(|| "HEAD".to_string());
+        let branch = self.read_branch().unwrap_or_else(|| "HEAD".to_string());
 
         // Slashes are valid in ref names, so use the branch as-is —
         // flattening `/` to `-` would collide e.g. `a/b` with `a-b`.
@@ -1914,6 +1907,15 @@ mod tests {
     }
 
     #[test]
+    fn head_sha_ignores_a_file_named_head_on_an_unborn_branch() {
+        let test = TestRepo::new();
+        std::fs::write(test.root_path().join("HEAD"), "file").unwrap();
+        let repo = Repository::at(test.root_path()).unwrap();
+
+        assert_eq!(repo.current_worktree().head_sha().unwrap(), None);
+    }
+
+    #[test]
     fn cached_porcelain_reports_untracked_files_hidden_by_user_config() {
         let test = TestRepo::with_initial_commit();
         test.run_git(&["config", "status.showUntrackedFiles", "no"]);
@@ -2090,8 +2092,7 @@ mod tests {
         // `branch()` fallback still resolves the unborn branch name through
         // `symbolic-ref --short HEAD`, independently of the batch.
         assert_eq!(wt.branch().unwrap().as_deref(), Some("main"));
-        // `head_sha()` returns None on unborn HEAD — `rev-parse HEAD` errors,
-        // mapped to None so detached and unborn callers look the same.
+        // An unborn HEAD has no commit OID.
         assert!(wt.head_sha().unwrap().is_none());
     }
 

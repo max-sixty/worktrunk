@@ -914,6 +914,7 @@ fn run_json() -> Result<()> {
     // What the schema-2 envelope reports as requested — read from the task
     // plan itself (like `collect()` does), so it can't drift from the gates.
     let collected = list::model::Collected {
+        minimal: false,
         ci: options.tasks.contains(&list::collect::TaskKind::CiStatus),
         summary: options
             .tasks

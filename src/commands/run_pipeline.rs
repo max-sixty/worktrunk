@@ -75,7 +75,7 @@ use worktrunk::trace::CommandTrace;
 use super::command_executor::{
     PreparedCommand, PreparedStep, expand_shell_template, hook_error_wrapper, wait_first_error,
 };
-use super::process::HookLog;
+use super::process::{HookLog, LogTarget};
 use worktrunk::config::HookSource;
 
 /// Serialized specification for a background hook pipeline.
@@ -124,7 +124,8 @@ pub fn run_pipeline() -> anyhow::Result<()> {
         match step {
             PreparedStep::Single(cmd) => {
                 let log_name = command_log_name(cmd.name.as_deref(), cmd_index);
-                let log_file = create_command_log(&spec, &log_dir, &log_name)?;
+                let log_file =
+                    create_command_log(&spec, &log_dir, &log_name, cmd.hook_head.as_deref())?;
                 let expanded =
                     expand_shell_template(&cmd.template, &cmd.context, &repo, &cmd.template_name)?;
                 let (mut child, mut trace) =
@@ -238,7 +239,7 @@ fn run_concurrent_group(
     let spawn_result = (|| -> anyhow::Result<()> {
         for cmd in commands {
             let log_name = command_log_name(cmd.name.as_deref(), *cmd_index);
-            let log_file = create_command_log(spec, log_dir, &log_name)?;
+            let log_file = create_command_log(spec, log_dir, &log_name, cmd.hook_head.as_deref())?;
             let expanded =
                 expand_shell_template(&cmd.template, &cmd.context, repo, &cmd.template_name)?;
             let spawned = spawn_shell_command(&expanded, &spec.worktree_path, log_file)
@@ -300,15 +301,21 @@ fn command_log_name(name: Option<&str>, index: usize) -> String {
 }
 
 /// Create a per-command log file in the repository's log directory.
-fn create_command_log(spec: &PipelineSpec, log_dir: &Path, name: &str) -> anyhow::Result<fs::File> {
+fn create_command_log(
+    spec: &PipelineSpec,
+    log_dir: &Path,
+    name: &str,
+    head: Option<&str>,
+) -> anyhow::Result<fs::File> {
     let hook_log = HookLog::hook(spec.source, spec.hook_type, name);
-    let relative_path = hook_log.path(Path::new(""), &spec.branch);
-    worktrunk::utils::open_log_file(log_dir, &relative_path, false).with_context(|| {
-        format!(
-            "failed to create log file: {}",
-            log_dir.join(relative_path).display()
-        )
-    })
+    let log = LogTarget {
+        kind: &hook_log,
+        branch: &spec.branch,
+        head,
+    };
+    log.open(log_dir)
+        .map(|(_, file)| file)
+        .with_context(|| format!("failed to create log file: {}", log.path(log_dir).display()))
 }
 
 #[cfg(all(test, unix))]
@@ -326,6 +333,7 @@ mod tests {
             name: name.map(str::to_owned),
             template: "exit 7".into(),
             context: Default::default(),
+            hook_head: None,
             template_name: "user hook".into(),
             label: name.map_or_else(|| "user".into(), |name| format!("user:{name}")),
         };

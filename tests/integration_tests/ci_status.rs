@@ -145,8 +145,6 @@ fn test_list_full_json_ci_repo_from_pr_url(mut repo: TestRepo) {
     repo.write_test_config("[list]\njson-schema = 1\n");
     let head_sha = setup_github_repo_with_feature(&mut repo);
 
-    repo.write_project_config("[forge]\nhostname = \"checkout-api.example\"\n");
-
     let pr_json = format!(
         r#"[{{
         "headRefOid": "{}",
@@ -176,9 +174,7 @@ fn test_list_full_json_ci_repo_from_pr_url(mut repo: TestRepo) {
         .iter()
         .find(|row| row["branch"].as_str() == Some("feature"))
         .expect("feature row should be present");
-    assert_eq!(row["repo"]["api_host"], "checkout-api.example");
     let ci = &row["ci"];
-    assert!(ci["repo"].get("api_host").is_none());
     assert_eq!(
         ci["repo_url"].as_str(),
         Some("https://github.com/upstream/test-repo")
@@ -963,6 +959,74 @@ fn test_list_full_with_branch_fallback_using_fork_pushremote(mut repo: TestRepo)
         feature_a_line.contains("#"),
         "expected feature-a to show passed branch CI from the fork repo fallback\nstdout:\n{stdout}",
     );
+}
+
+/// A GitHub Enterprise remote: `gh pr list` takes its host from the remote, but `gh api` asks gh's default host unless told
+/// otherwise, so a branch with no PR must look up its commit's check runs with
+/// `--hostname <remote host>` when gh holds a login there. Without a login (an
+/// SSH alias such as `github-personal`, #1790) gh's default host stays.
+#[rstest]
+#[case::authed_host(true)]
+#[case::unauthed_host(false)]
+fn test_list_full_commit_checks_pass_enterprise_hostname(
+    mut repo: TestRepo,
+    #[case] gh_authed: bool,
+) {
+    repo.run_git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.example.com/test-owner/test-repo.git",
+    ]);
+    repo.add_worktree("feature");
+    setup_tracking_for_all_branches(&repo, "origin");
+    let head_sha = branch_sha(&repo, "feature");
+
+    let mock_bin = setup_mock_gh_with_api_data(
+        &repo,
+        "[]",
+        &[(
+            &format!("api repos/test-owner/test-repo/commits/{head_sha}/check-runs"),
+            "[]",
+        )],
+    );
+    if !gh_authed {
+        MockConfig::new("gh")
+            .version("gh version 2.0.0 (mock)")
+            .command("pr list", MockResponse::output("[]"))
+            .command("api", MockResponse::output("[]"))
+            .command("_default", MockResponse::exit(1))
+            .write(&mock_bin);
+    }
+
+    let call_log = worktrunk::testing::tempdir().unwrap();
+    let mut cmd = make_snapshot_cmd(&repo, "list", &["--full"], None);
+    configure_mock_ci_env(&mut cmd, &mock_bin);
+    cmd.env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path());
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "wt list --full should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let calls = mock_calls(call_log.path(), "gh");
+    let check_runs = format!("api repos/test-owner/test-repo/commits/{head_sha}/check-runs");
+    let call = calls
+        .iter()
+        .find(|call| call.starts_with(&check_runs))
+        .unwrap_or_else(|| panic!("feature's check runs are looked up. calls: {calls:#?}"));
+    assert_eq!(
+        call.contains("--hostname github.example.com"),
+        gh_authed,
+        "check-runs call: {call}"
+    );
+    // The login check runs once per host, not once per branch looked up.
+    let logins = calls
+        .iter()
+        .filter(|call| call.starts_with("auth token"))
+        .count();
+    assert_eq!(logins, 1, "gh calls: {calls:#?}");
 }
 
 /// A branch whose head is on no remote gets no lookup by commit SHA: the

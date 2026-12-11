@@ -1250,6 +1250,85 @@ fn test_bare_repo_no_project_config_when_primary_off_branch_and_none_present() {
 }
 
 #[test]
+fn test_bare_repo_object_store_config_deprecation_not_pointed_at_config_update() {
+    // In the #3461 state the project config is read from the object store, so
+    // there is no file for `wt config update` to rewrite. A deprecated key in
+    // that config must not produce the warning and its "run `wt config
+    // update`" hint from the bare root, which otherwise counts as the main
+    // worktree: following the hint would change nothing.
+    let test = BareRepoTest::new();
+
+    let main_worktree = test.create_worktree("main", "main");
+    test.commit_in(&main_worktree, "Initial commit");
+
+    // `main_worktree` is a deprecated template variable (renamed to `repo`).
+    let config_dir = main_worktree.join(".config");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("wt.toml"),
+        "pre-start = \"echo {{ main_worktree }}\"\n",
+    )
+    .unwrap();
+    let output = test
+        .git_command(&main_worktree)
+        .args(["add", ".config/wt.toml"])
+        .run()
+        .unwrap();
+    assert!(output.status.success());
+    test.commit_in(&main_worktree, "Add project config");
+
+    // Park the primary off the default branch, so `main` is checked out nowhere.
+    let output = test
+        .git_command(&main_worktree)
+        .args(["checkout", "-b", "feature-x"])
+        .run()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "checkout -b feature-x failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut cmd = test.wt_command();
+    cmd.arg("list").current_dir(test.bare_repo_path());
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("wt config update") && !stderr.contains("deprecated"),
+        "deprecation in the object-store config must not point at `wt config update`, got: {stderr}"
+    );
+
+    // `wt config show` still lists the deprecation, but points at the commit
+    // that fixes it rather than at `wt config update`.
+    let mut show = test.wt_command();
+    show.args(["config", "show"])
+        .current_dir(test.bare_repo_path());
+    let show_out = show.output().unwrap();
+    let show_stdout = String::from_utf8_lossy(&show_out.stdout);
+    assert!(show_out.status.success(), "stdout: {show_stdout}");
+    assert!(
+        show_stdout.contains("deprecated")
+            && show_stdout.contains("commit them to")
+            && !show_stdout.contains("wt config update"),
+        "expected `wt config show` to point at a commit on main, got: {show_stdout}"
+    );
+
+    // And indeed `wt config update` has nothing to rewrite from here.
+    let mut update = test.wt_command();
+    update
+        .args(["config", "update", "--yes"])
+        .current_dir(test.bare_repo_path());
+    let update_out = update.output().unwrap();
+    let update_stderr = String::from_utf8_lossy(&update_out.stderr);
+    assert!(update_out.status.success(), "stderr: {update_stderr}");
+    assert!(
+        update_stderr.contains("No deprecated settings found"),
+        "expected `wt config update` to find nothing to update, got: {update_stderr}"
+    );
+}
+
+#[test]
 fn test_bare_repo_committed_config_does_not_supersede_override() {
     // Companion to the #3461 fix: the object-store fallback must never
     // supersede an explicit `WORKTRUNK_PROJECT_CONFIG_PATH`. The override

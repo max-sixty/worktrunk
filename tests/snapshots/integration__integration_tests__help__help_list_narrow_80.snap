@@ -1,6 +1,5 @@
 ---
 source: tests/integration_tests/help.rs
-assertion_line: 305
 info:
   program: wt
   args:
@@ -69,6 +68,15 @@ Usage: [1m[36mwt list[0m [36m[OPTIONS][0m
       [1m[36m--full[0m
           Show CI status and LLM summaries
 
+      [1m[36m--minimal[0m
+          Skip per-worktree status, diffs, and CI[0m
+          
+          Leaves each worktree's branch, path, commit, and custom columns, and 
+          skips the work behind status, diffs, divergence, the dev-server URL, 
+          and the CI status and summaries that [1m[list] full[0m would add. That work 
+          takes most of the listing's time in repos with many worktrees. JSON 
+          omits the skipped fields, and schema 2 reports [1mcollected.minimal[0m.[0m
+
       [1m[36m--progressive[0m
           Show fast info immediately, update with slow info[0m
           
@@ -103,6 +111,10 @@ optional CI status and LLM summaries.
 
 [2m--full[0m adds the CI status column, fetched from the forge over the network, and 
 LLM-generated summaries of each branch's changes.
+
+[2m--minimal[0m goes the other way, for a fast listing in repos with many worktrees: 
+it shows only each worktree's branch, path, commit, and custom columns, skipping
+ status, diffs, divergence, URLs, CI, and summaries.
 
 [1m[32mExamples[0m
 
@@ -191,7 +203,8 @@ combine ([2m+!?[0m); each other subcolumn shows only its highest-priority symb
 row first, and is blank when nothing applies. JSON output carries each as 
 independent fields.
 
-When space permits, the footer rotates through visible status explanations.
+When the terminal has room, the footer explains some of the visible symbols, 
+different ones on each run.
 
 [1mWorking tree[0m
 
@@ -315,8 +328,8 @@ no null checks; [2mhas()[0m distinguishes the two when it matters.
 Examples:
 
 [107m [0m [2m# Current worktree path (for scripts)[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[36m-r[0m[2m [0m[2m[32m'.items[] | select(.worktree.current) | [0m
-[107m [0m [2m[32m.worktree.path'[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--minimal[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[36m-r[0m[2m [0m[2m[32m'.items[] | select(.worktree.current) [0m
+[107m [0m [2m[32m| .worktree.path'[0m
 [107m [0m [0m
 [107m [0m [2m# Branches with uncommitted changes[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree.changes.modified)'[0m
@@ -432,7 +445,9 @@ Envelope fields:
                URL parses; see repo object)                                     
  [2mcollec[0m object [2m{ci, summary}[0m — which gated fact families this run requested, so 
  [2mted[0m           an absent [2mpr[0m/[2mchecks[0m/[2msummary[0m reads as "not requested" rather than 
-               "none"                                                           
+               "none". Under [2m--minimal[0m it also carries [2mminimal: true[0m, and items 
+               omit [2mdefault_branch[0m, [2mupstream[0m, [2mpr[0m, [2mchecks[0m, [2mdev_server[0m, [2msummary[0m,  
+               [2mmarker[0m, and the worktree's [2mmodified_at[0m, [2moperation[0m, and [2mchanges[0m   
  [2mitems[0m  array  One object per row: a worktree, a local branch, or a remote-only 
                branch                                                           
 
@@ -605,7 +620,6 @@ the upstream target).
  [2murl[0m      string Repository web URL                                            
  [2mprovider[0m string [2m"github"[0m, [2m"gitlab"[0m, [2m"gitea"[0m, [2m"azure-devops"[0m, or [2m"unknown"[0m     
  [2mhost[0m     string Repository web host                                           
- [2mapi_host[0m string API host from [2mforge.hostname[0m, only on [2mrepo.forge[0m when set     
  [2mowner[0m    string Owner, organization, or namespace path                        
  [2mname[0m     string Repository name                                               
  [2mproject[0m  string Azure DevOps project name; absent for other providers         

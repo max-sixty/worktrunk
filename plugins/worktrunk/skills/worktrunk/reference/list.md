@@ -8,6 +8,8 @@ Shows uncommitted changes, divergence from the default branch and remote, and op
 
 `--full` adds the [CI status](#ci-status) column, fetched from the forge over the network, and [LLM-generated summaries](#llm-summaries) of each branch's changes.
 
+`--minimal` goes the other way, for a fast listing in repos with many worktrees: it shows only each worktree's branch, path, commit, and custom columns, skipping status, diffs, divergence, URLs, CI, and summaries.
+
 ## Examples
 
 List all worktrees:
@@ -85,7 +87,7 @@ The leftmost column marks each row by physical presence, from most present to le
 
 The Status column packs five subcolumns, left to right. Working-tree flags combine (`+!?`); each other subcolumn shows only its highest-priority symbol, top row first, and is blank when nothing applies. [JSON output](#json-output) carries each as independent fields.
 
-When space permits, the footer rotates through visible status explanations.
+When the terminal has room, the footer explains some of the visible symbols, different ones on each run.
 
 #### Working tree
 
@@ -192,7 +194,7 @@ Examples:
 
 ```console
 # Current worktree path (for scripts)
-$ wt list --format=json | jq -r '.items[] | select(.worktree.current) | .worktree.path'
+$ wt list --format=json --minimal | jq -r '.items[] | select(.worktree.current) | .worktree.path'
 
 # Branches with uncommitted changes
 $ wt list --format=json | jq '.items[] | select(.worktree.changes.modified)'
@@ -301,7 +303,7 @@ Envelope fields:
 |-------|------|-------------|
 | `schema` | number | Format version; always `2` |
 | `repo` | object | `{default_branch, forge}` — the branch every `default_branch` object measures against (absent when detection failed), and forge metadata derived from the primary remote (absent when no remote URL parses; see [repo object](#repo-object)) |
-| `collected` | object | `{ci, summary}` — which gated fact families this run requested, so an absent `pr`/`checks`/`summary` reads as "not requested" rather than "none" |
+| `collected` | object | `{ci, summary}` — which gated fact families this run requested, so an absent `pr`/`checks`/`summary` reads as "not requested" rather than "none". Under `--minimal` it also carries `minimal: true`, and items omit `default_branch`, `upstream`, `pr`, `checks`, `dev_server`, `summary`, `marker`, and the worktree's `modified_at`, `operation`, and `changes` |
 | `items` | array | One object per row: a worktree, a local branch, or a remote-only branch |
 
 Item fields:
@@ -435,7 +437,6 @@ Presentation only — every value here renders facts that appear elsewhere in th
 | `url` | string | Repository web URL |
 | `provider` | string | `"github"`, `"gitlab"`, `"gitea"`, `"azure-devops"`, or `"unknown"` |
 | `host` | string | Repository web host |
-| `api_host` | string | API host from `forge.hostname`, only on `repo.forge` when set |
 | `owner` | string | Owner, organization, or namespace path |
 | `name` | string | Repository name |
 | `project` | string | Azure DevOps project name; absent for other providers |
@@ -504,6 +505,14 @@ Options:
 
       --full
           Show CI status and LLM summaries
+
+      --minimal
+          Skip per-worktree status, diffs, and CI
+
+          Leaves each worktree's branch, path, commit, and custom columns, and skips the work behind
+          status, diffs, divergence, the dev-server URL, and the CI status and summaries that [list]
+          full would add. That work takes most of the listing's time in repos with many worktrees.
+          JSON omits the skipped fields, and schema 2 reports collected.minimal.
 
       --progressive
           Show fast info immediately, update with slow info

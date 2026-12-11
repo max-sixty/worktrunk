@@ -281,9 +281,7 @@ new repo still load lazily when a file in their directory is read. Both routes
 run the same post-entry code in the binary, which clears the memo of loaded
 instruction files but doesn't rebuild the root block, which reloads only at
 session start and compaction; the entry confirmation's "loads project
-configuration (CLAUDE.md, settings)" doesn't hold for it. The `name` route can't
-cross repos anyway: the `WorktreeCreate` hook `cd`s to `$CLAUDE_PROJECT_DIR`,
-which stays the launch repo, so the worktree lands there.
+configuration (CLAUDE.md, settings)" doesn't hold for it.
 
 So with a repo argument, the skill has the agent read the new root files after
 entry. That fixes the instructions only; the launch repo's root file stays in
@@ -362,12 +360,6 @@ session launched with `--worktree` left and entered the same way. With no repo
 argument and no `additionalDirectories` entry, entering from where
 `ExitWorktree` left the session succeeded, while a `cd` back into the old
 worktree reset.
-
-Leaving would also let step 2's name route work again, but its
-`WorktreeCreate` hook creates in `$CLAUDE_PROJECT_DIR`, the launch repo
-("Re-rooting keeps the launch repo's instructions"), so after an entry into
-another repo's worktree a retry would create the worktree in the wrong repo.
-`wt switch` creates it in the repo the session is working in.
 
 ## Known limits (deliberate)
 

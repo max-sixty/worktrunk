@@ -1125,8 +1125,8 @@ fn parse_gitlab_notes(stdout: &[u8]) -> Option<Vec<CommentEntry>> {
 }
 
 /// Render the `comments` pane: each comment as a header line (author + relative
-/// time) followed by its body as markdown in the house gutter — the same
-/// [`pr_pane::markdown_in_gutter`] the PR/MR body uses. An empty thread renders
+/// time) followed by its body as markdown in the house gutter
+/// ([`pr_pane::markdown_in_gutter`]). An empty thread renders
 /// an info line so `spawn_compute` caches a terminal value rather than leaving
 /// the slot empty (an empty string is skipped, which would keep the loading placeholder).
 fn render_comment_blocks(comments: &[CommentEntry], width: usize) -> String {

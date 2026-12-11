@@ -1,8 +1,10 @@
 //! Nested schema-unknown analysis for worktrunk config files.
 //!
-//! A round-trip through a [`WorktrunkConfig`] type answers "which keys does
-//! serde silently drop?": reserializing the parsed config and diffing against
-//! the raw TOML identifies every schema-unknown path at any nesting depth.
+//! Uses `serde_ignored` while deserializing a [`WorktrunkConfig`] to observe
+//! every nested key serde skips directly, paired with schema-derived key lists
+//! at the `#[serde(flatten)]` levels (`UserConfig`, `UserProjectOverrides`,
+//! `ProjectConfig`) where serde's flatten buffering hides unrecognized keys
+//! from `serde_ignored`.
 //!
 //! The tree drives unknown-key warnings (`warn_unknown_fields`, `config show`),
 //! which emit one message at the shallowest level where a path is unknown.
@@ -26,91 +28,86 @@ impl UnknownTree {
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty() && self.nested.is_empty()
     }
+
+    fn insert_path(&mut self, path: &serde_ignored::Path<'_>) {
+        fn keys(path: &serde_ignored::Path<'_>, out: &mut Vec<String>) {
+            use serde_ignored::Path;
+            match path {
+                Path::Root => {}
+                Path::Seq { parent, index } => {
+                    keys(parent, out);
+                    out.push(index.to_string());
+                }
+                Path::Map { parent, key } => {
+                    keys(parent, out);
+                    out.push(key.clone());
+                }
+                Path::Some { parent }
+                | Path::NewtypeStruct { parent }
+                | Path::NewtypeVariant { parent } => keys(parent, out),
+            }
+        }
+        let mut path_keys = Vec::new();
+        keys(path, &mut path_keys);
+        let Some((last, parents)) = path_keys.split_last() else {
+            return;
+        };
+        let mut node = self;
+        for key in parents {
+            node = node.nested.entry(key.clone()).or_default();
+        }
+        node.keys.insert(last.clone());
+    }
 }
 
-/// Analyze `contents` against config type `C` by round-tripping through serde.
+/// Analyze `contents` against config type `C` using `serde_ignored`.
 ///
-/// `None` when `contents` is unparsable or fails type-checking against `C`
-/// (e.g., a hand edit like `commit = "scalar"`): schema-unknown paths can't be
-/// told from schema-known-but-wrong-type ones, so warning callers stay silent
-/// and leave the error to the regular load path, which reports it with line
-/// and column.
+/// Returns `None` when `contents` is unparsable or fails type-checking against
+/// `C` (e.g., a hand edit like `commit = "scalar"`): warning callers stay
+/// silent and leave the error to the regular load path, which reports it with
+/// line and column.
 ///
-/// Otherwise the returned tree captures every path in `contents` that
-/// reserialization drops — i.e., every schema-unknown path. Top-level keys
-/// that serialize away when empty (e.g., `[merge]` with only unknown children
-/// leaves `MergeConfig::default()`, which `skip_serializing_if` omits) are
-/// rescued by seeding the comparison with the JsonSchema key list: a known
-/// section that isn't in the reserialized form is treated as present-but-empty
-/// so only its unknown *children* get flagged, not the section itself.
+/// Otherwise the returned tree captures every schema-unknown path at any
+/// nesting depth. `serde_ignored` observes unknown keys directly during
+/// deserialization (so fields with `skip_serializing_if` or empty collections
+/// are never misread as unknown), while the top level and any
+/// `valid_scoped_keys` table are checked against their schema key lists because
+/// `#[serde(flatten)] hooks: HooksConfig` buffers unrecognized keys at those
+/// levels out of `serde_ignored`'s sight.
 pub fn compute_unknown_tree<C>(contents: &str) -> Option<UnknownTree>
 where
     C: WorktrunkConfig,
 {
     let raw = contents.parse::<toml::Table>().ok()?;
-    let config: C = toml::Value::Table(raw.clone()).try_into().ok()?;
-
-    let mut reserialized: toml::Table = toml::to_string(&config)
-        .expect("config type is serializable")
-        .parse()
-        .expect("serialized config is valid TOML");
-    seed_schema_skeleton::<C>(&mut reserialized);
-    Some(diff_tables(&raw, &reserialized))
-}
-
-/// Seed `reserialized` with every schema-valid top-level key as an empty
-/// table so `diff_tables` treats valid-but-omitted sections as known, then do
-/// the same one level down inside each entry of the scoped map
-/// ([`WorktrunkConfig::valid_scoped_keys`] — `projects` in user config).
-///
-/// Both levels need it for the same reason: a section equal to its default is
-/// skipped during serialization, so it is missing from the round-tripped view
-/// `diff_tables` compares against and would be reported as unknown.
-fn seed_schema_skeleton<C: WorktrunkConfig>(reserialized: &mut toml::Table) {
-    seed_keys(reserialized, C::valid_top_level_keys());
-
-    // The top-level pass above already put `scope_key` in place as an empty
-    // table where the round-trip omitted it, so this lookup finds the scoped
-    // map whether or not any entry survived serialization.
-    if let Some((scope_key, entry_keys)) = C::valid_scoped_keys()
-        && let Some(toml::Value::Table(entries)) = reserialized.get_mut(scope_key)
-    {
-        for (_, entry) in entries.iter_mut() {
-            if let toml::Value::Table(entry_table) = entry {
-                seed_keys(entry_table, entry_keys);
-            }
-        }
-    }
-}
-
-fn seed_keys(table: &mut toml::Table, keys: &[String]) {
-    for key in keys {
-        table
-            .entry(key.clone())
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    }
-}
-
-/// Walk `raw` against `known` (the schema-projected view) and record keys
-/// that exist only in `raw`. Recurses into nested tables so deeply-nested
-/// unknown keys are captured at the right level.
-fn diff_tables(raw: &toml::Table, known: &toml::Table) -> UnknownTree {
     let mut tree = UnknownTree::default();
-    for (key, raw_val) in raw {
-        match (known.get(key), raw_val) {
-            (Some(toml::Value::Table(known_t)), toml::Value::Table(raw_t)) => {
-                let nested = diff_tables(raw_t, known_t);
-                if !nested.is_empty() {
-                    tree.nested.insert(key.clone(), nested);
-                }
-            }
-            (Some(_), _) => {}
-            (None, _) => {
-                tree.keys.insert(key.clone());
+    let de = toml::Deserializer::parse(contents).ok()?;
+    let _: C = serde_ignored::deserialize(de, |path| tree.insert_path(&path)).ok()?;
+
+    // `#[serde(flatten)] hooks` makes serde buffer unrecognized keys at the
+    // levels `HooksConfig` is flattened into and drop leftovers out of
+    // `serde_ignored`'s sight, so those levels are checked against key lists.
+    tree.keys
+        .extend(raw.keys().filter(|k| !C::is_valid_key(k)).cloned());
+    if let Some((scope, entry_keys)) = C::valid_scoped_keys()
+        && let Some(toml::Value::Table(entries)) = raw.get(scope)
+    {
+        for (id, entry) in entries {
+            let toml::Value::Table(entry) = entry else {
+                continue;
+            };
+            for key in entry.keys().filter(|k| !entry_keys.contains(k)) {
+                tree.nested
+                    .entry(scope.to_string())
+                    .or_default()
+                    .nested
+                    .entry(id.clone())
+                    .or_default()
+                    .keys
+                    .insert(key.clone());
             }
         }
     }
-    tree
+    Some(tree)
 }
 
 /// Structured description of a single unknown-key finding. Callers format
@@ -219,7 +216,7 @@ pub fn collect_unknown_warnings<C: WorktrunkConfig>(raw_contents: &str) -> Vec<U
     let Some(raw_tree) = compute_unknown_tree::<C>(raw_contents) else {
         return Vec::new();
     };
-    let migrated = crate::config::migrate_content(raw_contents);
+    let migrated = crate::config::migrate_content(raw_contents, C::file_kind());
     let Some(migrated_tree) = compute_unknown_tree::<C>(&migrated) else {
         return Vec::new();
     };
@@ -406,9 +403,8 @@ b = 2
 
     #[test]
     fn empty_per_project_section_is_known() {
-        // `[projects."<id>".list]` is valid and accepted on load. It equals
-        // its default, so it serializes away and is missing from the
-        // round-trip — the skeleton has to put it back one level down too.
+        // `[projects."<id>".list]` is valid and accepted on load; it must not
+        // be flagged as unknown even though it holds no overrides.
         let tree = parsed::<UserConfig>("[projects.\"example.com/org/repo\".list]\n");
         assert!(tree.is_empty(), "unexpected unknown keys: {tree:?}");
         assert!(
@@ -419,9 +415,8 @@ b = 2
 
     #[test]
     fn unknown_key_in_per_project_scope_still_warns() {
-        // The skeleton seeds only schema-valid keys, so a genuine unknown in
-        // the same scope keeps its warning — as does one nested inside a
-        // known section, and a user key that has no per-project form.
+        // Genuine unknowns at the project-entry flatten level, nested inside a
+        // known section, and user-only keys without a per-project form all warn.
         for (content, expected) in [
             (
                 "[projects.\"example.com/org/repo\".nonsense]\n",
@@ -448,14 +443,100 @@ b = 2
     }
 
     #[test]
+    fn empty_values_below_top_level_are_known() {
+        // Fields with `skip_serializing_if` (empty collections or default
+        // sections) are deserialized directly by `serde_ignored` and never
+        // misread as unknown at any nesting depth.
+        let user = r#"
+[list]
+columns = []
+custom-columns = {}
+
+[step.copy-ignored]
+exclude = []
+
+[projects."example.com/org/repo".list]
+columns = []
+
+[projects."example.com/org/repo".step.copy-ignored]
+exclude = []
+"#;
+        let tree = parsed::<UserConfig>(user);
+        assert!(tree.is_empty(), "unexpected unknown keys: {tree:?}");
+        assert!(collect_unknown_warnings::<UserConfig>(user).is_empty());
+
+        let project = "[step.copy-ignored]\nexclude = []\n";
+        let tree = parsed::<ProjectConfig>(project);
+        assert!(tree.is_empty(), "unexpected unknown keys: {tree:?}");
+        assert!(collect_unknown_warnings::<ProjectConfig>(project).is_empty());
+    }
+
+    #[test]
+    fn hook_aliases_absent_from_the_schema_are_known() {
+        let content = "pre-create = \"echo a\"\n\n[post-create]\nbuild = \"make\"\n\n[projects.\"example.com/org/repo\"]\npost-create = \"echo b\"\n";
+        let tree = parsed::<UserConfig>(content);
+        assert!(tree.is_empty(), "unexpected unknown keys: {tree:?}");
+        assert!(collect_unknown_warnings::<UserConfig>(content).is_empty());
+    }
+
+    #[test]
+    fn unknown_key_beside_an_empty_value_still_warns() {
+        let tree = parsed::<UserConfig>(
+            "[list]\ncolumns = []\nbogus = 1\n\n[step.copy-ignored]\nexclude = []\nnope = 2\n",
+        );
+        let list = tree.nested.get("list").expect("list subtree");
+        assert_eq!(list.keys, BTreeSet::from(["bogus".to_string()]));
+        let step = tree.nested.get("step").expect("step subtree");
+        let copy_ignored = step
+            .nested
+            .get("copy-ignored")
+            .expect("copy-ignored subtree");
+        assert_eq!(copy_ignored.keys, BTreeSet::from(["nope".to_string()]));
+    }
+
+    #[test]
     fn syntax_error_yields_no_tree() {
         assert!(compute_unknown_tree::<UserConfig>("not valid {{{").is_none());
     }
 
     #[test]
+    fn insert_path_flattens_every_path_segment() {
+        // The config schema has no arrays of tables or newtype wrappers, so
+        // these segments never come out of a real config; build them directly.
+        use serde_ignored::Path;
+        let root = Path::Root;
+        let table = Path::Map {
+            parent: &root,
+            key: "table".to_string(),
+        };
+        let some = Path::Some { parent: &table };
+        let seq = Path::Seq {
+            parent: &some,
+            index: 0,
+        };
+        let newtype = Path::NewtypeStruct { parent: &seq };
+        let variant = Path::NewtypeVariant { parent: &newtype };
+        let leaf = Path::Map {
+            parent: &variant,
+            key: "leaf".to_string(),
+        };
+
+        let mut tree = UnknownTree::default();
+        tree.insert_path(&root);
+        assert!(tree.is_empty(), "the root path names no key: {tree:?}");
+
+        tree.insert_path(&leaf);
+        assert!(tree.keys.is_empty());
+        assert_eq!(
+            tree.nested["table"].nested["0"].keys,
+            ["leaf".to_string()].into_iter().collect()
+        );
+    }
+
+    #[test]
     fn type_mismatch_yields_no_tree() {
-        // A hand-edit like `commit = "scalar"` can't round-trip through
-        // UserConfig; the parse error is surfaced elsewhere.
+        // A hand-edit like `commit = "scalar"` fails deserialization; the
+        // regular load path reports the parse error elsewhere.
         let tree = compute_unknown_tree::<UserConfig>(
             r#"
 commit = "scalar"

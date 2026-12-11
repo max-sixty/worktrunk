@@ -56,14 +56,8 @@ pub fn is_config_path_explicit() -> bool {
 /// in non-test mode, so `src/commands/` and `src/output/` stay uncovered. See
 /// `tests/AGENTS.md`.
 pub fn config_path() -> Option<PathBuf> {
-    // Priority 1: CLI --config flag
-    if let Some(path) = CONFIG_PATH.get() {
-        return Some(resolve_input_path(path));
-    }
-
-    // Priority 2: Environment variable (also used by tests for isolation)
-    if let Ok(path) = std::env::var("WORKTRUNK_CONFIG_PATH") {
-        return Some(resolve_input_path(path));
+    if let Some(path) = config_path_override() {
+        return Some(path);
     }
 
     // Priority 3: Platform-specific default location
@@ -72,6 +66,18 @@ pub fn config_path() -> Option<PathBuf> {
 
     #[cfg(not(test))]
     default_config_path()
+}
+
+/// The user config path the user chose: the `--config` flag, then
+/// `WORKTRUNK_CONFIG_PATH` (also used by tests for isolation). `None` when
+/// neither is set, without resolving the platform default.
+pub fn config_path_override() -> Option<PathBuf> {
+    if let Some(path) = CONFIG_PATH.get() {
+        return Some(resolve_input_path(path));
+    }
+    std::env::var("WORKTRUNK_CONFIG_PATH")
+        .ok()
+        .map(resolve_input_path)
 }
 
 /// Resolve the user config path, erroring when no location can be determined.

@@ -509,7 +509,19 @@ Files are reflinked where the filesystem supports it: APFS (macOS), btrfs and XF
 | `cp -R` (full copy) | 2m | 14GB |
 | `cp -Rc` / `wt step copy-ignored` | 20s | ~0 |
 
-On ext4 and NTFS, which have no reflink, every file is copied in full; the summary says `(reflinked, no extra disk)` or `(full copy)`.
+On ext4 and NTFS, which have no reflink, every file is copied in full; the summary says `(reflinked, no extra disk)` or `(full copy)`. To skip copying on filesystems without reflinks (or across devices), set `reflink-only = true` in user config, per-project overrides, or `.config/wt.toml` — so a shared `post-start` hook can clone caches on APFS, btrfs, and XFS without writing a full copy on ext4 or NTFS. Files that can't be reflinked individually, such as on a nested mount, are skipped too. To turn it on:
+
+```toml
+# ~/.config/worktrunk/config.toml (or .config/wt.toml)
+[step.copy-ignored]
+reflink-only = true
+```
+
+Override for a single run with `--config-set`:
+
+```console
+$ wt step copy-ignored --config-set step.copy-ignored.reflink-only=true
+```
 
 Reflinks are per file (like `cp -Rc`), so copy time scales with file count.
 
@@ -815,6 +827,8 @@ Locked worktrees, worktrees with uncommitted changes, worktrees containing anoth
 
 Prune removes worktrees concurrently, so hooks that write shared resources must coordinate those writes.
 
+As with `wt remove`, `--no-delete-branch` or `[remove] delete-branch = false` keeps each removed worktree's branch, so integrated branches without a worktree are left alone; `--delete-branch` overrides the config for one run.
+
 ### Min-age guard
 
 Candidates younger than `--min-age` (default: 1 day) are skipped, so a worktree just created from the default branch isn't removed for looking "merged" (its branch points at the same commit). A worktree's age is its creation time; a branch with no worktree takes its age from its reflog. A branch with no reflog, which is common in bare repositories, can look new again after Git maintenance or a branch deletion, and is then skipped until `--min-age` passes.
@@ -858,8 +872,21 @@ Options:
 
           [default: 1d]
 
+      --no-delete-branch
+          Keep branch after removal
+
+      --delete-branch
+          Delete branch after removal (overrides config [remove] delete-branch = false)
+
       --foreground
           Run removal in foreground (block until complete)
+
+      --reap
+          Kill processes started in the worktree [experimental]
+
+          Before removal, terminate processes whose working directory is under the worktree — dev
+          servers, watchers, language servers. Processes holding a controlling terminal (interactive
+          shells, terminal editors) are left alone. Unix only.
 
       --format <FORMAT>
           Output format
@@ -869,6 +896,10 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+
+Automation:
+      --no-hooks
+          Skip hooks
 ```
 
 ## wt step relocate

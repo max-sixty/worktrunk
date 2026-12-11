@@ -290,7 +290,7 @@ fn parse_user_config(
     path: &Path,
     kind: ConfigFileKind,
 ) -> Result<UserConfig, ConfigError> {
-    let migrated = worktrunk::config::migrate_content(contents);
+    let migrated = worktrunk::config::migrate_content(contents, kind);
     let config = toml::from_str::<UserConfig>(&migrated)
         .map_err(|err| ConfigError::Parse(ConfigParseError::new(kind, path, err)))?;
     config.validate()?;
@@ -302,7 +302,7 @@ fn parse_project_config_json(
     path: &Path,
     diagnostics: &mut String,
 ) -> anyhow::Result<Option<serde_json::Value>> {
-    let migrated = worktrunk::config::migrate_content(contents);
+    let migrated = worktrunk::config::migrate_content(contents, ConfigFileKind::Project);
     match toml::from_str::<ProjectConfig>(&migrated) {
         Ok(config) => Ok(Some(serde_json::to_value(config)?)),
         Err(error) => {
@@ -515,7 +515,7 @@ fn render_diagnostics(out: &mut String, repo: Option<&Repository>) -> anyhow::Re
                 .primary_remote()
                 .ok()
                 .and_then(|remote| repo.effective_remote_url(&remote));
-            let host = auth_host(repo, remote_url);
+            let host = auth_host(remote_url);
             let authenticated = installed
                 && match &host {
                     Some(host) => remote_ref::is_authed_for(platform, host)?,
@@ -877,7 +877,7 @@ fn render_project_config(out: &mut String, repo: Option<&Repository>) -> anyhow:
 
     // Match ProjectConfig::load's on-disk then object-store source order.
     let on_disk = repo.project_config_path()?;
-    let (config_path, contents) = match &on_disk {
+    let (config_path, contents, from_object_store) = match &on_disk {
         Some(path) if path.exists() => {
             let source = format!("@ {}", format_path_for_display(path));
             write_heading_and_identifier(out, repo, &source)?;
@@ -888,13 +888,13 @@ fn render_project_config(out: &mut String, repo: Option<&Repository>) -> anyhow:
                     return Ok(true);
                 }
             };
-            (path.clone(), contents)
+            (path.clone(), contents, false)
         }
         _ => match repo.default_branch_project_config_content() {
             Some((object_store_contents, spec)) => {
                 let source = format!("@ {} (from object store)", spec.to_string_lossy());
                 write_heading_and_identifier(out, repo, &source)?;
-                (spec, object_store_contents)
+                (spec, object_store_contents, true)
             }
             None => {
                 let Some(path) = on_disk else {
@@ -932,9 +932,30 @@ fn render_project_config(out: &mut String, repo: Option<&Repository>) -> anyhow:
     ) {
         Ok(result) => {
             if let Some(info) = result.info {
-                out.push_str(&worktrunk::config::format_deprecation_details(
-                    &info, &contents,
-                ));
+                if from_object_store {
+                    // No file on disk for `wt config update` to rewrite: the
+                    // fix is a commit to the default branch's copy.
+                    out.push_str(&worktrunk::config::format_deprecation_warnings(&info));
+                    let branch = repo.default_branch().unwrap_or_default();
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        hint_message(cformat!(
+                            "To apply these updates, commit them to <underline>.config/wt.toml</> on <underline>{branch}</>"
+                        ))
+                    );
+                    let migrated = worktrunk::config::compute_migrated_content(
+                        &contents,
+                        ConfigFileKind::Project,
+                    );
+                    out.push_str(&worktrunk::config::format_migration_diff_block(
+                        &contents, &migrated, "wt.toml",
+                    ));
+                } else {
+                    out.push_str(&worktrunk::config::format_deprecation_details(
+                        &info, &contents,
+                    ));
+                }
                 true
             } else {
                 false

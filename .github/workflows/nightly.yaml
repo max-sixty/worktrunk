@@ -93,7 +93,9 @@ jobs:
     # Every combination of cli/syntax-highlighting/shell-integration-tests/
     # git-wt should compile. Catches regressions in feature gating — including
     # the v0.45.0 case where lib code used a `cli`-gated dependency
-    # unconditionally.
+    # unconditionally. `large-repository-benches` is excluded: it gates only a
+    # bench fixture (`benches/prune.rs`), which neither step builds, so
+    # including it would double every combination for no coverage.
     #
     # Workspace members must use `default-features = false` when depending on
     # worktrunk, or feature unification will mask gating bugs by silently
@@ -127,7 +129,7 @@ jobs:
         save-if: false
 
     - name: Install cargo-hack
-      uses: taiki-e/install-action@v2.90.11
+      uses: taiki-e/install-action@v2.90.16
       with:
         tool: cargo-hack
 
@@ -145,9 +147,9 @@ jobs:
       with:
         version: '0.117.0'
 
-    - run: cargo hack check --feature-powerset --no-dev-deps
+    - run: cargo hack check --feature-powerset --no-dev-deps --exclude-features large-repository-benches
 
-    - run: cargo hack test --feature-powerset
+    - run: cargo hack test --feature-powerset --exclude-features large-repository-benches
 
   full-tests:
     # The full nextest suite on the standard linux/macos/windows matrix —

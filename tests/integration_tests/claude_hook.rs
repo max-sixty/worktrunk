@@ -87,6 +87,30 @@ fn test_claude_hook_markers_follow_project_dir(mut repo: TestRepo) {
     assert_eq!(marker(&repo, &root), "");
 }
 
+/// A turn that ends without `Stop` — on an API error (`StopFailure`) or an
+/// interrupt (`Interrupt`) — still leaves the session waiting on the user.
+#[rstest]
+fn test_claude_hook_non_stop_turn_ends_mark_waiting(repo: TestRepo) {
+    let root = repo.root_path();
+    for payload in [
+        r#"{"hook_event_name":"StopFailure","error":"rate_limit"}"#,
+        r#"{"hook_event_name":"Interrupt","source":"user","reason":"stop","via":"terminal"}"#,
+    ] {
+        run_hook(
+            &repo,
+            root,
+            root,
+            r#"{"hook_event_name":"UserPromptSubmit"}"#,
+        );
+        assert_eq!(marker(&repo, root), "🤖");
+
+        let output = run_hook(&repo, root, root, payload);
+        assert!(output.status.success(), "{payload}: {output:?}");
+        assert!(output.stderr.is_empty(), "{payload}: {output:?}");
+        assert_eq!(marker(&repo, root), "💬", "{payload}");
+    }
+}
+
 /// A marker that can't be set never fails the hook.
 #[rstest]
 fn test_claude_hook_marker_failure_succeeds(repo: TestRepo) {
@@ -99,6 +123,29 @@ fn test_claude_hook_marker_failure_succeeds(repo: TestRepo) {
     );
     assert!(output.status.success());
     assert_eq!(stdout(&output), "");
+}
+
+/// The marker events run as async hooks, so writes from sessions in other
+/// worktrees can overlap and hold `config.lock`. A write that finds the lock
+/// held waits for it rather than dropping the marker. Git 2.56 waits for the
+/// lock itself; turning that off exercises wt's wait, which older Gits rely on.
+#[rstest]
+fn test_claude_hook_marker_waits_for_config_lock(repo: TestRepo) {
+    let root = repo.root_path();
+    repo.run_git(&["config", "core.configLockTimeout", "0"]);
+    let lock = root.join(".git/config.lock");
+    std::fs::write(&lock, "").unwrap();
+    let release = {
+        let lock = lock.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::remove_file(&lock).unwrap();
+        })
+    };
+    let output = run_hook(&repo, root, root, r#"{"hook_event_name":"Stop"}"#);
+    release.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(marker(&repo, root), "💬");
 }
 
 /// A detached worktree has no branch to attach a marker to.
@@ -245,4 +292,48 @@ fn test_claude_hook_worktree_create_resolves_symlink(repo: TestRepo) {
     let printed = Path::new(printed.trim_end());
     let expected = dunce::canonicalize(target.join("agent-task")).unwrap();
     assert_eq!(printed, expected);
+}
+
+/// `WorktreeCreate` creates in the repository of the payload's `cwd`, where
+/// the session is working, not in `CLAUDE_PROJECT_DIR`, where it launched: a
+/// session that launched elsewhere and entered one of this repository's
+/// worktrees creates beside it (#4979).
+#[rstest]
+fn test_claude_hook_worktree_create_follows_cwd(mut repo: TestRepo) {
+    let feature = repo.add_worktree("feature");
+    let launch = repo.home_path().join("launch");
+    std::fs::create_dir_all(&launch).unwrap();
+    let payload = serde_json::json!({
+        "hook_event_name": "WorktreeCreate",
+        "name": "agent-task",
+        "cwd": feature,
+    });
+
+    let created = run_hook(&repo, &feature, &launch, &payload.to_string());
+    assert!(created.status.success(), "{created:?}");
+    let path = stdout(&created);
+    let path = Path::new(path.trim_end());
+    assert!(path.join(".git").exists(), "no worktree at {path:?}");
+    assert!(path.ends_with("repo.agent-task"), "{path:?}");
+}
+
+/// A payload `cwd` in no repository, as after a shell `cd` out of the
+/// repository, falls back to `CLAUDE_PROJECT_DIR` rather than failing (#3453).
+#[rstest]
+fn test_claude_hook_worktree_create_cwd_outside_repo(repo: TestRepo) {
+    let root = repo.root_path().to_path_buf();
+    let outside = repo.home_path().join("papers");
+    std::fs::create_dir_all(&outside).unwrap();
+    let payload = serde_json::json!({
+        "hook_event_name": "WorktreeCreate",
+        "name": "agent-task",
+        "cwd": outside,
+    });
+
+    let created = run_hook(&repo, &outside, &root, &payload.to_string());
+    assert!(created.status.success(), "{created:?}");
+    let path = stdout(&created);
+    let path = Path::new(path.trim_end());
+    assert!(path.join(".git").exists(), "no worktree at {path:?}");
+    assert!(path.ends_with("repo.agent-task"), "{path:?}");
 }

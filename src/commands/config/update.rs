@@ -44,7 +44,7 @@ impl UpdateCandidate {
     /// in-place update and `--output` — and fails before the preview asks for
     /// confirmation.
     fn new(config_path: PathBuf, original: String, info: DeprecationInfo) -> anyhow::Result<Self> {
-        let migrated = compute_migrated_content(&original);
+        let migrated = compute_migrated_content(&original, info.kind);
         ensure_config_parses(&migrated)
             .with_context(|| format!("Failed to migrate {}", info.label().to_lowercase()))?;
         Ok(Self {

@@ -28,47 +28,81 @@ use super::command_executor::{
     CommandContext, FailureStrategy, PreparedStep, prepare_steps, render_template_preview,
 };
 use super::context::CommandEnv;
-use super::hook_filter::selected_hook_configs;
-use super::hooks::{HookAnnouncer, prepare_and_check, run_hooks_foreground};
+use super::hook_filter::{ParsedFilter, selected_hook_configs};
+use super::hooks::{HookAnnouncer, prepare_selected, run_hooks_foreground};
 use super::project_config::command_label;
 use super::template_vars::TemplateVars;
 use worktrunk::config::HookSource;
 
-fn run_post_hook(
-    ctx: &CommandContext,
-    foreground: Option<bool>,
+/// Validate that every named filter matches at least one configured command in
+/// its source scope.
+///
+/// Bare source filters (`user:`, `project:`) match zero commands without error;
+/// named filters must each match, even when another filter in the same
+/// invocation matched.
+fn check_missing_named_filters(
+    name_filters: &[String],
     user_config: Option<&CommandConfig>,
     project_config: Option<&CommandConfig>,
-    hook_type: HookType,
-    extra_vars: &[(&str, &str)],
-    name_filters: &[String],
 ) -> anyhow::Result<()> {
-    // --foreground is for debugging; default is background.
-    if foreground.unwrap_or(false) {
-        return run_hooks_foreground(
-            ctx,
-            user_config,
-            project_config,
-            hook_type,
-            extra_vars,
-            name_filters,
-            FailureStrategy::Warn,
-        )
-        .map(drop);
+    let missing: Vec<(&str, ParsedFilter<'_>)> = name_filters
+        .iter()
+        .filter_map(|raw| {
+            let filter = ParsedFilter::parse(raw);
+            (!filter.name.is_empty()
+                && selected_hook_configs(user_config, project_config, std::slice::from_ref(raw))
+                    .is_empty())
+            .then_some((raw.as_str(), filter))
+        })
+        .collect();
+
+    if missing.is_empty() {
+        return Ok(());
     }
 
-    // Each source runs independently, including when names are filtered.
-    let mut announcer = HookAnnouncer::new(ctx.repo, false);
-    let steps = prepare_and_check(
-        ctx,
-        user_config,
-        project_config,
-        hook_type,
-        extra_vars,
-        name_filters,
-    )?;
-    announcer.add_steps(ctx, hook_type, None, steps);
-    announcer.flush()
+    let mut available = Vec::new();
+    for (source, config) in [
+        (HookSource::User, user_config),
+        (HookSource::Project, project_config),
+    ] {
+        let Some(config) = config else { continue };
+        // Include this source if any missing filter targets it
+        if !missing.iter().any(|(_, f)| f.matches_source(source)) {
+            continue;
+        }
+        available.extend(config.commands().filter_map(|c| {
+            c.name
+                .as_deref()
+                .map(|name| source.command_label(Some(name)))
+        }));
+    }
+
+    Err(worktrunk::git::GitError::HookCommandNotFound {
+        name: missing
+            .iter()
+            .map(|(raw, _)| *raw)
+            .collect::<Vec<_>>()
+            .join(", "),
+        available,
+    }
+    .into())
+}
+
+/// Format the warning when an unfiltered or bare-source `wt hook <type>`
+/// selection matches no configured hooks.
+fn empty_hook_selection_warning(hook_type: HookType, name_filters: &[String]) -> String {
+    let parsed: Vec<_> = name_filters
+        .iter()
+        .map(|f| ParsedFilter::parse(f))
+        .collect();
+    let source = parsed
+        .first()
+        .and_then(|f| f.source)
+        .filter(|&s| parsed.iter().all(|f| f.source == Some(s)));
+    match source {
+        Some(source) => format!("No {source} {hook_type} hooks configured"),
+        None => format!("No {hook_type} hooks configured"),
+    }
 }
 
 /// Build best-effort directional vars for manual `wt hook` invocation.
@@ -212,6 +246,23 @@ pub fn run_hook(
     // Load project config (optional - user hooks can run without project config)
     let project_config = repo.load_project_config()?;
 
+    // Get effective user hooks (global + per-project merged)
+    let user_hooks = ctx.config.hooks(ctx.project_id().as_ref());
+    let user_config = user_hooks.get(hook_type);
+    let proj_config = project_config.as_ref().and_then(|c| c.hooks.get(hook_type));
+
+    // Validate filters and select before approval, template parsing, or the
+    // default-branch lookup so typos fail cleanly without prompting.
+    check_missing_named_filters(name_filters, user_config, proj_config)?;
+    let selected = selected_hook_configs(user_config, proj_config, name_filters);
+    if selected.is_empty() {
+        eprintln!(
+            "{}",
+            warning_message(empty_hook_selection_warning(hook_type, name_filters))
+        );
+        return Ok(());
+    }
+
     if !dry_run {
         // "Approve at the Gate": approve project hooks upfront
         // Pass name_filters to only approve the targeted hooks, not all hooks of this type
@@ -223,24 +274,8 @@ pub fn run_hook(
         }
     }
 
-    // Get effective user hooks (global + per-project merged)
-    let user_hooks = ctx.config.hooks(ctx.project_id().as_ref());
-    let user_config = user_hooks.get(hook_type);
-    let proj_config = project_config.as_ref().and_then(|c| c.hooks.get(hook_type));
-    // No hooks configured: warn and exit successfully. Running hooks that
-    // don't exist is a no-op, so scripts can invoke `wt hook <type>`
-    // unconditionally without special-casing empty configuration.
-    if user_config.is_none() && proj_config.is_none() {
-        eprintln!(
-            "{}",
-            warning_message(format!("No {hook_type} hooks configured"))
-        );
-        return Ok(());
-    }
-
     // Smart-route shorthand: bind when the template references the key,
     // forward otherwise. Mirrors `AliasOptions::parse` for the alias path.
-    let selected = selected_hook_configs(user_config, proj_config, name_filters);
     let referenced = referenced_vars_union(&selected, hook_type)?;
     let mut bindings: Vec<(String, String)> = Vec::new();
     let mut args: Vec<String> = Vec::new();
@@ -267,7 +302,7 @@ pub fn run_hook(
         bindings.extend(explicit_vars.iter().cloned());
     }
 
-    let custom_vars_refs: Vec<(&str, &str)> = bindings
+    let mut custom_vars_refs: Vec<(&str, &str)> = bindings
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
@@ -279,21 +314,14 @@ pub fn run_hook(
     // `run_alias` at `src/commands/alias.rs`.
     let args_json = serde_json::to_string(&args).context("Failed to encode forwarded args")?;
     let template_vars = build_manual_hook_template_vars(&ctx, hook_type);
-    let mut extra_vars = template_vars.as_extra_vars();
-    extra_vars.extend(custom_vars_refs.iter().copied());
+    let extra_vars = template_vars.as_extra_vars();
     // Empty sequence when nothing was forwarded.
-    extra_vars.push((ALIAS_ARGS_KEY, &args_json));
+    custom_vars_refs.push((ALIAS_ARGS_KEY, &args_json));
+    let ctx = ctx.with_template_overrides(&custom_vars_refs);
+
+    let steps = prepare_selected(&selected, &ctx, &extra_vars, hook_type)?;
 
     if dry_run {
-        let steps = prepare_and_check(
-            &ctx,
-            user_config,
-            proj_config,
-            hook_type,
-            &extra_vars,
-            name_filters,
-        )?;
-
         for sourced in steps {
             for cmd in sourced.step.into_commands() {
                 let preview =
@@ -314,28 +342,17 @@ pub fn run_hook(
         return Ok(());
     }
 
-    // pre-* hooks block (fail-fast); post-* hooks default to background.
+    // pre-* hooks block (fail-fast); post-* hooks default to background
+    // (`--foreground` runs them inline with warn-on-failure for debugging).
     if hook_type.is_pre() {
-        run_hooks_foreground(
-            &ctx,
-            user_config,
-            proj_config,
-            hook_type,
-            &extra_vars,
-            name_filters,
-            FailureStrategy::FailFast,
-        )
-        .map(drop)
+        run_hooks_foreground(&ctx, steps, hook_type, FailureStrategy::FailFast).map(drop)
+    } else if foreground.unwrap_or(false) {
+        run_hooks_foreground(&ctx, steps, hook_type, FailureStrategy::Warn).map(drop)
     } else {
-        run_post_hook(
-            &ctx,
-            foreground,
-            user_config,
-            proj_config,
-            hook_type,
-            &extra_vars,
-            name_filters,
-        )
+        // Each source runs independently, including when names are filtered.
+        let mut announcer = HookAnnouncer::new(ctx.repo, false);
+        announcer.add_steps(&ctx, hook_type, None, steps);
+        announcer.flush()
     }
 }
 

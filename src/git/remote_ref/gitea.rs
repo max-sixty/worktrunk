@@ -257,7 +257,6 @@ pub(super) fn fetch_pr_info(pr_number: u32, repo: &Repository) -> anyhow::Result
         fork_push_url,
         platform_data: PlatformData::Gitea {
             head_owner: head_repo.owner.login,
-            head_repo: head_repo.name,
             base_owner: base_repo.owner.login,
             base_repo: base_repo.name,
             base_clone_url: base_repo.clone_url,

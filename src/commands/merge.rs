@@ -258,19 +258,8 @@ fn merge_in(
     // to this branch, so refuse up front with the real reason rather than
     // failing late in the push step. Local-only check — no fetch.
     if let Some(upstream) = repo.span_upstream(&target_branch)? {
-        let target_sha = repo
-            .run_command(&[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("refs/heads/{target_branch}"),
-            ])?
-            .trim()
-            .to_string();
-        let upstream_sha = repo
-            .run_command(&["rev-parse", "--verify", "--end-of-options", &upstream])?
-            .trim()
-            .to_string();
+        let target_sha = repo.rev_parse_commit(&format!("refs/heads/{target_branch}"))?;
+        let upstream_sha = repo.rev_parse_commit(&upstream)?;
         if repo.is_ancestor_by_sha(&target_sha, &upstream_sha)? {
             let carried = repo.count_commits(&target_branch, &upstream)?;
             let (commit_text, pronoun) = if carried == 1 {
@@ -305,8 +294,8 @@ fn merge_in(
     };
 
     // Quick check for command approval: will removal be attempted?
-    // The authoritative guard is prepare_merge_removal (shared with wt remove),
-    // but we need a lightweight answer here to decide whether to include
+    // The authoritative guards are in `finish_after_merge`, which shares
+    // `wt remove`'s checks, but we need a lightweight answer here to decide whether to include
     // pre-remove/post-remove hooks in the batch approval prompt.
     let on_target = current_branch == target_branch;
     let remove_requested = remove && !on_target;
@@ -471,10 +460,7 @@ fn merge_in(
             // above. Merge commits in that graph are valid as long as the target
             // can fast-forward to the final tip.
             let target_ref = format!("refs/heads/{target_branch}");
-            let target_sha = repo
-                .run_command(&["rev-parse", "--verify", "--end-of-options", &target_ref])?
-                .trim()
-                .to_string();
+            let target_sha = repo.rev_parse_commit(&target_ref)?;
             let source_sha = current_wt
                 .run_command(&["rev-parse", "--verify", "HEAD"])?
                 .trim()

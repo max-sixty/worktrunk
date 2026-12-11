@@ -104,7 +104,7 @@
 # timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables
 #
 # `columns` selects and orders the columns the `wt list` table and the `wt switch`
-# picker render; `--format json` ignores it and always emits every field. Omit it
+# picker render; `--format json` ignores it. Omit it
 # for the default set. It is meant to drive a per-invocation
 # alias (https://worktrunk.dev/extending/#aliases) (`wt --config-set 'list.columns=[…]' list`),
 # giving a named view without disturbing the default `wt list`. A static setting
@@ -117,7 +117,7 @@
 # - `status` — Git status symbols, plus any user-defined status
 # - `working-diff` — Uncommitted line changes against `HEAD`, including untracked files (header `@±`)
 # - `ahead-behind` — Commits ahead of and behind the default branch (header `^↕`)
-# - `branch-diff` — Line changes against the default branch (header `^…±`)
+# - `branch-diff` — Lines merging into the default branch would add and delete (header `^…±`)
 # - `summary` — An LLM-generated summary of the branch
 # - `upstream` — Commits ahead of and behind the upstream tracking branch (header `Remote⇅`)
 # - `ci` — CI status of the head commit
@@ -195,7 +195,7 @@
 #
 # ### Remove
 #
-# Persistent flag values for `wt remove`. Override on command line as needed.
+# Persistent flag values for `wt remove` and `wt step prune`. Override on command line as needed.
 #
 # [remove]
 # delete-branch = true   # Delete branch after removal (--no-delete-branch to keep)
@@ -212,9 +212,10 @@
 # ### Step
 #
 # [step.copy-ignored]
-# exclude = []   # Additional excludes (e.g., [".cache/", ".turbo/"])
+# exclude = []           # Additional excludes (e.g., [".cache/", ".turbo/"])
+# reflink-only = false   # Skip copying when copy-on-write reflinks are not supported
 #
-# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined.
+# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.
 #
 # ### User aliases
 #
@@ -259,15 +260,14 @@
 #
 # Entries in `approvals.toml` match the same way, so a hand-written pattern entry approves its commands for every repository it covers.
 #
-# #### Forge platform and hostname
+# #### Forge platform per host
 #
 # `forge` names the forge for the matched repositories — the user-level counterpart of the project config's forge platform (https://worktrunk.dev/config/#forge-platform) block, for a self-hosted host whose name carries no `github`, `gitlab`, or `gitea` for detection to read.
 #
 # [projects."git.company.example/*"]
-# forge.platform = "gitlab"                    # or "github", "gitea" (experimental), "azure-devops" (experimental)
-# forge.hostname = "api.git.company.example"   # API host, when the remote's own host isn't it
+# forge.platform = "gitlab"  # or "github", "gitea" (experimental), "azure-devops" (experimental)
 #
-# A repository's own `[forge]` block still wins over any entry here, field by field.
+# A repository's own `[forge]` block still wins over any entry here.
 #
 # Hooks support all three hook forms (https://worktrunk.dev/hook/#hook-forms). A table runs multiple commands concurrently; an array-of-tables pipeline runs steps in sequence:
 #

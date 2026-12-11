@@ -37,7 +37,7 @@ pub struct ProjectListConfig {
     pub url: Option<String>,
 }
 
-/// Project-level CI configuration.
+/// Project-level CI configuration. Deprecated: use `[forge]` instead.
 ///
 /// Names the CI platform explicitly, for repos where URL-based detection can't
 /// determine it (e.g., GitHub Enterprise or self-hosted GitLab with custom
@@ -67,7 +67,6 @@ pub struct ProjectCiConfig {
 /// they prefer).
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, JsonSchema)]
 pub struct ProjectCommitConfig {
-    /// Commit message generation settings shared across the team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<ProjectCommitGenerationConfig>,
 }
@@ -100,8 +99,7 @@ pub struct ProjectCommitGenerationConfig {
 ///
 /// ```toml
 /// [forge]
-/// platform = "github"              # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
-/// hostname = "github.example.com"  # API hostname for GHE / self-hosted GitLab
+/// platform = "github"  # or "gitlab", "gitea" (experimental), "azure-devops" (experimental)
 /// ```
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, JsonSchema)]
 pub struct ProjectForgeConfig {
@@ -113,21 +111,6 @@ pub struct ProjectForgeConfig {
     /// `glab`, `tea`, or `az`).
     #[serde(default)]
     pub platform: Option<String>,
-
-    /// API hostname for GitHub Enterprise or self-hosted GitLab.
-    ///
-    /// Only needed when the remote URL uses an SSH host alias that doesn't
-    /// resolve to the real API hostname. For standard github.com/gitlab.com
-    /// setups, this is not needed.
-    #[serde(default)]
-    pub hostname: Option<String>,
-}
-
-impl ProjectListConfig {
-    /// Returns true if any list configuration is set.
-    pub fn is_configured(&self) -> bool {
-        self.url.is_some()
-    }
 }
 
 impl ProjectConfig {
@@ -137,11 +120,6 @@ impl ProjectConfig {
             .platform
             .as_deref()
             .or(self.ci.platform.as_deref())
-    }
-
-    /// Get the forge API hostname if configured.
-    pub fn forge_hostname(&self) -> Option<&str> {
-        self.forge.hostname.as_deref()
     }
 
     /// Get `wt step copy-ignored` configuration if configured.
@@ -200,23 +178,18 @@ pub struct ProjectConfig {
     #[serde(flatten, default)]
     pub hooks: HooksConfig,
 
-    /// Configuration for `wt list` output
     #[serde(default, skip_serializing_if = "is_default")]
     pub list: ProjectListConfig,
 
-    /// CI configuration (platform). Deprecated: use `[forge]` instead.
     #[serde(default, skip_serializing_if = "is_default")]
     pub ci: ProjectCiConfig,
 
-    /// Forge configuration (platform, API hostname)
     #[serde(default, skip_serializing_if = "is_default")]
     pub forge: ProjectForgeConfig,
 
-    /// Project-wide commit message settings (shared across teammates)
     #[serde(default, skip_serializing_if = "is_default")]
     pub commit: ProjectCommitConfig,
 
-    /// Configuration for `wt step` subcommands.
     #[serde(default, skip_serializing_if = "is_default")]
     pub step: StepConfig,
 
@@ -249,7 +222,7 @@ impl ProjectConfig {
     /// via [`crate::git::Repository::warn_if_project_config_unloadable`]) can
     /// split the file it names from the parser's complaint.
     pub fn load(repo: &crate::git::Repository, write_hints: bool) -> anyhow::Result<Option<Self>> {
-        let (contents, config_path) = match repo
+        let (contents, config_path, on_disk) = match repo
             .project_config_path()
             .map_err(|e| ConfigError::Message(format!("Failed to get config path: {}", e)))?
         {
@@ -262,7 +235,7 @@ impl ProjectConfig {
                         crate::path::format_path_for_display(&path)
                     ))
                 })?;
-                (contents, path)
+                (contents, path, true)
             }
             // No config resolved on disk. In a bare layout with the default
             // branch checked out in no worktree, the parked primary worktree's
@@ -271,20 +244,21 @@ impl ProjectConfig {
             // config and every project hook (#3461). `config_path` is then a
             // display-only revision spec, used only for diagnostics.
             _ => match repo.default_branch_project_config_content() {
-                Some((contents, display_path)) => (contents, display_path),
+                Some((contents, display_path)) => (contents, display_path, false),
                 None => return Ok(None),
             },
         };
 
         // Check for deprecated patterns. They are actionable only from the main
-        // worktree, where `wt config update` rewrites the file.
+        // worktree, where `wt config update` rewrites the file — and only when
+        // there is a file: the object-store copy above has none to rewrite.
         // emit_inline_warnings=true: print per-kind warnings inline during config load
-        let is_main_worktree = !repo.current_worktree().is_linked().unwrap_or(true);
+        let actionable = on_disk && !repo.current_worktree().is_linked().unwrap_or(true);
         let repo_for_hints = if write_hints { Some(repo) } else { None };
         let migrated = super::deprecation::check_and_migrate(
             &config_path,
             &contents,
-            is_main_worktree,
+            actionable,
             super::ConfigFileKind::Project,
             repo_for_hints,
             true, // emit_inline_warnings
@@ -294,10 +268,10 @@ impl ProjectConfig {
 
         // Warn about unknown fields, from every worktree. Unlike the
         // deprecation channel above — whose message points at `wt config
-        // update`, which needs the primary worktree — this one just reports
+        // update`, which needs the main worktree — this one just reports
         // that a key is being ignored, and its fix (edit the tracked file, or
         // move the key to user config) is available from any worktree. Gating
-        // it on the primary hid it from the commands the keys govern: `wt
+        // it on the main worktree hid it from the commands the keys govern: `wt
         // merge` runs from the feature worktree, so a project `[merge]`
         // section was silently dropped with nothing said (#4144).
         //
@@ -377,7 +351,6 @@ url = "http://localhost:{{ branch | hash_port }}"
             config.list.url.as_deref(),
             Some("http://localhost:{{ branch | hash_port }}")
         );
-        assert!(config.list.is_configured());
     }
 
     #[test]
@@ -387,7 +360,6 @@ url = "http://localhost:{{ branch | hash_port }}"
 "#;
         let config: ProjectConfig = toml::from_str(contents).unwrap();
         assert!(config.list.url.is_none());
-        assert!(!config.list.is_configured());
     }
 
     #[test]
@@ -395,12 +367,15 @@ url = "http://localhost:{{ branch | hash_port }}"
         let contents = r#"
 [step.copy-ignored]
 exclude = [".conductor/", ".entire/"]
+reflink-only = true
 "#;
         let config: ProjectConfig = toml::from_str(contents).unwrap();
+        let copy_ignored = config.copy_ignored().unwrap();
         assert_eq!(
-            config.copy_ignored().unwrap().exclude,
+            copy_ignored.exclude,
             vec![".conductor/".to_string(), ".entire/".to_string()]
         );
+        assert!(copy_ignored.reflink_only());
     }
 
     // ============================================================================
@@ -454,19 +429,6 @@ platform = "github"
 "#;
         let config: ProjectConfig = toml::from_str(contents).unwrap();
         assert_eq!(config.forge_platform(), Some("github"));
-        assert!(config.forge_hostname().is_none());
-    }
-
-    #[test]
-    fn test_deserialize_forge_hostname() {
-        let contents = r#"
-[forge]
-platform = "github"
-hostname = "github.example.com"
-"#;
-        let config: ProjectConfig = toml::from_str(contents).unwrap();
-        assert_eq!(config.forge_platform(), Some("github"));
-        assert_eq!(config.forge_hostname(), Some("github.example.com"));
     }
 
     #[test]
@@ -499,7 +461,6 @@ platform = "github"
     fn test_forge_config_default() {
         let config = ProjectForgeConfig::default();
         assert!(config.platform.is_none());
-        assert!(config.hostname.is_none());
     }
 
     // ============================================================================

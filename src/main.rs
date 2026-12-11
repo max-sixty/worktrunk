@@ -375,9 +375,9 @@ fn handle_step_command(
         StepCommand::Prune {
             dry_run,
             min_age,
-            foreground,
+            removal,
             format,
-        } => step_prune(dry_run, yes, &min_age, foreground, format),
+        } => step_prune(dry_run, yes, &min_age, &removal, format),
         StepCommand::Relocate {
             branches,
             dry_run,
@@ -557,16 +557,14 @@ fn handle_config_shell_command(action: ConfigShellCommand, yes: bool) -> anyhow:
                     // Show skipped shells first so user knows what was tried
                     if scan_result.configured.is_empty() {
                         crate::output::print_skipped_shells(&scan_result.skipped);
-                        if !scan_result.failures.is_empty() {
-                            return Err(anyhow::anyhow!(scan_result.failures.join("\n")));
+                        if scan_result.failures.is_empty() {
+                            return Err(worktrunk::git::GitError::Other {
+                                message: "No shell config files found".into(),
+                            }
+                            .into());
                         }
-                        return Err(worktrunk::git::GitError::Other {
-                            message: "No shell config files found".into(),
-                        }
-                        .into());
-                    }
-                    // For --dry-run, preview was already shown by handler.
-                    if !dry_run {
+                    } else if !dry_run {
+                        // For --dry-run, preview was already shown by handler.
                         crate::output::print_shell_install_result(&scan_result, &cmd);
                     }
                     if !scan_result.failures.is_empty() {
@@ -685,6 +683,7 @@ fn handle_list_command(args: ListArgs) -> anyhow::Result<()> {
                 args.branches,
                 args.remotes,
                 args.full,
+                args.minimal,
                 flag_pair(args.progressive, args.no_progressive),
             )
         }
@@ -703,6 +702,8 @@ fn handle_select_command(branches: bool, remotes: bool) -> anyhow::Result<()> {
         SwitchFormat::Text,
         None,
         &[],
+        true,
+        false,
     )
 }
 
@@ -752,13 +753,18 @@ fn parse_cli() -> Cli {
         config_overrides,
         alias_help_context,
         subcommand,
+        passthrough_index,
         ..
     } = parse_early_globals(std::env::args_os());
     apply_global_options(directory, config, config_overrides);
 
     // Handle --help with pager before clap processes it.
     // Exits the process on a help/version/doc request; otherwise returns.
-    help::maybe_handle_help_with_pager(alias_help_context, subcommand.as_deref());
+    help::maybe_handle_help_with_pager(
+        alias_help_context,
+        subcommand.as_deref(),
+        passthrough_index,
+    );
 
     let cmd = cli::build_command();
     let matches = cmd
@@ -805,6 +811,9 @@ struct EarlyGlobals {
     subcommand: Option<String>,
     /// Offset of an external command after clap has consumed global options.
     external_subcommand_index: Option<usize>,
+    /// Offset of the first word wt doesn't parse itself: an external command's
+    /// name at the top level or under `step`, where step aliases arrive.
+    passthrough_index: Option<usize>,
     /// The parsed hook subcommand, excluding option values and command filters.
     hook_type: Option<worktrunk::git::HookType>,
 }
@@ -831,14 +840,24 @@ fn parse_early_globals(args: impl IntoIterator<Item = std::ffi::OsString>) -> Ea
     let Ok(matches) = cmd.try_get_matches_from_mut(&args) else {
         return EarlyGlobals::default();
     };
-    let external_subcommand_index = matches.subcommand().and_then(|(name, sub)| {
-        if cmd.find_subcommand(name).is_some() {
-            return None;
-        }
-        // Clap leaves every word after an external command unparsed, so its
-        // raw tail locates the name without scanning global flags ourselves.
-        let tail_len = sub.get_raw("").map_or(0, |args| args.len());
-        args.len().checked_sub(tail_len + 1)
+    let external_index = |cmd: &clap::Command, matches: &clap::ArgMatches| {
+        matches.subcommand().and_then(|(name, sub)| {
+            if cmd.find_subcommand(name).is_some() {
+                return None;
+            }
+            // Clap leaves every word after an external command unparsed, so its
+            // raw tail locates the name without scanning global flags ourselves.
+            let tail_len = sub.get_raw("").map_or(0, |args| args.len());
+            args.len().checked_sub(tail_len + 1)
+        })
+    };
+    let external_subcommand_index = external_index(&cmd, &matches);
+    // `wt step <alias>` arrives through step's own external-subcommand arm.
+    let passthrough_index = external_subcommand_index.or_else(|| {
+        external_index(
+            cmd.find_subcommand("step")?,
+            matches.subcommand_matches("step")?,
+        )
     });
     let directory = matches.get_one::<std::path::PathBuf>("directory").cloned();
     let config = matches.get_one::<std::path::PathBuf>("config").cloned();
@@ -862,6 +881,7 @@ fn parse_early_globals(args: impl IntoIterator<Item = std::ffi::OsString>) -> Ea
         alias_help_context,
         subcommand: matches.subcommand_name().map(str::to_owned),
         external_subcommand_index,
+        passthrough_index,
         hook_type: matches
             .subcommand_matches("hook")
             .and_then(|hook| hook.subcommand_name())

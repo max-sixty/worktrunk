@@ -329,20 +329,6 @@ mod tests {
     }
 
     #[test]
-    fn test_line_diff_from_shortstat() {
-        let output = " 5 files changed, 100 insertions(+), 50 deletions(-)";
-        let diff = LineDiff::from_shortstat(output);
-        assert_eq!(diff.added, 100);
-        assert_eq!(diff.deleted, 50);
-    }
-
-    #[test]
-    fn test_line_diff_from_shortstat_empty() {
-        let diff = LineDiff::from_shortstat("");
-        assert!(diff.is_empty());
-    }
-
-    #[test]
     fn test_diff_stats_from_shortstat() {
         let output = " 3 files changed, 45 insertions(+), 12 deletions(-)";
         let stats = DiffStats::from_shortstat(output);

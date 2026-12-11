@@ -731,6 +731,7 @@ fn run_alias(
                     name: cmd.name.clone(),
                     template: cmd.template.clone(),
                     context: context_map.clone(),
+                    hook_head: None,
                     template_name: alias_name.clone(),
                     label: alias_name.clone(),
                 })
@@ -921,7 +922,8 @@ fn load_project_aliases_silent(repo: &Repository) -> Option<BTreeMap<String, Com
         return None;
     }
     let contents = std::fs::read_to_string(&path).ok()?;
-    let migrated = worktrunk::config::migrate_content(&contents);
+    let migrated =
+        worktrunk::config::migrate_content(&contents, worktrunk::config::ConfigFileKind::Project);
     let config: ProjectConfig = toml::from_str(&migrated).ok()?;
     Some(config.aliases)
 }

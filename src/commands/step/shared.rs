@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use ignore::gitignore::GitignoreBuilder;
 use worktrunk::config::CopyIgnoredConfig;
-use worktrunk::git::Repository;
+use worktrunk::git::{Repository, git_path_from_bytes};
 use worktrunk::path::format_path_for_display;
 use worktrunk::shell_exec::Cmd;
 use worktrunk::styling::{format_bash_with_gutter, format_heading, format_with_gutter};
@@ -78,9 +78,14 @@ fn default_copy_ignored_excludes() -> Vec<String> {
 
 /// Resolve the full copy-ignored config by merging built-in defaults, project
 /// config (`.config/wt.toml`), and user config (global + per-project overrides).
+///
+/// `exclude` lists are unioned across all layers. For `reflink-only`, user
+/// config (including per-project entries, `WORKTRUNK_*` env vars, and
+/// `--config-set`) overrides project config, defaulting to `false`.
 pub(super) fn resolve_copy_ignored_config(repo: &Repository) -> anyhow::Result<CopyIgnoredConfig> {
     let mut config = CopyIgnoredConfig {
         exclude: default_copy_ignored_excludes(),
+        reflink_only: None,
     };
     let user_config = repo.user_config();
     // No `.context()`: `project_config()` already wraps the load failure with
@@ -360,24 +365,12 @@ fn list_ignored_entries(
                 Some(relative) => (relative, true),
                 None => (entry, false),
             };
-            (worktree_path.join(path_from_git_bytes(relative)), is_dir)
+            Ok((worktree_path.join(git_path_from_bytes(relative)?), is_dir))
         })
-        .collect();
+        .collect::<std::io::Result<_>>()
+        .context("git ls-files returned a path that isn't valid on this platform")?;
 
     Ok(entries)
-}
-
-#[cfg(unix)]
-fn path_from_git_bytes(bytes: &[u8]) -> PathBuf {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
-
-    OsString::from_vec(bytes.to_vec()).into()
-}
-
-#[cfg(not(unix))]
-fn path_from_git_bytes(bytes: &[u8]) -> PathBuf {
-    String::from_utf8_lossy(bytes).into_owned().into()
 }
 
 #[cfg(test)]

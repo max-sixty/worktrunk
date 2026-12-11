@@ -292,13 +292,13 @@ fn fetch_ref_info(
     forge: ForgeKind,
     number: u32,
     repo: &Repository,
-    url_host: Option<&str>,
+    pr_url_arg: Option<&str>,
 ) -> anyhow::Result<RemoteRefInfo> {
     let _watchdog = worktrunk::progress::Watchdog::start(
         &format!("the {} lookup", forge.ref_type().name()),
         None,
     );
-    remote_ref::fetch_info(forge, number, repo, url_host)
+    remote_ref::fetch_info(forge, number, repo, pr_url_arg)
 }
 
 /// Resolve a remote ref (PR or MR) through the selected forge.
@@ -307,7 +307,7 @@ fn resolve_remote_ref(
     forge: ForgeKind,
     number: u32,
     create: bool,
-    url_host: Option<&str>,
+    pr_url_arg: Option<&str>,
 ) -> anyhow::Result<ResolvedTarget> {
     let ref_type = forge.ref_type();
     let symbol = ref_type.symbol();
@@ -318,7 +318,7 @@ fn resolve_remote_ref(
         progress_message(cformat!("Fetching {} {symbol}{number}...", ref_type.name()))
     );
 
-    let info = fetch_ref_info(forge, number, repo, url_host)?;
+    let info = fetch_ref_info(forge, number, repo, pr_url_arg)?;
 
     // Display context with URL (as gutter under fetch progress)
     eprintln!("{}", format_with_gutter(&format_ref_context(&info), None));
@@ -548,8 +548,10 @@ fn parse_ref_shortcut(input: &str) -> Option<(RefType, u32, Option<String>)> {
         .strip_prefix("pr:")
         .and_then(|s| s.parse::<u32>().ok())
     {
-        // Only a GitHub `/pull/N` URL names a host; literal `pr:N` doesn't.
-        return Some((RefType::Pr, number, remote_ref::github_pull_url_host(input)));
+        // A GitHub `/pull/N` URL goes to `gh` whole, so it names the
+        // repository; literal `pr:N` leaves that to `gh`.
+        let pr_url_arg = remote_ref::github_pull_url_repo(input).map(|_| input.trim().to_string());
+        return Some((RefType::Pr, number, pr_url_arg));
     }
     if let Some(number) = shortcut
         .strip_prefix("mr:")
@@ -580,12 +582,15 @@ fn resolve_base_ref(
     repo: &Repository,
     base: &str,
 ) -> anyhow::Result<(String, Option<(String, String)>)> {
-    if let Some((ref_type, number, url_host)) = parse_ref_shortcut(base) {
+    if let Some((ref_type, number, pr_url_arg)) = parse_ref_shortcut(base) {
+        // Fail closed on a malformed project config, as
+        // `resolve_ref_shortcut_target` does: `forge.platform` lives there.
+        repo.project_config()?;
         let forge = match ref_type {
             RefType::Pr => choose_pr_forge(repo)?,
             RefType::Mr => ForgeKind::GitLab,
         };
-        return resolve_remote_ref_as_base(repo, forge, number, url_host.as_deref());
+        return resolve_remote_ref_as_base(repo, forge, number, pr_url_arg.as_deref());
     }
 
     let selector = repo.expand_selector(base)?;
@@ -617,7 +622,7 @@ fn resolve_remote_ref_as_base(
     repo: &Repository,
     forge: ForgeKind,
     number: u32,
-    url_host: Option<&str>,
+    pr_url_arg: Option<&str>,
 ) -> anyhow::Result<(String, Option<(String, String)>)> {
     let ref_type = forge.ref_type();
     let symbol = ref_type.symbol();
@@ -630,7 +635,7 @@ fn resolve_remote_ref_as_base(
         ))
     );
 
-    let info = fetch_ref_info(forge, number, repo, url_host)?;
+    let info = fetch_ref_info(forge, number, repo, pr_url_arg)?;
     eprintln!("{}", format_with_gutter(&format_ref_context(&info), None));
 
     if !info.is_cross_repo {
@@ -682,7 +687,7 @@ fn resolve_ref_shortcut_target(
 ) -> anyhow::Result<Option<ResolvedTarget>> {
     // `pr:N` dispatches to GitHub, Gitea, or Azure DevOps based on remotes;
     // `mr:N` to GitLab. Forge PR/MR web URLs normalise to the same shortcuts.
-    let Some((ref_type, number, url_host)) = parse_ref_shortcut(branch) else {
+    let Some((ref_type, number, pr_url_arg)) = parse_ref_shortcut(branch) else {
         return Ok(None);
     };
     // Fail closed on a malformed project config before choosing a forge:
@@ -700,7 +705,7 @@ fn resolve_ref_shortcut_target(
         RefType::Pr => choose_pr_forge(repo)?,
         RefType::Mr => ForgeKind::GitLab,
     };
-    resolve_remote_ref(repo, forge, number, create, url_host.as_deref()).map(Some)
+    resolve_remote_ref(repo, forge, number, create, pr_url_arg.as_deref()).map(Some)
 }
 
 /// Decide how a new worktree for `branch` gets created, validating
@@ -1162,8 +1167,11 @@ fn execute_switch(
             branch,
             new_previous,
         } => {
+            // Compare the worktree containing the cwd, so running from a
+            // subdirectory of the target counts as already being there.
             let already_at_worktree = std::env::current_dir()
                 .ok()
+                .and_then(|current| repo.worktree_at(current).root().ok())
                 .is_some_and(|current| same_worktree_path(&current, &path));
 
             // Only update switch history when actually switching worktrees.
@@ -1886,11 +1894,12 @@ fn capture_switch_source(repo: &Repository, is_recovered: bool) -> (String, Stri
 /// its own copy of that call.
 ///
 /// The picker-vs-argument differences are field values, not separate code: the
-/// picker passes `verify: true`, `yes: false`, `suggestion_ctx: None`, and
-/// `shell_integration_binary: None`. It threads `execute` / `execute_args`
-/// through from `wt switch -x <cmd>` (no branch), and — like the argument path
-/// — captures the pre-switch source worktree, so a picked worktree runs the
-/// command and resolves its `{{ base }}` exactly as the argument path does.
+/// picker passes `suggestion_ctx: None` and `shell_integration_binary: None`.
+/// It threads `verify` / `yes` (`--no-hooks`, `--yes`) and `execute` /
+/// `execute_args` through from `wt switch` with no branch, and — like the
+/// argument path — captures the pre-switch source worktree, so a picked
+/// worktree runs the command and resolves its `{{ base }}` exactly as the
+/// argument path does.
 /// Source capture is no longer a divergence axis: both entry points always
 /// capture, with `is_recovered` the only thing that suppresses it.
 pub(crate) struct SwitchPipeline<'a> {
@@ -2299,6 +2308,8 @@ pub fn handle_switch_command(args: SwitchArgs, yes: bool) -> anyhow::Result<()> 
             args.format,
             args.execute.as_deref(),
             &args.execute_args,
+            verify,
+            yes,
         );
     };
 

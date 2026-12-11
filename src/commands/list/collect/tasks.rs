@@ -174,16 +174,7 @@ impl TaskContext {
     /// to an uncached `git rev-parse` when the snapshot doesn't carry the
     /// ref (e.g., HEAD, raw SHAs, tags) or when no snapshot was captured.
     fn resolve_sha(&self, name: &str) -> anyhow::Result<String> {
-        if let Some(snap) = self.snapshot()
-            && let Some(sha) = snap.resolve(name)
-        {
-            return Ok(sha.to_string());
-        }
-        Ok(self
-            .repo
-            .run_command(&["rev-parse", "--verify", "--end-of-options", name])?
-            .trim()
-            .to_string())
+        self.repo.resolve_through(self.snapshot(), name)
     }
 
     /// Commit SHA used to compare the branch's content. Prefers the SHA

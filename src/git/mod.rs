@@ -121,7 +121,7 @@ pub use error::{
     FailedCommand,
     // Typed error enum
     GitError,
-    // Special-handling error enum
+    // Hook failure carrying a hint for the user
     HookErrorWithHint,
     // Platform-specific reference type (PR vs MR)
     RefType,
@@ -334,8 +334,8 @@ pub fn compute_integration_lazy(
 ) -> anyhow::Result<IntegrationSignals> {
     let mut signals = IntegrationSignals::default();
 
-    let branch_sha = resolve_via_snapshot(repo, snapshot, branch)?;
-    let target_sha = resolve_via_snapshot(repo, snapshot, target)?;
+    let branch_sha = repo.resolve_through(Some(snapshot), branch)?;
+    let target_sha = repo.resolve_through(Some(snapshot), target)?;
 
     // Priority 1: Same commit
     signals.is_same_commit = Some(branch_sha == target_sha);
@@ -370,24 +370,6 @@ pub fn compute_integration_lazy(
     signals.is_patch_id_match = Some(probe.is_patch_id_match);
 
     Ok(signals)
-}
-
-/// Resolve a ref name through the snapshot, falling back to an uncached
-/// `git rev-parse` for refs the snapshot doesn't carry (HEAD, raw SHAs,
-/// tags, transient rebase commits). Used by [`compute_integration_lazy`]
-/// at the boundary into SHA-keyed integration probes.
-fn resolve_via_snapshot(
-    repo: &Repository,
-    snapshot: &RefSnapshot,
-    name: &str,
-) -> anyhow::Result<String> {
-    if let Some(sha) = snapshot.resolve(name) {
-        return Ok(sha.to_string());
-    }
-    Ok(repo
-        .run_command(&["rev-parse", "--verify", "--end-of-options", name])?
-        .trim()
-        .to_string())
 }
 
 /// Category of branch for completion display

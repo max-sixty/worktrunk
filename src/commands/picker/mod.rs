@@ -275,8 +275,9 @@ struct AltXRemover {
     /// its `pre-remove` / `post-remove` / `post-switch` hooks only when every
     /// one is in here — the picker can't show an approval prompt mid-render, so
     /// unapproved project commands are skipped, never run. See
-    /// [`approved_removal_plan`].
-    approvals: Arc<Approvals>,
+    /// [`approved_removal_plan`]. `None` under `wt switch --no-hooks`: the
+    /// removal then runs no hooks at all, as `wt remove --no-hooks` would.
+    approvals: Option<Arc<Approvals>>,
     /// skim's event sender, published once the TUI is initialized (same
     /// `OnceLock` the progressive handler pushes `Event::Render` through). A
     /// background removal that fails injects a [`resync_pool_action`] through it to
@@ -347,8 +348,8 @@ impl AltXRemover {
     /// project commands are dropped from the plan, never run. (A hook that
     /// *does* run still
     /// streams its own output to stderr, like any hook — a rough edge of
-    /// removing inside the picker.) A `BranchOnly` result just deletes the
-    /// branch if it's safe to.
+    /// removing inside the picker.) `approvals: None` (`--no-hooks`) runs no
+    /// hooks. A `BranchOnly` result just deletes the branch if it's safe to.
     ///
     /// Called from a background thread after the picker optimistically removes
     /// the item from the list, so the whole operation runs off skim's event loop
@@ -374,7 +375,7 @@ impl AltXRemover {
     fn do_removal(
         repo: &Repository,
         result: &RemovalPlan,
-        approvals: &Approvals,
+        approvals: Option<&Approvals>,
     ) -> anyhow::Result<()> {
         match result {
             RemovalPlan::Worktree {
@@ -383,7 +384,12 @@ impl AltXRemover {
                 ..
             } => {
                 let main_repo = Repository::at(main_path)?;
-                let plan = approved_removal_plan(repo, main_path, worktree_path, approvals)?;
+                let plan = match approvals {
+                    Some(approvals) => {
+                        approved_removal_plan(repo, main_path, worktree_path, approvals)?
+                    }
+                    None => ApprovedHookPlan::empty(),
+                };
                 let mut announcer = HookAnnouncer::new(&main_repo, false);
                 // The fate is dropped: the picker infers success by observing
                 // whether the target survived (`removal_target_still_present`),
@@ -483,13 +489,13 @@ impl AltXRemover {
         let (removal_label, removal_noun) = removal_failure_subject(&result);
 
         let repo = planning_repo.clone();
-        let approvals = Arc::clone(&self.approvals);
+        let approvals = self.approvals.clone();
         let items = Arc::clone(&self.items);
         let render_tx = Arc::clone(&self.render_tx);
         let stashed_warnings = Arc::clone(&self.stashed_warnings);
         let header_flash = Arc::clone(&self.header_flash);
         spawn_removal(format!("picker-remove-{selected_output}"), move || {
-            if let Err(e) = Self::do_removal(&repo, &result, &approvals) {
+            if let Err(e) = Self::do_removal(&repo, &result, approvals.as_deref()) {
                 tracing::warn!(selected_output = %selected_output, error = %e, "picker: removal of '{selected_output}' errored: {e:#}");
             }
             // A surviving target means the removal itself failed: put the row
@@ -656,7 +662,7 @@ impl AltXRemover {
         }
 
         let repo = planning_repo.clone();
-        let approvals = Arc::clone(&self.approvals);
+        let approvals = self.approvals.clone();
         let items = Arc::clone(&self.items);
         let render_tx = Arc::clone(&self.render_tx);
         let stashed_warnings = Arc::clone(&self.stashed_warnings);
@@ -673,7 +679,7 @@ impl AltXRemover {
             worktree_token: selected_output.clone(),
         };
         spawn_removal(format!("picker-morph-{branch}"), move || {
-            if let Err(e) = Self::do_removal(&repo, &result, &approvals) {
+            if let Err(e) = Self::do_removal(&repo, &result, approvals.as_deref()) {
                 tracing::warn!(branch = %branch, error = %e, "picker: removal of '{branch}' worktree errored: {e:#}");
             }
             // Only the worktree removal can realistically fail here; if it did,
@@ -1744,6 +1750,7 @@ summary = true
     (None, Some(hint))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn handle_picker(
     cli_branches: bool,
     cli_remotes: bool,
@@ -1752,6 +1759,8 @@ pub fn handle_picker(
     format: SwitchFormat,
     execute: Option<&str>,
     execute_args: &[String],
+    verify: bool,
+    yes: bool,
 ) -> anyhow::Result<()> {
     // Interactive picker requires a terminal for the TUI. The dry-run and
     // preview-bench paths bypass skim entirely, so no TTY is required —
@@ -1972,8 +1981,12 @@ pub fn handle_picker(
     let shortcut_table: ShortcutTable = Arc::new(Mutex::new(std::collections::HashMap::new()));
 
     // Approvals snapshot for the session: alt-x removals consult it read-only
-    // to filter the hook plan; see `approved_removal_plan`.
-    let approvals = Arc::new(Approvals::load().context("Failed to load approvals")?);
+    // to filter the hook plan; see `approved_removal_plan`. `--no-hooks` leaves
+    // it unloaded, so alt-x removals run no hooks.
+    let approvals = verify
+        .then(|| Approvals::load().context("Failed to load approvals"))
+        .transpose()?
+        .map(Arc::new);
 
     // Shared between the bg-thread collect handler and a failed alt-x removal
     // (both push warnings while skim owns the terminal) and the main thread
@@ -2298,7 +2311,7 @@ pub fn handle_picker(
         let query = out.query.trim().to_string();
         let identifier = resolve_identifier(&action, query, selected_name)?;
 
-        let repo = switch_pipeline_repo(&repo, is_recovered)?;
+        let repo = switch_pipeline_repo(&repo)?;
         // Clone user config out — `SwitchPipeline` takes `&mut UserConfig` (the
         // bare-repo path-fix offer and the shell-integration offer record onto
         // it). Project config is loaded on demand inside the pipeline.
@@ -2311,7 +2324,8 @@ pub fn handle_picker(
         // switch's `{{ base }}` / `{{ base_worktree_path }}` resolve to the
         // worktree the user came from. An `--execute` command (`wt switch -x
         // <cmd>`) runs against the picked worktree, and its `{{ base }}` matches
-        // what `wt switch <branch> -x <cmd>` would produce.
+        // what `wt switch <branch> -x <cmd>` would produce. `--no-hooks` and
+        // `--yes` gate hooks exactly as they do on the argument path.
         SwitchPipeline {
             repo: &repo,
             config: &mut config,
@@ -2320,8 +2334,8 @@ pub fn handle_picker(
             base: None,
             path: None,
             clobber: false,
-            verify: true,
-            yes: false,
+            verify,
+            yes,
             change_dir,
             format,
             is_recovered,
@@ -2662,16 +2676,12 @@ fn resolve_identifier(
 /// caches were primed at picker startup and never invalidated, same
 /// discipline `spawn`'s `rebuild_repo` doc explains): an in-picker alt-x/alt-r
 /// during this session can have removed or added worktrees/branches since.
-/// `Repository::current()` re-discovers from cwd, which fails after a
-/// deleted-CWD recovery, so the recovered arm rebuilds via `Repository::at`
-/// on the already-recovered discovery path instead of reusing the stale
-/// startup snapshot.
-fn switch_pipeline_repo(repo: &Repository, is_recovered: bool) -> anyhow::Result<Repository> {
-    if is_recovered {
-        Repository::at(repo.discovery_path()).context("Failed to switch worktree")
-    } else {
-        Repository::current().context("Failed to switch worktree")
-    }
+/// Rebuilds at `repo`'s discovery path rather than via `Repository::current()`:
+/// after `current_or_recover` handled a deleted CWD, that path is the
+/// recovered location, while the process CWD no longer resolves. This holds
+/// whether the whole worktree or only a subdirectory of it was removed.
+fn switch_pipeline_repo(repo: &Repository) -> anyhow::Result<Repository> {
+    Repository::at(repo.discovery_path()).context("Failed to switch worktree")
 }
 
 #[cfg(test)]
@@ -2903,13 +2913,13 @@ pub mod tests {
         assert!(result.unwrap_err().to_string().contains("no branch name"));
     }
 
-    /// `is_recovered=true` must rebuild rather than reuse `repo`: a worktree
+    /// `switch_pipeline_repo` must rebuild rather than reuse `repo`: a worktree
     /// added after `repo`'s `OnceCell` list is primed must be visible through
     /// the returned `Repository`, and not through the stale one — proving the
     /// fix actually observes post-mutation state instead of just "not
     /// panicking".
     #[test]
-    fn test_switch_pipeline_repo_recovered_rebuilds_fresh() {
+    fn test_switch_pipeline_repo_rebuilds_fresh() {
         let test = worktrunk::testing::TestRepo::with_initial_commit();
         let stale_repo = worktrunk::git::Repository::at(test.path()).unwrap();
         // Prime the worktree-list cache before the mutation, same as the
@@ -2931,16 +2941,33 @@ pub mod tests {
             ])
             .unwrap();
 
-        let fresh_repo = switch_pipeline_repo(&stale_repo, true).unwrap();
+        let fresh_repo = switch_pipeline_repo(&stale_repo).unwrap();
         assert!(
             fresh_repo.worktree_for_branch("feature").unwrap().is_some(),
-            "recovered arm must rebuild fresh so a worktree added after the \
-             startup snapshot was primed is visible"
+            "must rebuild fresh so a worktree added after the startup snapshot was primed is visible"
         );
         assert!(
             stale_repo.worktree_for_branch("feature").unwrap().is_none(),
             "the startup repo's own cache stays stale, confirming the fix \
              rebuilds rather than mutates in place"
+        );
+    }
+
+    /// After `current_or_recover` reopens the repository at a live linked
+    /// worktree's root (a subdirectory of it was deleted under the CWD),
+    /// `switch_pipeline_repo` must rebuild at that recovered path rather than
+    /// rediscover from the process CWD, which no longer resolves.
+    #[test]
+    fn test_switch_pipeline_repo_rebuilds_at_recovered_worktree() {
+        let mut test = worktrunk::testing::TestRepo::with_initial_commit();
+        let wt_path = test.add_worktree("feature");
+        let recovered = worktrunk::git::Repository::at(&wt_path).unwrap();
+
+        let rebuilt = switch_pipeline_repo(&recovered).unwrap();
+        assert_eq!(rebuilt.discovery_path(), wt_path.as_path());
+        assert_eq!(
+            dunce::canonicalize(rebuilt.current_worktree().root().unwrap()).unwrap(),
+            dunce::canonicalize(&wt_path).unwrap()
         );
     }
 
@@ -3014,7 +3041,7 @@ pub mod tests {
             branch_checked_out_at: None,
         };
 
-        AltXRemover::do_removal(&repo, &result, &Approvals::default()).unwrap();
+        AltXRemover::do_removal(&repo, &result, Some(&Approvals::default())).unwrap();
         assert!(!wt_path.exists(), "worktree should be removed");
 
         let output = repo.run_command(&["branch", "--list", "feature"]).unwrap();
@@ -3038,7 +3065,7 @@ pub mod tests {
             branch_checked_out_at: None,
             detached_worktree: None,
         };
-        AltXRemover::do_removal(&repo, &result, &Approvals::default()).unwrap();
+        AltXRemover::do_removal(&repo, &result, Some(&Approvals::default())).unwrap();
 
         let output = repo.run_command(&["branch", "--list", "feature"]).unwrap();
         assert!(output.is_empty(), "integrated branch should be deleted");
@@ -3063,7 +3090,7 @@ pub mod tests {
             branch_checked_out_at: None,
             detached_worktree: None,
         };
-        AltXRemover::do_removal(&repo, &result, &Approvals::default()).unwrap();
+        AltXRemover::do_removal(&repo, &result, Some(&Approvals::default())).unwrap();
 
         let list = repo
             .run_command(&["worktree", "list", "--porcelain"])
@@ -3094,7 +3121,7 @@ pub mod tests {
             branch_checked_out_at: None,
             detached_worktree: None,
         };
-        AltXRemover::do_removal(&repo, &result, &Approvals::default()).unwrap();
+        AltXRemover::do_removal(&repo, &result, Some(&Approvals::default())).unwrap();
 
         let output = repo.run_command(&["branch", "--list", "feature"]).unwrap();
         assert!(
@@ -3125,7 +3152,7 @@ pub mod tests {
             branch_checked_out_at: None,
             detached_worktree: None,
         };
-        AltXRemover::do_removal(&repo, &result, &Approvals::default()).unwrap();
+        AltXRemover::do_removal(&repo, &result, Some(&Approvals::default())).unwrap();
 
         // Branch should be retained — SafeDelete won't delete unmerged branches
         let output = repo.run_command(&["branch", "--list", "unmerged"]).unwrap();
@@ -3173,7 +3200,7 @@ pub mod tests {
             branch_checked_out_at: None,
         };
 
-        AltXRemover::do_removal(&repo, &result, &Approvals::default()).unwrap();
+        AltXRemover::do_removal(&repo, &result, Some(&Approvals::default())).unwrap();
         assert!(!wt_path.exists(), "detached worktree should be removed");
     }
 
@@ -3216,7 +3243,7 @@ pub mod tests {
         let checkout = test.home_path().join("repo.row-branch-raced-checkout");
         test.run_git(&["worktree", "add", checkout.to_str().unwrap(), "row-branch"]);
 
-        AltXRemover::do_removal(&planning_repo, &plan, &Approvals::default()).unwrap();
+        AltXRemover::do_removal(&planning_repo, &plan, Some(&Approvals::default())).unwrap();
         assert!(
             removal_target_still_present(&planning_repo, &plan),
             "the picker must observe the retained branch and restore its row"
@@ -3326,9 +3353,72 @@ pub mod tests {
         // Empty approvals → `approve_readonly` drops the unapproved project
         // `pre-remove` pipeline from the plan, so it never runs.
         let approvals = Approvals::default();
-        AltXRemover::do_removal(&repo, &result, &approvals).unwrap();
+        AltXRemover::do_removal(&repo, &result, Some(&approvals)).unwrap();
         assert!(!wt_path.exists(), "worktree should be removed");
         assert!(!marker.exists(), "unapproved pre-remove hook must not run");
+    }
+
+    /// Under `wt switch --no-hooks` the remover carries no approvals, and an
+    /// alt-x removal runs no hooks — even an approved one. The approved
+    /// `pre-remove` here always fails: with approvals it keeps the worktree,
+    /// without them the removal goes through.
+    #[test]
+    fn test_do_removal_without_approvals_runs_no_hooks() {
+        let test = worktrunk::testing::TestRepo::with_initial_commit();
+        let repo = worktrunk::git::Repository::at(test.path()).unwrap();
+        let wt_dir = worktrunk::testing::tempdir().unwrap();
+        let wt_path = wt_dir.path().join("feature");
+        repo.run_command(&[
+            "worktree",
+            "add",
+            "-b",
+            "feature",
+            wt_path.to_str().unwrap(),
+        ])
+        .unwrap();
+
+        fs::create_dir_all(test.path().join(".config")).unwrap();
+        fs::write(
+            test.path().join(".config/wt.toml"),
+            "pre-remove = \"false\"\n",
+        )
+        .unwrap();
+
+        let result = RemovalPlan::Worktree {
+            main_path: test.path().to_path_buf(),
+            worktree_path: wt_path.clone(),
+            changed_directory: false,
+            branch_name: Some("feature".to_string()),
+            deletion_mode: BranchDeletionMode::SafeDelete,
+            target_branch: Some("main".to_string()),
+            integration_reason: None,
+            force_worktree: false,
+            removed_commit: None,
+            branch_checked_out_at: None,
+        };
+
+        // Approve `false` in an isolated approvals file so the hook is
+        // selected into the plan when approvals are present.
+        let pid = repo.project_identifier().unwrap();
+        let approvals_dir = worktrunk::testing::tempdir().unwrap();
+        let approvals_path = approvals_dir.path().join("approvals.toml");
+        let mut approvals = Approvals::default();
+        approvals
+            .approve_commands(
+                pid.to_string(),
+                vec!["false".to_string()],
+                &worktrunk::config::ApprovalsLocation::with_sibling_config(&approvals_path),
+            )
+            .unwrap();
+
+        assert!(
+            AltXRemover::do_removal(&repo, &result, Some(&approvals)).is_err(),
+            "approved failing pre-remove hook should fail the removal"
+        );
+        assert!(wt_path.exists(), "approved failing hook keeps the worktree");
+
+        AltXRemover::do_removal(&repo, &result, None).unwrap();
+        assert!(!wt_path.exists(), "worktree should be removed");
     }
 
     /// Build a `PickerRow` from a snapshot `ListItem`.
@@ -3510,7 +3600,7 @@ pub mod tests {
         AltXRemover {
             items,
             repo,
-            approvals: Arc::new(Approvals::default()),
+            approvals: Some(Arc::new(Approvals::default())),
             render_tx: Arc::new(OnceLock::new()),
             stashed_warnings: Arc::clone(&factory.stashed_warnings),
             shortcut_table: Arc::clone(&factory.shortcut_table),
@@ -4111,7 +4201,11 @@ pub mod tests {
         let approvals_path = approvals_dir.path().join("approvals.toml");
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands(pid.to_string(), vec!["false".to_string()], &approvals_path)
+            .approve_commands(
+                pid.to_string(),
+                vec!["false".to_string()],
+                &worktrunk::config::ApprovalsLocation::with_sibling_config(&approvals_path),
+            )
             .unwrap();
 
         // Build the row from the git-reported worktree path, not the raw temp
@@ -4132,7 +4226,7 @@ pub mod tests {
         let remover = AltXRemover {
             items: Arc::clone(&items),
             repo: repo.clone(),
-            approvals: Arc::new(approvals),
+            approvals: Some(Arc::new(approvals)),
             render_tx: Arc::new(OnceLock::new()),
             stashed_warnings: Arc::clone(&stashed),
             shortcut_table: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -4315,7 +4409,11 @@ pub mod tests {
         let approvals_path = approvals_dir.path().join("approvals.toml");
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands(pid.to_string(), vec![command.to_string()], &approvals_path)
+            .approve_commands(
+                pid.to_string(),
+                vec![command.to_string()],
+                &worktrunk::config::ApprovalsLocation::with_sibling_config(&approvals_path),
+            )
             .unwrap();
 
         let reported_path = repo
@@ -4327,7 +4425,7 @@ pub mod tests {
             .expect("feature worktree is listed");
         let items = Arc::new(Mutex::new(Vec::new()));
         let mut remover = test_remover(Arc::clone(&items), repo.clone());
-        remover.approvals = Arc::new(approvals);
+        remover.approvals = Some(Arc::new(approvals));
         let (render_tx, _render_rx) = tokio::sync::mpsc::channel(8);
         remover.render_tx.set(render_tx).unwrap();
         let (row, token, _, morphed) = setup_morphable_row(&remover, "feature", &reported_path);
@@ -4982,7 +5080,7 @@ pub mod tests {
         let remover = AltXRemover {
             items,
             repo,
-            approvals: Arc::new(Approvals::default()),
+            approvals: Some(Arc::new(Approvals::default())),
             render_tx: Arc::clone(&render_tx),
             stashed_warnings: Arc::new(Mutex::new(Vec::new())),
             shortcut_table: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -5048,7 +5146,7 @@ pub mod tests {
         let remover = AltXRemover {
             items: Arc::clone(&items),
             repo: repo.clone(),
-            approvals: Arc::new(Approvals::default()),
+            approvals: Some(Arc::new(Approvals::default())),
             render_tx: Arc::clone(&render_tx),
             stashed_warnings: Arc::new(Mutex::new(Vec::new())),
             shortcut_table: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -5120,7 +5218,7 @@ pub mod tests {
         let remover = AltXRemover {
             items: Arc::clone(&items),
             repo: repo.clone(),
-            approvals: Arc::new(Approvals::default()),
+            approvals: Some(Arc::new(Approvals::default())),
             render_tx: Arc::clone(&render_tx),
             stashed_warnings: Arc::clone(&stashed),
             shortcut_table: Arc::new(Mutex::new(std::collections::HashMap::new())),
