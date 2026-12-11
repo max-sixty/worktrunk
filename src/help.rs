@@ -628,66 +628,65 @@ fn post_process_for_html(text: &str) -> String {
 /// The `[experimental]` is then replaced with the badge `<span>` by the
 /// caller's `.replace()` chain.
 fn move_experimental_from_headings(text: &str) -> String {
-    if !text.contains(" [experimental]") {
-        return text.to_string();
-    }
-
-    let mut result = String::with_capacity(text.len());
-    let mut in_code_block = false;
-
-    for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            in_code_block = !in_code_block;
+    map_headings(text, |heading| {
+        match heading.strip_suffix(" [experimental]") {
+            Some(heading) => format!("{heading}\n\n[experimental]"),
+            None => heading.to_string(),
         }
-
-        if !in_code_block
-            && line.starts_with('#')
-            && let Some(heading) = line.strip_suffix(" [experimental]")
-        {
-            result.push_str(heading);
-            result.push_str("\n\n[experimental]");
-        } else {
-            result.push_str(line);
-        }
-        result.push('\n');
-    }
-    // .lines() strips the trailing newline; restore original behavior
-    if !text.ends_with('\n') {
-        result.pop();
-    }
-    result
+    })
 }
 
 /// Increase markdown heading levels by one (## -> ###, ### -> ####, etc.)
 ///
 /// This makes subdoc headings children of the subdoc's main heading.
-/// Only transforms actual markdown headings, not code block content.
 fn increase_heading_levels(content: &str) -> String {
-    let mut result = Vec::new();
+    map_headings(content, |heading| format!("#{heading}"))
+}
+
+/// Rewrite each Markdown heading line outside code fences with `rewrite`.
+/// Every other line, and a trailing newline, is kept as it was.
+fn map_headings(text: &str, rewrite: impl Fn(&str) -> String) -> String {
     let mut in_code_block = false;
-
-    for line in content.lines() {
-        // Track code block boundaries (``` or ````+)
-        if line.trim_start().starts_with("```") {
-            in_code_block = !in_code_block;
-            result.push(line.to_string());
-            continue;
-        }
-
-        // Only transform headings outside code blocks
-        if !in_code_block && line.starts_with('#') {
-            result.push(format!("#{}", line));
-        } else {
-            result.push(line.to_string());
-        }
-    }
-
-    let mut output = result.join("\n");
-    // Preserve trailing newline if present (.lines() strips it)
-    if content.ends_with('\n') {
+    let mut output = text
+        .lines()
+        .map(|line| {
+            // A fence opens or closes with ``` or more backticks.
+            if line.trim_start().starts_with("```") {
+                in_code_block = !in_code_block;
+            }
+            if !in_code_block && line.starts_with('#') {
+                rewrite(line)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.ends_with('\n') {
         output.push('\n');
     }
     output
+}
+
+/// Replace each `<prefix>… -->` marker in `text` with `replace(inner)`, where
+/// `inner` is the text between the prefix and ` -->`. An unclosed marker ends
+/// the scan.
+fn replace_markers(text: &str, prefix: &str, mut replace: impl FnMut(&str) -> String) -> String {
+    const SUFFIX: &str = " -->";
+
+    let mut result = text.to_string();
+    while let Some(start) = result.find(prefix) {
+        let after_prefix = start + prefix.len();
+        let Some(end_offset) = result[after_prefix..].find(SUFFIX) else {
+            break;
+        };
+        let replacement = replace(&result[after_prefix..after_prefix + end_offset]);
+        result.replace_range(
+            start..after_prefix + end_offset + SUFFIX.len(),
+            &replacement,
+        );
+    }
+    result
 }
 
 /// Expand subdoc placeholders for web docs.
@@ -709,40 +708,22 @@ fn expand_subdoc_placeholders(
     mode: PageMode,
     kept_global_options: &mut bool,
 ) -> String {
-    const SUFFIX: &str = " -->";
-
-    let mut result = text.to_string();
-    while let Some(start) = result.find(SUBDOC_MARKER_PREFIX) {
-        let after_prefix = start + SUBDOC_MARKER_PREFIX.len();
-        if let Some(end_offset) = result[after_prefix..].find(SUFFIX) {
-            let subcommand_name = result[after_prefix..after_prefix + end_offset].trim();
-            let end = after_prefix + end_offset + SUFFIX.len();
-
-            // Find the subcommand in the parent
-            let replacement = if let Some(sub) = parent_cmd
-                .get_subcommands()
-                .find(|s| s.get_name() == subcommand_name)
-            {
-                format_subcommand_section(
-                    sub,
-                    parent_name,
-                    subcommand_name,
-                    mode,
-                    kept_global_options,
-                )
-            } else {
-                format!(
-                    "<!-- subdoc error: subcommand '{}' not found -->",
-                    subcommand_name
-                )
-            };
-
-            result.replace_range(start..end, &replacement);
-        } else {
-            break;
+    replace_markers(text, SUBDOC_MARKER_PREFIX, |subcommand_name| {
+        let subcommand_name = subcommand_name.trim();
+        match parent_cmd
+            .get_subcommands()
+            .find(|s| s.get_name() == subcommand_name)
+        {
+            Some(sub) => format_subcommand_section(
+                sub,
+                parent_name,
+                subcommand_name,
+                mode,
+                kept_global_options,
+            ),
+            None => format!("<!-- subdoc error: subcommand '{subcommand_name}' not found -->"),
         }
-    }
-    result
+    })
 }
 
 /// Combine a command's about, long_about, and after_long_help into documentation content.
@@ -859,51 +840,39 @@ fn format_subcommand_section(
 /// caption becomes the figure's `<figcaption>`, the same treatment the
 /// hand-written homepage figures get; without one the figure has no caption.
 fn expand_demo_placeholders(text: &str) -> String {
-    const SUFFIX: &str = " -->";
+    replace_markers(text, DEMO_MARKER_PREFIX, |content| {
+        // Split "filename.gif 1600x900" from an optional "| caption"
+        let (spec, caption) = match content.split_once('|') {
+            Some((spec, caption)) => (spec, caption.trim()),
+            None => (content, ""),
+        };
+        let mut parts = spec.split_whitespace();
+        let filename = parts.next().unwrap_or("");
+        let dimensions = parts.next(); // Optional "WIDTHxHEIGHT"
 
-    let mut result = text.to_string();
-    while let Some(start) = result.find(DEMO_MARKER_PREFIX) {
-        let after_prefix = start + DEMO_MARKER_PREFIX.len();
-        if let Some(end_offset) = result[after_prefix..].find(SUFFIX) {
-            let content = &result[after_prefix..after_prefix + end_offset];
-            // Split "filename.gif 1600x900" from an optional "| caption"
-            let (spec, caption) = match content.split_once('|') {
-                Some((spec, caption)) => (spec, caption.trim()),
-                None => (content, ""),
-            };
-            let mut parts = spec.split_whitespace();
-            let filename = parts.next().unwrap_or("");
-            let dimensions = parts.next(); // Optional "WIDTHxHEIGHT"
+        // Extract command name from filename (e.g., "wt-switch-picker.gif" -> "wt switch picker")
+        let alt_text = filename.trim_end_matches(".gif").replace('-', " ");
 
-            // Extract command name from filename (e.g., "wt-switch-picker.gif" -> "wt switch picker")
-            let alt_text = filename.trim_end_matches(".gif").replace('-', " ");
+        // Build dimension attributes if provided
+        let dim_attrs = dimensions
+            .and_then(|d| d.split_once('x'))
+            .map(|(w, h)| format!(" width=\"{w}\" height=\"{h}\""))
+            .unwrap_or_default();
 
-            // Build dimension attributes if provided
-            let dim_attrs = dimensions
-                .and_then(|d| d.split_once('x'))
-                .map(|(w, h)| format!(" width=\"{w}\" height=\"{h}\""))
-                .unwrap_or_default();
-
-            let figcaption = if caption.is_empty() {
-                String::new()
-            } else {
-                format!("\n<figcaption>{caption}</figcaption>")
-            };
-
-            // Use figure.demo class for proper mobile styling (no shrink, horizontal scroll)
-            // Generate <picture> element for light/dark theme switching
-            // Assets are organized as: /assets/docs/{light,dark}/filename.gif
-            // Add trailing newline for markdown paragraph separation after the figure
-            let replacement = format!(
-                "<figure class=\"demo\">\n<picture>\n  <source srcset=\"/assets/docs/dark/{filename}\" media=\"(prefers-color-scheme: dark)\">\n  <img src=\"/assets/docs/light/{filename}\" alt=\"{alt_text} demo\"{dim_attrs}>\n</picture>{figcaption}\n</figure>\n"
-            );
-            let end = after_prefix + end_offset + SUFFIX.len();
-            result.replace_range(start..end, &replacement);
+        let figcaption = if caption.is_empty() {
+            String::new()
         } else {
-            break;
-        }
-    }
-    result
+            format!("\n<figcaption>{caption}</figcaption>")
+        };
+
+        // Use figure.demo class for proper mobile styling (no shrink, horizontal scroll)
+        // Generate <picture> element for light/dark theme switching
+        // Assets are organized as: /assets/docs/{light,dark}/filename.gif
+        // Add trailing newline for markdown paragraph separation after the figure
+        format!(
+            "<figure class=\"demo\">\n<picture>\n  <source srcset=\"/assets/docs/dark/{filename}\" media=\"(prefers-color-scheme: dark)\">\n  <img src=\"/assets/docs/light/{filename}\" alt=\"{alt_text} demo\"{dim_attrs}>\n</picture>{figcaption}\n</figure>\n"
+        )
+    })
 }
 
 /// Strip demo GIF placeholders from content (for plain/skill output).
@@ -911,25 +880,9 @@ fn expand_demo_placeholders(text: &str) -> String {
 /// Removes `<!-- demo: filename.gif -->` lines entirely. These are invisible in
 /// terminal --help but would leak as HTML comments in skill reference files.
 fn strip_demo_placeholders(text: &str) -> String {
-    const SUFFIX: &str = " -->";
-
-    let mut result = text.to_string();
-    while let Some(start) = result.find(DEMO_MARKER_PREFIX) {
-        let after_prefix = start + DEMO_MARKER_PREFIX.len();
-        if let Some(end_offset) = result[after_prefix..].find(SUFFIX) {
-            let end = after_prefix + end_offset + SUFFIX.len();
-            // Also strip trailing newline if present
-            let end = if result[end..].starts_with('\n') {
-                end + 1
-            } else {
-                end
-            };
-            result.replace_range(start..end, "");
-        } else {
-            break;
-        }
-    }
-    result
+    text.split_inclusive('\n')
+        .filter(|line| !line.starts_with(DEMO_MARKER_PREFIX))
+        .collect()
 }
 
 #[cfg(test)]
