@@ -30,7 +30,6 @@ use worktrunk::git::{ErrorExt, WorktrunkError};
 use worktrunk::shell_exec::Cmd;
 use worktrunk::shell_exec::{
     DIRECTIVE_CD_FILE_ENV_VAR, DIRECTIVE_EXEC_FILE_ENV_VAR, RETIRED_DIRECTIVE_FILE_ENV_VAR,
-    ShellEscapeMode, shell_escape_for,
 };
 use worktrunk::styling::{eprintln, hint_message, stderr, warning_message};
 
@@ -47,7 +46,8 @@ pub use worktrunk::styling::set_verbosity;
 /// - No unsafe code required
 ///
 /// Lock poisoning (from `.expect()`) is theoretically possible but practically
-/// unreachable - the lock is only held for trivial Option assignments that cannot panic.
+/// unreachable: the lock is held only to read or assign fields, never across
+/// I/O or other code that can panic.
 static OUTPUT_STATE: OnceLock<Mutex<OutputState>> = OnceLock::new();
 
 /// Ensures output shows the retired wrapper's reinstall action at most once.
@@ -175,8 +175,12 @@ impl SymlinkMapping {
 /// this translates canonical paths back to the symlink tree. Returns the original path unchanged
 /// if no symlink mapping exists or the translation doesn't round-trip correctly.
 pub fn to_logical_path(path: &Path) -> PathBuf {
-    let guard = state().lock().expect("OUTPUT_STATE lock poisoned");
-    let Some(mapping) = &guard.symlink_mapping else {
+    let mapping = state()
+        .lock()
+        .expect("OUTPUT_STATE lock poisoned")
+        .symlink_mapping
+        .clone();
+    let Some(mapping) = mapping else {
         return path.to_path_buf();
     };
     mapping
@@ -343,14 +347,6 @@ pub fn was_cwd_removed() -> bool {
         .cwd_removed
 }
 
-/// Render an argv as a copyable command line for messages and diagnostics.
-pub(crate) fn format_exec_argv(argv: &[String]) -> String {
-    argv.iter()
-        .map(|arg| shell_escape_for(ShellEscapeMode::Posix, arg))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// Run an external program in `dir`, with the terminal attached.
 ///
 /// The caller names the directory rather than reading one the shell directive
@@ -423,12 +419,17 @@ pub fn terminate_output() -> io::Result<()> {
     stderr.flush()
 }
 
+/// The CD directive file a shell wrapper supplied, if any.
+pub fn cd_directive_file() -> Option<PathBuf> {
+    match &state().lock().expect("OUTPUT_STATE lock poisoned").mode {
+        DirectiveMode::ShellIntegration { cd_file } => Some(cd_file.clone()),
+        DirectiveMode::Interactive | DirectiveMode::Retired => None,
+    }
+}
+
 /// Check whether a shell wrapper supplied a CD directive file.
 pub fn is_shell_integration_active() -> bool {
-    matches!(
-        state().lock().expect("OUTPUT_STATE lock poisoned").mode,
-        DirectiveMode::ShellIntegration { .. }
-    )
+    cd_directive_file().is_some()
 }
 
 /// Compute whether to show "@ path" in hook announcements.
@@ -452,18 +453,8 @@ pub fn compute_hooks_display_path<'a>(
     hooks_run_at: &'a std::path::Path,
     user_location: &std::path::Path,
 ) -> Option<&'a std::path::Path> {
-    // Canonicalize both paths for comparison to handle relative vs absolute paths
-    // (e.g., "." vs "/absolute/path/to/cwd"). Fall back to direct comparison if
-    // canonicalization fails (e.g., path doesn't exist).
-    let same_location = match (
-        dunce::canonicalize(hooks_run_at),
-        dunce::canonicalize(user_location),
-    ) {
-        (Ok(h), Ok(u)) => h == u,
-        _ => hooks_run_at == user_location,
-    };
-
-    if same_location {
+    // Compare resolved paths, so "." matches "/absolute/path/to/cwd".
+    if worktrunk::path::paths_match(hooks_run_at, user_location) {
         None
     } else {
         Some(hooks_run_at)

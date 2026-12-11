@@ -792,6 +792,14 @@ pub fn shell_escape_for(mode: ShellEscapeMode, s: &str) -> String {
     }
 }
 
+/// Space-join POSIX-shell-escaped args into one command line.
+pub fn shell_join<S: AsRef<str>>(args: &[S]) -> String {
+    args.iter()
+        .map(|arg| shell_escape_for(ShellEscapeMode::Posix, arg.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Maximum lines of the bounded subprocess preview per stream. Exceeded
 /// content is elided with a `… (N more lines, M bytes elided)` marker; the
 /// full output is still written to `subprocess.log` via
@@ -3029,6 +3037,13 @@ print(*counts)
             shell_escape_for(ShellEscapeMode::Posix, "can't"),
             r"'can'\''t'"
         );
+    }
+
+    #[test]
+    fn test_shell_join() {
+        assert_eq!(shell_join(&["-m", "haiku"]), "-m haiku");
+        assert_eq!(shell_join(&["-m", "claude haiku"]), "-m 'claude haiku'");
+        assert_eq!(shell_join(&["echo", "it's"]), r"echo 'it'\''s'");
     }
 
     #[test]

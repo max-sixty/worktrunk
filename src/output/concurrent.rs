@@ -40,6 +40,7 @@ use std::thread;
 use std::time::Instant;
 
 use anyhow::Context;
+use unicode_width::UnicodeWidthStr;
 
 use worktrunk::command_log::log_command;
 #[cfg(unix)]
@@ -89,7 +90,11 @@ pub fn run_concurrent_commands(
     if cmds.is_empty() {
         return Ok(Vec::new());
     }
-    let prefix_width = cmds.iter().map(|c| c.label.len()).max().unwrap_or(0);
+    let prefix_width = cmds
+        .iter()
+        .map(|c| UnicodeWidthStr::width(c.label))
+        .max()
+        .unwrap_or(0);
     let shell = ShellConfig::get()?;
 
     if std::env::var_os("WORKTRUNK_TEST_SERIAL_CONCURRENT").is_some() {
@@ -640,12 +645,24 @@ fn render_prefix(index: usize, label: &str, width: usize) -> String {
     let style = Style::new()
         .fg_color(Some(Color::Ansi(palette[index % palette.len()])))
         .bold();
-    format!("{style}{label:<width$}{style:#} │ ")
+    // Pad by display width: `format!`'s `:<` counts chars, which misaligns
+    // wide characters such as CJK hook names.
+    let pad = width.saturating_sub(UnicodeWidthStr::width(label));
+    format!("{style}{label}{:pad$}{style:#} │ ", "")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "测试" is two double-width characters: four columns, two chars.
+    #[test]
+    fn test_render_prefix_pads_by_display_width() {
+        use ansi_str::AnsiStr;
+        let column =
+            |label| UnicodeWidthStr::width(render_prefix(0, label, 4).ansi_strip().as_ref());
+        assert_eq!(column("ab"), column("测试"));
+    }
 
     #[test]
     #[cfg(unix)]
