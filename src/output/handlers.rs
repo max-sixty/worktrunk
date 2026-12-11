@@ -190,6 +190,20 @@ fn spawn_background_removal(
         }
         BackgroundRemovalPlan::Deferred(command) => {
             spawn(&command, InternalOp::Remove)?;
+            // The foreground already declined the branch. Warn only after
+            // spawning the removal, since the warning says the worktree was removed.
+            if let (Some(branch), Ok(BranchFate::Retained(RetainedReason::Unmerged))) =
+                (removal.branch_name, &branch_fate)
+            {
+                warn_if_branch_retained(
+                    branch,
+                    &Ok(BranchDeletionResult {
+                        outcome: BranchDeletionOutcome::NotDeleted,
+                        integration_target: removal.target_branch.unwrap_or("HEAD").to_string(),
+                    }),
+                    removal.planner_expected_retention,
+                );
+            }
             branch_fate
         }
         BackgroundRemovalPlan::CompletedSynchronously => branch_fate,
@@ -320,17 +334,8 @@ fn execute_instant_removal_or_fallback(
                 deletion_mode.is_force(),
             ) {
                 Ok(Some(tail)) => (Some(tail), Ok(BranchFate::Deferred)),
-                Ok(None) => {
-                    warn_if_branch_retained(
-                        branch,
-                        &Ok(BranchDeletionResult {
-                            outcome: BranchDeletionOutcome::NotDeleted,
-                            integration_target: target_branch.unwrap_or("HEAD").to_string(),
-                        }),
-                        planner_expected_retention,
-                    );
-                    (None, Ok(BranchFate::Retained(RetainedReason::Unmerged)))
-                }
+                // The caller warns once it has scheduled the removal.
+                Ok(None) => (None, Ok(BranchFate::Retained(RetainedReason::Unmerged))),
                 // Removal is independent of branch deletion. Preserve the
                 // branch error after arranging removal, as on the fast path.
                 Err(error) => (None, Err(error)),
@@ -492,8 +497,9 @@ fn build_branch_delete_tail(
 }
 
 /// Complete detached deletion without expanding the foreground's candidate.
-/// A moved tip is retained before rechecking integration and checkout ownership.
-/// Force still uses Git's checkout-protected branch deletion.
+/// A branch another process already deleted needs nothing more. A moved tip is
+/// retained before rechecking integration and checkout ownership. Force still
+/// uses Git's checkout-protected branch deletion.
 pub(crate) fn delete_branch_from_detached_fallback(
     branch: &str,
     target: &str,
@@ -502,12 +508,10 @@ pub(crate) fn delete_branch_from_detached_fallback(
 ) -> anyhow::Result<()> {
     let repo = Repository::current()?;
     let snapshot = repo.capture_refs()?;
-    let result = if expected_tip.is_some_and(|tip| {
-        snapshot
-            .local_branch(branch)
-            .map(|branch| branch.commit_sha.as_str())
-            != Some(tip)
-    }) {
+    let Some(local) = snapshot.local_branch(branch) else {
+        return Ok(());
+    };
+    let result = if expected_tip.is_some_and(|tip| local.commit_sha != tip) {
         BranchDeletionResult {
             outcome: BranchDeletionOutcome::RetainedRaced,
             integration_target: target.to_string(),
