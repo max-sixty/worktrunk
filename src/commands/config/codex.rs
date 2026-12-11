@@ -2,6 +2,7 @@
 
 use anyhow::{Result, bail};
 use color_print::cformat;
+use worktrunk::shell_exec::program_installed;
 use worktrunk::styling::{eprintln, hint_message, progress_message, success_message};
 
 use crate::output::prompt::{PromptResponse, prompt_yes_no_preview};
@@ -104,7 +105,7 @@ pub fn handle_codex_uninstall(yes: bool) -> Result<()> {
 }
 
 fn require_codex_cli() -> Result<()> {
-    if super::agent_cli_installed("codex") {
+    if program_installed("codex") {
         return Ok(());
     }
 

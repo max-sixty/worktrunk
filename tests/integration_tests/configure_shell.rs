@@ -3321,8 +3321,7 @@ fn test_nushell_auto_detection_creates_vendor_autoload(repo: TestRepo, temp_home
     let mut cmd = wt_command();
     repo.configure_wt_cmd(&mut cmd);
     set_temp_home_env(&mut cmd, temp_home.path());
-    // Force nushell detection via test env var (parallels WORKTRUNK_TEST_POWERSHELL_ENV)
-    cmd.env("WORKTRUNK_TEST_NUSHELL_ENV", "1");
+    cmd.env("WORKTRUNK_TEST_NU_INSTALLED", "1");
     cmd.env("WORKTRUNK_TEST_NU_VENDOR_AUTOLOAD_DIR", &autoload);
     cmd.env("SHELL", "/bin/zsh");
     cmd.arg("config")

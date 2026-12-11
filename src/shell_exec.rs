@@ -792,6 +792,18 @@ pub fn shell_escape_for(mode: ShellEscapeMode, s: &str) -> String {
     }
 }
 
+/// Whether `program` is on `PATH`.
+///
+/// Tests set `WORKTRUNK_TEST_<PROGRAM>_INSTALLED` to "1" or "0" in place of
+/// the lookup, so a host install can't change their output.
+pub fn program_installed(program: &str) -> bool {
+    let var = format!("WORKTRUNK_TEST_{}_INSTALLED", program.to_ascii_uppercase());
+    match std::env::var(var) {
+        Ok(value) => value == "1",
+        Err(_) => which::which(program).is_ok(),
+    }
+}
+
 /// Space-join POSIX-shell-escaped args into one command line.
 pub fn shell_join<S: AsRef<str>>(args: &[S]) -> String {
     args.iter()

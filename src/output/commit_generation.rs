@@ -160,7 +160,7 @@ fn detect_llm_tool_with(checker: impl Fn(&str) -> bool) -> Option<LlmTool> {
 /// Checks for claude first (preferred), then codex, then opencode.
 /// Returns None if none are found.
 pub fn detect_llm_tool() -> Option<LlmTool> {
-    detect_llm_tool_with(crate::commands::config::agent_cli_installed)
+    detect_llm_tool_with(worktrunk::shell_exec::program_installed)
 }
 
 /// Prompt for commit generation configuration.
