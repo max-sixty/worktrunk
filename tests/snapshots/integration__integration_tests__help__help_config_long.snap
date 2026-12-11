@@ -339,7 +339,7 @@ Persistent flag values for [2mwt remove[0m and [2mwt step prune[0m. Override
 [32mStep[0m
 
 [107m [0m [2m[36m[step.copy-ignored][0m
-[107m [0m [2m# include = [".env", "target/"]   # Patterns used in place of .worktreeinclude[0m
+[107m [0m [2minclude = [[0m[2m[32m".env"[0m[2m, [0m[2m[32m"target/"[0m[2m]   [0m[2m# Used in place of .worktreeinclude; unset by default[0m
 [107m [0m [2mexclude = []           [0m[2m# Additional excludes (e.g., [".cache/", ".turbo/"])[0m
 [107m [0m [2mreflink-only = [0m[2m[33mfalse[0m[2m   [0m[2m# Skip copying when copy-on-write reflinks are not supported[0m
 

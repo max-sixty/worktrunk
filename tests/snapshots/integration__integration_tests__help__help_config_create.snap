@@ -31,7 +31,7 @@ info:
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -39,6 +39,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
 ---
@@ -291,10 +292,11 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# ### Step[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [step.copy-ignored][0m
+[107m [0m [2m# include = [".env", "target/"]   # Used in place of .worktreeinclude; unset by default[0m
 [107m [0m [2m# exclude = []           # Additional excludes (e.g., [".cache/", ".turbo/"])[0m
 [107m [0m [2m# reflink-only = false   # Skip copying when copy-on-write reflinks are not supported[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.[0m
+[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `include` and `reflink-only`, user config overrides project config. When set, `include` is used in place of `.worktreeinclude`.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### User aliases[0m
 [107m [0m [2m#[0m
@@ -540,13 +542,14 @@ With [2m--project[0m, creates [2m.config/wt.toml[0m in the current repositor
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Copy-ignored excludes[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Additional excludes and copy-on-write settings for `wt step copy-ignored`:[0m
+[107m [0m [2m# Include patterns, additional excludes, and copy-on-write settings for `wt step copy-ignored`:[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [step.copy-ignored][0m
+[107m [0m [2m# include = [".env", "node_modules/", "target/"]   # Used in place of .worktreeinclude[0m
 [107m [0m [2m# exclude = [".cache/", ".turbo/"][0m
 [107m [0m [2m# reflink-only = false   # Skip copying when copy-on-write reflinks are not supported[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `reflink-only`, user config overrides project config.[0m
+[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `include` and `reflink-only`, user config overrides project config. When set, `include` is used in place of `.worktreeinclude`.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Project aliases[0m
 [107m [0m [2m#[0m

@@ -310,7 +310,7 @@ preview = true                   # Show the preview panel on open (Alt-p toggles
 
 ```toml
 [step.copy-ignored]
-# include = [".env", "target/"]   # Patterns used in place of .worktreeinclude
+include = [".env", "target/"]   # Used in place of .worktreeinclude; unset by default
 exclude = []           # Additional excludes (e.g., [".cache/", ".turbo/"])
 reflink-only = false   # Skip copying when copy-on-write reflinks are not supported
 ```
