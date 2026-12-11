@@ -613,10 +613,12 @@ long = "sh -c 'echo start >> hook.log; sleep 30; echo done >> hook.log'"
 /// the `handle_command_error` interrupt branch end-to-end through the hook
 /// path (the for-each test in `for_each.rs` covers the worktree-loop branch).
 ///
-/// Implementation mirrors `test_for_each_aborts_on_signal_exit`: the first
-/// hook step self-signals via SIGTERM after touching a marker. SIGINT against
-/// the parent wt would kill the test harness, so we drive the same
-/// `ChildProcessExited { physical_signal: Some(_), .. }` path with an in-child signal.
+/// The first hook step's own shell self-signals via SIGTERM after touching a
+/// marker. SIGINT against the parent wt would kill the test harness, so we
+/// drive the same `ChildProcessExited { physical_signal: Some(_), .. }` path
+/// with an in-child signal. The signal must end the hook's shell itself: a
+/// nested `sh -c` that dies by it leaves the hook's shell exiting 143, an
+/// ordinary failure that exits 4.
 #[rstest]
 #[cfg(unix)]
 fn test_pre_merge_pipeline_aborts_on_signal_exit(repo: TestRepo) {
@@ -627,8 +629,8 @@ fn test_pre_merge_pipeline_aborts_on_signal_exit(repo: TestRepo) {
     // its own marker.
     repo.write_project_config(
         r#"pre-merge = [
-    { abort = "sh -c 'echo first >> hook.log; kill -TERM $$'" },
-    { after = "sh -c 'echo second >> hook.log'" },
+    { abort = "echo first >> hook.log; kill -TERM $$" },
+    { after = "echo second >> hook.log" },
 ]
 "#,
     );
