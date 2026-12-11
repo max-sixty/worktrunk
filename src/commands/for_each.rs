@@ -75,7 +75,7 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
             progress_message(format!("Running in {display_name}..."))
         );
 
-        let result = (|| {
+        let prepared = (|| {
             // Pass the branch, not its display name: a detached worktree
             // leaves `{{ branch }}` unset.
             let ctx = CommandContext::new(&repo, &config, wt.branch.as_deref(), &wt.path, false);
@@ -89,9 +89,15 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                     context_map.expand(arg, ShellEscapeMode::Literal, &repo, "for-each argument")
                 })
                 .collect::<Result<_, _>>()?;
-
-            run_argv(&wt.path, expanded, &context_map.to_json())
+            anyhow::Ok((expanded, context_map))
         })();
+        // Whether the failure came from running the command, which couldn't
+        // start or exited nonzero, rather than from preparing it.
+        let mut ran = false;
+        let result = prepared.and_then(|(expanded, context_map)| {
+            ran = true;
+            run_argv(&wt.path, expanded, &context_map.to_json())
+        });
 
         match result {
             Ok(()) => {
@@ -134,10 +140,7 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                 // The command runs as a step of for-each's own work, so its exit
                 // status would collide with wt's; its failure exits with the
                 // status of a failed user command instead.
-                let err = if matches!(
-                    err.downcast_ref::<WorktrunkError>(),
-                    Some(WorktrunkError::ChildProcessExited { .. })
-                ) {
+                let err = if ran {
                     err.context(
                         ErrorCategory::UserCommandFailed.error(format!("Failed in {display_name}")),
                     )

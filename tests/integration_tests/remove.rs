@@ -1472,11 +1472,13 @@ fn test_remove_ctrl_c_caught_by_hook_stops_batch(mut repo: TestRepo, #[case] hoo
     );
 }
 
-/// Signals from execution-time Git commands cancel removal just like hook
-/// signals. The hook arms the shim only after validation has succeeded;
-/// everything except the selected Git boundary delegates to real Git.
+/// Signals from Git commands cancel removal just like hook signals. The hook
+/// arms the shim only after validation has succeeded, except in the
+/// validation case, which arms it before `wt` starts; everything except the
+/// selected Git boundary delegates to real Git.
 #[cfg(unix)]
 #[rstest]
+#[case::validation_status("validation", true, false, "TERM", 143)]
 #[case::status_foreground("status", true, false, "INT", 130)]
 #[case::status_background("status", false, false, "TERM", 143)]
 #[case::delete_foreground("delete", true, false, "TERM", 143)]
@@ -1502,6 +1504,10 @@ fn test_remove_git_interrupt_stops_batch(
     let armed = repo.home_path().join("interrupt-armed");
     let triggered = repo.home_path().join("interrupt-triggered");
     assert!(!armed.exists() && !triggered.exists());
+    let validation = boundary == "validation";
+    if validation {
+        fs::write(&armed, "").unwrap();
+    }
 
     let bin_dir = repo.home_path().join("git-wrapper");
     fs::create_dir_all(&bin_dir).unwrap();
@@ -1535,7 +1541,10 @@ exec {real_git} "$@"
         .args(["later", "--yes", "--format=json"])
         .env("WORKTRUNK_TEST_INTERRUPT_ARMED", &armed)
         .env("WORKTRUNK_TEST_INTERRUPT_TRIGGERED", &triggered)
-        .env("WORKTRUNK_TEST_INTERRUPT_BOUNDARY", boundary)
+        .env(
+            "WORKTRUNK_TEST_INTERRUPT_BOUNDARY",
+            if validation { "status" } else { boundary },
+        )
         .env("WORKTRUNK_TEST_INTERRUPT_SIGNAL", signal)
         .env("WORKTRUNK_TEST_INTERRUPT_WORKTREE", &interrupted);
     if foreground {
@@ -1553,7 +1562,7 @@ exec {real_git} "$@"
     );
     assert_branch_exists(&repo, "later", true, &stderr);
     assert_branch_exists(&repo, "interrupted", true, &stderr);
-    if boundary == "status" {
+    if boundary != "delete" {
         assert!(interrupted.exists(), "the clean check precedes removal");
     }
     assert_eq!(
@@ -1561,6 +1570,11 @@ exec {real_git} "$@"
         Some(exit_code),
         "stderr:\n{stderr}"
     );
+    if validation {
+        // Nothing ran, so there is no result to print.
+        assert!(output.stdout.is_empty(), "stderr:\n{stderr}");
+        return;
+    }
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     if boundary == "status" {
         assert_eq!(json, serde_json::json!([]), "{json}");

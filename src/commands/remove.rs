@@ -175,6 +175,15 @@ fn validate_remove_targets(
     let mut seen_targets = HashSet::new();
 
     for branch_name in branches {
+        // A validation child that Ctrl-C or SIGTERM terminated stops the loop,
+        // and the caller cancels the removal.
+        if plans
+            .errors
+            .last()
+            .is_some_and(|error| error.interrupt_signal().is_some())
+        {
+            break;
+        }
         let resolved = match repo.resolve_worktree(&branch_name) {
             Ok(r) => r,
             Err(e) => {
@@ -475,6 +484,15 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         args.force,
     );
 
+    // A cancelled validation removes nothing, as a cancelled removal stops
+    // before its next target.
+    if let Some(signal) = plans
+        .errors
+        .iter()
+        .find_map(|error| error.interrupt_signal())
+    {
+        return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
+    }
     if !plans.has_valid_plans() {
         return Err(WorktrunkError::already_displayed(plans.errors));
     }

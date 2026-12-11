@@ -223,8 +223,7 @@ impl WorktrunkError {
             // `Cmd::stream` runs the user's commands, including `wt step diff`'s
             // `git diff` with the user's arguments, and `ErrorExt::class`
             // decides cancellation before reading the chain, so a child status
-            // or signal that reaches here is a user command's failure. The help
-            // pager gives its failure a class with context.
+            // or signal that reaches here is a user command's failure.
             WorktrunkError::ChildProcessExited { .. } | WorktrunkError::Interrupted { .. } => {
                 Some(UserCommandFailed.into())
             }
@@ -422,7 +421,7 @@ mod tests {
 
         // Categorized context wraps the typed error beneath it.
         let err = anyhow::Error::from(child_exit(137, None))
-            .context(ExternalFailed.error("Help pager `less` failed"));
+            .context(ExternalFailed.error("Failed to run gh"));
         assert_eq!(err.class(), ExternalFailed.into());
     }
 
@@ -459,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn already_displayed_keeps_a_shared_class_unless_it_cancels() {
+    fn already_displayed_keeps_a_shared_class() {
         let one = WorktrunkError::already_displayed(vec![uncommitted().into()]);
         assert_eq!(one.class(), InvalidInput.into());
         assert_eq!(one.exit_status(), 2);
@@ -473,17 +472,6 @@ mod tests {
         ]);
         assert_eq!(mixed.class(), Unclassified.into());
         assert_eq!(mixed.exit_status(), 1);
-
-        // A validation child killed by SIGTERM doesn't make the removal read
-        // as cancelled.
-        let killed = CommandError {
-            exit_code: None,
-            signal: Some(15),
-            ..command_error("git")
-        };
-        let err = WorktrunkError::already_displayed(vec![killed.into()]);
-        assert_eq!(err.cancellation_signal(), None);
-        assert_eq!(err.exit_status(), 1);
     }
 
     #[test]

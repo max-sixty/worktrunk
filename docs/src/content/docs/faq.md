@@ -282,12 +282,12 @@ A script can tell why `wt` failed from its exit status:
 | 1 | Any other failure |
 | 2 | Invalid input: Worktrunk refused the request as given, such as an unknown flag, a branch that already exists, or uncommitted changes |
 | 3 | Approval required: project commands need approval and there's no terminal to ask at |
-| 4 | A hook, a `wt step for-each` command, or the commit-message LLM command failed |
+| 4 | A hook, a `wt step for-each` command, or the commit-message LLM command failed or couldn't start |
 | 5 | Git or another tool Worktrunk runs, such as `gh`, failed |
-| 6 | The path `wt switch` would create a worktree at holds another branch's worktree |
+| 6 | The path `wt switch` would create a worktree at holds another worktree |
 | 128 + N | Cancelled by signal N: 130 for Ctrl-C, 143 for SIGTERM |
 
-An alias, a custom subcommand and an `--execute` program exit with their own status, since Worktrunk runs them as the command itself. A failed hook's own status appears in the error message. When several targets fail, as in `wt remove a b`, `wt` exits with the status they share, or 1 if they differ.
+A program Worktrunk runs as the command itself exits with its own status: an alias, a custom subcommand, an `--execute` program, the program `wt step tether` runs, and the `git diff` that `wt step diff` runs. A failed hook's own status appears in the error message. When several targets of `wt remove` or `wt step for-each` fail, `wt` exits with the status they share, or 1 if they differ.
 
 A failure that exits 1 may get one of the specific statuses in a later release; the others keep their meaning.
 

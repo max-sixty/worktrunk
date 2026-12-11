@@ -983,6 +983,9 @@ fn execute_generation_command(
     // watchdog clears its status before the caller prints the result.
     let _watchdog = watch_llm_command(command);
     execute_llm_command(command, prompt).map_err(|e| {
+        if let Some(signal) = e.interrupt_signal() {
+            return worktrunk::git::WorktrunkError::Interrupted { signal, hint: None }.into();
+        }
         worktrunk::git::GitError::LlmCommandFailed {
             command: command.to_owned(),
             error: e.display_message(),

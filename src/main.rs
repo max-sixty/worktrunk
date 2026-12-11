@@ -1143,13 +1143,13 @@ fn handle_command_failure(error: anyhow::Error, verbose_level: u8, command_line:
 
     // Cancellation governs exit independently of the error's diagnostic and
     // recovery hints. A parallel sibling may have failed before cancellation.
-    let signal = error.cancellation_signal();
     let code = error.exit_status();
     finish_command(verbose_level, command_line, Some(&error));
     // Preserve the canonical OS signal through nested wt invocations. Converting
     // it to an ordinary 128+signal exit makes Warn pipelines continue afterward.
+    // Read after the status, so a signal arriving in between still re-raises.
     #[cfg(unix)]
-    if let Some(signal) = signal {
+    if let Some(signal) = error.cancellation_signal() {
         match worktrunk::signal_forwarder::should_reraise(signal) {
             Ok(true) => {
                 // Native signal death skips LLVM's atexit writer. Dump once

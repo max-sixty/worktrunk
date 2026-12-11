@@ -106,7 +106,7 @@ pub trait Diagnostic {
 /// method syntax on anyhow errors:
 ///
 /// ```text
-/// if let Some(code) = err.exit_code() { ... }
+/// let status = err.exit_status();
 /// let detail = err.display_message();
 /// let rendered = err.render_diagnostic().unwrap_or_else(|| err.to_string());
 /// ```
@@ -129,13 +129,6 @@ pub trait ErrorExt {
     /// message field (e.g., `GitError::PushFailed::error`) so the user sees git's
     /// real reason rather than the [`CommandError`] single-line summary.
     fn display_message(&self) -> String;
-
-    /// The exit status of the child process this error reports, if any.
-    ///
-    /// Looks through [`HookErrorWithHint`] wrappers and matches on
-    /// [`WorktrunkError`] variants that carry an exit code. wt's own exit
-    /// status is [`Self::exit_status`].
-    fn exit_code(&self) -> Option<i32>;
 
     /// Return SIGINT or SIGTERM for cancellation; other child signals remain failures.
     ///
@@ -1916,28 +1909,23 @@ impl WorktrunkError {
     ///
     /// When every error has one class, the first stays beneath the marker as
     /// its cause, so the failure keeps that class and its exit status. Errors
-    /// of mixed classes leave the marker alone, exiting 1, and so does a
-    /// cancellation, whose signal would otherwise decide the exit status.
+    /// of mixed classes leave the marker alone, exiting 1.
     pub fn already_displayed(errors: Vec<anyhow::Error>) -> anyhow::Error {
         let marker = WorktrunkError::AlreadyDisplayed;
         let mut errors = errors.into_iter();
         match errors.next() {
-            Some(first)
-                if first.interrupt_signal().is_none()
-                    && errors.all(|error| error.class() == first.class()) =>
-            {
+            Some(first) if errors.all(|error| error.class() == first.class()) => {
                 first.context(marker)
             }
             _ => marker.into(),
         }
     }
 
-    /// Exit code carried by this variant, if any.
+    /// The status of the child process this variant reports, if any.
     pub fn exit_code(&self) -> Option<i32> {
         match self {
             WorktrunkError::ChildProcessExited { code, .. } => Some(*code),
-            WorktrunkError::HookCommandFailed { error, .. } => error.exit_code(),
-            WorktrunkError::AlreadyDisplayed => None,
+            WorktrunkError::HookCommandFailed { .. } | WorktrunkError::AlreadyDisplayed => None,
             WorktrunkError::Interrupted { signal, .. } => Some(128 + signal),
         }
     }
@@ -2047,14 +2035,6 @@ impl ErrorExt for anyhow::Error {
         } else {
             error_chain_message(self.as_ref())
         }
-    }
-
-    fn exit_code(&self) -> Option<i32> {
-        // Walks past `HookErrorWithHint` (whose `Error::source` exposes
-        // the inner `WorktrunkError`) without a special case here.
-        self.chain()
-            .find_map(|e| e.downcast_ref::<WorktrunkError>())
-            .and_then(WorktrunkError::exit_code)
     }
 
     fn interrupt_signal(&self) -> Option<i32> {
@@ -2360,81 +2340,12 @@ mod tests {
                 .args(["-c", script])
                 .run()
                 .unwrap();
-            let error: anyhow::Error =
-                WorktrunkError::from_child_status(&output.status, Some(2)).into();
+            let child = WorktrunkError::from_child_status(&output.status, Some(2));
+            assert_eq!(child.exit_code(), Some(code));
+            let error: anyhow::Error = child.into();
             assert_eq!(error.to_string(), description);
-            assert_eq!(error.exit_code(), Some(code));
             assert_eq!(error.interrupt_signal(), Some(2));
         }
-    }
-
-    #[test]
-    fn test_exit_code() {
-        // ChildProcessExited
-        let err: anyhow::Error = WorktrunkError::ChildProcessExited {
-            cancellation: None,
-            code: 42,
-            physical_signal: None,
-        }
-        .into();
-        assert_eq!(err.exit_code(), Some(42));
-
-        // HookCommandFailed with code
-        let err: anyhow::Error = WorktrunkError::HookCommandFailed {
-            hook_type: HookType::PreMerge,
-            source: HookSource::User,
-            template: Some("echo test".into()),
-            command_name: Some("test".into()),
-            error: WorktrunkError::ChildProcessExited {
-                cancellation: None,
-                code: 1,
-                physical_signal: None,
-            }
-            .into(),
-        }
-        .into();
-        assert_eq!(err.exit_code(), Some(1));
-
-        // HookCommandFailed without code
-        let err: anyhow::Error = WorktrunkError::HookCommandFailed {
-            hook_type: HookType::PreMerge,
-            source: HookSource::User,
-            template: Some("echo test".into()),
-            command_name: None,
-            error: anyhow::anyhow!("failed"),
-        }
-        .into();
-        assert_eq!(err.exit_code(), None);
-
-        // AlreadyDisplayed carries no status of its own; GitError
-        assert_eq!(
-            anyhow::Error::from(WorktrunkError::AlreadyDisplayed).exit_code(),
-            None
-        );
-        assert_eq!(
-            anyhow::Error::from(GitError::DetachedHead {
-                action: None,
-                worktree: None
-            })
-            .exit_code(),
-            None
-        );
-
-        // Wrapped hook error
-        let inner: anyhow::Error = WorktrunkError::HookCommandFailed {
-            hook_type: HookType::PreCommit,
-            source: HookSource::User,
-            template: Some("echo test".into()),
-            command_name: Some("lint".into()),
-            error: WorktrunkError::ChildProcessExited {
-                cancellation: None,
-                code: 7,
-                physical_signal: None,
-            }
-            .into(),
-        }
-        .into();
-        assert_eq!(add_hook_skip_hint(inner).exit_code(), Some(7));
     }
 
     #[test]
@@ -2457,7 +2368,7 @@ mod tests {
         assert_eq!(err.interrupt_signal(), Some(15));
         let err = err.context(WorktrunkError::AlreadyDisplayed);
         assert_eq!(err.interrupt_signal(), Some(15));
-        assert_eq!(err.exit_code(), Some(143));
+        assert_eq!(err.exit_status(), 143);
 
         // An already-classified interrupt stays one (idempotence for loops
         // that re-check errors bubbling through them).

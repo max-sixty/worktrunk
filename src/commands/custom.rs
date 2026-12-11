@@ -336,7 +336,7 @@ mod tests {
             WorktrunkError::Interrupted { signal, hint: None } => {
                 assert_eq!(*signal, 15);
                 // The shell-style convention is 128 + signal.
-                assert_eq!(err.exit_code(), Some(143));
+                assert_eq!(err.exit_status(), 143);
             }
             other => panic!("unexpected WorktrunkError variant: {other:?}"),
         }
