@@ -3,6 +3,7 @@
 use anyhow::Context;
 use once_cell::sync::OnceCell;
 
+use crate::git::{ErrorCategory, ErrorCode};
 use crate::shell_exec::Cmd;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,8 +43,10 @@ fn current_git() -> anyhow::Result<&'static GitInfo> {
         let output = Cmd::new("git")
             .arg("--version")
             .run()
-            .context("Failed to run git --version")?;
-        anyhow::ensure!(output.status.success(), "git --version failed");
+            .with_context(|| ErrorCode::GitFailed.error("Failed to run git --version"))?;
+        if !output.status.success() {
+            return Err(ErrorCode::GitFailed.error("git --version failed").into());
+        }
         parse_git_version(&output.stdout)
     })
 }
@@ -56,12 +59,14 @@ pub fn git_version() -> anyhow::Result<String> {
 /// Reject Git versions older than Worktrunk's supported minimum.
 pub fn require_minimum_git() -> anyhow::Result<()> {
     let current = current_git()?;
-    anyhow::ensure!(
-        current.version >= MINIMUM_GIT_VERSION,
-        "Git {} is unsupported; Worktrunk requires Git {} or newer",
-        current.version,
-        MINIMUM_GIT_VERSION
-    );
+    if current.version < MINIMUM_GIT_VERSION {
+        return Err(ErrorCategory::InvalidInput
+            .error(format!(
+                "Git {} is unsupported; Worktrunk requires Git {} or newer",
+                current.version, MINIMUM_GIT_VERSION
+            ))
+            .into());
+    }
     Ok(())
 }
 

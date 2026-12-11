@@ -60,6 +60,7 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
     let config = UserConfig::load().context("Failed to load config")?;
 
     let mut failed: Vec<String> = Vec::new();
+    let mut errors: Vec<anyhow::Error> = Vec::new();
     let mut json_results: Vec<serde_json::Value> = Vec::new();
     // The signal a child died from (Ctrl-C / SIGTERM), if any. We abort the
     // loop and propagate `Interrupted` rather than visiting the remaining
@@ -140,6 +141,7 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                         "error": json_detail,
                     }));
                 }
+                errors.push(err);
                 if let Some(signal) = signal_exit {
                     interrupted = Some(signal);
                     break;
@@ -166,7 +168,7 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
         if failed.is_empty() {
             return Ok(());
         } else {
-            return Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into());
+            return Err(WorktrunkError::already_displayed(errors));
         }
     }
 
@@ -193,7 +195,7 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
         let failed_list = failed.join("\n");
         eprintln!("{}", format_with_gutter(&failed_list, None));
         // Return silent error so main exits with code 1 without duplicate message
-        Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into())
+        Err(WorktrunkError::already_displayed(errors))
     }
 }
 

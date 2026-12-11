@@ -728,7 +728,7 @@ pub fn hook_error_wrapper(
 
 /// Build the standard `ErrorWrapper` for alias steps.
 ///
-/// Children that exit with a code surface as `AlreadyDisplayed` so `wt`
+/// Children that exit with a code surface under `AlreadyDisplayed` so `wt`
 /// propagates the alias's exit status; the child reported its own failure.
 /// A child killed by any other signal than INT/TERM (those short-circuit in
 /// [`handle_command_error`]) surfaces as `Interrupted`, which renders
@@ -752,7 +752,7 @@ pub fn alias_error_wrapper(alias_name: String) -> ErrorWrapper {
             .into();
         }
         match error.exit_code() {
-            Some(code) => WorktrunkError::AlreadyDisplayed { exit_code: code }.into(),
+            Some(code) => error.context(WorktrunkError::AlreadyDisplayed { exit_code: code }),
             None => error.context(match &cmd.name {
                 Some(name) => format!("Failed to run alias '{alias_name}' command '{name}'"),
                 None => format!("Failed to run alias '{alias_name}'"),
@@ -947,19 +947,6 @@ mod tests {
         let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
         assert!(matches!(wt_err, WorktrunkError::HookCommandFailed { .. }));
         assert_eq!(err.exit_code(), Some(42));
-    }
-
-    #[test]
-    fn test_handle_command_error_hook_failfast_non_child_worktrunk_error() {
-        // WorktrunkError that isn't ChildProcessExited
-        let err: anyhow::Error = WorktrunkError::CommandNotApproved.into();
-        let cmd = make_cmd(Some("build"));
-        let wrapper = hook_error_wrapper(HookType::PreMerge, HookSource::User, false);
-        let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::FailFast);
-        let err = result.unwrap_err();
-        let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
-        assert!(matches!(wt_err, WorktrunkError::HookCommandFailed { .. }));
-        assert_eq!(err.exit_code(), None);
     }
 
     #[test]

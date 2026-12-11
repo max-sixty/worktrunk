@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::display::format_relative_time_short;
-use anyhow::{Context, bail};
+use anyhow::Context;
 use color_print::cformat;
 use dunce::canonicalize;
 use normalize_path::NormalizePath;
@@ -20,9 +20,9 @@ use worktrunk::config::{
 };
 use worktrunk::git::remote_ref::{self, RemoteRefInfo, parse_ref_url};
 use worktrunk::git::{
-    ErrorExt, ForgeKind, GitError, GitRemoteUrl, RefType, Repository, ResolvedWorktree, Selector,
-    SwitchSuggestionCtx, WorktreeId, add_hook_retry_hint, branch_tracks_ref, current_or_recover,
-    resolve_input_path,
+    ErrorCategory, ErrorExt, ForgeKind, GitError, GitRemoteUrl, RefType, Repository,
+    ResolvedWorktree, Selector, SwitchSuggestionCtx, WorktreeId, add_hook_retry_hint,
+    branch_tracks_ref, current_or_recover, resolve_input_path,
 };
 use worktrunk::path::{canonicalize_with_parents, format_path_for_display};
 use worktrunk::shell_exec::{ShellEscapeMode, shell_cwd};
@@ -225,14 +225,22 @@ fn choose_pr_forge(repo: &Repository) -> anyhow::Result<ForgeKind> {
     if let Some(platform_raw) = repo.configured_forge_platform() {
         match platform_raw.to_ascii_lowercase().parse::<ForgeKind>() {
             Ok(ForgeKind::GitLab) => {
-                bail!("forge.platform is set to gitlab; use mr:<number> instead of pr:<number>")
+                return Err(ErrorCategory::InvalidInput
+                    .error(
+                        "forge.platform is set to gitlab; use mr:<number> instead of pr:<number>",
+                    )
+                    .into());
             }
             Ok(platform) => return Ok(platform),
-            Err(_) => bail!(
-                "Invalid forge.platform value `{platform_raw}` (from `[forge]` in project \
-                 config or a `[projects]` entry in user config); \
-                 expected one of: github, gitlab, gitea, azure-devops"
-            ),
+            Err(_) => {
+                return Err(ErrorCategory::InvalidInput
+                    .error(format!(
+                        "Invalid forge.platform value `{platform_raw}` (from `[forge]` in project \
+                     config or a `[projects]` entry in user config); \
+                     expected one of: github, gitlab, gitea, azure-devops"
+                    ))
+                    .into());
+            }
         }
     }
 
@@ -256,7 +264,9 @@ fn choose_pr_forge(repo: &Repository) -> anyhow::Result<ForgeKind> {
         return Ok(ForgeKind::AzureDevOps);
     }
     if has_forge(ForgeKind::GitLab) {
-        bail!("Detected GitLab remote; use mr:<number> instead of pr:<number>")
+        return Err(ErrorCategory::InvalidInput
+            .error("Detected GitLab remote; use mr:<number> instead of pr:<number>")
+            .into());
     }
 
     // No recognisable forge remote. Use the primary remote (raw URL — `insteadOf`
@@ -480,28 +490,29 @@ fn resolve_fork_ref(
             let urls =
                 worktrunk::git::remote_ref::gitlab::fetch_gitlab_project_urls(info, repo_root)?;
             let target_url = urls.target_url.ok_or_else(|| {
-                anyhow::anyhow!(
+                ErrorCategory::ExternalFailed.error(format!(
                     "{} is from a fork but glab didn't provide target project URL; \
                      upgrade glab or checkout the fork branch manually",
                     ref_type.display(number)
-                )
+                ))
             })?;
             // find_remote_by_url matches by (host, owner, repo); ssh vs https
             // doesn't matter (test_find_remote_by_url_cross_protocol).
             let remote = repo.find_remote_by_url(&target_url).ok_or_else(|| {
-                anyhow::anyhow!(
+                ErrorCategory::InvalidInput.error(format!(
                     "No remote found for target project; \
                      add a remote pointing to {} (e.g., `git remote add upstream {}`)",
-                    target_url,
-                    target_url
-                )
+                    target_url, target_url
+                ))
             })?;
             if urls.fork_push_url.is_none() {
-                anyhow::bail!(
-                    "{} is from a fork but glab didn't provide source project URL; \
+                return Err(ErrorCategory::ExternalFailed
+                    .error(format!(
+                        "{} is from a fork but glab didn't provide source project URL; \
                      upgrade glab or checkout the fork branch manually",
-                    ref_type.display(number)
-                );
+                        ref_type.display(number)
+                    ))
+                    .into());
             }
             (urls.fork_push_url, remote)
         }
@@ -1035,9 +1046,9 @@ fn plan_switch(
             {
                 let existing = format_path_for_display(&path);
                 let requested = format_path_for_display(requested);
-                bail!(cformat!(
+                return Err(ErrorCategory::InvalidInput.error(cformat!(
                     "<bold>{name}</> already has a worktree @ <bold>{existing}</>, not <bold>{requested}</>; to switch to it, run without <bold>--path</>"
-                ));
+                )).into());
             }
             return Ok(SwitchPlan::Existing {
                 path: operational_worktree_path(path),
@@ -1116,9 +1127,9 @@ fn reject_path_overlapping_worktrees(repo: &Repository, requested: &Path) -> any
                 continue;
             }
             let requested = format_path_for_display(&requested);
-            bail!(cformat!(
+            return Err(ErrorCategory::InvalidInput.error(cformat!(
                 "<bold>--path {requested}</> is the repository's git directory; choose a directory outside the repository and its worktrees"
-            ));
+            )).into());
         }
         let relation = if existing.starts_with(&requested) {
             "contains"
@@ -1129,9 +1140,9 @@ fn reject_path_overlapping_worktrees(repo: &Repository, requested: &Path) -> any
         };
         let requested = format_path_for_display(&requested);
         let existing = format_path_for_display(&existing);
-        bail!(cformat!(
+        return Err(ErrorCategory::InvalidInput.error(cformat!(
             "<bold>--path {requested}</> {relation} <bold>{existing}</>; choose a directory outside the repository and its worktrees"
-        ));
+        )).into());
     }
     Ok(())
 }

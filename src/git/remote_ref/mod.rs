@@ -89,12 +89,12 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Output;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 
 use crate::git::ci_platform::normalized_hostname;
 use crate::git::error::GitError;
 use crate::git::url::{GitRemoteUrl, authority_host};
-use crate::git::{ForgeKind, GitRepoInfo, GitRepoProvider, RefType, Repository};
+use crate::git::{ErrorCategory, ForgeKind, GitRepoInfo, GitRepoProvider, RefType, Repository};
 use crate::shell_exec::Cmd;
 
 /// Fetch PR/MR metadata through the forge's CLI.
@@ -179,9 +179,12 @@ pub(super) fn run_cli_api(request: CliApiRequest<'_>) -> anyhow::Result<Output> 
         Ok(output) => Ok(output),
         Err(error) => {
             if error.kind() == ErrorKind::NotFound {
-                bail!("{}", request.install_hint);
+                return Err(ErrorCategory::ExternalFailed
+                    .error(request.install_hint)
+                    .into());
             }
-            Err(anyhow::Error::from(error).context(request.run_context.to_string()))
+            Err(anyhow::Error::from(error)
+                .context(ErrorCategory::ExternalFailed.error(request.run_context)))
         }
     }
 }

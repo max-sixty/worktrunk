@@ -21,6 +21,7 @@
 //!   chain looking for the first type that implements `Diagnostic` and
 //!   emits its rendered output.
 
+use super::error_class::{ErrorCategory, ErrorClass};
 use crate::config::HookSource;
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -146,6 +147,19 @@ pub trait ErrorExt {
     /// See the "Signal Handling" section of the project `AGENTS.md` for
     /// the rationale and the full list of loops that apply this policy.
     fn interrupt_signal(&self) -> Option<i32>;
+
+    /// The signal that cancelled the command this error ends, if one did:
+    /// the error's own [`Self::interrupt_signal`], or one wt received while the
+    /// operation ran, which a sibling's earlier failure may have reached first.
+    fn cancellation_signal(&self) -> Option<i32>;
+
+    /// The category of the failure of a command this error ends, and its code
+    /// if it has one.
+    ///
+    /// A command [`Self::cancellation_signal`] cancelled is
+    /// [`ErrorCategory::Cancelled`]; otherwise the outermost error in the
+    /// chain that carries a class decides.
+    fn class(&self) -> ErrorClass;
 }
 
 /// Information about a failed command, for display in error messages.
@@ -615,6 +629,11 @@ pub enum GitError {
     NotRebased {
         target_branch: String,
     },
+    /// `git rebase` failed without leaving a rebase in progress.
+    RebaseFailed {
+        target_branch: String,
+        error: String,
+    },
     PushFailed {
         target_branch: String,
         error: String,
@@ -977,6 +996,10 @@ impl GitError {
 
             GitError::NotRebased { target_branch } => {
                 cformat!("Branch not rebased onto <bold>{target_branch}</>")
+            }
+
+            GitError::RebaseFailed { target_branch, .. } => {
+                cformat!("Failed to rebase onto <bold>{target_branch}</>")
             }
 
             GitError::PushFailed { target_branch, .. } => {
@@ -1554,7 +1577,7 @@ impl GitError {
                 )
             }
 
-            GitError::PushFailed { error, .. } => {
+            GitError::RebaseFailed { error, .. } | GitError::PushFailed { error, .. } => {
                 let title = self.title();
                 write!(f, "{}", format_error_block(error_message(&title), error))
             }
@@ -1821,8 +1844,6 @@ pub enum WorktrunkError {
         template: Option<String>,
         error: anyhow::Error,
     },
-    /// Command was not approved by user (silent error)
-    CommandNotApproved,
     /// Error already displayed, just exit with given code (silent error)
     AlreadyDisplayed { exit_code: i32 },
     /// The operation was cancelled, possibly before any child was admitted.
@@ -1853,9 +1874,8 @@ impl std::fmt::Display for WorktrunkError {
                     source.hook_label(*hook_type, command_name.as_deref())
                 )
             }
-            // on_skip callback handles the printing for CommandNotApproved;
             // AlreadyDisplayed has already shown its error via output functions.
-            WorktrunkError::CommandNotApproved | WorktrunkError::AlreadyDisplayed { .. } => Ok(()),
+            WorktrunkError::AlreadyDisplayed { .. } => Ok(()),
             WorktrunkError::Interrupted { signal, .. } => match *signal {
                 SIGINT => Ok(()),
                 SIGTERM => f.write_str("Terminated"),
@@ -1883,6 +1903,19 @@ impl WorktrunkError {
         }
     }
 
+    /// The failure of a command that already printed `errors`, exiting 1.
+    ///
+    /// A single error stays beneath the marker as its cause, so the failure
+    /// keeps its class. Several leave the marker alone, and so does a
+    /// cancellation, whose signal would otherwise decide the exit status.
+    pub fn already_displayed(errors: Vec<anyhow::Error>) -> anyhow::Error {
+        let marker = WorktrunkError::AlreadyDisplayed { exit_code: 1 };
+        match <[anyhow::Error; 1]>::try_from(errors) {
+            Ok([error]) if error.interrupt_signal().is_none() => error.context(marker),
+            _ => marker.into(),
+        }
+    }
+
     /// Exit code carried by this variant, if any.
     pub fn exit_code(&self) -> Option<i32> {
         match self {
@@ -1890,7 +1923,6 @@ impl WorktrunkError {
             WorktrunkError::HookCommandFailed { error, .. } => error.exit_code(),
             WorktrunkError::AlreadyDisplayed { exit_code } => Some(*exit_code),
             WorktrunkError::Interrupted { signal, .. } => Some(128 + signal),
-            WorktrunkError::CommandNotApproved => None,
         }
     }
 }
@@ -1943,9 +1975,7 @@ impl Diagnostic for WorktrunkError {
                 rendered
             }
             // Silent — caller already handled display; render is empty.
-            WorktrunkError::CommandNotApproved | WorktrunkError::AlreadyDisplayed { .. } => {
-                String::new()
-            }
+            WorktrunkError::AlreadyDisplayed { .. } => String::new(),
             WorktrunkError::Interrupted { signal, hint } => {
                 // Unix passes INT/TERM to the shell; printing its termination
                 // notice here would duplicate the native job message.
@@ -2004,6 +2034,13 @@ impl ErrorExt for anyhow::Error {
     }
 
     fn exit_code(&self) -> Option<i32> {
+        // `AlreadyDisplayed` may be context over the failure it reports, which
+        // `chain()` skips, so the marker's status is read first.
+        if let Some(WorktrunkError::AlreadyDisplayed { exit_code }) =
+            self.downcast_ref::<WorktrunkError>()
+        {
+            return Some(*exit_code);
+        }
         // Walks past `HookErrorWithHint` (whose `Error::source` exposes
         // the inner `WorktrunkError`) without a special case here.
         self.chain()
@@ -2050,6 +2087,20 @@ impl ErrorExt for anyhow::Error {
             return Some(*sig);
         }
         None
+    }
+
+    fn cancellation_signal(&self) -> Option<i32> {
+        let signal = self.interrupt_signal();
+        #[cfg(unix)]
+        let signal = crate::signal_forwarder::operation_interrupt_signal().or(signal);
+        signal
+    }
+
+    fn class(&self) -> ErrorClass {
+        if self.cancellation_signal().is_some() {
+            return ErrorCategory::Cancelled.into();
+        }
+        super::error_class::class_of(self)
     }
 }
 
@@ -2339,11 +2390,7 @@ mod tests {
         .into();
         assert_eq!(err.exit_code(), None);
 
-        // CommandNotApproved, AlreadyDisplayed, GitError
-        assert_eq!(
-            anyhow::Error::from(WorktrunkError::CommandNotApproved).exit_code(),
-            None
-        );
+        // AlreadyDisplayed, GitError
         assert_eq!(
             anyhow::Error::from(WorktrunkError::AlreadyDisplayed { exit_code: 5 }).exit_code(),
             Some(5)
@@ -2418,10 +2465,6 @@ mod tests {
         assert_eq!(
             anyhow::Error::from(WorktrunkError::AlreadyDisplayed { exit_code: 130 })
                 .interrupt_signal(),
-            None,
-        );
-        assert_eq!(
-            anyhow::Error::from(WorktrunkError::CommandNotApproved).interrupt_signal(),
             None,
         );
 
@@ -2645,7 +2688,6 @@ mod tests {
             @"exit code 1"
         );
         // Silent variants
-        assert_eq!(WorktrunkError::CommandNotApproved.to_string(), "");
         assert_eq!(
             WorktrunkError::AlreadyDisplayed { exit_code: 1 }.to_string(),
             ""
@@ -2704,7 +2746,6 @@ mod tests {
         assert_snapshot!(err.render(), @"[31m✗[39m [31m[1mpre-merge user:lint[22m failed (exit code 1)[39m");
 
         // Silent errors produce empty output
-        assert_eq!(format!("{}", WorktrunkError::CommandNotApproved), "");
         assert_eq!(
             format!("{}", WorktrunkError::AlreadyDisplayed { exit_code: 1 }),
             ""

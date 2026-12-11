@@ -14,7 +14,8 @@ use anyhow::Context;
 use worktrunk::HookType;
 use worktrunk::config::UserConfig;
 use worktrunk::git::{
-    BranchDeletionMode, ErrorExt, GitError, Repository, ResolvedWorktree, WorktrunkError,
+    BranchDeletionMode, ErrorCategory, ErrorExt, GitError, Repository, ResolvedWorktree,
+    WorktrunkError,
 };
 use worktrunk::styling::{eprintln, info_message};
 
@@ -360,7 +361,9 @@ pub(crate) fn maybe_reap_result(result: &RemovalPlan, reap_enabled: bool) {
 pub(crate) fn reject_reap_off_unix(reap: bool) -> anyhow::Result<()> {
     #[cfg(not(unix))]
     if reap {
-        return Err(anyhow::anyhow!("--reap is not supported on Windows"));
+        return Err(ErrorCategory::InvalidInput
+            .error("--reap is not supported on Windows")
+            .into());
     }
     #[cfg(unix)]
     let _ = reap;
@@ -406,10 +409,7 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         } else {
             "Cannot use --force-delete with [remove] delete-branch = false; use --delete-branch to override it"
         };
-        return Err(worktrunk::git::GitError::Other {
-            message: message.into(),
-        }
-        .into());
+        return Err(ErrorCategory::InvalidInput.error(message).into());
     }
 
     reject_reap_off_unix(args.removal.reap)?;
@@ -466,7 +466,7 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
     };
 
     // Validate ALL first, then approve, then execute
-    let plans = validate_remove_targets(
+    let mut plans = validate_remove_targets(
         &repo,
         &config,
         branches,
@@ -475,9 +475,8 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         args.force,
     );
 
-    let mut failed = !plans.errors.is_empty();
     if !plans.has_valid_plans() {
-        return Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into());
+        return Err(WorktrunkError::already_displayed(plans.errors));
     }
 
     // Early exit for benchmarking time-to-first-output
@@ -539,7 +538,7 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
                 break;
             }
             crate::print_command_error(&error);
-            failed = true;
+            plans.errors.push(error);
         }
     }
 
@@ -555,8 +554,8 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
     // it never delays the user-visible progress/success messages.
     super::process::run_internal_sweep(&repo);
 
-    if failed {
-        return Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into());
+    if !plans.errors.is_empty() {
+        return Err(WorktrunkError::already_displayed(plans.errors));
     }
 
     Ok(())

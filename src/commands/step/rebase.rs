@@ -126,8 +126,9 @@ fn classify_rebase_failure(e: anyhow::Error, is_rebasing: bool, target: &str) ->
         }
         .into();
     }
-    worktrunk::git::GitError::Other {
-        message: cformat!("Failed to rebase onto <bold>{target}</>: {detail}"),
+    worktrunk::git::GitError::RebaseFailed {
+        target_branch: target.to_string(),
+        error: detail,
     }
     .into()
 }
@@ -218,7 +219,7 @@ mod tests {
         let killed = classify_rebase_failure(capture_signal_failure(9), false, "main");
         assert!(matches!(
             killed.downcast_ref::<GitError>(),
-            Some(GitError::Other { .. })
+            Some(GitError::RebaseFailed { .. })
         ));
     }
 
@@ -260,11 +261,11 @@ mod tests {
     }
 
     #[test]
-    fn non_rebasing_failure_is_other_error() {
+    fn non_rebasing_failure_is_a_rebase_failure() {
         let err = classify_rebase_failure(child_exit(1, None), false, "main");
         assert!(matches!(
             err.downcast_ref::<GitError>(),
-            Some(GitError::Other { .. })
+            Some(GitError::RebaseFailed { .. })
         ));
     }
 }

@@ -4,7 +4,7 @@ use color_print::cformat;
 use std::process;
 use worktrunk::config::{set_config_overrides, set_config_path};
 use worktrunk::git::{
-    ErrorExt, Repository, WorktrunkError, current_or_recover, cwd_removed_hint,
+    ErrorCategory, ErrorExt, Repository, WorktrunkError, current_or_recover, cwd_removed_hint,
     require_minimum_git, set_base_path,
 };
 use worktrunk::styling::{
@@ -114,7 +114,7 @@ pub(crate) fn enhance_and_exit_error(err: clap::Error) -> ! {
 pub(crate) fn enhance_clap_error(err: clap::Error) -> anyhow::Error {
     let exit_code = err.exit_code();
     print_enhanced_clap_error(&err);
-    WorktrunkError::AlreadyDisplayed { exit_code }.into()
+    anyhow::Error::from(err).context(WorktrunkError::AlreadyDisplayed { exit_code })
 }
 
 fn warn_select_deprecated() {
@@ -208,7 +208,9 @@ fn handle_step_command(
             // preview), which would corrupt a JSON consumer's stdout. Refuse the
             // combination rather than silently emit non-JSON.
             if format == SwitchFormat::Json && (args.show_prompt || args.dry_run) {
-                anyhow::bail!("--show-prompt / --dry-run cannot be combined with --format=json");
+                return Err(ErrorCategory::InvalidInput
+                    .error("--show-prompt / --dry-run cannot be combined with --format=json")
+                    .into());
             }
             step_commit(
                 args.branch,
@@ -225,7 +227,9 @@ fn handle_step_command(
             // `--show-prompt` and `--dry-run` emit raw text (rendered prompt or LLM
             // preview), which would corrupt a JSON consumer's stdout.
             if args.format == SwitchFormat::Json && (args.show_prompt || args.dry_run) {
-                anyhow::bail!("--show-prompt / --dry-run cannot be combined with --format=json");
+                return Err(ErrorCategory::InvalidInput
+                    .error("--show-prompt / --dry-run cannot be combined with --format=json")
+                    .into());
             }
             // --show-prompt and --dry-run skip the squash and exit after preview output.
             if args.show_prompt {
@@ -1035,8 +1039,8 @@ fn format_command_error(error: &anyhow::Error) -> String {
     match diagnostic_hit {
         Some((_, rendered, _)) if !wrapped_command_error => {
             // The type's `render()` produces a complete styled block —
-            // emit it directly. Empty rendering (AlreadyDisplayed,
-            // CommandNotApproved) is a signal to skip output entirely.
+            // emit it directly. Empty rendering (AlreadyDisplayed) is a
+            // signal to skip output entirely.
             if !rendered.is_empty() {
                 let _ = writeln!(out, "{rendered}");
             }
@@ -1140,9 +1144,7 @@ fn handle_command_failure(error: anyhow::Error, verbose_level: u8, command_line:
 
     // Cancellation governs exit independently of the error's diagnostic and
     // recovery hints. A parallel sibling may have failed before cancellation.
-    let signal = error.interrupt_signal();
-    #[cfg(unix)]
-    let signal = worktrunk::signal_forwarder::operation_interrupt_signal().or(signal);
+    let signal = error.cancellation_signal();
     let code = signal
         .map(|signal| 128 + signal)
         .or_else(|| error.exit_code())

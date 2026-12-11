@@ -48,6 +48,7 @@ fn git_path_from_file(bytes: &[u8]) -> std::io::Result<PathBuf> {
 mod ci_platform;
 mod diff;
 mod error;
+mod error_class;
 pub(crate) use error::error_chain_message;
 pub mod fsmonitor;
 mod parse;
@@ -137,6 +138,7 @@ pub use error::{
     // Render a single error via Diagnostic if it implements one
     try_render_diagnostic,
 };
+pub use error_class::{ErrorCategory, ErrorClass, ErrorCode};
 pub use parse::{parse_porcelain_z, parse_untracked_files, porcelain_entries_z};
 pub use recover::{current_or_recover, cwd_removed_hint};
 pub use remove::{
