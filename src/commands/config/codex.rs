@@ -4,7 +4,6 @@ use anyhow::{Result, bail};
 use color_print::cformat;
 use worktrunk::styling::{eprintln, hint_message, progress_message, success_message};
 
-use super::show::is_codex_available;
 use crate::output::prompt::{PromptResponse, prompt_yes_no_preview};
 
 const MARKETPLACE_SOURCE: &str = "max-sixty/worktrunk";
@@ -105,7 +104,7 @@ pub fn handle_codex_uninstall(yes: bool) -> Result<()> {
 }
 
 fn require_codex_cli() -> Result<()> {
-    if is_codex_available() {
+    if super::agent_cli_installed("codex") {
         return Ok(());
     }
 

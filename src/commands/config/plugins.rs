@@ -21,15 +21,6 @@ const PLUGIN_NAME: &str = "worktrunk";
 /// `id` Claude Code lists the plugin under.
 const PLUGIN_SELECTOR: &str = "worktrunk@worktrunk";
 
-/// Check if Claude Code CLI is available
-pub(super) fn is_claude_available() -> bool {
-    // Allow tests to override detection
-    if let Ok(val) = std::env::var("WORKTRUNK_TEST_CLAUDE_INSTALLED") {
-        return val == "1";
-    }
-    which::which("claude").is_ok()
-}
-
 /// Get the Claude Code config directory.
 ///
 /// This locates `settings.json`, the one Claude Code file wt reads. It reads
@@ -569,7 +560,7 @@ fn require_settings_path() -> anyhow::Result<PathBuf> {
 
 /// Bail if `claude` CLI is not available
 fn require_claude_cli() -> anyhow::Result<()> {
-    if is_claude_available() {
+    if super::agent_cli_installed("claude") {
         return Ok(());
     }
     bail!("claude CLI not found. Install Claude Code first: https://code.claude.com/docs/en/setup");

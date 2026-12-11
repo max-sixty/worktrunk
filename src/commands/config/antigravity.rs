@@ -12,15 +12,6 @@ use crate::output::prompt::{PromptResponse, prompt_yes_no_preview};
 const PLUGIN_SOURCE: &str = "https://github.com/max-sixty/worktrunk";
 const PLUGIN_NAME: &str = "worktrunk";
 
-/// Check if the Antigravity CLI (`agy`) is available.
-pub(super) fn is_antigravity_available() -> bool {
-    // Allow tests to override detection
-    if let Ok(val) = std::env::var("WORKTRUNK_TEST_AGY_INSTALLED") {
-        return val == "1";
-    }
-    which::which("agy").is_ok()
-}
-
 /// Whether Antigravity lists the worktrunk plugin, or `None` where its answer
 /// cannot be read.
 ///
@@ -169,7 +160,7 @@ pub fn handle_antigravity_hook() -> Result<()> {
 
 /// Bail if `agy` CLI is not available.
 fn require_agy_cli() -> Result<()> {
-    if is_antigravity_available() {
+    if super::agent_cli_installed("agy") {
         return Ok(());
     }
     bail!("agy CLI not found. Install Antigravity first: https://antigravity.google/download");

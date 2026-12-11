@@ -16,6 +16,18 @@ mod show;
 mod state;
 mod update;
 
+/// Whether the agent CLI `program` (`claude`, `codex`, `agy`, …) is on `PATH`.
+///
+/// Tests set `WORKTRUNK_TEST_<PROGRAM>_INSTALLED` to "1" or "0" in place of
+/// the lookup, so a host install can't change their output.
+pub(crate) fn agent_cli_installed(program: &str) -> bool {
+    let var = format!("WORKTRUNK_TEST_{}_INSTALLED", program.to_ascii_uppercase());
+    match std::env::var(var) {
+        Ok(value) => value == "1",
+        Err(_) => which::which(program).is_ok(),
+    }
+}
+
 // Re-export public functions
 pub use alias::{handle_alias_dry_run, handle_alias_show};
 pub use antigravity::{
