@@ -7147,7 +7147,8 @@ fn test_remove_branch_deletion_failure_context(
 }
 
 /// The child uses the invoking checkout's target and retains a moved tip,
-/// even when the replacement commit is integrated into that target.
+/// even when the replacement commit is integrated into that target. A branch
+/// already deleted is not reported as moved.
 #[test]
 fn test_detached_delete_child_captured_target_and_tip() {
     let mut repo = TestRepo::with_initial_commit();
@@ -7177,6 +7178,10 @@ fn test_detached_delete_child_captured_target_and_tip() {
         false,
         &String::from_utf8_lossy(&output.stderr),
     );
+    // Once the branch is gone, a child has nothing to delete or report.
+    let output = run_child(&target);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
 
     repo.run_git(&["branch", "feature", &original]);
     repo.run_git(&["update-ref", "refs/heads/feature", &target, &original]);
