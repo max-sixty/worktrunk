@@ -2900,10 +2900,66 @@ fn separator_col(screen: &vt100::Screen) -> Option<u16> {
     })
 }
 
+/// Wait until the preview separator has held within 1 column of `target` for
+/// [`STABLE_DURATION`].
+///
+/// A quiet screen is not the signal. On a loaded Windows runner the
+/// post-resize paint can arrive after a stability wait has already accepted
+/// the pre-resize frame, whose separator is still at the startup column. This
+/// returns only once the separator has moved to the resized middle, and a
+/// timeout names the column it was stuck on instead of letting a later
+/// assertion report a stale frame as the layout.
+fn wait_for_separator_near(
+    rx: &mpsc::Receiver<Vec<u8>>,
+    parser: &mut vt100::Parser,
+    target: u16,
+) -> u16 {
+    let start = Instant::now();
+    let mut last_change = Instant::now();
+    let mut last_content = parser.screen().contents();
+    let mut stuck = separator_col(parser.screen());
+
+    while start.elapsed() < STABILIZE_TIMEOUT {
+        while let Ok(chunk) = rx.try_recv() {
+            parser.process(&chunk);
+        }
+
+        let content = parser.screen().contents();
+        if content != last_content {
+            last_content = content;
+            last_change = Instant::now();
+        }
+
+        stuck = separator_col(parser.screen());
+        // The column and the frame both have to hold. A separator that only
+        // passes through the middle mid-repaint is not the settled split.
+        if let Some(col) = stuck
+            && col.abs_diff(target) <= 1
+            && last_change.elapsed() >= STABLE_DURATION
+        {
+            return col;
+        }
+
+        std::thread::sleep(POLL_INTERVAL);
+    }
+
+    let stuck = stuck.map_or_else(|| "none".to_string(), |col| col.to_string());
+    panic!(
+        "Timed out after {STABILIZE_TIMEOUT:?} waiting for the preview separator \
+         within 1 column of {target}; stuck at column {stuck}.\n\
+         A quiet screen still at the startup split means the resize was not painted.\n\
+         Screen:\n{}",
+        parser.screen().contents()
+    );
+}
+
 /// A terminal resized after the picker opens keeps the 50/50 split. The picker
-/// hands skim an absolute `right:N` window sized from the startup width, so a
-/// floating pane whose pty grows after launch shows a narrow preview beside a
-/// wide list (#4793).
+/// hands skim `right:50%` (#4867), so the separator follows the terminal
+/// instead of staying at the startup column (#4793).
+///
+/// The wait returns only once the separator is at the resized middle. A quiet
+/// pre-resize frame is a timeout, not a pass: on a loaded Windows runner that
+/// paint can arrive after a stability wait has already accepted column 60.
 #[rstest]
 fn test_switch_picker_preview_split_follows_terminal_resize(repo: TestRepo) {
     let env_vars = repo.test_env_vars();
@@ -2937,8 +2993,9 @@ fn test_switch_picker_preview_split_follows_terminal_resize(repo: TestRepo) {
         NonZeroU16::new(TERM_ROWS).unwrap(),
         NonZeroU16::new(WIDE_COLS).unwrap(),
     );
-    wait_for_stable(&rx, &mut parser);
-    let after = separator_col(parser.screen()).expect("split after resize");
+    // Stability alone accepts a quiet pre-resize frame. Return only once the
+    // separator is at the resized middle, or fail naming the column it stuck on.
+    let after = wait_for_separator_near(&rx, &mut parser, WIDE_COLS / 2);
     let exit_code = abort_and_exit_code(child, writer, rx);
     assert_valid_abort_exit_code(exit_code);
 
