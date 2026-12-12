@@ -79,7 +79,13 @@ runs:
       # that ignores the initial SIGTERM can't run the step back out to the
       # cap; expiry fails the step in minutes instead of hours either way
       # (124 when SIGTERM lands it, 137 after the kill).
+      #
+      # Every CI package comes from Ubuntu's archive, so the step first drops
+      # the other apt sources the runner image adds: a 403 from
+      # packages.microsoft.com failed `apt-get update` here (#5091). The
+      # other `apt-get update` steps in CI do the same.
       run: |
+        sudo find /etc/apt/sources.list.d -type f ! -name ubuntu.sources -delete
         sudo timeout -k 30 300 apt-get update
         sudo timeout -k 30 300 apt-get install -y zsh fish
 

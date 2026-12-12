@@ -60,8 +60,10 @@ runs:
       shell: bash
       # Bounded like tend-setup's copy, which explains the flags: a wedged
       # mirror otherwise holds the job, and every session polling the PR, to
-      # GitHub's 360-minute cap.
+      # GitHub's 360-minute cap. It also explains dropping the image's
+      # non-Ubuntu apt sources.
       run: |
+        sudo find /etc/apt/sources.list.d -type f ! -name ubuntu.sources -delete
         sudo timeout -k 30 300 apt-get update
         sudo timeout -k 30 300 apt-get install -y zsh fish
 
