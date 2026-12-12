@@ -219,21 +219,29 @@ fn test_config_show_copilot_hooks_status(
     }
 }
 
+#[cfg(feature = "shell-integration-tests")]
+fn marker(repo: &TestRepo, dir: &Path) -> String {
+    let output = repo
+        .wt_command()
+        .args(["config", "state", "marker", "get"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+#[cfg(feature = "shell-integration-tests")]
+fn link_or_copy_wt(wt_bin: &Path, dest: &Path) {
+    if fs::hard_link(wt_bin, dest).is_err() {
+        fs::copy(wt_bin, dest).expect("failed to copy wt binary");
+    }
+}
+
 #[cfg(all(unix, feature = "shell-integration-tests"))]
 #[rstest]
 fn test_copilot_hooks_json_commands_end_to_end(mut repo: TestRepo) {
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::{Command, Output};
-
-    let marker = |repo: &TestRepo, dir: &Path| -> String {
-        let output = repo
-            .wt_command()
-            .args(["config", "state", "marker", "get"])
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        String::from_utf8(output.stdout).unwrap().trim().to_string()
-    };
 
     let feature = repo.add_worktree("feature");
     let non_repo = repo.home_path().to_path_buf();
@@ -332,4 +340,188 @@ fn test_copilot_hooks_json_commands_end_to_end(mut repo: TestRepo) {
         "WindowsApps wt alias should never be executed"
     );
     assert_eq!(marker(&repo, &feature), "");
+}
+
+#[cfg(feature = "shell-integration-tests")]
+#[rstest]
+fn test_copilot_hooks_json_powershell_commands_end_to_end(mut repo: TestRepo) {
+    use std::ffi::{OsStr, OsString};
+    use std::path::PathBuf;
+    use std::process::{Command, Output};
+
+    let pwsh = which::which("pwsh").expect("shell-integration-tests requires pwsh on PATH");
+
+    // Preserve system/git tools while dropping any directory with a preinstalled
+    // `wt.exe` or `git-wt.exe` (e.g., ~/.cargo/bin or System WindowsApps).
+    let clean_system_path: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths)
+                .filter(|dir| !dir.join("wt.exe").exists() && !dir.join("git-wt.exe").exists())
+                .collect()
+        })
+        .unwrap_or_default();
+    let join_with_system_path = |extra: &[&Path], system: &[PathBuf]| -> OsString {
+        std::env::join_paths(
+            extra
+                .iter()
+                .copied()
+                .chain(system.iter().map(PathBuf::as_path)),
+        )
+        .unwrap()
+    };
+
+    let feature = repo.add_worktree("feature");
+    let non_repo = repo.home_path().to_path_buf();
+    let hooks_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("dev/copilot-hooks.json");
+    let hooks: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hooks_file).unwrap()).unwrap();
+
+    let wt_bin = worktrunk::testing::wt_bin();
+    let run_pwsh =
+        |command: &str, cwd: &Path, bin: Option<&Path>, path_override: Option<&OsStr>| -> Output {
+            let mut cmd = Command::new(&pwsh);
+            repo.configure_wt_cmd(&mut cmd);
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", command])
+                .current_dir(cwd);
+            match bin {
+                Some(bin) => {
+                    cmd.env("WORKTRUNK_BIN", bin);
+                }
+                None => {
+                    cmd.env_remove("WORKTRUNK_BIN");
+                }
+            }
+            if let Some(path) = path_override {
+                cmd.env("PATH", path);
+            }
+            cmd.output().expect("pwsh command should run")
+        };
+
+    // Case 1: All 4 powershell hook commands end-to-end via WORKTRUNK_BIN,
+    // outside a git repository, and when no wt binary is available.
+    for (event, expected_marker) in [
+        ("userPromptSubmitted", "🤖"),
+        ("notification", "💬"),
+        ("userPromptSubmitted", "🤖"),
+        ("agentStop", "💬"),
+        ("sessionEnd", ""),
+    ] {
+        let command = hooks["hooks"][event][0]["powershell"].as_str().unwrap();
+        let output = run_pwsh(command, &feature, Some(&wt_bin), None);
+        assert!(output.status.success(), "{event} failed: {output:?}");
+        assert_eq!(
+            marker(&repo, &feature),
+            expected_marker,
+            "{event} powershell marker"
+        );
+
+        let outside = run_pwsh(command, &non_repo, Some(&wt_bin), None);
+        assert!(
+            outside.status.success(),
+            "{event} outside repo failed: {outside:?}"
+        );
+
+        let empty_bin = worktrunk::testing::tempdir().unwrap();
+        let empty_path = join_with_system_path(&[empty_bin.path()], &clean_system_path);
+        let missing = run_pwsh(command, &feature, None, Some(&empty_path));
+        assert!(
+            missing.status.success(),
+            "{event} missing wt failed: {missing:?}"
+        );
+    }
+
+    let prompt_cmd = hooks["hooks"]["userPromptSubmitted"][0]["powershell"]
+        .as_str()
+        .unwrap();
+    let end_cmd = hooks["hooks"]["sessionEnd"][0]["powershell"]
+        .as_str()
+        .unwrap();
+
+    // Case 2: `git-wt.exe` discovery on PATH.
+    let git_wt_dir = worktrunk::testing::tempdir().unwrap();
+    link_or_copy_wt(&wt_bin, &git_wt_dir.path().join("git-wt.exe"));
+    let git_wt_path = join_with_system_path(&[git_wt_dir.path()], &clean_system_path);
+    let out = run_pwsh(prompt_cmd, &feature, None, Some(&git_wt_path));
+    assert!(out.status.success(), "git-wt.exe prompt failed: {out:?}");
+    assert_eq!(marker(&repo, &feature), "🤖", "git-wt.exe set marker");
+    let out = run_pwsh(end_cmd, &feature, None, Some(&git_wt_path));
+    assert!(
+        out.status.success(),
+        "git-wt.exe sessionEnd failed: {out:?}"
+    );
+    assert_eq!(marker(&repo, &feature), "", "git-wt.exe cleared marker");
+
+    // Case 3: Only `WindowsApps/wt.exe` on PATH must be skipped.
+    let only_winapps_root = worktrunk::testing::tempdir().unwrap();
+    let only_winapps = only_winapps_root.path().join("WindowsApps");
+    fs::create_dir_all(&only_winapps).unwrap();
+    link_or_copy_wt(&wt_bin, &only_winapps.join("wt.exe"));
+    let only_winapps_path = join_with_system_path(&[&only_winapps], &clean_system_path);
+
+    let probe = Command::new(&pwsh)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-Command wt.exe -All -ErrorAction SilentlyContinue | Select-Object -First 1).Source",
+        ])
+        .env("PATH", &only_winapps_path)
+        .output()
+        .expect("probe pwsh should run");
+    let probe_src = String::from_utf8_lossy(&probe.stdout).trim().to_string();
+    assert!(
+        probe.status.success()
+            && probe_src.contains("WindowsApps")
+            && probe_src.to_ascii_lowercase().ends_with("wt.exe"),
+        "WindowsApps stub must be discoverable by Get-Command wt.exe: stdout={probe_src:?}, stderr={}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+
+    let only_out = run_pwsh(prompt_cmd, &feature, None, Some(&only_winapps_path));
+    assert!(only_out.status.success(), "{only_out:?}");
+    assert_eq!(
+        marker(&repo, &feature),
+        "",
+        "WindowsApps wt.exe must be skipped"
+    );
+
+    // Case 4: `WindowsApps/wt.exe` before real `worktrunk/wt.exe` on PATH
+    // must skip WindowsApps and fall through to the real binary.
+    let precedence_root = worktrunk::testing::tempdir().unwrap();
+    let bad_winapps = precedence_root.path().join("WindowsApps");
+    let real_wt_dir = precedence_root.path().join("worktrunk");
+    fs::create_dir_all(&bad_winapps).unwrap();
+    fs::create_dir_all(&real_wt_dir).unwrap();
+    let bad_wt = bad_winapps.join("wt.exe");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::write(&bad_wt, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&bad_wt, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    fs::write(&bad_wt, b"").unwrap();
+    link_or_copy_wt(&wt_bin, &real_wt_dir.join("wt.exe"));
+
+    let precedence_path = join_with_system_path(&[&bad_winapps, &real_wt_dir], &clean_system_path);
+    let prec_prompt = run_pwsh(prompt_cmd, &feature, None, Some(&precedence_path));
+    assert!(
+        prec_prompt.status.success(),
+        "precedence prompt failed: {prec_prompt:?}"
+    );
+    assert_eq!(
+        marker(&repo, &feature),
+        "🤖",
+        "real wt.exe after WindowsApps should set marker"
+    );
+    let prec_end = run_pwsh(end_cmd, &feature, None, Some(&precedence_path));
+    assert!(
+        prec_end.status.success(),
+        "precedence sessionEnd failed: {prec_end:?}"
+    );
+    assert_eq!(
+        marker(&repo, &feature),
+        "",
+        "real wt.exe after WindowsApps should clear marker"
+    );
 }
