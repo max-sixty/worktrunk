@@ -22,7 +22,7 @@
 //! buffers, an interactive shell — is exactly the silent loss-of-work the
 //! project refuses without explicit consent. So `--reap` keeps every process
 //! that someone is using, and every ancestor of one, since killing the parent
-//! ends the child too ([`detached_pids`]):
+//! ends the child too (`detached_pids`):
 //!
 //! - **A process holding a controlling terminal**: an interactive shell or a
 //!   terminal editor (`vim`, `nvim`, `emacs -nw`). Its ancestors include the
@@ -217,7 +217,7 @@ fn processes_from_lsof() -> Vec<CwdProcess> {
 /// Discover the processes eligible for reaping under `worktree_path`.
 ///
 /// Applies the full data-safety contract: [`processes_under`] (cwd prefix),
-/// narrowed to the [`detached_pids`]. A candidate the process table doesn't list
+/// narrowed to the `detached_pids`. A candidate the process table doesn't list
 /// is dropped, and a `ps` failure drops them all. Returns candidates sorted by
 /// PID for stable output.
 pub fn collect_reapable(worktree_path: &Path) -> Vec<CwdProcess> {

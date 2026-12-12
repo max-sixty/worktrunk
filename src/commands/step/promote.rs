@@ -425,8 +425,6 @@ pub fn handle_promote(branch: Option<&str>) -> anyhow::Result<PromoteResult> {
     let main_entries = ignored_entries(main_path, &main_branch)?;
     let target_entries = ignored_entries(&target_path, &target_branch)?;
 
-    // Move gitignored files to staging BEFORE branch exchange, which refuses an
-    // ignored file that collides with a tracked file on the arriving branch.
     let staged = if !main_entries.is_empty() || !target_entries.is_empty() {
         let (dir, count) = stage_ignored(
             &repo,
