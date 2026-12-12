@@ -15,17 +15,10 @@
 use std::time::Duration;
 
 use super::parse::{TraceEntry, TraceEntryKind};
-use super::profile::{Align, command_label, fmt_dur, profile_entries, render_table};
-
-/// Duration of an entry (zero for instant events).
-fn duration_of(e: &TraceEntry) -> Duration {
-    match &e.kind {
-        TraceEntryKind::Command { duration, .. } | TraceEntryKind::Span { duration, .. } => {
-            *duration
-        }
-        TraceEntryKind::Instant { .. } => Duration::ZERO,
-    }
-}
+use super::profile::{
+    Align, command_label, fmt_dur, plural, profile_entries, record_bounds, render_table,
+    traced_span,
+};
 
 /// Render parsed entries as a column-aligned, start-time-sorted timeline.
 pub fn render_timeline(entries: &[TraceEntry], wall: Duration) -> String {
@@ -90,28 +83,15 @@ pub fn render_timeline(entries: &[TraceEntry], wall: Duration) -> String {
         .collect();
     let cmd_total: Duration = cmds.iter().map(|(d, _)| *d).sum();
     let slowest = cmds.iter().max_by_key(|(d, _)| *d);
-    let traced = Duration::from_micros(
-        sorted
-            .iter()
-            .map(|e| e.start_time_us.unwrap_or(0) + duration_of(e).as_micros() as u64)
-            .max()
-            .unwrap_or(0)
-            .saturating_sub(
-                sorted
-                    .iter()
-                    .map(|e| e.start_time_us.unwrap_or(0))
-                    .min()
-                    .unwrap_or(0),
-            ),
-    );
+    let traced = traced_span(record_bounds(sorted.iter().copied()));
     let untraced = wall.saturating_sub(traced);
 
     out.push('\n');
     if let Some((dur, name)) = slowest {
-        let plural = if cmds.len() == 1 { "" } else { "es" };
         out.push_str(&format!(
-            "{} subprocess{plural} totaling {} (slowest: {} {name})\n",
+            "{} subprocess{} totaling {} (slowest: {} {name})\n",
             cmds.len(),
+            plural(cmds.len(), "es"),
             fmt_dur(cmd_total),
             fmt_dur(*dur),
         ));

@@ -1524,7 +1524,6 @@ impl TestRepo {
     /// Thin wrapper over [`pty_env_vars`], which documents the layering and is
     /// where a new variable goes. Command-based tests use
     /// [`configure_cli_command`] instead.
-    #[cfg_attr(windows, allow(dead_code))] // Used only by unix PTY tests
     pub fn test_env_vars(&self) -> Vec<(String, String)> {
         pty_env_vars(TestEnvPaths {
             home: self.home_path(),
@@ -1538,7 +1537,6 @@ impl TestRepo {
     /// Writes the shell config line to `.zshrc` in the test home directory.
     /// Call this before tests that need shell integration to appear configured.
     /// The test should also include `SHELL=/bin/zsh` in its env vars.
-    #[cfg_attr(windows, allow(dead_code))] // Used only by unix PTY tests
     pub fn configure_shell_integration(&self) {
         let zshrc_path = self.home_path().join(".zshrc");
         std::fs::write(
@@ -1874,7 +1872,8 @@ impl TestRepo {
     pub fn commit_with_age(&self, message: &str, age_seconds: i64) {
         let commit_time = TEST_EPOCH as i64 - age_seconds;
         // Use ISO 8601 format for consistent behavior across git versions
-        let timestamp = unix_to_iso8601(commit_time);
+        let timestamp = crate::utils::format_timestamp_iso8601_opt(commit_time)
+            .expect("TEST_EPOCH-relative commit time is in range");
 
         // Use file.txt like commit() does - allows multiple commits to the same file
         let file_path = self.root.join("file.txt");
@@ -1905,7 +1904,8 @@ impl TestRepo {
     /// ```
     pub fn commit_staged_with_age(&self, message: &str, age_seconds: i64, dir: &Path) {
         let commit_time = TEST_EPOCH as i64 - age_seconds;
-        let timestamp = unix_to_iso8601(commit_time);
+        let timestamp = crate::utils::format_timestamp_iso8601_opt(commit_time)
+            .expect("TEST_EPOCH-relative commit time is in range");
 
         self.git_command()
             .env("GIT_AUTHOR_DATE", &timestamp)
@@ -3340,58 +3340,6 @@ pub fn resolve_git_common_dir(worktree_path: &Path) -> PathBuf {
     repo.git_common_dir().to_path_buf()
 }
 
-/// Validates ANSI escape sequences for the specific nested reset pattern that causes color leaks
-///
-/// Checks for the pattern: color code wrapping content that contains its own color codes with resets.
-/// This causes the outer color to leak when the inner reset is encountered.
-///
-/// Example of the leak pattern:
-/// ```text
-/// \x1b[36mOuter text (\x1b[32minner\x1b[0m more)\x1b[0m
-///                             ^^^^ This reset kills the cyan!
-///                                  "more)" appears without cyan
-/// ```
-///
-/// # Example
-/// ```ignore
-/// // Good - no nesting, proper closure
-/// let output = "\x1b[36mtext\x1b[0m (stats)";
-/// assert!(validate_ansi_codes(output).is_empty());
-///
-/// // Bad - nested reset breaks outer style
-/// let output = "\x1b[36mtext (\x1b[32mnested\x1b[0m more)\x1b[0m";
-/// let warnings = validate_ansi_codes(output);
-/// assert!(!warnings.is_empty());
-/// ```
-pub fn validate_ansi_codes(text: &str) -> Vec<String> {
-    let mut warnings = Vec::new();
-
-    // Look for the specific pattern: color + content + color + content + reset + non-whitespace + reset
-    // This indicates an outer style wrapping content with inner styles
-    // We look for actual text (not just whitespace) between resets
-    let nested_pattern = regex::Regex::new(
-        r"(\x1b\[[0-9;]+m)([^\x1b]+)(\x1b\[[0-9;]+m)([^\x1b]*?)(\x1b\[0m)(\s*[^\s\x1b]+)(\x1b\[0m)",
-    )
-    .unwrap();
-
-    for cap in nested_pattern.captures_iter(text) {
-        let content_after_reset = cap[6].trim();
-
-        // Only warn if there's actual content after the inner reset
-        // (not just punctuation or whitespace)
-        if !content_after_reset.is_empty()
-            && content_after_reset.chars().any(|c| c.is_alphanumeric())
-        {
-            warnings.push(format!(
-                "Nested color reset detected: content '{}' appears after inner reset but before outer reset - it will lose the outer color",
-                content_after_reset
-            ));
-        }
-    }
-
-    warnings
-}
-
 // ============================================================================
 // Timing utilities for background command tests
 // ============================================================================
@@ -3406,7 +3354,6 @@ pub struct ExponentialBackoff {
     /// Maximum sleep duration in milliseconds
     pub max_ms: u64,
     /// Total timeout
-    #[cfg_attr(windows, allow(dead_code))] // Used only by unix PTY tests
     pub timeout: std::time::Duration,
 }
 
@@ -3639,60 +3586,6 @@ pub fn wait_for(description: &str, mut check: impl FnMut() -> bool) {
     panic!("Condition not met within {:?}: {}", BG_TIMEOUT, description);
 }
 
-/// Convert Unix timestamp to ISO 8601 format for consistent git date handling
-///
-/// Git interprets `@timestamp` format inconsistently across versions and platforms.
-/// Using ISO 8601 format ensures deterministic commit SHAs across all environments.
-fn unix_to_iso8601(timestamp: i64) -> String {
-    // Calculate date components from Unix timestamp
-    let days_since_epoch = timestamp / 86400;
-    let seconds_in_day = timestamp % 86400;
-
-    let hours = seconds_in_day / 3600;
-    let minutes = (seconds_in_day % 3600) / 60;
-    let seconds = seconds_in_day % 60;
-
-    // Calculate year, month, day from days since Unix epoch (1970-01-01)
-    // Simplified algorithm: account for leap years
-    let mut year = 1970i64;
-    let mut remaining_days = days_since_epoch;
-
-    loop {
-        let days_in_year = if is_leap_year(year) { 366 } else { 365 };
-        if remaining_days < days_in_year {
-            break;
-        }
-        remaining_days -= days_in_year;
-        year += 1;
-    }
-
-    let days_in_months: [i64; 12] = if is_leap_year(year) {
-        [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    } else {
-        [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    };
-
-    let mut month = 1;
-    for &days in &days_in_months {
-        if remaining_days < days {
-            break;
-        }
-        remaining_days -= days;
-        month += 1;
-    }
-
-    let day = remaining_days + 1; // Days are 1-indexed
-
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        year, month, day, hours, minutes, seconds
-    )
-}
-
-fn is_leap_year(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3873,49 +3766,6 @@ mod tests {
             "main",
             "main-only fixture must not retain the standard linked-worktree branches"
         );
-    }
-
-    #[test]
-    fn test_unix_to_iso8601() {
-        // 2025-01-01T00:00:00Z
-        assert_eq!(unix_to_iso8601(1735689600), "2025-01-01T00:00:00Z");
-        // 2025-01-02T00:00:00Z (TEST_EPOCH)
-        assert_eq!(unix_to_iso8601(1735776000), "2025-01-02T00:00:00Z");
-        // 2024-12-31T00:00:00Z (one day before 2025-01-01)
-        assert_eq!(unix_to_iso8601(1735603200), "2024-12-31T00:00:00Z");
-        // Unix epoch
-        assert_eq!(unix_to_iso8601(0), "1970-01-01T00:00:00Z");
-        // Leap year: 2024-02-29
-        assert_eq!(unix_to_iso8601(1709164800), "2024-02-29T00:00:00Z");
-    }
-
-    #[test]
-    fn test_validate_ansi_codes_no_leak() {
-        // Good - no nesting
-        let output = "\x1b[36mtext\x1b[0m (stats)";
-        assert!(validate_ansi_codes(output).is_empty());
-
-        // Good - nested but closes properly
-        let output = "\x1b[36mtext\x1b[0m (\x1b[32mnested\x1b[0m)";
-        assert!(validate_ansi_codes(output).is_empty());
-    }
-
-    #[test]
-    fn test_validate_ansi_codes_detects_leak() {
-        // Bad - nested reset breaks outer style
-        let output = "\x1b[36mtext (\x1b[32mnested\x1b[0m more)\x1b[0m";
-        let warnings = validate_ansi_codes(output);
-        assert!(!warnings.is_empty());
-        assert!(warnings[0].contains("more"));
-    }
-
-    #[test]
-    fn test_validate_ansi_codes_ignores_punctuation() {
-        // Punctuation after reset is acceptable (not a leak we care about)
-        let output = "\x1b[36mtext (\x1b[32mnested\x1b[0m)\x1b[0m";
-        let warnings = validate_ansi_codes(output);
-        // Should not warn about ")" since it's just punctuation
-        assert!(warnings.is_empty() || !warnings[0].contains("loses"));
     }
 
     /// A PTY child is the one transport that inherits nothing, so the floor

@@ -317,29 +317,31 @@ pub(super) fn profile_entries(entries: &[TraceEntry]) -> impl Iterator<Item = &T
         .filter(|entry| entry.context.as_deref() != Some(DIAGNOSTIC_CONTEXT))
 }
 
-/// Microseconds of an entry's duration (zero for instant events).
-fn entry_dur_us(entry: &TraceEntry) -> u64 {
-    match &entry.kind {
-        TraceEntryKind::Command { duration, .. } | TraceEntryKind::Span { duration, .. } => {
-            duration.as_micros() as u64
-        }
-        TraceEntryKind::Instant { .. } => 0,
-    }
+/// Earliest start and latest end, in microseconds since the trace epoch,
+/// over the records that carry a start time.
+pub(super) fn record_bounds<'a>(
+    entries: impl Iterator<Item = &'a TraceEntry>,
+) -> Option<(u64, u64)> {
+    entries
+        .filter_map(|e| {
+            e.start_time_us
+                .map(|s| (s, s + e.duration().as_micros() as u64))
+        })
+        .reduce(|(a0, a1), (b0, b1)| (a0.min(b0), a1.max(b1)))
+}
+
+/// Time from the earliest record's start to the latest record's end.
+pub(super) fn traced_span(bounds: Option<(u64, u64)>) -> Duration {
+    bounds.map_or(Duration::ZERO, |(start, end)| {
+        Duration::from_micros(end.saturating_sub(start))
+    })
 }
 
 impl Profile {
     /// Build a profile from parsed trace entries.
     pub fn from_entries(entries: &[TraceEntry]) -> Self {
-        let min_start = profile_entries(entries)
-            .filter_map(|e| e.start_time_us)
-            .min();
-        let max_end = profile_entries(entries)
-            .filter_map(|e| e.start_time_us.map(|s| s + entry_dur_us(e)))
-            .max();
-        let traced = match (min_start, max_end) {
-            (Some(a), Some(b)) => Duration::from_micros(b.saturating_sub(a)),
-            _ => Duration::ZERO,
-        };
+        let bounds = record_bounds(profile_entries(entries));
+        let traced = traced_span(bounds);
 
         let mut command_count = 0;
         let mut command_total_us = 0u64;
@@ -424,7 +426,7 @@ impl Profile {
 
         let (parallelism, peak_concurrency) = concurrency(&intervals);
 
-        let base = min_start.unwrap_or(0);
+        let base = bounds.map_or(0, |(start, _)| start);
         let mut milestones: Vec<(&str, u64)> = profile_entries(entries)
             .filter_map(|e| match &e.kind {
                 TraceEntryKind::Instant { name } => e.start_time_us.map(|s| (name.as_str(), s)),
@@ -870,7 +872,7 @@ pub(super) fn fmt_dur(d: Duration) -> String {
     format!("{:.2}ms", d.as_micros() as f64 / 1_000.0)
 }
 
-fn plural(n: usize, suffix: &str) -> &str {
+pub(super) fn plural(n: usize, suffix: &str) -> &str {
     if n == 1 { "" } else { suffix }
 }
 
