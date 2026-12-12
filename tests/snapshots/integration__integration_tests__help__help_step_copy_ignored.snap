@@ -206,7 +206,7 @@ Virtual environments contain absolute paths and can't be copied. Use [2muv sync
 
 The [2m.worktreeinclude[0m pattern is shared with Claude Code on desktop, which copies matching files when creating worktrees. Differences:
 
-- worktrunk copies all gitignored files by default; Claude Code requires [2m.worktreeinclude[0m. Pass [2m--require-include[0m to match Claude Code (copy nothing without [2m.worktreeinclude[0m)
+- worktrunk copies all gitignored files by default; Claude Code requires [2m.worktreeinclude[0m. Pass [2m--require-include[0m to match Claude Code (copy nothing without [2minclude[0m or [2m.worktreeinclude[0m)
 - worktrunk runs as a configurable hook in the worktree lifecycle
 
 ----- stderr -----
