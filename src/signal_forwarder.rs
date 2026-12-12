@@ -17,10 +17,15 @@
 //! received none has failed, like a child that exited nonzero, because that
 //! signal was addressed to the child.
 //!
-//! With no foreground child running, both signals keep their native default
-//! and end wt at once. That covers captured children, such as every Git
-//! command whose output wt reads, and the gaps between pipeline steps, so code
-//! that handles a captured child's failure has no cancellation to check for.
+//! While no foreground child runs anywhere in wt, both signals keep their
+//! native default and end wt at once. In a command that runs one step at a
+//! time, that covers captured children, such as the Git commands whose output
+//! wt reads, and the gaps between pipeline steps. A command that runs steps in
+//! parallel, as `wt step prune` does, can have a foreground hook on one thread
+//! while another thread captures Git output. A Ctrl-C then reaches the
+//! captured Git, which dies of it, while wt records the key and keeps running.
+//! So code that falls back on a captured child's failure, rather than
+//! propagating it, calls [`check_cancelled`] first.
 //! The error of a foreground child carries the signal wt received while it ran
 //! ([`interrupt_signal`](crate::git::ErrorExt::interrupt_signal)), and a loop
 //! that continues past failures checks it before its next step.
