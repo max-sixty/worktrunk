@@ -1818,6 +1818,63 @@ exec {real_git} "$@"
     assert_eq!(fs::read_dir(&temp_dir).unwrap().count(), 0);
 }
 
+/// A killed read of the worktree's `HEAD` is a failure, not an unborn branch:
+/// read as one, `--force -D` backed up the changes without the branch tip and
+/// then deleted the unmerged branch.
+#[cfg(unix)]
+#[rstest]
+fn test_remove_force_keeps_branch_when_head_read_is_killed(mut repo: TestRepo) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let worktree = repo.add_feature();
+    fs::write(worktree.join("untracked.txt"), "recover this content\n").unwrap();
+    let tip = repo.git_output(&["rev-parse", "refs/heads/feature"]);
+    let scratch = worktrunk::testing::test_tempdir();
+    let bin_dir = scratch.path().join("bin");
+    fs::create_dir(&bin_dir).unwrap();
+    let real_git = which::which("git").unwrap();
+    let real_git = shell_escape::unix::escape(real_git.to_string_lossy());
+    let shim = bin_dir.join("git");
+    fs::write(
+        &shim,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = rev-parse ] && [ "$2" = --verify ] && [ "$(pwd -P)" = "$WORKTRUNK_TEST_KILL_IN" ]; then
+  for last; do :; done
+  [ "$last" = HEAD ] && kill -KILL $$
+fi
+exec {real_git} "$@"
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+    paths.insert(0, bin_dir);
+    let output = repo
+        .wt_command()
+        .args([
+            "remove",
+            "feature",
+            "--force",
+            "-D",
+            "--foreground",
+            "--no-hooks",
+            "--yes",
+        ])
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env(
+            "WORKTRUNK_TEST_KILL_IN",
+            dunce::canonicalize(&worktree).unwrap(),
+        )
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5), "stderr:\n{stderr}");
+    assert!(worktree.join("untracked.txt").exists(), "stderr:\n{stderr}");
+    assert_eq!(repo.git_output(&["rev-parse", "refs/heads/feature"]), tip);
+}
+
 /// A `--force` backup that git can't take refuses the removal, before the
 /// discard is announced. An untracked nested repo with no commits can't be
 /// added to the snapshot.

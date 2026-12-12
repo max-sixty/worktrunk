@@ -504,7 +504,9 @@ fn check_one(
     let deletes_branch = plan.as_ref().is_some_and(RemovalPlan::deletes_branch);
     let age = if min_age_duration > Duration::ZERO {
         match &item.source {
-            CheckSource::Linked { wt_idx } => worktree_age(repo, &worktrees[*wt_idx], now_secs)?,
+            CheckSource::Linked { wt_idx } => {
+                Some(worktree_age(repo, &worktrees[*wt_idx], now_secs)?)
+            }
             CheckSource::Orphan => Some(orphan_branch_age(
                 repo,
                 &item.integration_ref,
@@ -686,12 +688,9 @@ fn gather_check_items(
 ///
 /// Tries `git_dir.created()` first; on filesystems that don't track creation
 /// time (e.g. older ext4) falls back to the `commondir` mtime, which git
-/// touches when the worktree is first created.
-fn worktree_age(
-    repo: &Repository,
-    wt: &WorktreeInfo,
-    now_secs: u64,
-) -> anyhow::Result<Option<Duration>> {
+/// touches when the worktree is first created. A worktree with neither counts
+/// as new, so the guard skips it rather than prune one it can't age.
+fn worktree_age(repo: &Repository, wt: &WorktreeInfo, now_secs: u64) -> anyhow::Result<Duration> {
     let wt_tree = repo.worktree_at(&wt.path);
     let git_dir = wt_tree.git_dir().context("resolving worktree git dir")?;
     let metadata = fs::metadata(&git_dir).context("Failed to read worktree git dir")?;
@@ -699,15 +698,12 @@ fn worktree_age(
         .created()
         .or_else(|_| fs::metadata(git_dir.join("commondir")).and_then(|m| m.modified()));
 
-    let Ok(created) = created else {
-        return Ok(None);
-    };
-    let Ok(created_epoch) = created.duration_since(std::time::UNIX_EPOCH) else {
-        return Ok(None);
-    };
-    Ok(Some(Duration::from_secs(
-        now_secs.saturating_sub(created_epoch.as_secs()),
-    )))
+    let created_epoch = created
+        .ok()
+        .and_then(|created| created.duration_since(std::time::UNIX_EPOCH).ok());
+    Ok(created_epoch.map_or(Duration::ZERO, |created| {
+        Duration::from_secs(now_secs.saturating_sub(created.as_secs()))
+    }))
 }
 
 /// Resolve the age of an orphan branch from when its oldest reflog entry was
