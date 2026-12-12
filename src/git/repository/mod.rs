@@ -827,6 +827,11 @@ fn rev_parse_fields(output: &std::process::Output, count: usize) -> Option<Vec<&
     .then_some(fields)
 }
 
+/// The git command [`Repository::at`] discovers a repository with. Its
+/// failure stays unclassified: exit 128 doesn't say whether the repository is
+/// missing or unreadable.
+pub(crate) const DISCOVERY_ARGS: [&str; 2] = ["rev-parse", "--git-common-dir"];
+
 impl Repository {
     /// Discover the repository from the current directory.
     ///
@@ -1369,7 +1374,7 @@ impl Repository {
         // captures the surrounding canonicalize + cache-insert work too.
         let _span = crate::trace::Span::new("resolve_git_common_dir");
 
-        let args = ["rev-parse", "--git-common-dir"];
+        let args = DISCOVERY_ARGS;
         let output = Cmd::new("git")
             .args(args)
             .current_dir(discovery_path)
