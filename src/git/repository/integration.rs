@@ -657,7 +657,7 @@ impl Repository {
     fn resolve_comparison_base(&self) -> Option<ComparisonBase> {
         // No default branch → no comparison base; skip the ref scan entirely.
         self.default_branch()?;
-        let snapshot = self.inventory_snapshot(None).ok()?;
+        let snapshot = self.inventory_snapshot().ok()?;
         self.comparison_base_from(&snapshot)
     }
 

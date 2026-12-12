@@ -162,15 +162,13 @@
 //! J2 rayon::scope ───────────────────────┬─ switch_previous
 //!    (global pool)                       ├─ inventory_snapshot    J1's branch inventories
 //!                                        │     for-each-ref refs/remotes/ unless J1 ran it
-//!                                        │     + ahead-behind/ cache reads; cold: %(ahead-behind) walk
-//!                                        ├─ prime_upstream_ahead_behind_cache
-//!                                        │     cold: one %(ahead-behind) walk per upstream
+//!                                        │     prime_ahead_behind for rendered comparisons
 //!                                        └─ prime_worktree_path_caches
 //!                                              canonicalize + read .git × worktrees
 //!                                              └─ spawn start_fsmonitor_daemon_at × worktrees
 //!                                                    socket connect; fork `start` on a miss
 //!    join ◄──────────────────────────────┘ (waits for the slowest)
-//! integration_targets, prime_comparison_base, is_previous, commit fields    CPU
+//! is_previous, commit fields               CPU
 //! generate + sort work items               CPU
 //! std::thread ─► J3 COLLECT_POOL.install(par_bridge) ── work items in queue order,
 //!                                                      each: git subprocess(es) → tx.send
@@ -182,9 +180,7 @@
 //! the commit-details fork, row building, and (picker) the CI-cache reads run
 //! one after another on the collect thread. Nothing between the skeleton and
 //! J3 overlaps with the task pool either: the pool opens only after J2 joins.
-//! The snapshot reuses J1's inventories, so on a warm ahead-behind cache it
-//! forks at most the `refs/remotes/` scan J1 skipped (none in the picker,
-//! whose prelude already ran it); cold, it adds an `%(ahead-behind)` walk.
+//! The snapshot reuses J1's inventories, scanning remotes only if needed.
 //!
 //! ### Picker prelude
 //!
@@ -376,7 +372,7 @@
 //! | `IsAncestor` | `sha_cache` (is-ancestor) |
 //! | `HasFileChanges` | `sha_cache` (has-added-changes) |
 //! | `BranchDiff` | `sha_cache` (merge-add-stats; diff-stats for the three-dot fallback on a conflicting merge; both skipped when sparse checkout is active) |
-//! | `AheadBehind`, `Upstream` | `sha_cache` (ahead-behind for counts, merge-base for the orphan check); on a cold cache both columns are pre-filled from `for-each-ref %(ahead-behind:SHA)` walks — one against the default branch (`^↕`, in `RefSnapshot::capture_ahead_behind`) and one per unique upstream SHA (`Remote⇅`, in `Repository::prime_upstream_ahead_behind_cache`) |
+//! | `AheadBehind`, `Upstream` | One SHA cache for both columns, primed from scheduled comparisons. |
 //! | `CiStatus` | `ci_status::cache` |
 //! | `SummaryGenerate` | `summary` |
 //!
@@ -585,14 +581,7 @@ pub struct CollectOptions {
 
     /// Captured ref state for this list invocation.
     ///
-    /// Built once during the pre-skeleton phase (or during single-item
-    /// population) and shared (cheaply, behind `Arc`) into every task.
-    /// Tasks resolve target ref names to commit SHAs through this snapshot,
-    /// then call the `_by_sha` variants of cached methods, so every task
-    /// reads the same point-in-time ref state. The full list path may include
-    /// batched ahead/behind data; single-item callers intentionally use a
-    /// plain ref snapshot and let per-row tasks fall back to per-pair
-    /// queries. `None` when capture failed (degraded mode).
+    /// All tasks resolve refs against these tips. On failure they query Git directly.
     pub snapshot: Option<std::sync::Arc<worktrunk::git::RefSnapshot>>,
 
     /// Whether this invocation needs per-file mtimes (schema 2 JSON's
@@ -1708,79 +1697,16 @@ pub fn collect(
     // See: https://gitlab.com/gitlab-org/git/-/merge_requests/148 (scalar's fsmonitor workaround)
     // See: https://github.com/jj-vcs/jj/issues/6440 (jj hit same fsmonitor issue)
     let previous_branch_cell: OnceCell<Option<String>> = OnceCell::new();
-    let snapshot_cell: OnceCell<Option<std::sync::Arc<worktrunk::git::RefSnapshot>>> =
-        OnceCell::new();
-
     rayon::scope(|s| {
         // Previous branch lookup (for gutter symbol)
         s.spawn(|_| {
             let _ = previous_branch_cell.set(repo.switch_previous());
         });
 
-        // The rest of this scope — the ref snapshot, the ahead-behind priming,
-        // and the worktree path caches and fsmonitor starts — prepares for the
-        // tasks. An empty plan (`--minimal`, or a `[list] columns` selection of
-        // identity columns) skips it.
+        // Identity-only columns need no ref or worktree preparation.
         if options.tasks.is_empty() {
             return;
         }
-
-        // Build the ref snapshot from the branch inventories (J1 scanned the
-        // locals, and the remotes when rows show them), so tasks resolve
-        // refs to the same SHAs the rows were built from. When
-        // default_branch is known and the per-base ahead-behind cache
-        // doesn't already cover the branches, add one `for-each-ref
-        // %(ahead-behind:BASE)` walk (scoped to the cold subset; warm runs
-        // do neither).
-        //
-        // TODO(ahead-behind-pool): the `%(ahead-behind)` walk that runs
-        // here on a cold cache is serial — it blocks this scope, and the
-        // big task pool can't open until it returns. Nothing downstream of
-        // work-item generation actually needs the ahead/behind *counts*
-        // (only the per-row ahead/behind task reads them, and it has a
-        // per-SHA fallback) — work-item generation needs only the ref
-        // SHAs from the inventories. So the walk could become a single
-        // work item in the pool, overlapping the other ~N workers, instead
-        // of a serial prelude. That needs an inter-task dependency (the
-        // per-row tasks would wait on it, or it would emit their results
-        // directly) — the work-item model has none today.
-        s.spawn(|_| {
-            let snap = repo
-                .inventory_snapshot(default_branch.as_deref())
-                .ok()
-                .map(std::sync::Arc::new);
-            let _ = snapshot_cell.set(snap);
-        });
-
-        // Prime the `ahead-behind/` SHA-cache for the `Remote⇅` column,
-        // pairing each local branch with its configured upstream. Mirrors
-        // the `^↕` priming inside `inventory_snapshot`, but
-        // per-upstream-group instead of single-base: one serial
-        // `for-each-ref %(ahead-behind:UPSTREAM_SHA)` walk per unique
-        // upstream that's both cold and above the same threshold. It reads
-        // the same inventories as the snapshot, so it runs beside it.
-        //
-        // Scope to branches that will actually render an Upstream-task
-        // row: with `--branches` that's every local; without it that's
-        // just the worktree-attached subset. Otherwise plain `wt list` on a
-        // repo with many stale tracking branches would block the worker
-        // pool on a serial batch for rows nobody sees.
-        s.spawn(|_| {
-            if let (Ok(all_locals), Ok(remotes)) = (repo.local_branches(), repo.remote_branches()) {
-                let filtered_locals: Vec<LocalBranch>;
-                let candidates: &[LocalBranch] = if show_branches {
-                    all_locals
-                } else {
-                    filtered_locals = all_locals
-                        .iter()
-                        .filter(|b| worktree_branches.contains(b.name.as_str()))
-                        .cloned()
-                        .collect();
-                    &filtered_locals
-                };
-                repo.prime_upstream_ahead_behind_cache(candidates, remotes);
-            }
-        });
 
         // Seed root/git-dir for every worktree from the list we already
         // fetched, so the per-worktree tasks don't each fork `git rev-parse
@@ -1800,36 +1726,35 @@ pub fn collect(
                 });
             }
         });
+        // Use the same upstream-aware base for batching and for the column.
+        // Keep the snapshot and the Git walks parallel with worktree setup.
+        let Ok(snapshot) = repo.inventory_snapshot() else {
+            return;
+        };
+        repo.prime_comparison_base(&snapshot);
+        options.integration_targets = default_branch
+            .as_ref()
+            .and_then(|_| repo.integration_targets(&snapshot));
+        let base = worktrunk::git::select_comparison_base(
+            options.integration_targets.as_ref(),
+            default_branch.as_deref(),
+        )
+        .filter(|_| options.tasks.contains(&TaskKind::AheadBehind));
+        let tracking = options.tasks.contains(&TaskKind::Upstream);
+        repo.prime_ahead_behind(all_items.iter().flat_map(|item| {
+            let upstream = item
+                .branch()
+                .filter(|_| tracking)
+                .and_then(|b| snapshot.upstream_of(b));
+            base.into_iter().chain(upstream).filter_map(|target| {
+                let name = item.branch_ref().full_ref()?;
+                Some((snapshot.resolve(target)?, name, snapshot.resolve(name)?))
+            })
+        }));
+        options.snapshot = Some(Arc::new(snapshot));
     });
 
-    // Extract results from cells
     let previous_branch = previous_branch_cell.into_inner().flatten();
-    let snapshot = snapshot_cell.into_inner().flatten();
-
-    // Resolve integration targets from the snapshot. Same OR semantics
-    // as `Repository::integration_reason` (`primary` + optional
-    // `secondary` only in the diverged case).
-    let integration_targets = snapshot
-        .as_deref()
-        .and_then(|s| repo.integration_targets(s));
-
-    // Seed the repo-wide comparison-base cache from this snapshot so the
-    // diff/summary preview panes reuse this ref scan instead of capturing their
-    // own. They run on `repo` (`wt list --full`'s summary column) or a clone of
-    // it (the picker's panes), both sharing this `Arc<RepoCache>`.
-    if let Some(s) = snapshot.as_deref() {
-        repo.prime_comparison_base(s);
-    }
-
-    // Patch integration_targets and snapshot into options. When
-    // default_branch is None (unset or stale), null integration_targets
-    // out — tasks otherwise see a target derived from the stale value
-    // and emit "ambiguous argument" noise.
-    options.integration_targets = options
-        .default_branch
-        .as_ref()
-        .and(integration_targets.clone());
-    options.snapshot = snapshot;
 
     // Update is_previous on items: the worktree `wt switch -` returns to,
     // by its recorded path, or else every worktree of the previous branch.
@@ -1869,10 +1794,6 @@ pub fn collect(
             commit_message: commit_message.clone(),
         });
     }
-
-    // No need to prime any ambient ahead/behind cache here: the snapshot
-    // captured above carries the same batched data, and all tasks consume
-    // it by SHA.
 
     // Note: URL template expansion is deferred to work-item generation (in
     // work_items_for_worktree; branch-only rows have no URL), keeping it off

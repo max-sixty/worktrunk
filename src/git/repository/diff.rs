@@ -544,6 +544,75 @@ impl Repository {
         }
     }
 
+    /// Warm the same SHA cache used by individual comparisons. Each request
+    /// gives the base SHA, a full head ref and the SHA that row captured.
+    /// The ref only scopes Git's walk. A concurrent update can change the
+    /// object Git counts, so store the answer under the SHA Git reports.
+    pub fn prime_ahead_behind<'a>(
+        &self,
+        pairs: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    ) {
+        use rayon::prelude::*;
+        let mut cold = HashMap::<&str, HashMap<&str, &str>>::new();
+        for (base, name, head) in pairs {
+            if super::sha_cache::ahead_behind(self, base, head).is_none() {
+                cold.entry(base).or_default().insert(head, name);
+            }
+        }
+
+        // Distinct bases can walk in parallel. Leave small groups to the
+        // per-row tasks, which also cover misses and failed batches.
+        let writes: Vec<_> = cold
+            .into_par_iter()
+            .filter(|(_, heads)| heads.len() >= 8)
+            .filter_map(|(base, heads)| {
+                let format = format!("--format=%(objectname) %(ahead-behind:{base})");
+                let output = self
+                    .with_object_store_env(
+                        Cmd::new("git")
+                            .args(["for-each-ref", "--stdin", &format])
+                            .current_dir(&self.discovery_path)
+                            .context(self.logging_context())
+                            .stdin_bytes(heads.into_values().collect::<Vec<_>>().join("\n")),
+                    )
+                    .run()
+                    .ok()?;
+                output.status.success().then_some(())?;
+                // Git counts all base commits as behind on an unrelated history.
+                let total: usize = self
+                    .run_command(&["rev-list", "--count", base])
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()?;
+                Some((base, String::from_utf8(output.stdout).ok()?, total))
+            })
+            .collect();
+
+        if !writes.is_empty() {
+            super::sha_cache::put_ahead_behind_bulk(
+                self,
+                writes.iter().flat_map(|(base, rows, total)| {
+                    rows.lines().filter_map(move |line| {
+                        let mut fields = line.split_ascii_whitespace();
+                        let head = fields.next()?;
+                        let ahead = fields.next()?.parse().ok()?;
+                        let behind = fields.next()?.parse().ok()?;
+                        let counts = if behind == *total {
+                            (0, 0)
+                        } else {
+                            (ahead, behind)
+                        };
+                        self.cache
+                            .ahead_behind
+                            .insert(((*base).into(), head.into()), counts);
+                        Some((*base, head, counts))
+                    })
+                }),
+            );
+        }
+    }
+
     /// SHA-keyed ahead/behind counts.
     ///
     /// Inputs are commit SHAs. An in-memory cache coalesces concurrent
@@ -576,39 +645,22 @@ impl Repository {
     }
 
     fn compute_ahead_behind(&self, base: &str, head: &str) -> anyhow::Result<(usize, usize)> {
-        // Get merge-base (cached in shared repo cache)
-        let Some(merge_base) = self.merge_base_by_sha(base, head)? else {
-            // Orphan branch - no common ancestor
+        if base == head || self.merge_base_by_sha(base, head)?.is_none() {
             return Ok((0, 0));
-        };
-
-        // Count commits using two-dot syntax (faster when merge-base is cached).
-        // ahead = commits in head but not in merge_base.
-        // behind = commits in base but not in merge_base.
-        //
-        // Skip rev-list when merge_base equals either side (count would be 0).
-        // Both inputs are SHAs (the only caller is `ahead_behind_by_sha`), and
-        // `merge_base_by_sha` returns a SHA, so the equality check is sound on
-        // both sides.
-        let count = |range: String| -> anyhow::Result<usize> {
-            let output = self.run_command(&["rev-list", "--count", &range])?;
-            output
-                .trim()
-                .parse()
-                .context("Failed to parse rev-list count")
-        };
-        let ahead = if merge_base == head {
-            0
-        } else {
-            count(format!("{merge_base}..{head}"))?
-        };
-        let behind = if merge_base == base {
-            0
-        } else {
-            count(format!("{merge_base}..{base}"))?
-        };
-
-        Ok((ahead, behind))
+        }
+        // Count both sides of the symmetric difference. This excludes every
+        // common ancestor, including when there are multiple merge bases.
+        let result = self.run_command(&[
+            "rev-list",
+            "--count",
+            "--left-right",
+            &format!("{head}...{base}"),
+        ])?;
+        let (ahead, behind) = result
+            .trim()
+            .split_once('\t')
+            .context("Missing rev-list counts")?;
+        Ok((ahead.parse()?, behind.parse()?))
     }
 
     /// Get line diff statistics between two refs.
@@ -815,5 +867,57 @@ mod tests {
             err.to_string().contains("subject/body pairs"),
             "unexpected error: {err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::Repository;
+    use crate::testing::TestRepo;
+
+    #[test]
+    fn batch_and_scalar_counts_agree_across_moves_orphans_and_multiple_merge_bases() {
+        let test = TestRepo::with_initial_commit();
+        let tree = test.git_output(&["rev-parse", "main^{tree}"]);
+        let commit = |name: &str, parents: &[&str]| {
+            let mut args = vec!["commit-tree", tree.as_str(), "-m", name];
+            for parent in parents {
+                args.extend(["-p", *parent]);
+            }
+            let sha = test.git_output(&args);
+            test.run_git(&["update-ref", &format!("refs/heads/{name}"), &sha]);
+            sha
+        };
+        // Two merges of the same parents have two best common ancestors.
+        let left = commit("left", &["main"]);
+        let right = commit("right", &["main"]);
+        let base = commit("base", &[&left, &right]);
+        let peer = commit("peer", &[&right, &left]);
+        let orphan = commit("orphan", &[]);
+        commit("topic", &[&base]);
+        commit("another", &[&base]);
+        let repo = Repository::at(test.root_path()).unwrap();
+        let snap = repo.inventory_snapshot().unwrap();
+        let first = snap.resolve("topic").unwrap();
+        let second = commit("topic", &[first]);
+        let names: Vec<_> = snap
+            .local_branches()
+            .iter()
+            .map(|b| format!("refs/heads/{}", b.name))
+            .collect();
+        repo.prime_ahead_behind(
+            names
+                .iter()
+                .map(|name| (base.as_str(), name.as_str(), snap.resolve(name).unwrap())),
+        );
+        for (head, expected) in [(&second, (2, 0)), (&peer, (1, 1)), (&orphan, (0, 0))] {
+            assert_eq!(
+                super::super::sha_cache::ahead_behind(&repo, &base, head),
+                Some(expected)
+            );
+            assert_eq!(repo.compute_ahead_behind(&base, head).unwrap(), expected);
+        }
+        assert_eq!(repo.ahead_behind_by_sha(&base, first).unwrap(), (1, 0));
+        assert_eq!(repo.ahead_behind_by_sha(&base, &second).unwrap(), (2, 0));
     }
 }
