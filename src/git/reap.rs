@@ -20,16 +20,19 @@
 //!
 //! Killing a process the user did not mean to kill — an editor with unsaved
 //! buffers, an interactive shell — is exactly the silent loss-of-work the
-//! project refuses without explicit consent. Two guards keep `--reap`
-//! conservative:
+//! project refuses without explicit consent. So `--reap` keeps every process
+//! that someone is using, and every ancestor of one, since killing the parent
+//! ends the child too (`detached_pids`):
 //!
-//! - **Controlling-terminal exclusion.** A process holding a controlling
-//!   terminal is an interactive shell (including the one `wt remove` was run
-//!   from) or a terminal editor (`vim`, `nvim`, `emacs -nw`). These are the
-//!   "keep-me" set; `without_controlling_terminal` drops them via `ps -o
-//!   tty=`, so only detached processes (dev servers, watchers, daemons) remain
-//!   candidates.
-//! - **Self-exclusion.** The current `wt` process is never a candidate.
+//! - **A process holding a controlling terminal**: an interactive shell or a
+//!   terminal editor (`vim`, `nvim`, `emacs -nw`). Its ancestors include the
+//!   tmux or Zellij server it runs in, which holds no terminal itself and keeps
+//!   the directory it was started in as its cwd, though its panes may belong to
+//!   other projects.
+//! - **The current `wt` process**: its ancestors include an agent or editor
+//!   that ran `wt` without a terminal.
+//!
+//! What remains is detached: dev servers, watchers, daemons.
 //!
 //! cwd-based discovery is also **under-inclusive by design**: a daemon that
 //! forked and `chdir`'d away, or reparented to pid 1, no longer reports a cwd
@@ -46,7 +49,7 @@
 
 #![cfg(unix)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -117,67 +120,41 @@ pub fn parse_lsof_cwd(stdout: &str) -> Vec<CwdProcess> {
     out
 }
 
-/// Parse `ps -o pid=,tty=` output into `(pid, has_controlling_terminal)` pairs.
+/// The processes `--reap` may kill, from `ps -A -o pid=,ppid=,tty=` output:
+/// all but those holding a controlling terminal, `self_pid`, and the ancestors
+/// of either.
 ///
-/// `ps` prints one line per PID: the PID, then the controlling terminal or a
-/// "none" marker (`?` / `??` on Linux/macOS, `-` on some platforms). A terminal
-/// name that starts with `?` or equals `-` means no controlling terminal.
-///
-/// This feeds a data-safety gate (a process *with* a terminal is spared), so
-/// the unreadable case fails safe: a line missing the tty column is reported as
-/// **having** a terminal, so an unparsable reading never turns into a reap.
-/// Real `ps -o tty=` always fills the column, so this only guards the anomaly.
-pub fn parse_ps_tty(stdout: &str) -> Vec<(u32, bool)> {
-    stdout
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let pid = fields.next()?.parse::<u32>().ok()?;
-            let has_tty = match fields.next() {
-                Some(tty) => !(tty.starts_with('?') || tty == "-"),
-                None => true,
-            };
-            Some((pid, has_tty))
-        })
-        .collect()
-}
-
-/// Return the subset of `pids` that hold **no** controlling terminal.
-///
-/// Runs `ps -o pid=,tty=` over the candidate PIDs and keeps those whose
-/// terminal is a "none" marker — the detached processes safe to reap. A PID
-/// `ps` does not report (it exited between discovery and this probe, or `ps`
-/// exited non-zero because every requested PID was gone) simply doesn't appear
-/// in the output, so it's dropped. A `ps` spawn failure yields an empty set:
-/// without a terminal reading, nothing is reaped (fail-safe).
-fn without_controlling_terminal(pids: &[u32]) -> HashSet<u32> {
-    if pids.is_empty() {
-        return HashSet::new();
+/// `ps` prints one line per process: its PID, its parent's, then the
+/// controlling terminal or a "none" marker (`?` / `??` on Linux/macOS, `-` on
+/// some platforms). A line missing the tty column counts as **having** a
+/// terminal, so an unparsable reading never turns into a reap. Real
+/// `ps -o tty=` always fills the column, so this only guards the anomaly.
+fn detached_pids(ps_stdout: &str, self_pid: u32) -> HashSet<u32> {
+    let mut parents: HashMap<u32, Option<u32>> = HashMap::new();
+    let mut kept = vec![self_pid];
+    for line in ps_stdout.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(pid) = fields.next().and_then(|pid| pid.parse().ok()) else {
+            continue;
+        };
+        parents.insert(pid, fields.next().and_then(|ppid| ppid.parse().ok()));
+        if !matches!(fields.next(), Some(tty) if tty.starts_with('?') || tty == "-") {
+            kept.push(pid);
+        }
     }
-    let pid_list = pids
-        .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    // Parse whatever `ps` printed regardless of exit status: it exits non-zero
-    // when some requested PIDs are gone but still lists the live ones (the same
-    // partial-output shape `lsof` has in `processes_from_lsof`).
-    let Ok(output) = Cmd::new("ps")
-        .args(["-o", "pid=,tty=", "-p", &pid_list])
-        .timeout(probe_timeout())
-        .run()
-    else {
-        return HashSet::new();
-    };
-    parse_ps_tty(&String::from_utf8_lossy(&output.stdout))
-        .into_iter()
-        .filter_map(|(pid, has_tty)| (!has_tty).then_some(pid))
-        .collect()
+    for pid in kept {
+        let mut next = Some(pid);
+        // A PID already removed had its ancestors removed with it.
+        while let Some(parent) = next.and_then(|pid| parents.remove(&pid)) {
+            next = parent;
+        }
+    }
+    parents.into_keys().collect()
 }
 
 /// Discover processes whose cwd is at or under `worktree_path`, excluding the
-/// current `wt` process. This is the raw discovery step, *before* the
-/// controlling-terminal guard — [`collect_reapable`] layers that on top.
+/// current `wt` process. This is the raw discovery step; [`collect_reapable`]
+/// then drops the processes `--reap` must keep.
 ///
 /// Best-effort: unreadable or disappeared processes are skipped. On non-Linux
 /// Unix, an `lsof` spawn failure yields an empty list. Results are sorted by
@@ -239,18 +216,28 @@ fn processes_from_lsof() -> Vec<CwdProcess> {
 
 /// Discover the processes eligible for reaping under `worktree_path`.
 ///
-/// Applies the full data-safety contract: [`processes_under`] (cwd prefix,
-/// self-exclusion) then drops any process holding a controlling terminal.
-/// Returns candidates sorted by PID for stable output.
+/// Applies the full data-safety contract: [`processes_under`] (cwd prefix),
+/// narrowed to the `detached_pids`. A candidate the process table doesn't list
+/// is dropped, and a `ps` failure drops them all. Returns candidates sorted by
+/// PID for stable output.
 pub fn collect_reapable(worktree_path: &Path) -> Vec<CwdProcess> {
     let mut candidates = processes_under(worktree_path);
     if candidates.is_empty() {
         return candidates;
     }
 
-    let pids: Vec<u32> = candidates.iter().map(|p| p.pid).collect();
-    let reapable = without_controlling_terminal(&pids);
-    candidates.retain(|p| reapable.contains(&p.pid));
+    let detached = Cmd::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,tty="])
+        .timeout(probe_timeout())
+        .run()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            detached_pids(&stdout, std::process::id())
+        })
+        .unwrap_or_default();
+    candidates.retain(|p| detached.contains(&p.pid));
     candidates
 }
 
@@ -343,45 +330,43 @@ n/home/user/repo.feature
     }
 
     #[test]
-    fn parse_ps_tty_classifies_terminal_presence() {
+    fn detached_pids_classifies_terminal_presence() {
         // Linux `?`, macOS `??`, and `-` all mean "no controlling terminal";
-        // `pts/2` / `s001` are real terminals.
-        let stdout = "\
-  101 ?
-  202 pts/2
-  303 ??
-  404 s001
-  505 -
-";
-        let ttys = parse_ps_tty(stdout);
-        assert_eq!(
-            ttys,
-            vec![
-                (101, false),
-                (202, true),
-                (303, false),
-                (404, true),
-                (505, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn parse_ps_tty_ignores_unparsable_lines() {
-        // A pid-only line (no tty column) fails safe as "has terminal" so an
-        // unreadable reading never becomes a reap candidate.
+        // `pts/2` / `s001` are real terminals. A line without a tty column
+        // fails safe as "has terminal", and a line without a pid is dropped.
         let stdout = "\
 header junk
-  101 ?
+  101     1 ?
+  202     1 pts/2
+  303     1 ??
+  404     1 s001
+  505     1 -
+  606     1
   707
-not-a-pid tty
 ";
-        assert_eq!(parse_ps_tty(stdout), vec![(101, false), (707, true)]);
+        let mut detached: Vec<_> = detached_pids(stdout, 1).into_iter().collect();
+        detached.sort();
+        assert_eq!(detached, vec![101, 303, 505]);
     }
 
     #[test]
-    fn without_controlling_terminal_empty_input_is_empty() {
-        assert!(without_controlling_terminal(&[]).is_empty());
+    fn detached_pids_leaves_out_ancestors_of_terminals_and_self() {
+        // 100 is a tmux server: no terminal of its own, a shell in a pane. 300
+        // is an agent running `wt` (310) without a terminal. 200 is a dev
+        // server with a worker.
+        let stdout = "\
+    1     0 ?
+  100     1 ?
+  110   100 pts/1
+  120   110 pts/1
+  200     1 ?
+  210   200 ?
+  300     1 ?
+  310   300 ?
+";
+        let mut detached: Vec<_> = detached_pids(stdout, 310).into_iter().collect();
+        detached.sort();
+        assert_eq!(detached, vec![200, 210]);
     }
 
     #[test]
@@ -408,9 +393,9 @@ not-a-pid tty
     /// `reap_pids` against a real process: `SIGTERM` terminates it and the
     /// count comes back confirmed. Discovery is covered in-process by the
     /// `test_remove_reap_kills_process` integration test (which polls
-    /// `processes_under` directly); the controlling-terminal guard's
-    /// classification has the `parse_ps_tty` unit tests, and the spawned `wt`
-    /// exercises the assembled gate — so this focuses on the signalling half.
+    /// `processes_under` directly); what `--reap` keeps has the `detached_pids`
+    /// unit tests, and the spawned `wt` exercises the assembled gate — so this
+    /// focuses on the signalling half.
     #[test]
     fn reap_pids_terminates_a_process() {
         use std::process::Command;
