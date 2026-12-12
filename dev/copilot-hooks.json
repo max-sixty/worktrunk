@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "b=\"${WORKTRUNK_BIN:-$(command -v git-wt.exe 2>/dev/null || command -v wt 2>/dev/null)}\"; case \"$b\" in \"\"|*WindowsApps*) ;; *) \"$b\" config state marker set \"🤖\" || true ;; esac",
+        "powershell": "if ($env:WORKTRUNK_BIN) { & $env:WORKTRUNK_BIN config state marker set \"🤖\" } elseif (Get-Command git-wt.exe -ErrorAction SilentlyContinue) { git-wt.exe config state marker set \"🤖\" } elseif ($c = Get-Command wt.exe -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*\\WindowsApps\\*' } | Select-Object -First 1) { & $c.Source config state marker set \"🤖\" }; exit 0"
+      }
+    ],
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "bash": "b=\"${WORKTRUNK_BIN:-$(command -v git-wt.exe 2>/dev/null || command -v wt 2>/dev/null)}\"; case \"$b\" in \"\"|*WindowsApps*) ;; *) \"$b\" config state marker set \"🤖\" || true ;; esac",
+        "powershell": "if ($env:WORKTRUNK_BIN) { & $env:WORKTRUNK_BIN config state marker set \"🤖\" } elseif (Get-Command git-wt.exe -ErrorAction SilentlyContinue) { git-wt.exe config state marker set \"🤖\" } elseif ($c = Get-Command wt.exe -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*\\WindowsApps\\*' } | Select-Object -First 1) { & $c.Source config state marker set \"🤖\" }; exit 0"
+      }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "b=\"${WORKTRUNK_BIN:-$(command -v git-wt.exe 2>/dev/null || command -v wt 2>/dev/null)}\"; case \"$b\" in \"\"|*WindowsApps*) ;; *) \"$b\" config state marker set \"💬\" || true ;; esac",
+        "powershell": "if ($env:WORKTRUNK_BIN) { & $env:WORKTRUNK_BIN config state marker set \"💬\" } elseif (Get-Command git-wt.exe -ErrorAction SilentlyContinue) { git-wt.exe config state marker set \"💬\" } elseif ($c = Get-Command wt.exe -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*\\WindowsApps\\*' } | Select-Object -First 1) { & $c.Source config state marker set \"💬\" }; exit 0"
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "b=\"${WORKTRUNK_BIN:-$(command -v git-wt.exe 2>/dev/null || command -v wt 2>/dev/null)}\"; case \"$b\" in \"\"|*WindowsApps*) ;; *) \"$b\" config state marker clear || true ;; esac",
+        "powershell": "if ($env:WORKTRUNK_BIN) { & $env:WORKTRUNK_BIN config state marker clear } elseif (Get-Command git-wt.exe -ErrorAction SilentlyContinue) { git-wt.exe config state marker clear } elseif ($c = Get-Command wt.exe -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*\\WindowsApps\\*' } | Select-Object -First 1) { & $c.Source config state marker clear }; exit 0"
+      }
+    ]
+  }
+}

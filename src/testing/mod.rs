@@ -534,10 +534,11 @@ pub fn allow_network_transports(cmd: &mut Command) {
 
 /// Overrides for each agent CLI's `program_installed` check: "1" or "0" stands
 /// in for the `which` lookup. [`configure_cli_command`] sets each to "0".
-const AGENT_CLI_DETECTION_VARS: [&str; 6] = [
+const AGENT_CLI_DETECTION_VARS: [&str; 7] = [
     "WORKTRUNK_TEST_AGY_INSTALLED",
     "WORKTRUNK_TEST_CLAUDE_INSTALLED",
     "WORKTRUNK_TEST_CODEX_INSTALLED",
+    "WORKTRUNK_TEST_COPILOT_INSTALLED",
     "WORKTRUNK_TEST_OPENCODE_INSTALLED",
     "WORKTRUNK_TEST_PI_INSTALLED",
     "WORKTRUNK_TEST_OMP_INSTALLED",
@@ -1245,6 +1246,9 @@ pub fn set_temp_home_env(cmd: &mut Command, home: &Path) {
         // ambient value is all hermeticity needs, and unlike setting one it
         // keeps the variable out of every snapshot's env block.
         "CODEX_HOME",
+        // Copilot CLI resolves its config root from COPILOT_HOME, falling back
+        // to `$HOME/.copilot` — which the temp home already pins.
+        "COPILOT_HOME",
     ] {
         cmd.env_remove(var);
     }
@@ -2414,14 +2418,14 @@ impl TestRepo {
             .write(mock_bin);
     }
 
-    /// Make `agy`, `claude`, `codex`, `opencode`, `omp`, and `pi` resolvable on `PATH`.
+    /// Make `agy`, `claude`, `codex`, `copilot`, `opencode`, `omp`, and `pi` resolvable on `PATH`.
     ///
     /// The `setup_mock_*_installed` helpers force detection through the
     /// `WORKTRUNK_TEST_*_INSTALLED` env overrides, so the `which::which`
     /// lookup inside `program_installed` never runs under test. This
     /// helper instead drops those overrides and prepends real mock
     /// executables, exercising the production PATH-detection path for all
-    /// six AI CLIs at once. Call `setup_mock_ci_tools_unauthenticated()`
+    /// seven AI CLIs at once. Call `setup_mock_ci_tools_unauthenticated()`
     /// first to create the mock bin directory.
     pub fn setup_mock_clis_on_path(&mut self) {
         let mock_bin = self
@@ -2431,7 +2435,7 @@ impl TestRepo {
         // The mocks answer nothing, so each `--json` listing `wt config show`
         // asks for fails and the section renders its "not installed" hint.
         // What this test covers is the `which::which` detection above it.
-        for cli in ["agy", "claude", "codex", "opencode", "omp", "pi"] {
+        for cli in ["agy", "claude", "codex", "copilot", "opencode", "omp", "pi"] {
             MockConfig::new(cli).write(mock_bin);
         }
         self.detect_clis_via_path = true;
