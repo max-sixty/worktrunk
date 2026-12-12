@@ -390,8 +390,8 @@ pub(super) fn set_marker(dir: &Path, marker: Option<&str>) -> bool {
 /// older Gits Git's own default and adds no wait on top of a newer Git's.
 ///
 /// Every agent integration's marker write goes through this: Claude Code's and
-/// Antigravity's via [`set_marker`], and the Codex, OpenCode, Pi and oh-my-pi
-/// hooks via `wt config state marker set` / `clear`.
+/// Antigravity's via [`set_marker`], and the Codex, Copilot CLI, OpenCode, Pi
+/// and oh-my-pi hooks via `wt config state marker set` / `clear`.
 pub(super) fn retry_on_config_lock(
     mut write: impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {

@@ -325,6 +325,40 @@ Requires `codex` CLI."#
     Uninstall,
 }
 
+// Ordering: action + inverse adjacent (install, uninstall).
+#[derive(Subcommand)]
+pub enum ConfigPluginsCopilotCommand {
+    /// Install the activity tracking hooks
+    #[command(
+        after_long_help = r#"Writes the Worktrunk hooks file to Copilot CLI's user hooks directory.
+
+## Examples
+
+```console
+$ wt config plugins copilot install
+$ wt config plugins copilot install --yes
+```
+
+## Hooks location
+
+The default location is `~/.copilot/hooks/worktrunk.json`.
+`$COPILOT_HOME` overrides the `~/.copilot` directory (for example, `$COPILOT_HOME/hooks/worktrunk.json`)."#
+    )]
+    Install,
+
+    /// Remove the activity tracking hooks
+    #[command(
+        after_long_help = r#"Removes the Worktrunk hooks file from Copilot CLI's user hooks directory.
+
+## Examples
+
+```console
+$ wt config plugins copilot uninstall
+```"#
+    )]
+    Uninstall,
+}
+
 // Ordering: read first (list), then action + inverse adjacent (add, clear).
 #[derive(Subcommand)]
 pub enum ApprovalsCommand {
@@ -447,6 +481,31 @@ $ wt config plugins codex uninstall
     Codex {
         #[command(subcommand)]
         action: ConfigPluginsCodexCommand,
+    },
+
+    /// GitHub Copilot CLI activity hooks
+    #[command(
+        after_long_help = r#"Activity tracking hooks — shows status markers in `wt list`:
+- 🤖 — agent is working
+- 💬 — agent is waiting for input
+
+Copilot CLI's `sessionEnd` hook clears the marker when the session exits.
+
+## Examples
+
+```console
+$ wt config plugins copilot install
+$ wt config plugins copilot uninstall
+```
+
+## Hooks location
+
+Written to `~/.copilot/hooks/worktrunk.json`. `$COPILOT_HOME` overrides
+the `~/.copilot` directory."#
+    )]
+    Copilot {
+        #[command(subcommand)]
+        action: ConfigPluginsCopilotCommand,
     },
 
     /// oh-my-pi activity hook
@@ -904,6 +963,7 @@ $ wt config alias dry-run deploy -- --env=staging
 - **antigravity** — Antigravity plugin (activity tracking + Worktrunk configuration skill)
 - **claude** — Claude Code plugin (activity tracking + statusline)
 - **codex** — Codex plugin (activity tracking + Worktrunk configuration skill)
+- **copilot** — GitHub Copilot CLI hooks (activity tracking)
 - **omp** — oh-my-pi hook (activity tracking)
 - **opencode** — OpenCode plugin (activity tracking)
 - **pi** — Pi extension (activity tracking)
@@ -914,6 +974,7 @@ $ wt config alias dry-run deploy -- --env=staging
 $ wt config plugins antigravity install
 $ wt config plugins claude install
 $ wt config plugins codex install
+$ wt config plugins copilot install
 $ wt config plugins omp install
 $ wt config plugins opencode install
 $ wt config plugins pi install

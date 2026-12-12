@@ -121,6 +121,17 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
         render_antigravity_status(&mut show_output)?;
     }
 
+    // Render Copilot CLI status (only when copilot CLI is available)
+    if program_installed("copilot") {
+        show_output.push('\n');
+        show_output.push_str(&file_plugin_status(
+            "COPILOT CLI",
+            "wt config plugins copilot install",
+            super::copilot::is_plugin_installed(),
+            super::copilot::plugin_file_exists(),
+        ));
+    }
+
     // Run full diagnostic checks if requested (includes slow network calls)
     if full {
         show_output.push('\n');
@@ -391,10 +402,10 @@ fn render_codex_status(out: &mut String) -> anyhow::Result<()> {
 /// then neutral state and, when needed, separate installation/update advice.
 /// Includes the trailing newline the caller would add.
 ///
-/// OpenCode, Pi, and oh-my-pi each install one file and each report the same
-/// three states, differing only in the heading and the command that writes the
-/// file — so they share this rather than keeping a copy apiece. Callers check
-/// `program_installed` first, and answer `installed` / `file_exists`
+/// OpenCode, Pi, oh-my-pi, and Copilot CLI each install one file and each report
+/// the same three states, differing only in the heading and the command that
+/// writes the file — so they share this rather than keeping a copy apiece. Callers
+/// check `program_installed` first, and answer `installed` / `file_exists`
 /// from their own module.
 fn file_plugin_status(
     heading: &str,

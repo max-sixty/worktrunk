@@ -6,9 +6,10 @@ mod step;
 pub(crate) use config::{
     ApprovalsCommand, CacheAction, CiStatusAction, ConfigAliasCommand, ConfigCommand,
     ConfigPluginsAntigravityCommand, ConfigPluginsClaudeCommand, ConfigPluginsCodexCommand,
-    ConfigPluginsCommand, ConfigPluginsOmpCommand, ConfigPluginsOpencodeCommand,
-    ConfigPluginsPiCommand, ConfigShellCommand, DefaultBranchAction, GlobalFormatFlag, HintsAction,
-    LogsAction, MarkerAction, PreviousBranchAction, StateCommand, StateWrite, VarsAction,
+    ConfigPluginsCommand, ConfigPluginsCopilotCommand, ConfigPluginsOmpCommand,
+    ConfigPluginsOpencodeCommand, ConfigPluginsPiCommand, ConfigShellCommand, DefaultBranchAction,
+    GlobalFormatFlag, HintsAction, LogsAction, MarkerAction, PreviousBranchAction, StateCommand,
+    StateWrite, VarsAction,
 };
 pub(crate) use hook::{HOOK_TYPE_NAMES, HookCommand, HookOptions, parse_hook_type};
 pub(crate) use list::ListSubcommand;
