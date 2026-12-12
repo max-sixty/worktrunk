@@ -335,7 +335,12 @@ pub fn compute_integration_lazy(
 ) -> anyhow::Result<IntegrationSignals> {
     let mut signals = IntegrationSignals::default();
 
-    let branch_sha = repo.resolve_through(Some(snapshot), branch)?;
+    // The verdict licenses deleting `refs/heads/<branch>`, so read that ref: a
+    // branch literally named `refs/heads/foo` resolves by name to branch `foo`.
+    let branch_sha = match snapshot.local_branch(branch) {
+        Some(local) => local.commit_sha.clone(),
+        None => repo.resolve_through(Some(snapshot), branch)?,
+    };
     let target_sha = repo.resolve_through(Some(snapshot), target)?;
 
     // Priority 1: Same commit

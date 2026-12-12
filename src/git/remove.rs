@@ -1377,6 +1377,36 @@ mod tests {
         );
     }
 
+    /// A local branch whose name spells another ref's full name keeps its own
+    /// unmerged commit, although the ref it spells is merged.
+    #[test]
+    fn retains_unmerged_branch_named_like_a_merged_ref() {
+        let test = TestRepo::with_initial_commit();
+        let merged = test.git_output(&["rev-parse", "main"]);
+        test.run_git(&["branch", "foo"]);
+        test.run_git(&["update-ref", "refs/remotes/origin/foo", &merged]);
+        test.run_git(&["checkout", "--detach"]);
+        std::fs::write(test.root_path().join("unmerged.txt"), "x\n").unwrap();
+        test.run_git(&["add", "unmerged.txt"]);
+        test.run_git(&["commit", "-m", "unmerged"]);
+        let unmerged = test.git_output(&["rev-parse", "HEAD"]);
+        let repo = Repository::at(test.root_path()).unwrap();
+
+        for name in ["refs/heads/foo", "refs/remotes/origin/foo"] {
+            let full_name = format!("refs/heads/{name}");
+            test.run_git(&["update-ref", &full_name, &unmerged]);
+            let snapshot = repo.capture_refs().unwrap();
+
+            let result = delete_branch_if_safe(&repo, &snapshot, name, "main", false).unwrap();
+
+            assert!(
+                matches!(result.outcome, BranchDeletionOutcome::NotDeleted),
+                "{name} was judged integrated"
+            );
+            assert_eq!(test.git_output(&["rev-parse", &full_name]), unmerged);
+        }
+    }
+
     #[test]
     fn test_branch_deletion_outcome_matching() {
         // Ensure the match patterns work correctly

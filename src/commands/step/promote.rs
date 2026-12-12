@@ -14,7 +14,8 @@ use worktrunk::styling::{eprintln, hint_message, info_message, success_message, 
 
 use super::shared::{list_and_filter_ignored_entries, load_include_lines};
 
-/// Move a file or directory, falling back to copy+delete on cross-device errors.
+/// Move a file or directory to an unoccupied path, falling back to copy+delete
+/// on cross-device errors.
 fn move_entry(src: &Path, dest: &Path, is_dir: bool) -> anyhow::Result<()> {
     // Ensure parent directory exists
     if let Some(parent) = dest.parent() {
@@ -26,8 +27,8 @@ fn move_entry(src: &Path, dest: &Path, is_dir: bool) -> anyhow::Result<()> {
         })?;
     }
 
-    match fs::rename(src, dest) {
-        Ok(()) => Ok(()),
+    match renamore::rename_exclusive_fallback(src, dest) {
+        Ok(_) => Ok(()),
         Err(e) if e.kind() == ErrorKind::CrossesDevices => copy_and_remove(src, dest, is_dir),
         Err(e) => Err(anyhow::Error::from(e).context(format!(
             "moving {} to {}",
@@ -45,9 +46,9 @@ fn move_entry(src: &Path, dest: &Path, is_dir: bool) -> anyhow::Result<()> {
 /// refusing over one would abort a promote after the branch exchange.
 fn copy_and_remove(src: &Path, dest: &Path, is_dir: bool) -> anyhow::Result<()> {
     let skipped = if is_dir {
-        copy_dir_recursive(src, dest, None, true, &Progress::disabled())?
+        copy_dir_recursive(src, dest, None, false, &Progress::disabled())?
     } else {
-        usize::from(copy_leaf(src, dest, None, true)?.is_none())
+        usize::from(copy_leaf(src, dest, None, false)?.is_none())
     };
     if skipped > 0 {
         bail!(
@@ -71,8 +72,8 @@ const PROMOTE_STAGING_DIR: &str = "staging/promote";
 
 /// Move gitignored files from both worktrees into a staging directory.
 ///
-/// Called BEFORE the branch exchange because `git switch` silently overwrites
-/// ignored files that collide with tracked files on the target branch.
+/// Called BEFORE the branch exchange, which refuses an ignored file that
+/// collides with a tracked file on the arriving branch.
 ///
 /// Returns the staging directory path and the count of entries staged.
 fn stage_ignored(
@@ -124,12 +125,25 @@ fn stage_ignored(
     Ok((staging_dir, count))
 }
 
+/// Move one staged entry into the worktree at `root`.
+///
+/// Refuses a destination that resolves outside `root` through a symlinked
+/// directory there, and one that already holds a file. Each branch's
+/// `.worktreeinclude` picks its own entries, so a path one worktree staged can
+/// be an ignored file the other kept in place.
+fn place_staged(staged: &Path, dest: &Path, root: &Path, is_dir: bool) -> anyhow::Result<()> {
+    ensure_path_within_root(dest.parent().unwrap_or(dest), root)?;
+    // An empty directory holds nothing to keep; anything else fails this and
+    // then fails the move.
+    let _ = fs::remove_dir(dest);
+    move_entry(staged, dest, is_dir)
+}
+
 /// Distribute staged files to their new worktrees after a branch exchange.
 ///
 /// B's original files (in staging/b) go to worktree A (which now has B's branch).
 /// A's original files (in staging/a) go to worktree B (which now has A's branch).
-/// An entry whose destination resolves outside its worktree, through a
-/// symlinked directory there, stays in staging and fails the promote.
+/// An entry [`place_staged`] refuses stays in staging and fails the promote.
 fn distribute_staged(
     staging_dir: &Path,
     path_a: &Path,
@@ -149,8 +163,7 @@ fn distribute_staged(
         let staging_entry = staging_b.join(relative);
         let dest_entry = path_a.join(relative);
         if fs::symlink_metadata(&staging_entry).is_ok() {
-            ensure_path_within_root(dest_entry.parent().unwrap_or(&dest_entry), path_a)?;
-            move_entry(&staging_entry, &dest_entry, *is_dir)
+            place_staged(&staging_entry, &dest_entry, path_a, *is_dir)
                 .with_context(|| format!("distributing {}", format_path_for_display(relative)))?;
             count += 1;
         }
@@ -164,8 +177,7 @@ fn distribute_staged(
         let staging_entry = staging_a.join(relative);
         let dest_entry = path_b.join(relative);
         if fs::symlink_metadata(&staging_entry).is_ok() {
-            ensure_path_within_root(dest_entry.parent().unwrap_or(&dest_entry), path_b)?;
-            move_entry(&staging_entry, &dest_entry, *is_dir)
+            place_staged(&staging_entry, &dest_entry, path_b, *is_dir)
                 .with_context(|| format!("distributing {}", format_path_for_display(relative)))?;
             count += 1;
         }
@@ -263,11 +275,11 @@ fn print_promote_announcement(is_restoring: bool, default_branch: Option<&str>) 
 /// Exchange branches between two worktrees.
 ///
 /// Steps: detach target → detach main → switch main → switch target.
-/// Both worktrees must be clean (verified by caller). Failure here is
-/// near-impossible given the preconditions (`ensure_clean` passed, branches
-/// exist, detach released locks); if it does happen, the caller surfaces the
-/// error and the worktrees may be left in a detached state for the user to
-/// resolve manually.
+/// Both worktrees must be clean (verified by caller). `--no-overwrite-ignore`
+/// makes git refuse a branch whose tracked file would replace an ignored one,
+/// which can remain here when `.worktreeinclude` didn't select it for staging.
+/// On that or any other failure the caller surfaces the error, and the
+/// worktrees may be left in a detached state for the user to resolve manually.
 fn exchange_branches(
     main_wt: &worktrunk::git::WorkingTree<'_>,
     main_branch: &str,
@@ -279,12 +291,22 @@ fn exchange_branches(
         (main_wt, &["switch", "--detach"], "detach main"),
         (
             main_wt,
-            &["switch", "--end-of-options", target_branch],
+            &[
+                "switch",
+                "--no-overwrite-ignore",
+                "--end-of-options",
+                target_branch,
+            ],
             "switch main",
         ),
         (
             target_wt,
-            &["switch", "--end-of-options", main_branch],
+            &[
+                "switch",
+                "--no-overwrite-ignore",
+                "--end-of-options",
+                main_branch,
+            ],
             "switch target",
         ),
     ];
@@ -403,9 +425,8 @@ pub fn handle_promote(branch: Option<&str>) -> anyhow::Result<PromoteResult> {
     let main_entries = ignored_entries(main_path, &main_branch)?;
     let target_entries = ignored_entries(&target_path, &target_branch)?;
 
-    // Move gitignored files to staging BEFORE branch exchange.
-    // `git switch` silently overwrites ignored files that collide with tracked
-    // files on the target branch — staging them first prevents data loss.
+    // Move gitignored files to staging BEFORE branch exchange, which refuses an
+    // ignored file that collides with a tracked file on the arriving branch.
     let staged = if !main_entries.is_empty() || !target_entries.is_empty() {
         let (dir, count) = stage_ignored(
             &repo,
@@ -424,9 +445,9 @@ pub fn handle_promote(branch: Option<&str>) -> anyhow::Result<PromoteResult> {
     };
 
     // Exchange branches (detach both, then switch to swapped branches). Both
-    // worktrees are clean and both branches exist, but a failing `post-checkout`
-    // hook still fails `git switch`. That leaves the ignored files staged, so the
-    // error names where they are.
+    // worktrees are clean and both branches exist, but an unstaged ignored file
+    // in the way or a failing `post-checkout` hook still fails `git switch`. That
+    // leaves the ignored files staged, so the error names where they are.
     exchange_branches(
         &main_working_tree,
         &main_branch,
