@@ -30,6 +30,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use super::error::{CommandError, GitError, WorktrunkError};
+use super::repository::DISCOVERY_ARGS;
 
 /// What kind of failure ended the command. A closed set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,7 +285,11 @@ fn class_of_cause(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorClas
         return error.class();
     }
     if let Some(error) = cause.downcast_ref::<CommandError>() {
-        return Some(if error.program == "git" {
+        return Some(if error.program == "git" && error.args == DISCOVERY_ARGS {
+            // Repository discovery failed: no repository here, or one git
+            // can't read. Which, the exit status doesn't say.
+            Unclassified.into()
+        } else if error.program == "git" {
             ErrorCode::GitFailed.into()
         } else {
             ExternalFailed.into()
@@ -410,6 +415,14 @@ mod tests {
 
         let err = anyhow::Error::from(command_error("git")).context("listing worktrees");
         assert_eq!(err.class(), ErrorCode::GitFailed.into());
+        // Repository discovery failing is unclassified, as for an alias.
+        let discovery = CommandError {
+            args: DISCOVERY_ARGS.map(String::from).to_vec(),
+            ..command_error("git")
+        };
+        let err = anyhow::Error::from(discovery).context("Failed to switch worktree");
+        assert_eq!(err.class(), Unclassified.into());
+        assert_eq!(err.class().exit_status(), 1);
         assert_eq!(
             anyhow::Error::from(command_error("gh")).class(),
             ExternalFailed.into()

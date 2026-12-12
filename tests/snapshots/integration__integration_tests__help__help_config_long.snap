@@ -343,7 +343,7 @@ Persistent flag values for [2mwt remove[0m and [2mwt step prune[0m. Override
 [107m [0m [2mexclude = []           [0m[2m# Additional excludes (e.g., [".cache/", ".turbo/"])[0m
 [107m [0m [2mreflink-only = [0m[2m[33mfalse[0m[2m   [0m[2m# Skip copying when copy-on-write reflinks are not supported[0m
 
-Built-in excludes (VCS metadata and tool-state directories) always apply; the [2mwt step copy-ignored[0m docs list them. User config and project config exclusions are combined; for [2minclude[0m and [2mreflink-only[0m, user config overrides project config. When set, [2minclude[0m is used in place of [2m.worktreeinclude[0m.
+Built-in excludes (VCS metadata and tool-state directories) always apply; the [2mwt step copy-ignored[0m docs list them. User config and project config exclusions are combined; for [2minclude[0m and [2mreflink-only[0m, user config overrides project config.
 
 [32mUser aliases[0m
 
@@ -361,7 +361,7 @@ User config can include a [2m[projects][0m table for project-specific settings
 
 Entries are keyed by project identifier — [2m<host>/<owner>/<repo>[0m derived from the primary remote URL (no [2m.git[0m suffix; an explicit port other than SSH's default 22 stays with the host, as in [2mgitlab.example.com:2222/team/project[0m), or the canonical repo path when there is no remote. Run [2mwt config show[0m inside the repo to see the identifier for the current project; it appears in the [2mPROJECT CONFIG[0m section as [2mIdentifier: …[0m.
 
-Scalar values (like [2mworktree-path[0m) replace the global value; everything else (hooks, aliases, etc.) appends, global first. See how the layers rank.
+Each setting here replaces the global one, lists included; hooks, aliases, and [2mstep.copy-ignored.exclude[0m append instead, global first. See how the layers rank.
 
 [107m [0m [2m[36m[projects."github.com/user/repo"][0m
 [107m [0m [2mworktree-path = [0m[2m[32m".worktrees/{{ branch | sanitize }}"[0m
@@ -587,7 +587,7 @@ Include patterns, additional excludes, and copy-on-write settings for [2mwt ste
 [107m [0m [2mexclude = [[0m[2m[32m".cache/"[0m[2m, [0m[2m[32m".turbo/"[0m[2m][0m
 [107m [0m [2mreflink-only = [0m[2m[33mfalse[0m[2m   [0m[2m# Skip copying when copy-on-write reflinks are not supported[0m
 
-Built-in excludes (VCS metadata and tool-state directories) always apply; the [2mwt step copy-ignored[0m docs list them. User config and project config exclusions are combined; for [2minclude[0m and [2mreflink-only[0m, user config overrides project config. When set, [2minclude[0m is used in place of [2m.worktreeinclude[0m.
+Built-in excludes (VCS metadata and tool-state directories) always apply; the [2mwt step copy-ignored[0m docs list them. User config and project config exclusions are combined; for [2minclude[0m and [2mreflink-only[0m, user config overrides project config.
 
 [1m[32mProject aliases[0m
 
@@ -633,17 +633,17 @@ Override the LLM command in CI to use a mock:
 
 [32mOther environment variables[0m
 
-             Variable                                                                   Purpose                                                       
- ───────────────────────────────── ────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 
- [2mWORKTRUNK_BIN[0m                     Override binary path for shell wrappers; useful for testing dev builds                                             
- [2mWORKTRUNK_CONFIG_PATH[0m             Override user config file location                                                                                 
- [2mWORKTRUNK_SYSTEM_CONFIG_PATH[0m      Override system config file location                                                                               
- [2mWORKTRUNK_PROJECT_CONFIG_PATH[0m     Override project config file location (defaults to [2m.config/wt.toml[0m); relative paths resolve from the worktree root 
- [2mWORKTRUNK_MAX_CONCURRENT_COMMANDS[0m Max parallel git commands (default: 32). Lower if hitting file descriptor limits.                                  
- [2mWORKTRUNK_VERBOSE[0m                 Verbosity level ([2m0[0m/[2m1[0m/[2m2[0m), like [2m-v[0m/[2m-vv[0m but applied everywhere — including shell completion, which no flag can reach  
- [2mRUST_LOG[0m                          Logging directive (e.g. [2mworktrunk=debug[0m); overrides the verbosity baseline for what reaches stderr                 
- [2mNO_COLOR[0m                          Disable colored output (standard)                                                                                  
- [2mCLICOLOR_FORCE[0m                    Force colored output even when not a TTY                                                                           
+             Variable                                                                                       Purpose                                                                          
+ ───────────────────────────────── ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 
+ [2mWORKTRUNK_BIN[0m                     Override binary path for shell wrappers; useful for testing dev builds                                                                                    
+ [2mWORKTRUNK_CONFIG_PATH[0m             Override user config file location                                                                                                                        
+ [2mWORKTRUNK_SYSTEM_CONFIG_PATH[0m      Override system config file location                                                                                                                      
+ [2mWORKTRUNK_PROJECT_CONFIG_PATH[0m     Override project config file location (defaults to [2m.config/wt.toml[0m); relative paths resolve from the worktree root                                        
+ [2mWORKTRUNK_MAX_CONCURRENT_COMMANDS[0m Max parallel git commands (default: 32). Lower if hitting file descriptor limits.                                                                         
+ [2mWORKTRUNK_VERBOSE[0m                 Verbosity level ([2m0[0m/[2m1[0m/[2m2[0m), like [2m-v[0m/[2m-vv[0m but applied to every command, including shell completion, which no flag can reach; background hooks don't inherit it 
+ [2mRUST_LOG[0m                          Logging directive (e.g. [2mworktrunk=debug[0m); overrides the verbosity baseline for what reaches stderr                                                        
+ [2mNO_COLOR[0m                          Disable colored output (standard)                                                                                                                         
+ [2mCLICOLOR_FORCE[0m                    Force colored output even when not a TTY                                                                                                                  
 
 [1m[32mInline config overrides (--config-set)[0m
 

@@ -41,7 +41,7 @@
           "type": "array"
         },
         "include": {
-          "description": "Gitignore-style patterns selecting what `wt step copy-ignored` copies,\nused in place of `.worktreeinclude` when set.\n\nEach entry is one `.worktreeinclude` line, anchored at the source\nworktree root; selected paths must still be gitignored. An empty list\nselects nothing. The most specific layer replaces the others rather\nthan combining with them.",
+          "description": "Gitignore-style patterns selecting what `wt step copy-ignored` copies,\nused in place of `.worktreeinclude` when set.\n\nEach entry is one `.worktreeinclude` line, read as if that file sat at\nthe source worktree root; selected paths must still be gitignored. An\nempty list selects nothing. The most specific layer replaces the others\nrather than combining with them.",
           "items": {
             "type": "string"
           },
