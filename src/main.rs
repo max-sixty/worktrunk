@@ -984,9 +984,14 @@ fn dispatch_command(
             expected_tip.as_deref(),
             force_delete,
         ),
-        Commands::InternalDrainTrash => {
-            worktrunk::git::drain_trash(&Repository::current()?.wt_trash_dir())
-        }
+        Commands::InternalDrainTrash => match Repository::current() {
+            Ok(repo) => worktrunk::git::drain_trash(&repo.wt_trash_dir()),
+            // The repository was deleted after the removal that started this
+            // drain, along with its trash. Reporting that as a failure would
+            // search every sibling directory for one to recover into.
+            Err(_) if !worktrunk::git::base_path().exists() => Ok(()),
+            Err(error) => Err(error),
+        },
         // `working_dir` is the top-level `-C <path>` flag, applied as the
         // child's current directory so global `-C` works for custom
         // subcommands the same way it does for built-ins.
