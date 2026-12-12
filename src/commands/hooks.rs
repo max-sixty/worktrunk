@@ -90,6 +90,7 @@ use super::command_executor::{
 use super::hook_announcement::{SourcedStep, format_pipeline_summary};
 use crate::commands::process::{HookLog, LogTarget, spawn_detached_exec};
 use crate::output::DirectivePassthrough;
+use crate::output::concurrent::render_prefixes;
 
 use super::hook_filter::selected_hook_configs;
 use worktrunk::config::HookSource;
@@ -540,6 +541,7 @@ pub(crate) fn sourced_steps_to_foreground(
                 redirect_stdout_to_stderr,
                 error_wrapper,
                 directives,
+                prefixes: None,
             }
         })
         .collect()
@@ -566,39 +568,97 @@ pub(crate) fn run_hooks_foreground(
     if sourced_steps.is_empty() {
         return Ok(false);
     }
+    let steps = foreground_hook_steps(ctx, sourced_steps, hook_type);
+    execute_pipeline_foreground(&steps, ctx.repo, ctx.worktree_path)?;
+    Ok(true)
+}
 
+fn foreground_hook_steps(
+    ctx: &CommandContext,
+    sourced_steps: Vec<SourcedStep>,
+    hook_type: HookType,
+) -> Vec<ForegroundStep> {
     let kind = PipelineKind::Hook {
         hook_type,
         display_path: crate::output::pre_hook_display_path(ctx.worktree_path)
             .map(Path::to_path_buf),
     };
-    let foreground_steps = sourced_steps_to_foreground(sourced_steps, &kind, ctx.stdin);
-
-    execute_pipeline_foreground(&foreground_steps, ctx.repo, ctx.worktree_path)?;
-    Ok(true)
+    sourced_steps_to_foreground(sourced_steps, &kind, ctx.stdin)
 }
 
 /// Run `post-*` hooks inline, for `wt hook post-* --foreground`.
 ///
 /// The same steps run as in the background run, where each source is its own
-/// pipeline: a failing step stops the rest of its source's pipeline, and the
-/// other source's steps still run. Each failure prints as it happens, and the
-/// command fails once every source has finished.
+/// pipeline and the two run at the same time: a failing step stops the rest
+/// of its source's pipeline, and the other source's steps still run. A source
+/// can run indefinitely, such as a dev server, so neither waits for the other.
+/// With both sources running, every line of output carries its command's
+/// label, and no command reads wt's stdin. Each failure prints as it
+/// happens, and the command fails once every source has finished. A signal wt
+/// receives cancels both.
 pub(crate) fn run_post_hooks_foreground(
     ctx: &CommandContext,
     sourced_steps: Vec<SourcedStep>,
     hook_type: HookType,
 ) -> anyhow::Result<()> {
-    let mut failures = Vec::new();
-    for steps in into_source_groups(sourced_steps) {
-        if let Err(error) = run_hooks_foreground(ctx, steps, hook_type) {
-            if error.interrupt_signal().is_some() {
-                return Err(error);
-            }
-            crate::print_command_error(&error);
-            failures.push(error);
-        }
+    let sources = into_source_groups(sourced_steps);
+    if sources.len() < 2 {
+        return run_hooks_foreground(ctx, sources.into_iter().flatten().collect(), hook_type)
+            .map(drop);
     }
+
+    let mut pipelines: Vec<Vec<ForegroundStep>> = sources
+        .into_iter()
+        .map(|steps| foreground_hook_steps(ctx, steps, hook_type))
+        .collect();
+    // One set of prefixes across both sources, so their columns align and
+    // each command keeps its own color.
+    let mut prefixes = render_prefixes(
+        pipelines
+            .iter()
+            .flatten()
+            .flat_map(|step| step.step.commands())
+            .map(|cmd| cmd.label.as_str()),
+    )
+    .into_iter();
+    for step in pipelines.iter_mut().flatten() {
+        let count = step.step.commands().len();
+        step.prefixes = Some(prefixes.by_ref().take(count).collect());
+    }
+
+    let run = |steps: &Vec<ForegroundStep>| {
+        let result = execute_pipeline_foreground(steps, ctx.repo, ctx.worktree_path);
+        if let Err(error) = &result
+            && error.cancellation_signal().is_none()
+        {
+            crate::print_command_error(error);
+        }
+        result
+    };
+    let results: Vec<anyhow::Result<()>> = if super::force_serial_concurrent() {
+        pipelines.iter().map(run).collect()
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = pipelines
+                .iter()
+                .map(|steps| scope.spawn(|| run(steps)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
+        })
+    };
+
+    // A signal wt received cancels the run, even when a source had already
+    // failed and printed its failure. Each failure left is a step's own.
+    #[cfg(unix)]
+    worktrunk::signal_forwarder::check_cancelled()?;
+    let failures: Vec<_> = results.into_iter().filter_map(Result::err).collect();
     if failures.is_empty() {
         Ok(())
     } else {

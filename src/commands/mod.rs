@@ -161,9 +161,9 @@ pub(crate) fn build_invalid_subcommand_error(
 /// `WORKTRUNK_TEST_SERIAL_CONCURRENT=1` to make output ordering deterministic
 /// for snapshot tests, mirroring how `RAYON_NUM_THREADS=1` is used elsewhere.
 ///
-/// The background pipeline runner reads it through this helper; the
-/// foreground concurrent executor (`output::concurrent`, shared by hook and
-/// alias `HookStep::Concurrent` groups) reads the env var directly.
+/// Read by the background pipeline runner, the foreground concurrent executor
+/// (`output::concurrent`, shared by hook and alias `HookStep::Concurrent`
+/// groups), and the foreground `post-*` run of both sources.
 pub(crate) fn force_serial_concurrent() -> bool {
     std::env::var_os("WORKTRUNK_TEST_SERIAL_CONCURRENT").is_some()
 }
