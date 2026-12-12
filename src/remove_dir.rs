@@ -144,13 +144,24 @@ mod tree {
     fn remove_leaf(parent: BorrowedFd<'_>, name: impl Arg + Copy, progress: &Progress) {
         // Capture size before unlinking. Best-effort: a racy delete counts
         // the leaf with zero bytes.
-        let bytes = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
-            .map(|stat| u64::try_from(stat.st_size).unwrap_or(0))
-            .unwrap_or(0);
+        let (bytes, is_hardlinked) = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map(|stat| {
+                // A regular file with another link keeps its data blocks
+                // (e.g. a uv venv linked into uv's cache). Links whose other
+                // names are inside the removed tree also count as not freed;
+                // understating freed disk beats tracking (dev, ino) pairs.
+                let is_hardlinked = FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                    && stat.st_nlink > 1;
+                (u64::try_from(stat.st_size).unwrap_or(0), is_hardlinked)
+            })
+            .unwrap_or((0, false));
         if unlinkat(parent, name, AtFlags::empty()).is_ok() {
             // A removal frees extents rather than moving them, so it has no
             // side of the reflink split to land on.
             progress.record(bytes, DataCopy::Neither);
+            if is_hardlinked {
+                progress.record_hardlinked(bytes);
+            }
         }
     }
 
@@ -387,6 +398,26 @@ mod tests {
 
         assert_eq!(progress.totals(), (1, 1));
         assert!(!root.exists());
+    }
+
+    /// A file that keeps another hard link outside the tree frees no disk, so
+    /// its bytes count as hardlinked; a file whose last link goes does not.
+    #[cfg(unix)]
+    #[test]
+    fn test_remove_dir_with_progress_counts_hardlinked_bytes() {
+        let temp = crate::testing::tempdir().unwrap();
+        let root = temp.path().join("tree");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("shared.bin"), [0u8; 7]).unwrap();
+        std::fs::write(root.join("own.bin"), [0u8; 5]).unwrap();
+        std::fs::hard_link(root.join("shared.bin"), temp.path().join("outside.bin")).unwrap();
+
+        let progress = Progress::disabled();
+        remove_dir_with_progress(&root, &progress);
+
+        assert_eq!(progress.totals(), (2, 12));
+        assert_eq!(progress.hardlinked_bytes(), 7);
+        assert!(temp.path().join("outside.bin").exists());
     }
 
     /// A directory its owner can't read is made readable and deleted.
