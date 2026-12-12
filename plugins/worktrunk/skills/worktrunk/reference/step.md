@@ -841,7 +841,7 @@ Locked worktrees, worktrees with uncommitted changes, worktrees containing anoth
 
 Prune removes worktrees concurrently, so hooks that write shared resources must coordinate those writes.
 
-As with `wt remove`, `--no-delete-branch` or `[remove] delete-branch = false` keeps each removed worktree's branch, so integrated branches without a worktree are left alone; `--delete-branch` overrides the config for one run.
+As with `wt remove`, `--no-delete-branch` or `[remove] delete-branch = false` keeps branches: prune removes only worktrees, and skips integrated branches that have no worktree. `--delete-branch` overrides the config for one run.
 
 ### Min-age guard
 

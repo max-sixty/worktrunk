@@ -95,7 +95,7 @@ brnach = "brnach"
 
 [package]
 name = "worktrunk"
-version = "0.84.0"
+version = "0.85.0"
 edition = "2024"
 rust-version = "1.99"
 build = "build.rs"

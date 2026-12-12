@@ -296,7 +296,7 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# exclude = []           # Additional excludes (e.g., [".cache/", ".turbo/"])[0m
 [107m [0m [2m# reflink-only = false   # Skip copying when copy-on-write reflinks are not supported[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `include` and `reflink-only`, user config overrides project config. When set, `include` is used in place of `.worktreeinclude`.[0m
+[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `include` and `reflink-only`, user config overrides project config.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ### User aliases[0m
 [107m [0m [2m#[0m
@@ -314,7 +314,7 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# Entries are keyed by project identifier — `<host>/<owner>/<repo>` derived from the primary remote URL (no `.git` suffix; an explicit port other than SSH's default 22 stays with the host, as in `gitlab.example.com:2222/team/project`), or the canonical repo path when there is no remote. Run `wt config show` inside the repo to see the identifier for the current project; it appears in the `PROJECT CONFIG` section as `Identifier: …`.[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Scalar values (like `worktree-path`) replace the global value; everything else (hooks, aliases, etc.) appends, global first. See how the layers rank (https://worktrunk.dev/config/#precedence).[0m
+[107m [0m [2m# Each setting here replaces the global one, lists included; hooks, aliases, and `step.copy-ignored.exclude` append instead, global first. See how the layers rank (https://worktrunk.dev/config/#precedence).[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [projects."github.com/user/repo"][0m
 [107m [0m [2m# worktree-path = ".worktrees/{{ branch | sanitize }}"[0m
@@ -549,7 +549,7 @@ With [2m--project[0m, creates [2m.config/wt.toml[0m in the current repositor
 [107m [0m [2m# exclude = [".cache/", ".turbo/"][0m
 [107m [0m [2m# reflink-only = false   # Skip copying when copy-on-write reflinks are not supported[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `include` and `reflink-only`, user config overrides project config. When set, `include` is used in place of `.worktreeinclude`.[0m
+[107m [0m [2m# Built-in excludes (VCS metadata and tool-state directories) always apply; the `wt step copy-ignored` docs (https://worktrunk.dev/step/#wt-step-copy-ignored) list them. User config and project config exclusions are combined; for `include` and `reflink-only`, user config overrides project config.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Project aliases[0m
 [107m [0m [2m#[0m

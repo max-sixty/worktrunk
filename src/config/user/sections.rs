@@ -473,10 +473,10 @@ pub struct CopyIgnoredConfig {
     /// Gitignore-style patterns selecting what `wt step copy-ignored` copies,
     /// used in place of `.worktreeinclude` when set.
     ///
-    /// Each entry is one `.worktreeinclude` line, anchored at the source
-    /// worktree root; selected paths must still be gitignored. An empty list
-    /// selects nothing. The most specific layer replaces the others rather
-    /// than combining with them.
+    /// Each entry is one `.worktreeinclude` line, read as if that file sat at
+    /// the source worktree root; selected paths must still be gitignored. An
+    /// empty list selects nothing. The most specific layer replaces the others
+    /// rather than combining with them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
 
