@@ -211,14 +211,13 @@ pub enum IntegrationReason {
     /// Symbol in `wt list`: `⊂`
     MergeAddsNothing,
 
-    /// The branch's entire squashed diff matches a single commit on target.
+    /// The branch's diff matches target commit(s) by patch-id.
     ///
     /// Fallback for when `merge-tree` conflicts (both sides modified the same
-    /// files). Computes `git diff-tree -p merge-base branch` as one combined
-    /// diff and checks if any individual commit on target has the same
-    /// patch-id. This specifically detects GitHub/GitLab squash merges — the
-    /// squash commit contains the whole branch in one commit, so the patch-ids
-    /// match. Does NOT detect cherry-picks of individual commits.
+    /// files). Matches either when the branch's combined diff
+    /// (`git diff-tree -p merge-base branch`) has the same patch-id as a single
+    /// target commit (squash merge), or when every branch commit has the same
+    /// patch-id as a distinct target commit (rebase merge or cherry-picks).
     ///
     /// Symbol in `wt list`: `⊂`
     PatchIdMatch,

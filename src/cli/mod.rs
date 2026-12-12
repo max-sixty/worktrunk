@@ -1299,7 +1299,7 @@ Presentation only — every value here renders facts that appear elsewhere in th
 | `"no_added_changes"` | The three-dot diff (`main...branch`) is empty — no file changes beyond the merge-base |
 | `"trees_match"` | Different history, but the branch's tree is identical to the default branch's |
 | `"merge_adds_nothing"` | The branch has changes, but merging them leaves the default branch's tree unchanged (e.g. a squash merge where the target advanced on other files) |
-| `"patch_id_match"` | The branch's squashed diff matches a single commit on the default branch (e.g. a GitHub/GitLab squash merge) |
+| `"patch_id_match"` | The branch's diff matches one default-branch commit (squash), or each branch commit matches a distinct default-branch commit (rebase) |
 
 ### review states
 
@@ -1376,9 +1376,9 @@ Worktrunk checks six conditions:
 3. **No added changes** — Three-dot diff (`target...branch`) is empty. Shows `⊂`.
 4. **Trees match** — Branch tree SHA equals target tree SHA. Shows `⊂`.
 5. **Merge adds nothing** — Simulated merge produces the same tree as target. Handles squash-merged branches where target has advanced with changes to different files. Shows `⊂`.
-6. **Patch-id match** — Branch's entire diff matches a single squash-merge commit on target. Fallback for when the simulated merge conflicts because target later modified the same files the branch touched. Shows `⊂`.
+6. **Patch-id match** — Branch's entire diff matches a single squash-merge commit on target, or every commit on the branch matches a distinct commit on target by patch-id (as after a rebase merge or cherry-picks). Fallback for when the simulated merge conflicts because target later modified the same files the branch touched. Shows `⊂`.
 
-The default-branch walk is capped so a single check stays fast; a squash merge with hundreds of commits landed since the merge point falls outside the cap and needs `-D` to remove.
+The default-branch walk is capped so a single check stays fast; a squash or rebase merge with hundreds of commits landed since the merge point falls outside the cap and needs `-D` to remove.
 
 The 'same commit' check uses the local default branch; for other checks, 'target' means the default branch, or its upstream (e.g., `origin/main`) when strictly ahead.
 

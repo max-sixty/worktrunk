@@ -4944,6 +4944,50 @@ fn test_list_branch_diff_is_empty_for_squash_merged_branch(repo: TestRepo) {
     );
 }
 
+/// A rebase-merged branch reports `patch_id_match` once main edits a file the
+/// branch added (merge-tree conflicts, and no single main commit holds the
+/// branch's whole diff).
+#[rstest]
+fn test_list_json_rebase_merged_reports_patch_id_match(repo: TestRepo) {
+    let root = repo.root_path().to_path_buf();
+    repo.run_git(&["checkout", "-b", "feature-list-rebased"]);
+    for file in ["a.txt", "b.txt"] {
+        repo.commit_in_worktree(&root, file, "feature\n", &format!("Add {file}"));
+    }
+    repo.run_git(&["checkout", "main"]);
+    repo.commit_in_worktree(&root, "other.txt", "other work\n", "Other work");
+    repo.run_git(&["cherry-pick", "main..feature-list-rebased"]);
+    repo.commit_in_worktree(
+        &root,
+        "a.txt",
+        "feature\nmore on main\n",
+        "Advance same file on main",
+    );
+
+    let output = repo
+        .wt_command()
+        .args(["list", "--branches", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "wt list should succeed");
+
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let feature = json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["branch"] == "feature-list-rebased")
+        .expect("feature-list-rebased should appear in wt list output");
+    assert_eq!(
+        feature["default_branch"]["integration"]["reason"], "patch_id_match",
+        "entry: {feature}"
+    );
+    assert_eq!(
+        feature["display"]["state"], "integrated",
+        "entry: {feature}"
+    );
+}
+
 /// Regression: `wt list` against a worktree whose `<gitdir>/index` file is
 /// absent must not surface `working-tree-conflicts (Failed to copy index
 /// file)`. A missing index is semantically empty (nothing staged), so the
