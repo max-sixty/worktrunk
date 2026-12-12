@@ -161,7 +161,7 @@ pub fn to_chrome_trace(entries: &[TraceEntry]) -> String {
     let chrome_trace = ChromeTrace {
         trace_events,
         display_time_unit: "ms",
-        meta_generator: "worktrunk analyze-trace",
+        meta_generator: "wt-perf",
     };
 
     serde_json::to_string_pretty(&chrome_trace).expect("Failed to serialize trace to JSON")
@@ -237,7 +237,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
 
         assert_eq!(parsed["displayTimeUnit"], "ms");
-        assert_eq!(parsed["meta_generator"], "worktrunk analyze-trace");
+        assert_eq!(parsed["meta_generator"], "wt-perf");
 
         let events = parsed["traceEvents"].as_array().unwrap();
         assert_eq!(events.len(), 3);

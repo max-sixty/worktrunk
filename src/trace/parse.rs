@@ -86,6 +86,16 @@ pub enum TraceResult {
 }
 
 impl TraceEntry {
+    /// How long the entry ran (zero for instant events).
+    pub fn duration(&self) -> Duration {
+        match &self.kind {
+            TraceEntryKind::Command { duration, .. } | TraceEntryKind::Span { duration, .. } => {
+                *duration
+            }
+            TraceEntryKind::Instant { .. } => Duration::ZERO,
+        }
+    }
+
     /// Returns true if the command succeeded.
     ///
     /// Instant events and spans always return true — they record completion of
