@@ -582,23 +582,17 @@ fn run_concurrent_group(
 
     let outcomes = run_concurrent_commands(&specs)?;
 
-    let failures: Vec<_> = outcomes
+    // `run_concurrent_commands` returns a signal wt received as its own error,
+    // so each failure here is a child's own. The commands ran concurrently, so
+    // their failures have no order. Report all but the first here; the first
+    // is the group's error, whose status the command exits with and which
+    // carries any hint.
+    let mut errors = outcomes
         .into_iter()
         .zip(&admitted)
-        .filter_map(|(outcome, (cmd, _))| outcome.err().map(|err| (err, *cmd)))
-        .collect();
-    // A signal wt received cancels the command, whichever child reports it.
-    // Read it before the wrapper runs: an alias's wrapper also turns a child
-    // that a signal ended into `Interrupted`, and that child has only failed.
-    if let Some(signal) = failures.iter().find_map(|(err, _)| err.interrupt_signal()) {
-        return Err(WorktrunkError::Interrupted { signal }.into());
-    }
-    // The commands ran concurrently, so their failures have no order. Report
-    // all but the first here; the first is the group's error, whose status the
-    // command exits with and which carries any hint.
-    let mut errors = failures
-        .into_iter()
-        .map(|(err, cmd)| (fg_step.error_wrapper)(cmd, err));
+        .filter_map(|(outcome, (cmd, _))| {
+            outcome.err().map(|err| (fg_step.error_wrapper)(cmd, err))
+        });
     let Some(first) = errors.next() else {
         return Ok(());
     };
