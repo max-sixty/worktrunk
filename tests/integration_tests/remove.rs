@@ -1262,12 +1262,13 @@ fn test_remove_partial_success(mut repo: TestRepo) {
     // Create one valid worktree
     let feature_path = repo.add_worktree("feature");
 
-    // Try to remove both the valid worktree and a nonexistent one
-    // The valid one should be removed; error for nonexistent; exit with failure
+    // `-` fails to resolve, as no previous branch is recorded, and `nonexistent`
+    // resolves to a missing branch. Each is reported, and the valid worktree is
+    // still removed.
     assert_cmd_snapshot!(make_snapshot_cmd(
         &repo,
         "remove",
-        &["feature", "nonexistent"],
+        &["-", "feature", "nonexistent"],
         None
     ));
 

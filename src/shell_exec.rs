@@ -1028,10 +1028,10 @@ fn run_with_timeout_impl(
     let readers = (|| {
         Ok::<_, std::io::Error>((
             child_stdout
-                .map(|stream| pipe::PipeReader::new(stream, Some(deadline), None))
+                .map(|stream| pipe::PipeReader::new(stream, Some(deadline)))
                 .transpose()?,
             child_stderr
-                .map(|stream| pipe::PipeReader::new(stream, Some(deadline), None))
+                .map(|stream| pipe::PipeReader::new(stream, Some(deadline)))
                 .transpose()?,
         ))
     })();
@@ -2502,28 +2502,6 @@ impl Cmd {
 
         let stdout = child.take_stdout().expect("stdout was piped");
         let stderr = child.take_stderr().expect("stderr was piped");
-        #[cfg(unix)]
-        let prepared = (|| {
-            let (control, cancel) = socket_pair()?;
-            let control = Arc::new(control);
-            Ok::<_, std::io::Error>((
-                pipe::PipeReader::new(stdout, None, Some(control.clone()))?,
-                pipe::PipeReader::new(stderr, None, Some(control))?,
-                cancel,
-            ))
-        })();
-        #[cfg(unix)]
-        let (stdout, stderr, cancel) = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                trace.fail(&error);
-                return Err(error).context("Failed to prepare command output");
-            }
-        };
-        #[cfg(unix)]
-        let mut cancel = Some(cancel);
 
         // Shared state: readers stream directly once `streaming` is set, and
         // buffer until then.
@@ -2567,9 +2545,6 @@ impl Cmd {
             wait_shared_child(&child, None)
         };
         if wait_result.is_err() {
-            // Descendants of the retired child may still hold its pipes.
-            #[cfg(unix)]
-            cancel.take();
             let _ = child.kill();
             let _ = child.wait();
         }

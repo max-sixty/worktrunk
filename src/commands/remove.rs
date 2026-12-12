@@ -134,6 +134,7 @@ fn detached_worktree_for<'a>(
 /// Errors are collected (not fatal) to support partial success.
 fn validate_remove_targets(
     repo: &Repository,
+    current_worktree: &Path,
     config: &UserConfig,
     branches: Vec<String>,
     keep_branch: bool,
@@ -145,14 +146,6 @@ fn validate_remove_targets(
         branch_only: Vec::new(),
         current: None,
         errors: Vec::new(),
-    };
-
-    let current_worktree = match repo.current_worktree().root() {
-        Ok(path) => dunce::canonicalize(&path).unwrap_or(path),
-        Err(e) => {
-            plans.record_error(e);
-            return plans;
-        }
     };
 
     // Dedupe inputs to avoid redundant planning/execution
@@ -225,7 +218,7 @@ fn validate_remove_targets(
             target,
             deletion_mode,
             force,
-            &current_worktree,
+            current_worktree,
             worktrees,
             snapshot.as_ref(),
         ) {
@@ -466,8 +459,10 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
     };
 
     // Validate ALL first, then approve, then execute
+    let current_worktree = repo.current_worktree().root()?;
     let mut plans = validate_remove_targets(
         &repo,
+        &dunce::canonicalize(&current_worktree).unwrap_or(current_worktree),
         &config,
         branches,
         !delete_branch,
@@ -574,6 +569,7 @@ mod tests {
 
         let plans = validate_remove_targets(
             &repo,
+            test.root_path(),
             &UserConfig::default(),
             vec![
                 "feature".to_string(),
@@ -604,6 +600,7 @@ mod tests {
 
         let plans = validate_remove_targets(
             &repo,
+            test.root_path(),
             &UserConfig::default(),
             vec!["missing-worktree".to_string(), "branch-only".to_string()],
             false,

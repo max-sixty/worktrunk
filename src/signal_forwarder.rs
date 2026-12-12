@@ -135,6 +135,14 @@ impl Drop for CommandOperation {
     }
 }
 
+/// Refuses the current command's next step once wt has received a signal.
+pub fn check_cancelled() -> Result<(), crate::git::WorktrunkError> {
+    match operation_interrupt_signal() {
+        Some(signal) => Err(crate::git::WorktrunkError::Interrupted { signal }),
+        None => Ok(()),
+    }
+}
+
 /// Cancellation of the command whose work is currently being admitted.
 pub fn operation_interrupt_signal() -> Option<i32> {
     let state = ACTIVITY.get()?.as_ref().ok()?;

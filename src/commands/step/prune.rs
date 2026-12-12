@@ -313,9 +313,7 @@ fn try_remove(
         )
     };
     #[cfg(unix)]
-    if let Some(signal) = worktrunk::signal_forwarder::operation_interrupt_signal() {
-        return Err(worktrunk::git::WorktrunkError::Interrupted { signal }.into());
-    }
+    worktrunk::signal_forwarder::check_cancelled()?;
 
     if matches!(candidate.kind, CandidateKind::StaleDetached) {
         // Name the stale entry rather than sweeping the repository, so a

@@ -31,9 +31,7 @@ impl RefDeletionCoordinator {
         // The guard protects (), so poison cannot corrupt shared data.
         let _serialized = self.serialized.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(unix)]
-        if let Some(signal) = crate::signal_forwarder::operation_interrupt_signal() {
-            return Err(super::WorktrunkError::Interrupted { signal }.into());
-        }
+        crate::signal_forwarder::check_cancelled()?;
 
         repo.run_command(&["update-ref", "-d", ref_name, expected_sha])
             .map(|_| true)

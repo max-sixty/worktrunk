@@ -323,7 +323,7 @@ struct OutputPipe {
 #[cfg(unix)]
 impl OutputPipe {
     fn new(prefix: String, stream: impl Into<std::os::fd::OwnedFd>) -> std::io::Result<Self> {
-        let stream = worktrunk::shell_exec::pipe::PipeReader::new(stream, None, None)?;
+        let stream = worktrunk::shell_exec::pipe::PipeReader::new(stream, None)?;
         Ok(Self {
             prefix,
             stream,

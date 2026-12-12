@@ -1308,16 +1308,13 @@ fn main() {
     // would admit after wt has received the signal.
     // The guard leaves idle terminal defaults enabled between foreground waits.
     #[cfg(unix)]
-    let operation = match worktrunk::signal_forwarder::CommandOperation::start() {
+    let _operation = match worktrunk::signal_forwarder::CommandOperation::start() {
         Ok(operation) => operation,
         Err(error) => handle_command_failure(error.into(), verbose, &command_line),
     };
     let result = dispatch_command(command, directory, yes);
     #[cfg(unix)]
-    let result = result.and_then(|()| match operation.interrupt_signal() {
-        Some(signal) => Err(WorktrunkError::Interrupted { signal }.into()),
-        None => Ok(()),
-    });
+    let result = result.and_then(|()| Ok(worktrunk::signal_forwarder::check_cancelled()?));
 
     match result {
         Ok(()) => finish_command(verbose, &command_line, None),
