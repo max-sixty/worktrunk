@@ -26,7 +26,7 @@ use worktrunk::styling::{
 use worktrunk::trace::Span;
 
 use super::format_command_label;
-use crate::output::concurrent::{ConcurrentCommand, run_concurrent_commands};
+use crate::output::concurrent::{ConcurrentCommand, render_prefixes, run_concurrent_commands};
 use crate::output::{DirectivePassthrough, execute_shell_command};
 use worktrunk::config::HookSource;
 
@@ -83,10 +83,9 @@ impl PreparedStep {
 /// wrapper and short-circuit to `Interrupted` — see
 /// [`command_error`] for the rationale.
 ///
-/// The wrapper is invoked on the calling thread after concurrent children
-/// have joined (`run_concurrent_group` folds outcomes serially), so no
-/// `Send + Sync` bounds are required.
-pub type ErrorWrapper = Box<dyn Fn(&PreparedCommand, anyhow::Error) -> anyhow::Error>;
+/// `Send + Sync` so a pipeline can run on its own thread while another runs
+/// alongside it (`run_post_hooks_foreground`).
+pub type ErrorWrapper = Box<dyn Fn(&PreparedCommand, anyhow::Error) -> anyhow::Error + Send + Sync>;
 
 /// What kind of pipeline a sourced step belongs to.
 ///
@@ -165,6 +164,13 @@ pub struct ForegroundStep {
     /// passthrough this field used to select is gone (#3977); the shape stays
     /// per-step because that is where the pipeline builds it.
     pub directives: DirectivePassthrough,
+    /// Line prefixes for the step's commands, one per command, when the
+    /// pipeline's output shares the terminal with another pipeline running at
+    /// the same time. Every command, a single one included, then runs through
+    /// the prefixed-line executor: each line of its output starts with its
+    /// prefix, and it reads empty stdin. `None` gives a single command the
+    /// terminal.
+    pub prefixes: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -495,7 +501,8 @@ pub fn render_template_preview(
 /// stops the pipeline.
 ///
 /// `Single` steps run one at a time; `Concurrent` steps run all their
-/// commands in parallel via the prefixed-line executor.
+/// commands in parallel via the prefixed-line executor, which a `Single` step
+/// with [`ForegroundStep::prefixes`] also runs through.
 ///
 /// A terminal Ctrl-C wt receives during a step stops the pipeline. An alias is
 /// the whole command, so its last `Single` step with inherited input is the
@@ -507,7 +514,7 @@ pub fn execute_pipeline_foreground(
 ) -> anyhow::Result<()> {
     for (index, fg_step) in steps.iter().enumerate() {
         match &fg_step.step {
-            PreparedStep::Single(cmd) => {
+            PreparedStep::Single(cmd) if fg_step.prefixes.is_none() => {
                 let stdin = match fg_step.stdin {
                     ForegroundStdin::Inherit
                         if index + 1 == steps.len() && !fg_step.announce.is_hook() =>
@@ -518,15 +525,13 @@ pub fn execute_pipeline_foreground(
                 };
                 run_one_command(cmd, fg_step, stdin, repo, wt_path)?;
             }
-            PreparedStep::Concurrent(cmds) => {
-                run_concurrent_group(cmds, fg_step, repo, wt_path)?;
-            }
+            step => run_concurrent_group(step.commands(), fg_step, repo, wt_path)?,
         }
     }
     Ok(())
 }
 
-/// Run every command in a concurrent group via the prefixed-line executor.
+/// Run every command in a step via the prefixed-line executor.
 ///
 /// Expands all templates sequentially before spawning any thread (template
 /// expansion reads git config; racing on reads would produce inconsistent
@@ -534,7 +539,9 @@ pub fn execute_pipeline_foreground(
 /// render per-command announcements, aliases only announce the outer group),
 /// aborts before spawning if one fails to expand, then dispatches to
 /// `run_concurrent_commands` which streams each child's output prefixed by its
-/// label and waits for all to complete before folding outcomes.
+/// label and waits for all to complete before folding outcomes. The prefixes
+/// are the step's own ([`ForegroundStep::prefixes`]), or else the commands'
+/// names, aligned within the group.
 fn run_concurrent_group(
     cmds: &[PreparedCommand],
     fg_step: &ForegroundStep,
@@ -552,16 +559,20 @@ fn run_concurrent_group(
         announce_command(cmd, &fg_step.announce, fg_step.source, command_str);
     }
 
-    // Both alias tables and hook tables produce named commands (TOML keys
-    // become `name`), so `cmd.name` is always `Some` here.
-    let labels: Vec<&str> = admitted
-        .iter()
-        .map(|(cmd, _)| {
-            cmd.name
-                .as_deref()
-                .expect("concurrent group commands are always named")
-        })
-        .collect();
+    // Both alias tables and hook tables name each command of a group (TOML
+    // keys become `name`).
+    let rendered;
+    let prefixes = match &fg_step.prefixes {
+        Some(prefixes) => prefixes,
+        None => {
+            rendered = render_prefixes(
+                admitted
+                    .iter()
+                    .map(|(cmd, _)| cmd.name.as_deref().unwrap_or(&cmd.label)),
+            );
+            &rendered
+        }
+    };
 
     let log_labels: Vec<Option<String>> = admitted
         .iter()
@@ -571,7 +582,7 @@ fn run_concurrent_group(
     let scrub_git_discovery = fg_step.announce.is_hook();
     let specs: Vec<ConcurrentCommand<'_>> = (0..admitted.len())
         .map(|i| ConcurrentCommand {
-            label: labels[i],
+            prefix: &prefixes[i],
             expanded: &admitted[i].1,
             working_dir: wt_path,
             log_label: log_labels[i].as_deref(),
@@ -660,16 +671,22 @@ fn announce_command(
         }
         None => full_label,
     };
-    if verbosity() >= 1 {
-        let vars = format_hook_variables(*hook_type, &cmd.context);
-        eprintln!(
-            "{}",
-            info_message(cformat!("<bold>{hook_type}</> template variables:"))
-        );
-        eprintln!("{}", format_with_gutter(&vars, None));
-    }
-    eprintln!("{}", progress_message(message));
-    eprintln!("{}", format_bash_with_gutter(command_str));
+    let vars = if verbosity() >= 1 {
+        format!(
+            "{}\n{}\n",
+            info_message(cformat!("<bold>{hook_type}</> template variables:")),
+            format_with_gutter(&format_hook_variables(*hook_type, &cmd.context), None)
+        )
+    } else {
+        String::new()
+    };
+    // One write keeps the announcement whole while another pipeline prints
+    // alongside this one: anstream holds the stderr lock for the whole line.
+    eprintln!(
+        "{vars}{}\n{}",
+        progress_message(message),
+        format_bash_with_gutter(command_str)
+    );
 }
 
 /// Build the standard `ErrorWrapper` for hook steps.

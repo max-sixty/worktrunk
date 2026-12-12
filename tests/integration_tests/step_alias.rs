@@ -1237,8 +1237,9 @@ fn ready_alias_children(repo: &TestRepo, labels: &[&str], group: nix::unistd::Pi
 }
 
 /// A child that crashes in its TERM handler must not let a foreground
-/// post-hook run go on to the other source after controller cancellation. The
-/// same crash alone is an ordinary failure, after which the other source runs.
+/// post-hook run start a later step after controller cancellation, in the
+/// source running alongside it either. The same crash alone is an ordinary
+/// failure, and the other source goes on to its next step.
 #[rstest]
 #[case::ordinary_child_death(false)]
 #[case::controller_cancellation(true)]
@@ -1248,7 +1249,9 @@ fn test_controller_cancellation_survives_child_term_handler_crash(
     #[case] controller_cancel: bool,
 ) {
     repo.write_test_config(r#"post-start = "exec python3 worker.py""#);
-    repo.write_project_config(r#"post-start = "printf NEXT > next""#);
+    repo.write_project_config(
+        r#"post-start = ["while [ ! -f release ]; do sleep 0.01; done", "printf NEXT > next"]"#,
+    );
     std::fs::write(
         repo.root_path().join("worker.py"),
         r#"import os, signal, time

@@ -1763,9 +1763,11 @@ fn test_foreground_template_failure_policy(
 project = "echo ran > project.txt"
 "#,
     ));
+    // Pins the order of the two `post-*` sources, which otherwise run at once.
     let output = repo
         .wt_command()
         .args(["hook", hook_type, "--foreground", "--yes"])
+        .env("WORKTRUNK_TEST_SERIAL_CONCURRENT", "1")
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1824,6 +1826,54 @@ project = "echo ran > project.txt; exit 7"
     assert!(!repo.root_path().join("later.txt").exists(), "{stderr}");
     assert!(repo.root_path().join("project.txt").exists(), "{stderr}");
     assert_eq!(repo.root_path().join("sibling.txt").exists(), concurrent);
+}
+
+/// The two sources of a foreground `post-*` run start together, as in the
+/// background, so a user hook that waits on a project hook finishes. Neither
+/// can take wt's stdin while the other runs.
+#[rstest]
+fn test_foreground_post_hook_sources_run_concurrently(repo: TestRepo) {
+    // Bounded, so running the sources one after the other fails instead of
+    // hanging.
+    repo.write_test_config(
+        r#"post-start = "cat > user-stdin.txt; i=0; while [ ! -f project-ran ] && [ $i -lt 3000 ]; do sleep 0.01; i=$((i+1)); done; [ -f project-ran ]"
+"#,
+    );
+    repo.write_project_config(r#"post-start = "touch project-ran""#);
+    let stdin = repo.root_path().join("stdin.txt");
+    fs::write(&stdin, "sentinel-from-parent-stdin\n").unwrap();
+    let output = repo
+        .wt_command()
+        .args(["hook", "post-start", "--foreground", "--yes"])
+        .stdin(fs::File::open(&stdin).unwrap())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(repo.root_path().join("user-stdin.txt")).unwrap(),
+        "",
+        "{stderr}"
+    );
+}
+
+/// While both sources run, each line of output names the command that wrote
+/// it, with the prefixes aligned across the sources.
+#[rstest]
+fn test_foreground_post_hook_sources_label_their_output(repo: TestRepo) {
+    repo.write_test_config("post-start = \"echo from-user\"\n");
+    repo.write_project_config(
+        r#"[post-start]
+server = "echo from-server"
+"#,
+    );
+    let settings = setup_snapshot_settings(&repo);
+    settings.bind(|| {
+        let mut cmd = repo.wt_command();
+        cmd.args(["hook", "post-start", "--foreground", "--yes"])
+            .env("WORKTRUNK_TEST_SERIAL_CONCURRENT", "1");
+        assert_cmd_snapshot!(cmd);
+    });
 }
 
 #[rstest]
@@ -2645,8 +2695,7 @@ fn test_foreground_pipeline_steps_share_one_stdin(repo: TestRepo) {
     // Foreground steps run in order against wt's own stdin, so the first one
     // to drain it to EOF leaves nothing behind — which is a property of the
     // pipe this test constructs, not of a terminal, where each step could
-    // still prompt in turn. Steps accumulate across config files, so a user
-    // and a project hook of the same type reach this shape without an array.
+    // still prompt in turn.
     repo.write_project_config(r#"post-start = ["cat > a.txt", "cat > b.txt"]"#);
 
     let mut cmd = crate::common::wt_command();

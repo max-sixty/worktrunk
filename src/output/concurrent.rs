@@ -2,9 +2,9 @@
 //!
 //! Foreground concurrent groups (from `HookStep::Concurrent`) spawn every
 //! command at once and combine their output into a single terminal stream,
-//! each line prefixed with its command's colored label. Prefixed lines keep
-//! full scrollback intact for debugging failures and work identically under
-//! a TTY or pipe (CI logs).
+//! each line prefixed with its command's colored label
+//! ([`render_prefixes`]). Prefixed lines keep full scrollback intact for
+//! debugging failures and work identically under a TTY or pipe (CI logs).
 //!
 //! ## Execution model
 //!
@@ -58,8 +58,8 @@ use super::handlers::DirectivePassthrough;
 
 /// One command in a concurrent group.
 pub struct ConcurrentCommand<'a> {
-    /// Short label used as the line prefix (e.g., the command name).
-    pub label: &'a str,
+    /// Rendered prefix for each output line, from [`render_prefixes`].
+    pub prefix: &'a str,
     /// Fully-expanded shell command string.
     pub expanded: &'a str,
     /// Child's working directory.
@@ -81,24 +81,19 @@ pub struct ConcurrentCommand<'a> {
 /// exit; a spawn failure occupies that command's result slot. Outer errors
 /// come from executor setup, output collection, or cancellation.
 ///
-/// When the `WORKTRUNK_TEST_SERIAL_CONCURRENT` env var is set, commands run
-/// sequentially in input order — same prefix-line output path, just one child
-/// at a time. Tests use this to pin deterministic interleaving for snapshots.
+/// Under [`force_serial_concurrent`](crate::commands::force_serial_concurrent),
+/// commands run sequentially in input order — same prefix-line output path,
+/// just one child at a time.
 pub fn run_concurrent_commands(
     cmds: &[ConcurrentCommand<'_>],
 ) -> anyhow::Result<Vec<anyhow::Result<()>>> {
     if cmds.is_empty() {
         return Ok(Vec::new());
     }
-    let prefix_width = cmds
-        .iter()
-        .map(|c| UnicodeWidthStr::width(c.label))
-        .max()
-        .unwrap_or(0);
     let shell = ShellConfig::get()?;
 
-    if std::env::var_os("WORKTRUNK_TEST_SERIAL_CONCURRENT").is_some() {
-        return run_serial_with_prefix(shell, cmds, prefix_width);
+    if crate::commands::force_serial_concurrent() {
+        return run_serial_with_prefix(shell, cmds);
     }
 
     // Install before spawn so startup signals remain queued.
@@ -120,7 +115,7 @@ pub fn run_concurrent_commands(
                 #[cfg(unix)]
                 if error.interrupt_signal().is_some() {
                     // Drain admitted children through the normal cancellation owner.
-                    drain_children(children, cmds, prefix_width, signals)?;
+                    drain_children(children, cmds, signals)?;
                     return Err(error);
                 }
                 outcomes[index] = Err(error);
@@ -131,7 +126,6 @@ pub fn run_concurrent_commands(
     for (index, outcome) in drain_children(
         children,
         cmds,
-        prefix_width,
         #[cfg(unix)]
         signals,
     )? {
@@ -146,7 +140,6 @@ pub fn run_concurrent_commands(
 fn drain_children(
     mut children: Vec<(usize, SpawnedChild)>,
     cmds: &[ConcurrentCommand<'_>],
-    prefix_width: usize,
     signals: ForegroundSignals,
 ) -> anyhow::Result<Vec<(usize, anyhow::Result<()>)>> {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -161,12 +154,12 @@ fn drain_children(
         wake.set_nonblocking(true)?;
         let mut pipes = Vec::with_capacity(children.len() * 2);
         for (index, child) in &children {
-            let prefix = render_prefix(*index, cmds[*index].label, prefix_width);
+            let prefix = cmds[*index].prefix;
             if let Some(stdout) = child.child.take_stdout() {
-                pipes.push(OutputPipe::new(prefix.clone(), stdout)?);
+                pipes.push(OutputPipe::new(prefix.to_owned(), stdout)?);
             }
             if let Some(stderr) = child.child.take_stderr() {
-                pipes.push(OutputPipe::new(prefix, stderr)?);
+                pipes.push(OutputPipe::new(prefix.to_owned(), stderr)?);
             }
         }
         Ok::<_, std::io::Error>((control, wake, pipes))
@@ -203,8 +196,7 @@ fn drain_children(
         // record its own duration.
         for (index, child) in children {
             let notify = notify.clone();
-            let cmd = &cmds[index];
-            scope.spawn(move || notify.send(index, collect_outcome(child, cmd)));
+            scope.spawn(move || notify.send(index, collect_outcome(child)));
         }
         loop {
             let result = (|| {
@@ -396,17 +388,16 @@ impl OutputPipe {
 fn drain_children(
     children: Vec<(usize, SpawnedChild)>,
     cmds: &[ConcurrentCommand<'_>],
-    prefix_width: usize,
 ) -> anyhow::Result<Vec<(usize, anyhow::Result<()>)>> {
     let (tx, rx) = mpsc::channel::<Event>();
     let mut readers = Vec::new();
     for (index, child) in &children {
-        let label = cmds[*index].label.to_string();
+        let prefix = cmds[*index].prefix;
         if let Some(stdout) = child.child.take_stdout() {
-            readers.push(spawn_reader(*index, label.clone(), stdout, tx.clone()));
+            readers.push(spawn_reader(prefix.to_owned(), stdout, tx.clone()));
         }
         if let Some(stderr) = child.child.take_stderr() {
-            readers.push(spawn_reader(*index, label, stderr, tx.clone()));
+            readers.push(spawn_reader(prefix.to_owned(), stderr, tx.clone()));
         }
     }
     drop(tx);
@@ -415,14 +406,13 @@ fn drain_children(
         let waiter = scope.spawn(move || {
             children
                 .into_iter()
-                .map(|(index, child)| (index, collect_outcome(child, &cmds[index])))
+                .map(|(index, child)| (index, collect_outcome(child)))
                 .collect()
         });
         for event in rx {
             match event {
                 Event::Line(labeled) => {
-                    let prefix = render_prefix(labeled.index, &labeled.label, prefix_width);
-                    writeln!(stderr().lock(), "{}{}", prefix, labeled.line).ok();
+                    writeln!(stderr().lock(), "{}{}", labeled.prefix, labeled.line).ok();
                 }
                 Event::ReaderClosed(Err(error)) => {
                     output_error.get_or_insert(error);
@@ -448,7 +438,6 @@ fn drain_children(
 fn run_serial_with_prefix(
     shell: &ShellConfig,
     cmds: &[ConcurrentCommand<'_>],
-    prefix_width: usize,
 ) -> anyhow::Result<Vec<anyhow::Result<()>>> {
     let mut outcomes = Vec::with_capacity(cmds.len());
     for (index, cmd) in cmds.iter().enumerate() {
@@ -465,7 +454,6 @@ fn run_serial_with_prefix(
                 for (_, outcome) in drain_children(
                     vec![(index, spawned)],
                     cmds,
-                    prefix_width,
                     #[cfg(unix)]
                     signals,
                 )? {
@@ -552,18 +540,16 @@ fn spawn_child(
 }
 
 #[cfg(not(unix))]
-fn send_line(index: usize, label: &str, bytes: &[u8], tx: &Sender<Event>) {
+fn send_line(prefix: &str, bytes: &[u8], tx: &Sender<Event>) {
     let _ = tx.send(Event::Line(LabeledLine {
-        index,
-        label: label.to_owned(),
+        prefix: prefix.to_owned(),
         line: worktrunk::shell_exec::output_line(bytes).into_owned(),
     }));
 }
 
 #[cfg(not(unix))]
 fn spawn_reader<R: Read + Send + 'static>(
-    index: usize,
-    label: String,
+    prefix: String,
     stream: R,
     tx: Sender<Event>,
 ) -> thread::JoinHandle<()> {
@@ -573,7 +559,7 @@ fn spawn_reader<R: Read + Send + 'static>(
         let mut pending = Vec::new();
         let result = (|| {
             while reader.read_until(b'\n', &mut pending)? != 0 {
-                send_line(index, &label, &pending, &tx);
+                send_line(&prefix, &pending, &tx);
                 pending.clear();
             }
             Ok(())
@@ -582,7 +568,7 @@ fn spawn_reader<R: Read + Send + 'static>(
     })
 }
 
-fn collect_outcome(spawned: SpawnedChild, cmd: &ConcurrentCommand<'_>) -> anyhow::Result<()> {
+fn collect_outcome(spawned: SpawnedChild) -> anyhow::Result<()> {
     let SpawnedChild {
         child,
         cmd_str,
@@ -597,8 +583,7 @@ fn collect_outcome(spawned: SpawnedChild, cmd: &ConcurrentCommand<'_>) -> anyhow
             let _ = child.kill();
             let _ = child.wait();
             trace.fail(&e);
-            return Err(e)
-                .with_context(|| format!("failed to wait for concurrent command '{}'", cmd.label));
+            return Err(e).context("failed to wait for concurrent command");
         }
     };
     trace.complete(status.success());
@@ -625,12 +610,14 @@ enum Event {
 
 #[cfg(not(unix))]
 struct LabeledLine {
-    index: usize,
-    label: String,
+    prefix: String,
     line: String,
 }
 
-fn render_prefix(index: usize, label: &str, width: usize) -> String {
+/// The line prefix for each of a set of commands whose output shares the
+/// terminal: its label, padded to the widest so the output columns align, in
+/// a color picked by its position.
+pub fn render_prefixes<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     use anstyle::{AnsiColor, Color, Style};
     let palette = [
         AnsiColor::Cyan,
@@ -642,13 +629,25 @@ fn render_prefix(index: usize, label: &str, width: usize) -> String {
         AnsiColor::BrightMagenta,
         AnsiColor::BrightYellow,
     ];
-    let style = Style::new()
-        .fg_color(Some(Color::Ansi(palette[index % palette.len()])))
-        .bold();
-    // Pad by display width: `format!`'s `:<` counts chars, which misaligns
-    // wide characters such as CJK hook names.
-    let pad = width.saturating_sub(UnicodeWidthStr::width(label));
-    format!("{style}{label}{:pad$}{style:#} │ ", "")
+    let labels: Vec<&str> = labels.into_iter().collect();
+    let width = labels
+        .iter()
+        .map(|label| UnicodeWidthStr::width(*label))
+        .max()
+        .unwrap_or(0);
+    labels
+        .into_iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let style = Style::new()
+                .fg_color(Some(Color::Ansi(palette[index % palette.len()])))
+                .bold();
+            // Pad by display width: `format!`'s `:<` counts chars, which
+            // misaligns wide characters such as CJK hook names.
+            let pad = width.saturating_sub(UnicodeWidthStr::width(label));
+            format!("{style}{label}{:pad$}{style:#} │ ", "")
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -657,11 +656,13 @@ mod tests {
 
     /// "测试" is two double-width characters: four columns, two chars.
     #[test]
-    fn test_render_prefix_pads_by_display_width() {
+    fn test_render_prefixes_pad_by_display_width() {
         use ansi_str::AnsiStr;
-        let column =
-            |label| UnicodeWidthStr::width(render_prefix(0, label, 4).ansi_strip().as_ref());
-        assert_eq!(column("ab"), column("测试"));
+        let columns: Vec<usize> = render_prefixes(["ab", "测试"])
+            .iter()
+            .map(|prefix| UnicodeWidthStr::width(prefix.ansi_strip().as_ref()))
+            .collect();
+        assert_eq!(columns[0], columns[1]);
     }
 
     #[test]
@@ -674,7 +675,7 @@ mod tests {
             let cwd = worktrunk::testing::tempdir().unwrap();
             let directives = DirectivePassthrough::default();
             let mut outcomes = run_concurrent_commands(&[ConcurrentCommand {
-                label: "check",
+                prefix: "check │ ",
                 expanded: script,
                 working_dir: cwd.path(),
                 log_label: None,
@@ -700,7 +701,7 @@ mod tests {
         let directives = DirectivePassthrough::default();
         let specs =
             [cwd.path(), missing.as_path(), cwd.path()].map(|working_dir| ConcurrentCommand {
-                label: "check",
+                prefix: "check │ ",
                 expanded: "printf completed > completed",
                 working_dir,
                 log_label: None,
@@ -710,7 +711,7 @@ mod tests {
         insta::allow_duplicates! {
             for serial in [false, true] {
                 let outcomes = if serial {
-                    run_serial_with_prefix(ShellConfig::get().unwrap(), &specs, "check".len())
+                    run_serial_with_prefix(ShellConfig::get().unwrap(), &specs)
                 } else {
                     run_concurrent_commands(&specs)
                 }
