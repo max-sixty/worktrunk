@@ -63,7 +63,7 @@ metadata:
     ```bash
     gh run list --workflow=release.yaml --event=push --branch=vX.Y.Z --limit 1 --json databaseId --jq '.[0].databaseId'
     ```
-    Nothing publishes until the Windows build's SignPath signing request is approved. SignPath Foundation's terms require an Approver to approve each release, and approving from the workflow itself would break them. So you approve the request as max-sixty, the project's Approver, after confirming it comes from this release's build. A request from any other build is one nobody meant to sign; approve nothing, and report it to max-sixty.
+    Nothing publishes until the Windows build's SignPath signing request is approved. SignPath Foundation's terms require manual approval of each release. max-sixty, the project's Approver, has decided that the agent running the release gives that approval for him, so you approve the request as max-sixty after confirming it comes from this release's build. A request from any other build is one nobody meant to sign; approve nothing, and report it to max-sixty.
 
     When the Windows build reaches the `Submit SignPath signing request` step, call SignPath's REST API with max-sixty's API token in `TOKEN` (1Password `op://Max/SignPath API Token/credential`), kept out of output:
     ```bash
