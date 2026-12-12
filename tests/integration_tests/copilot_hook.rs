@@ -2,8 +2,6 @@
 
 use std::fs;
 use std::path::Path;
-#[cfg(unix)]
-use std::process::{Command, Output};
 
 use rstest::rstest;
 use tempfile::TempDir;
@@ -11,16 +9,6 @@ use tempfile::TempDir;
 use crate::common::{
     TestRepo, repo, set_temp_home_env, set_xdg_config_path, temp_home, wt_command,
 };
-
-fn marker(repo: &TestRepo, dir: &Path) -> String {
-    let output = repo
-        .wt_command()
-        .args(["config", "state", "marker", "get"])
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
-}
 
 #[rstest]
 fn test_copilot_install_writes_and_updates_hooks(temp_home: TempDir) {
@@ -37,9 +25,17 @@ fn test_copilot_install_writes_and_updates_hooks(temp_home: TempDir) {
     let content = fs::read_to_string(&hooks_path).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&content).expect("valid JSON");
     assert_eq!(parsed["version"], 1);
+    assert!(
+        parsed["hooks"].get("sessionStart").is_none(),
+        "sessionStart should not set working marker before prompt"
+    );
+    assert_eq!(
+        parsed["hooks"]["notification"][0]["matcher"],
+        "permission_prompt|elicitation_dialog"
+    );
     for event in [
-        "sessionStart",
         "userPromptSubmitted",
+        "notification",
         "agentStop",
         "sessionEnd",
     ] {
@@ -223,9 +219,22 @@ fn test_config_show_copilot_hooks_status(
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "shell-integration-tests"))]
 #[rstest]
 fn test_copilot_hooks_json_commands_end_to_end(mut repo: TestRepo) {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::{Command, Output};
+
+    let marker = |repo: &TestRepo, dir: &Path| -> String {
+        let output = repo
+            .wt_command()
+            .args(["config", "state", "marker", "get"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+
     let feature = repo.add_worktree("feature");
     let non_repo = repo.home_path().to_path_buf();
     let hooks_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("dev/copilot-hooks.json");
@@ -253,9 +262,10 @@ fn test_copilot_hooks_json_commands_end_to_end(mut repo: TestRepo) {
         };
 
     for (event, expected_marker) in [
-        ("sessionStart", "🤖"),
-        ("agentStop", "💬"),
         ("userPromptSubmitted", "🤖"),
+        ("notification", "💬"),
+        ("userPromptSubmitted", "🤖"),
+        ("agentStop", "💬"),
         ("sessionEnd", ""),
     ] {
         let command = hooks["hooks"][event][0]["bash"].as_str().unwrap();
@@ -280,21 +290,42 @@ fn test_copilot_hooks_json_commands_end_to_end(mut repo: TestRepo) {
     }
 
     // WindowsApps alias named `wt` must be skipped rather than invoked.
-    use std::os::unix::fs::PermissionsExt as _;
     let fake_bin = worktrunk::testing::tempdir().unwrap();
     let windows_apps = fake_bin.path().join("WindowsApps");
     fs::create_dir_all(&windows_apps).unwrap();
-    let sentinel = fake_bin.path().join("windowsapps-invoked");
     let fake_wt = windows_apps.join("wt");
     fs::write(
         &fake_wt,
-        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", sentinel.display()),
+        "#!/bin/sh\n: > \"$WORKTRUNK_TEST_WINDOWSAPPS_SENTINEL\"\nexit 1\n",
     )
     .unwrap();
     fs::set_permissions(&fake_wt, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let session_start_cmd = hooks["hooks"]["sessionStart"][0]["bash"].as_str().unwrap();
-    let win_alias_out = run_bash(session_start_cmd, &feature, None, Some(&windows_apps));
+    // Prove the stub itself records invocation under the minimal PATH (no external `touch`).
+    let probe_sentinel = fake_bin.path().join("probe-sentinel");
+    let probe_out = Command::new(&fake_wt)
+        .env("PATH", &windows_apps)
+        .env("WORKTRUNK_TEST_WINDOWSAPPS_SENTINEL", &probe_sentinel)
+        .output()
+        .unwrap();
+    assert!(
+        probe_sentinel.exists(),
+        "WindowsApps stub must detect execution under minimal PATH: {probe_out:?}"
+    );
+
+    let sentinel = fake_bin.path().join("windowsapps-invoked");
+    let prompt_cmd = hooks["hooks"]["userPromptSubmitted"][0]["bash"]
+        .as_str()
+        .unwrap();
+    let mut win_cmd = Command::new("/bin/bash");
+    repo.configure_wt_cmd(&mut win_cmd);
+    win_cmd
+        .args(["-c", prompt_cmd])
+        .current_dir(&feature)
+        .env_remove("WORKTRUNK_BIN")
+        .env("PATH", &windows_apps)
+        .env("WORKTRUNK_TEST_WINDOWSAPPS_SENTINEL", &sentinel);
+    let win_alias_out = win_cmd.output().unwrap();
     assert!(win_alias_out.status.success(), "{win_alias_out:?}");
     assert!(
         !sentinel.exists(),

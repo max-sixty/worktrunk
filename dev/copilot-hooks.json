@@ -1,18 +1,19 @@
 {
   "version": 1,
   "hooks": {
-    "sessionStart": [
+    "userPromptSubmitted": [
       {
         "type": "command",
         "bash": "b=\"${WORKTRUNK_BIN:-$(command -v git-wt.exe 2>/dev/null || command -v wt 2>/dev/null)}\"; case \"$b\" in \"\"|*WindowsApps*) ;; *) \"$b\" config state marker set \"🤖\" || true ;; esac",
         "powershell": "if ($env:WORKTRUNK_BIN) { & $env:WORKTRUNK_BIN config state marker set \"🤖\" } elseif (Get-Command git-wt.exe -ErrorAction SilentlyContinue) { git-wt.exe config state marker set \"🤖\" } elseif ($c = Get-Command wt.exe -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*\\WindowsApps\\*' } | Select-Object -First 1) { & $c.Source config state marker set \"🤖\" }; exit 0"
       }
     ],
-    "userPromptSubmitted": [
+    "notification": [
       {
         "type": "command",
-        "bash": "b=\"${WORKTRUNK_BIN:-$(command -v git-wt.exe 2>/dev/null || command -v wt 2>/dev/null)}\"; case \"$b\" in \"\"|*WindowsApps*) ;; *) \"$b\" config state marker set \"🤖\" || true ;; esac",
-        "powershell": "if ($env:WORKTRUNK_BIN) { & $env:WORKTRUNK_BIN config state marker set \"🤖\" } elseif (Get-Command git-wt.exe -ErrorAction SilentlyContinue) { git-wt.exe config state marker set \"🤖\" } elseif ($c = Get-Command wt.exe -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*\\WindowsApps\\*' } | Select-Object -First 1) { & $c.Source config state marker set \"🤖\" }; exit 0"
+        "matcher": "permission_prompt|elicitation_dialog",
+        "bash": "b=\"${WORKTRUNK_BIN:-$(command -v git-wt.exe 2>/dev/null || command -v wt 2>/dev/null)}\"; case \"$b\" in \"\"|*WindowsApps*) ;; *) \"$b\" config state marker set \"💬\" || true ;; esac",
+        "powershell": "if ($env:WORKTRUNK_BIN) { & $env:WORKTRUNK_BIN config state marker set \"💬\" } elseif (Get-Command git-wt.exe -ErrorAction SilentlyContinue) { git-wt.exe config state marker set \"💬\" } elseif ($c = Get-Command wt.exe -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*\\WindowsApps\\*' } | Select-Object -First 1) { & $c.Source config state marker set \"💬\" }; exit 0"
       }
     ],
     "agentStop": [
