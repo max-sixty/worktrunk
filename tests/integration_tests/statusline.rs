@@ -111,7 +111,7 @@ fn test_statusline_deduplicates_ahead_behind_for_main_upstream(repo: TestRepo) {
 
     let trace = std::fs::read_to_string(repo.root_path().join(".git/wt/logs/trace.jsonl"))
         .expect("-vv should write trace.jsonl");
-    let range = format!("{main_sha}..{upstream_sha}");
+    let range = format!("{main_sha}...{upstream_sha}");
     let count = parse_lines(&trace)
         .into_iter()
         .filter(|entry| {

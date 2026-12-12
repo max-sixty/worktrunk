@@ -660,6 +660,41 @@ fn test_list_minimal_table(mut repo: TestRepo) {
     });
 }
 
+#[rstest]
+fn test_list_batches_shared_comparisons_once(repo: TestRepo) {
+    use worktrunk::trace::{TraceEntryKind, parse_lines};
+
+    let main = repo.git_output(&["rev-parse", "main"]);
+    for n in 0..9 {
+        let name = format!("topic{n}");
+        let tip = repo.git_output(&["commit-tree", "main^{tree}", "-p", "main", "-m", &name]);
+        repo.run_git(&["update-ref", &format!("refs/heads/{name}"), &tip]);
+        repo.run_git(&["branch", "--set-upstream-to=main", &name]);
+    }
+    let output = repo
+        .wt_command()
+        .args(["-vv", "list", "--branches", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let trace = std::fs::read_to_string(repo.root_path().join(".git/wt/logs/trace.jsonl")).unwrap();
+    let walks: Vec<_> = parse_lines(&trace)
+        .into_iter()
+        .filter_map(|entry| match entry.kind {
+            TraceEntryKind::Command { command, .. } if command.contains("%(ahead-behind:") => {
+                Some(command)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(walks.len(), 1, "{walks:?}");
+    assert!(walks[0].contains(&main));
+}
+
 /// `--minimal` runs none of the per-worktree probes, nor the post-skeleton
 /// ref snapshot and priming that only those probes consume.
 #[rstest]
