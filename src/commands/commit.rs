@@ -8,7 +8,6 @@ use worktrunk::styling::{
 };
 
 use super::command_executor::CommandContext;
-use super::command_executor::FailureStrategy;
 use super::hooks::{HookAnnouncer, execute_hook};
 use super::repository_ext::auto_stage;
 use super::template_vars::TemplateVars;
@@ -283,7 +282,6 @@ impl CommitOptions<'_> {
                 self.ctx,
                 HookType::PreCommit,
                 &template_vars.as_extra_vars(),
-                FailureStrategy::FailFast,
             )?
         {
             auto_stage(&wt, self.stage_mode)?;

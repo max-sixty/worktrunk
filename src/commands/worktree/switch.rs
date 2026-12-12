@@ -37,7 +37,6 @@ use super::types::{CreationMethod, RefIdentity, SwitchBranchInfo, SwitchPlan, Sw
 use crate::cli::{SwitchArgs, SwitchFormat};
 use crate::commands::backup::back_up_clobbered_path_now;
 use crate::commands::command_approval::approve_hooks;
-use crate::commands::command_executor::FailureStrategy;
 use crate::commands::command_executor::{CommandContext, build_hook_context};
 use crate::commands::flag_pair;
 use crate::commands::hook_plan::{ApprovedHookPlan, HookPlanBuilder, register_planned};
@@ -1743,12 +1742,7 @@ fn run_pre_switch_hooks(
     }
     let extra_vars = vars.as_extra_vars();
 
-    execute_hook(
-        &pre_ctx,
-        HookType::PreSwitch,
-        &extra_vars,
-        FailureStrategy::FailFast,
-    )
+    execute_hook(&pre_ctx, HookType::PreSwitch, &extra_vars)
 }
 
 /// Hook types that apply after a switch operation.

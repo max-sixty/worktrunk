@@ -76,7 +76,7 @@ use anyhow::Context;
 use color_print::cformat;
 use worktrunk::HookType;
 use worktrunk::config::{CommandConfig, format_hook_variables};
-use worktrunk::git::{Repository, add_hook_skip_hint};
+use worktrunk::git::{ErrorExt, Repository, WorktrunkError, add_hook_skip_hint};
 use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{
     eprintln, format_with_gutter, hint_message, info_message, progress_message, verbosity,
@@ -84,8 +84,8 @@ use worktrunk::styling::{
 };
 
 use super::command_executor::{
-    CommandContext, FailureStrategy, ForegroundStep, PipelineKind, alias_error_wrapper,
-    execute_pipeline_foreground, hook_error_wrapper, prepare_steps,
+    CommandContext, ForegroundStep, PipelineKind, alias_error_wrapper, execute_pipeline_foreground,
+    hook_error_wrapper, prepare_steps,
 };
 use super::hook_announcement::{SourcedStep, format_pipeline_summary};
 use crate::commands::process::{HookLog, LogTarget, spawn_detached_exec};
@@ -406,9 +406,9 @@ fn report_dropped_pipelines(dropped: &[PendingPipeline]) {
 
 /// Group sourced steps into one Vec per source, preserving insertion order.
 ///
-/// Background sources execute independently: a user hook failure must not abort
-/// project hooks. The flat input already lists user steps before project steps,
-/// so contiguous chunks suffice.
+/// Each source runs as its own pipeline, in the background and in the
+/// foreground: a user hook failure must not abort project hooks. The flat input
+/// already lists user steps before project steps, so contiguous chunks suffice.
 fn into_source_groups(flat: Vec<SourcedStep>) -> Vec<Vec<SourcedStep>> {
     let mut groups: Vec<Vec<SourcedStep>> = Vec::new();
     for step in flat {
@@ -562,7 +562,6 @@ pub(crate) fn run_hooks_foreground(
     ctx: &CommandContext,
     sourced_steps: Vec<SourcedStep>,
     hook_type: HookType,
-    failure_strategy: FailureStrategy,
 ) -> anyhow::Result<bool> {
     if sourced_steps.is_empty() {
         return Ok(false);
@@ -575,13 +574,36 @@ pub(crate) fn run_hooks_foreground(
     };
     let foreground_steps = sourced_steps_to_foreground(sourced_steps, &kind, ctx.stdin);
 
-    execute_pipeline_foreground(
-        &foreground_steps,
-        ctx.repo,
-        ctx.worktree_path,
-        failure_strategy,
-    )?;
+    execute_pipeline_foreground(&foreground_steps, ctx.repo, ctx.worktree_path)?;
     Ok(true)
+}
+
+/// Run `post-*` hooks inline, for `wt hook post-* --foreground`.
+///
+/// The same steps run as in the background run, where each source is its own
+/// pipeline: a failing step stops the rest of its source's pipeline, and the
+/// other source's steps still run. Each failure prints as it happens, and the
+/// command fails once every source has finished.
+pub(crate) fn run_post_hooks_foreground(
+    ctx: &CommandContext,
+    sourced_steps: Vec<SourcedStep>,
+    hook_type: HookType,
+) -> anyhow::Result<()> {
+    let mut failures = Vec::new();
+    for steps in into_source_groups(sourced_steps) {
+        if let Err(error) = run_hooks_foreground(ctx, steps, hook_type) {
+            if error.interrupt_signal().is_some() {
+                return Err(error);
+            }
+            crate::print_command_error(&error);
+            failures.push(error);
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(WorktrunkError::already_displayed(failures))
+    }
 }
 
 /// Run a single hook type in the foreground for an operation (merge, switch,
@@ -602,7 +624,6 @@ pub(crate) fn execute_hook(
     ctx: &CommandContext,
     hook_type: HookType,
     extra_vars: &[(&str, &str)],
-    failure_strategy: FailureStrategy,
 ) -> anyhow::Result<bool> {
     let project_config = ctx.repo.load_project_config()?;
     let user_hooks = ctx.config.hooks(ctx.project_id().as_ref());
@@ -612,7 +633,7 @@ pub(crate) fn execute_hook(
         &[],
     );
     prepare_selected(&selected, ctx, extra_vars, hook_type)
-        .and_then(|steps| run_hooks_foreground(ctx, steps, hook_type, failure_strategy))
+        .and_then(|steps| run_hooks_foreground(ctx, steps, hook_type))
         .map_err(add_hook_skip_hint)
 }
 
