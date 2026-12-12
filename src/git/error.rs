@@ -2199,7 +2199,7 @@ impl Diagnostic for HookErrorWithHint {
 
 impl std::error::Error for HookErrorWithHint {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        // Expose the typed leaf so chain walks (e.g., `ErrorExt::exit_code`)
+        // Expose the typed leaf so chain walks (e.g., `ErrorExt::class`)
         // can find the underlying `WorktrunkError` without knowing about
         // this wrapper.
         Some(&self.inner)

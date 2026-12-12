@@ -17,7 +17,7 @@
 
 use anstyle::Reset;
 use color_print::cformat;
-use worktrunk::styling::{format_heading, format_with_gutter};
+use worktrunk::styling::{GUTTER_OVERHEAD, format_heading, format_with_gutter};
 
 use super::super::list::ci_status::PrRef;
 
@@ -113,7 +113,7 @@ pub(super) fn description(body: &str, width: usize) -> String {
 /// leading/trailing newline — the inner form behind the `--prs` comments pane
 /// (`prs::render_comment_blocks`), where the gutter sets each comment's body
 /// off from its author header. The markdown wraps to the gutter's inner width
-/// (the bar plus its pad take two columns) so the gutter's own wrap is a no-op
+/// (the bar plus its pad take [`GUTTER_OVERHEAD`] columns) so the gutter's own wrap is a no-op
 /// rather than re-breaking the already-styled lines.
 ///
 /// The body renders *flush* ([`render_markdown_flush`](crate::md_help::render_markdown_flush)),
@@ -123,7 +123,8 @@ pub(super) fn description(body: &str, width: usize) -> String {
 /// without a bar and drops their dim. Flush keeps a single gutter, and flush
 /// code blocks pre-wrap to the inner width so this gutter's wrap stays a no-op.
 pub(super) fn markdown_in_gutter(body: &str, width: usize) -> String {
-    let rendered = crate::md_help::render_markdown_flush(body, Some(width.saturating_sub(2)));
+    let rendered =
+        crate::md_help::render_markdown_flush(body, Some(width.saturating_sub(GUTTER_OVERHEAD)));
     format_with_gutter(&rendered, Some(width))
 }
 
