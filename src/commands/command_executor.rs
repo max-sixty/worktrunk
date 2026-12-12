@@ -730,10 +730,8 @@ pub fn hook_error_wrapper(
 ///
 /// Children that exit with a code surface under `AlreadyDisplayed` so `wt`
 /// propagates the alias's exit status; the child reported its own failure.
-/// A child killed by any other signal than INT/TERM (those short-circuit in
-/// [`handle_command_error`]) surfaces as `Interrupted`, which renders
-/// `Killed by signal N` as a custom subcommand does: `wt` exits with
-/// `128 + N` rather than dying by the signal, so no shell reports it.
+/// A child that a signal ended surfaces as `Interrupted`, as a custom
+/// subcommand does, so `wt` ends by that signal too.
 /// Anything else (template errors, spawn failures) is wrapped with the alias
 /// and configured member names.
 pub fn alias_error_wrapper(alias_name: String) -> ErrorWrapper {
@@ -745,11 +743,7 @@ pub fn alias_error_wrapper(alias_name: String) -> ErrorWrapper {
             Some(WorktrunkError::ChildProcessExited {
                 physical_signal: Some(signal),
                 ..
-            }) => WorktrunkError::Interrupted {
-                signal: *signal,
-                hint: None,
-            }
-            .into(),
+            }) => WorktrunkError::Interrupted { signal: *signal }.into(),
             Some(
                 WorktrunkError::ChildProcessExited { .. } | WorktrunkError::Interrupted { .. },
             ) => error.context(WorktrunkError::AlreadyDisplayed),
@@ -763,11 +757,10 @@ pub fn alias_error_wrapper(alias_name: String) -> ErrorWrapper {
 
 /// Handle a command execution error via the step's `ErrorWrapper`.
 ///
-/// Signal-derived child exits bypass the wrapper and `failure_strategy`:
-/// the error is returned as `Interrupted` (exiting `128 + signal`) so the
-/// enclosing loop aborts. This enforces the project-wide Ctrl-C cancellation
-/// policy — see the "Signal Handling" section of the root `AGENTS.md` for
-/// the rationale.
+/// A signal wt received while the command ran bypasses the wrapper and
+/// `failure_strategy`: the error is returned as `Interrupted` (exiting
+/// `128 + signal`) so the enclosing loop aborts. See "Signal Handling" in the
+/// root `AGENTS.md`.
 fn handle_command_error(
     err: anyhow::Error,
     cmd: &PreparedCommand,
@@ -775,7 +768,7 @@ fn handle_command_error(
     failure_strategy: FailureStrategy,
 ) -> anyhow::Result<()> {
     if let Some(signal) = err.interrupt_signal() {
-        return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
+        return Err(WorktrunkError::Interrupted { signal }.into());
     }
 
     match failure_strategy {
@@ -1032,22 +1025,19 @@ mod tests {
     #[test]
     fn test_handle_command_error_warn_signal_aborts() {
         let err: anyhow::Error = WorktrunkError::ChildProcessExited {
-            cancellation: None,
-            code: 143,
-            physical_signal: Some(15),
+            cancellation: Some(15),
+            code: 0,
+            physical_signal: None,
         }
         .into();
         let cmd = make_cmd(Some("cleanup"));
         let wrapper = hook_error_wrapper(HookType::PostCreate, HookSource::User, false);
         let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::Warn);
         let err = result.unwrap_err();
-        let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
+        let wt_err = err.downcast_ref::<WorktrunkError>();
         assert!(matches!(
             wt_err,
-            WorktrunkError::Interrupted {
-                signal: 15,
-                hint: None
-            }
+            Some(WorktrunkError::Interrupted { signal: 15 })
         ));
     }
 

@@ -37,7 +37,7 @@ use super::{
     CliApiRequest, PlatformData, RemoteRefInfo, cli_api_error, extract_host_from_html_url,
     run_cli_api,
 };
-use crate::git::{CommandError, ErrorCategory, ErrorExt, ForgeKind, Repository, WorktrunkError};
+use crate::git::{CommandError, ErrorCategory, ErrorExt, ForgeKind, Repository};
 use crate::shell_exec::Cmd;
 
 /// Raw JSON response from `tea api repos/{owner}/{repo}/pulls/{number}`.
@@ -320,12 +320,12 @@ fn is_pr_tracking_ref(s: &str) -> bool {
 ///
 /// Login discovery is local-only; the shared login probe below owns that
 /// contract.
-pub fn is_authed_for(host: &str) -> anyhow::Result<bool> {
-    Ok(load_logins()?.iter().any(|login| {
+pub fn is_authed_for(host: &str) -> bool {
+    load_logins().iter().any(|login| {
         login.ssh_host.eq_ignore_ascii_case(host)
             || extract_host_from_html_url(&login.url)
                 .is_ok_and(|login_host| login_host.eq_ignore_ascii_case(host))
-    }))
+    })
 }
 
 /// The login-list JSON carries display fields, with no authentication tokens.
@@ -342,29 +342,25 @@ struct TeaLogin {
 ///
 /// An absent or failing CLI means no known login, matching the auth probes for
 /// other forges. Debug logging distinguishes failure from an empty login list.
-/// Native SIGINT/SIGTERM must propagate so callers stop subsequent probes.
-fn load_logins() -> anyhow::Result<Vec<TeaLogin>> {
+fn load_logins() -> Vec<TeaLogin> {
     let args = ["logins", "list", "--output", "json"];
     let output = match Cmd::new("tea").args(args).run() {
         Ok(output) => output,
         Err(error) => {
             log::debug!("Failed to run tea logins list: {error}");
-            return Ok(Vec::new());
+            return Vec::new();
         }
     };
     if !output.status.success() {
         let error: anyhow::Error = CommandError::from_failed_output("tea", &args, &output).into();
-        if let Some(signal) = error.interrupt_signal() {
-            return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
-        }
         log::debug!("tea logins list failed: {}", error.display_message());
-        return Ok(Vec::new());
+        return Vec::new();
     }
     match serde_json::from_slice(&output.stdout) {
-        Ok(logins) => Ok(logins),
+        Ok(logins) => logins,
         Err(error) => {
             log::debug!("Failed to parse tea logins list JSON: {error}");
-            Ok(Vec::new())
+            Vec::new()
         }
     }
 }

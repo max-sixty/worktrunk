@@ -378,6 +378,7 @@ fn integration_errors_render() {
             GitError::RebaseFailed {
                 target_branch: "main".into(),
                 error: "fatal: invalid upstream 'main'".into(),
+                in_progress: false,
             }
             .render(),
         ),

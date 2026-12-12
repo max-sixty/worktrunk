@@ -48,7 +48,7 @@ use worktrunk::git::ErrorExt;
 use worktrunk::git::WorktrunkError;
 #[cfg(unix)]
 use worktrunk::shell_exec::TerminalInterrupt;
-use worktrunk::shell_exec::{Cmd, ShellConfig, wait_foreground_child};
+use worktrunk::shell_exec::{Cmd, ShellConfig, wait_shared_child};
 #[cfg(unix)]
 use worktrunk::signal_forwarder::ForegroundSignals;
 use worktrunk::styling::stderr;
@@ -199,8 +199,8 @@ fn drain_children(
     let mut outcomes = Vec::with_capacity(child_count);
     let mut output_error = None;
     thread::scope(|scope| {
-        // Observe every exit independently: a later child's interruption must
-        // cancel the operation while an earlier child is still cleaning up.
+        // Observe every exit independently, so each child's trace and log
+        // record its own duration.
         for (index, child) in children {
             let notify = notify.clone();
             let cmd = &cmds[index];
@@ -286,7 +286,7 @@ fn drain_children(
         return Err(error).context("Failed to read concurrent command output");
     }
     if let Some(signal) = cancelled {
-        return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
+        return Err(WorktrunkError::Interrupted { signal }.into());
     }
     outcomes.sort_unstable_by_key(|(index, _)| *index);
     Ok(outcomes)
@@ -323,7 +323,7 @@ struct OutputPipe {
 #[cfg(unix)]
 impl OutputPipe {
     fn new(prefix: String, stream: impl Into<std::os::fd::OwnedFd>) -> std::io::Result<Self> {
-        let stream = worktrunk::shell_exec::pipe::PipeReader::new(stream, None, None)?;
+        let stream = worktrunk::shell_exec::pipe::PipeReader::new(stream, None)?;
         Ok(Self {
             prefix,
             stream,
@@ -591,7 +591,7 @@ fn collect_outcome(spawned: SpawnedChild, cmd: &ConcurrentCommand<'_>) -> anyhow
         mut trace,
     } = spawned;
 
-    let status = match wait_foreground_child(&child) {
+    let status = match wait_shared_child(&child, None) {
         Ok(status) => status,
         Err(e) => {
             let _ = child.kill();

@@ -286,22 +286,25 @@ fn test_for_each_json_spawn_failure(repo: TestRepo) {
     }
 }
 
-/// A child terminated by a signal aborts the loop before the next worktree.
-/// Self-signalling TERM exercises native child status without a terminal.
+/// A signal wt receives stops the loop before the next worktree. One that ends
+/// the child is that worktree's failure, and the loop visits the rest.
 #[rstest]
+#[case::wt("$PPID", 143, 1)]
+#[case::child("$$", 4, 4)]
 #[cfg(unix)]
-fn test_for_each_aborts_on_signal_exit(repo: TestRepo) {
-    // The standard fixture already includes main + feature-{a,b,c} worktrees,
-    // so we just need the command to abort on the first visit.
-
-    // A marker file per visited worktree lets us assert that the loop stopped
-    // after the first signal. for-each exec's argv directly with no implicit
-    // shell, so shell features (`&&`, `$$`, `$(...)`) need an explicit
-    // `sh -c` invocation.
+fn test_for_each_signal(
+    repo: TestRepo,
+    #[case] target: &str,
+    #[case] exit_code: i32,
+    #[case] visits: usize,
+) {
+    // A marker file per visited worktree of the standard fixture: main and
+    // feature-{a,b,c}. for-each exec's argv directly with no implicit shell,
+    // so shell features (`&&`, `$$`, `$(...)`) need an explicit `sh -c`.
     let marker_dir = worktrunk::testing::tempdir().expect("create marker tmpdir");
     let marker_path = marker_dir.path().to_string_lossy().to_string();
 
-    let shell_cmd = format!("touch {marker_path}/$(basename \"$(pwd)\") && kill -TERM $$");
+    let shell_cmd = format!("touch {marker_path}/$(basename \"$(pwd)\") && kill -TERM {target}");
 
     let output = repo
         .wt_command()
@@ -309,34 +312,15 @@ fn test_for_each_aborts_on_signal_exit(repo: TestRepo) {
         .output()
         .expect("run wt step for-each");
 
-    // Exit code: 128 + SIGTERM (15) = 143
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         crate::common::shell_exit_code(&output.status),
-        Some(143),
-        "expected exit 143 (SIGTERM), got {:?}\nstderr: {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr),
+        Some(exit_code),
+        "{stderr}"
     );
-
-    // Exactly one marker file should exist — the remaining worktrees must
-    // not have been visited after the signal aborted the loop.
-    let markers: Vec<_> = std::fs::read_dir(marker_dir.path())
-        .expect("read marker dir")
-        .filter_map(Result::ok)
-        .collect();
-    assert_eq!(
-        markers.len(),
-        1,
-        "expected exactly one worktree visited before abort, got {}: stderr={}",
-        markers.len(),
-        String::from_utf8_lossy(&output.stderr),
-    );
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("Interrupted"),
-        "expected 'Interrupted' message in stderr, got: {stderr}"
-    );
+    let markers = std::fs::read_dir(marker_dir.path()).unwrap().count();
+    assert_eq!(markers, visits, "{stderr}");
+    assert_eq!(stderr.contains("Interrupted"), exit_code == 143, "{stderr}");
 }
 
 /// Ctrl-C stops the loop even when the child catches it and exits successfully:
@@ -384,7 +368,7 @@ fn test_for_each_json_emitted_on_signal_abort(repo: TestRepo) {
             "--",
             "sh",
             "-c",
-            "kill -TERM $$",
+            "kill -TERM $PPID",
         ])
         .output()
         .expect("run wt step for-each");

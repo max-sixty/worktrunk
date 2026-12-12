@@ -62,8 +62,8 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
     // Each failed worktree's display name and error.
     let mut failed: Vec<(String, anyhow::Error)> = Vec::new();
     let mut json_results: Vec<serde_json::Value> = Vec::new();
-    // The signal a child died from (Ctrl-C / SIGTERM), if any. We abort the
-    // loop and propagate `Interrupted` rather than visiting the remaining
+    // The signal wt received while a child ran (Ctrl-C / SIGTERM), if any. We
+    // abort the loop and propagate `Interrupted` rather than visiting the remaining
     // worktrees — the user asked for the work to stop.
     let mut interrupted: Option<i32> = None;
     let total = worktrees.len();
@@ -174,7 +174,7 @@ pub fn step_for_each(args: Vec<String>, format: crate::cli::SwitchFormat) -> any
                 warning_message("Interrupted — skipped remaining worktrees")
             );
         }
-        return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
+        return Err(WorktrunkError::Interrupted { signal }.into());
     }
 
     if json_mode {

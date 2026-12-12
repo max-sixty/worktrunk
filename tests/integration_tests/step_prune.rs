@@ -2187,13 +2187,11 @@ fn test_prune_reports_external_packed_ref_lock(
 /// Failure to schedule trash cleanup follows an already completed removal;
 /// it must report the error while still launching the worktree's teardown.
 #[rstest]
-#[case::named(false, false)]
-#[case::detached(true, false)]
-#[cfg_attr(unix, case::interrupted_named(false, true))]
+#[case::named(false)]
+#[case::detached(true)]
 fn test_removal_runs_post_remove_after_cleanup_spawn_failure(
     mut repo: TestRepo,
     #[case] detached: bool,
-    #[case] interrupt: bool,
 ) {
     use path_slash::PathExt as _;
 
@@ -2224,33 +2222,12 @@ fn test_removal_runs_post_remove_after_cleanup_spawn_failure(
     } else {
         cmd.args(["step", "prune", "--yes", "--min-age=0s"]);
     }
-    #[cfg(unix)]
-    if interrupt {
-        let wrapper = repo.home_path().join("git-wrapper");
-        std::fs::create_dir_all(&wrapper).unwrap();
-        write_failing_branch_delete_wrapper(&wrapper, &which::which("git").unwrap());
-        prepend_path(&mut cmd, &wrapper);
-        cmd.env("WT_TEST_FAIL_DELETE_BRANCH", "cleanup-error");
-        cmd.env("WORKTRUNK_TEST_FAIL_DELETE_INTERRUPT", "1");
-    }
     let output = cmd.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr)
         .ansi_strip()
         .into_owned();
     assert!(!output.status.success(), "{stderr}");
-    if interrupt {
-        assert_eq!(
-            crate::common::shell_exit_code(&output.status),
-            Some(130),
-            "{stderr}"
-        );
-        assert_eq!(
-            repo.git_output(&["rev-parse", "cleanup-error"]),
-            repo.git_output(&["rev-parse", "main"])
-        );
-    } else {
-        assert!(stderr.contains("Failed to create log file"), "{stderr}");
-    }
+    assert!(stderr.contains("Failed to create log file"), "{stderr}");
     // The trash entry may already be gone: `wt remove`'s sweep starts a drain
     // under the shared log, which the blocked branch log doesn't stop.
     assert!(!worktree.exists());
@@ -2534,16 +2511,13 @@ impl Drop for PruneSignalJob {
     }
 }
 
-/// A signaled hook cancels the operation before its healthy sibling finishes.
-/// Release a later worktree's scan after an owned child actually dies, while
-/// its earlier or later sibling remains alive. Input order cannot delay cancellation.
+/// A signal wt receives cancels the operation before the running hooks finish.
+/// Release a later worktree's scan once wt has the signal, while one hook of
+/// the earlier worktree is still running.
 #[cfg(unix)]
 #[rstest]
-#[case::first("one")]
-#[case::later("two")]
-fn test_prune_interrupt_stops_later_parallel_removal(mut repo: TestRepo, #[case] dying_role: &str) {
+fn test_prune_interrupt_stops_later_parallel_removal(mut repo: TestRepo) {
     use std::os::unix::process::ExitStatusExt;
-    use worktrunk::trace::{TraceEntryKind, TraceResult, parse_lines};
 
     repo.commit("initial");
     repo.add_worktree("a");
@@ -2564,13 +2538,10 @@ def wait(name):
 if role == 'scan':
     (directory / 'c-scan-blocked').touch()
     wait('release-c')
-elif branch == 'a' and role == sys.argv[4]:
+elif branch == 'a' and role == 'one':
     wait('c-scan-blocked')
     wait('a-held-ready')
-    (directory / 'dying-info').write_text(f'{os.getpid()} {os.getppid()} {os.getpgrp()}')
-    wait('interrupt-child')
-    signal.signal(signal.SIGINT, signal.SIG_DFL)
-    os.kill(os.getpid(), signal.SIGINT)
+    os.kill(os.getppid(), signal.SIGINT)
 elif branch == 'a':
     (directory / 'a-held-ready').touch()
     wait('c-scan-completed')
@@ -2588,7 +2559,7 @@ else:
     let worker = shell_escape::unix::escape(worker.to_string_lossy());
     let barriers_arg = shell_escape::unix::escape(barriers.to_string_lossy());
     repo.write_test_config(&format!(
-        r#"pre-remove = {{ one = """exec python3 {worker} {{{{ branch }}}} one {barriers_arg} {dying_role}""", two = """exec python3 {worker} {{{{ branch }}}} two {barriers_arg} {dying_role}""" }}"#
+        r#"pre-remove = {{ one = """exec python3 {worker} {{{{ branch }}}} one {barriers_arg}""", two = """exec python3 {worker} {{{{ branch }}}} two {barriers_arg}""" }}"#
     ));
     let wrapper = repo.home_path().join("git-wrapper");
     std::fs::create_dir(&wrapper).unwrap();
@@ -2615,39 +2586,11 @@ esac
         .env("RAYON_NUM_THREADS", "2")
         .env("RUST_LOG", "worktrunk::wt_trace=debug");
     let job = PruneSignalJob::spawn(cmd, barriers.join("release-c"));
-    crate::common::wait_for_file_content(&barriers.join("dying-info"));
-    let info: Vec<i32> = std::fs::read_to_string(barriers.join("dying-info"))
-        .unwrap()
-        .split_whitespace()
-        .map(|number| number.parse().unwrap())
-        .collect();
-    assert_eq!(info[1], job.child.as_ref().unwrap().id() as i32);
-    assert_eq!(info[2], job.keeper.id() as i32);
-    std::fs::write(barriers.join("interrupt-child"), "").unwrap();
-    if dying_role == "one" {
-        let trace = repo.root_path().join(".git/wt/logs/trace.jsonl");
-        crate::common::wait_for("prune's observed child interruption", || {
-            std::fs::read_to_string(&trace).is_ok_and(|records| {
-                parse_lines(&records).into_iter().any(|entry| {
-                    matches!(entry.kind, TraceEntryKind::Command {
-                        command, result: TraceResult::Completed { success: false }, ..
-                    } if command.contains(" a one "))
-                })
-            })
-        });
-    } else {
-        // Waiting for cmd_completed would mask serial input-order waits.
-        // A zombie or reaped PID establishes actual death independently.
-        let pid = info[0].to_string();
-        crate::common::wait_for("later input child's native death", || {
-            let state = std::process::Command::new("ps")
-                .args(["-o", "stat=", "-p", &pid])
-                .output()
-                .unwrap();
-            let state = String::from_utf8_lossy(&state.stdout);
-            state.trim().is_empty() || state.trim().starts_with('Z')
-        });
-    }
+    let trace = repo.root_path().join(".git/wt/logs/trace.jsonl");
+    let received = format!("Foreground signal received:{}", nix::libc::SIGINT);
+    crate::common::wait_for("wt to receive SIGINT", || {
+        std::fs::read_to_string(&trace).is_ok_and(|records| records.contains(&received))
+    });
     assert!(barriers.join("c-scan-blocked").exists());
     assert!(barriers.join("a-held-ready").exists());
     assert!(!barriers.join("a-held-finished").exists());
@@ -2671,8 +2614,8 @@ esac
     );
 }
 
-/// Rendering retains an earlier ordinary failure even when an already-running
-/// sibling later interrupts the operation and determines the native exit status.
+/// Rendering retains an earlier ordinary failure even when wt receives a signal
+/// while a sibling's hook still runs, which determines the native exit status.
 #[cfg(unix)]
 #[rstest]
 #[case::ordinary(false)]
@@ -2711,8 +2654,7 @@ elif branch == 'b':
     (directory / 'b-one-ready').touch()
     wait('release-b')
     if sys.argv[4] == 'interrupt':
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-        os.kill(os.getpid(), signal.SIGINT)
+        os.kill(os.getppid(), signal.SIGINT)
 "#,
     )
     .unwrap();
@@ -2766,17 +2708,11 @@ elif branch == 'b':
     assert!(failed.exists());
 }
 
-/// An accepted captured Git interrupt cancels the operation even when an
-/// earlier hook failure owns its diagnostic. Ordinary Git failures do not.
+/// An earlier hook failure owns the diagnostic and exit status when a Git
+/// command of a removal already running then fails too.
 #[cfg(unix)]
 #[rstest]
-#[case::ordinary(false)]
-#[case::native_interrupt(true)]
-fn test_prune_preserves_prior_failure_after_captured_git_error(
-    mut repo: TestRepo,
-    #[case] interrupt: bool,
-) {
-    use std::os::unix::process::ExitStatusExt;
+fn test_prune_preserves_prior_failure_after_captured_git_error(mut repo: TestRepo) {
     use worktrunk::trace::{TraceEntryKind, parse_lines};
 
     repo.commit("initial");
@@ -2788,7 +2724,7 @@ fn test_prune_preserves_prior_failure_after_captured_git_error(
     let worker = repo.home_path().join("worker.py");
     std::fs::write(
         &worker,
-        r#"import os, pathlib, signal, sys, time
+        r#"import pathlib, sys, time
 branch, role, directory = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
 def wait(name):
     deadline = time.monotonic() + 15
@@ -2799,9 +2735,6 @@ def wait(name):
 if role == 'delete':
     (directory / 'b-at-delete').touch()
     wait('release-b')
-    if sys.argv[4] == 'interrupt':
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-        os.kill(os.getpid(), signal.SIGINT)
     sys.exit(7)
 elif branch == 'a':
     wait('b-at-delete')
@@ -2812,7 +2745,6 @@ elif branch == 'a':
     .unwrap();
     let worker = shell_escape::unix::escape(worker.to_string_lossy());
     let barriers_arg = shell_escape::unix::escape(barriers.to_string_lossy());
-    let mode = if interrupt { "interrupt" } else { "ordinary" };
     repo.write_test_config(&format!(
         r#"pre-remove = """exec python3 {worker} {{{{ branch }}}} hook {barriers_arg}""""#
     ));
@@ -2821,7 +2753,7 @@ elif branch == 'a':
     write_prune_git_wrapper(
         &wrapper,
         &which::which("git").unwrap(),
-        &format!("if has_delete b; then exec python3 {worker} b delete {barriers_arg} {mode}; fi"),
+        &format!("if has_delete b; then exec python3 {worker} b delete {barriers_arg}; fi"),
     );
     let mut cmd = repo.wt_command();
     prepend_path(&mut cmd, &wrapper);
@@ -2843,15 +2775,7 @@ elif branch == 'a':
     assert!(barriers.join("b-at-delete").exists());
     std::fs::write(barriers.join("release-b"), "").unwrap();
     let output = job.output();
-    if interrupt {
-        assert_eq!(
-            output.status.signal(),
-            Some(nix::libc::SIGINT),
-            "{output:?}"
-        );
-    } else {
-        assert_eq!(output.status.code(), Some(4), "{output:?}");
-    }
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr)
         .ansi_strip()
         .into_owned();
@@ -2872,22 +2796,17 @@ enum SerializedDeleteFailure {
     Moved,
     Locked,
     ClassificationError,
-    MutationInterrupt,
-    ClassificationInterrupt,
 }
 
 /// All worktrees stage and clean up while the first CAS is blocked. Waiting
-/// deletions never overlap, and one candidate's ordinary failure does not
-/// strand already-waiting peers. Interrupts stop every later Git mutation,
-/// including when interruption happens while classifying the first failure.
+/// deletions never overlap, and one candidate's failure does not strand
+/// already-waiting peers.
 #[cfg(unix)]
 #[rstest]
 #[case::deleted(SerializedDeleteFailure::None)]
 #[case::moved(SerializedDeleteFailure::Moved)]
 #[case::locked(SerializedDeleteFailure::Locked)]
 #[case::classification_error(SerializedDeleteFailure::ClassificationError)]
-#[case::mutation_interrupt(SerializedDeleteFailure::MutationInterrupt)]
-#[case::classification_interrupt(SerializedDeleteFailure::ClassificationInterrupt)]
 fn test_prune_serializes_safe_deletions(
     mut repo: TestRepo,
     #[case] failure: SerializedDeleteFailure,
@@ -2925,17 +2844,11 @@ fn test_prune_serializes_safe_deletions(
 if [ "$1 $2 $3 $4" = 'show-ref --verify --hash --' ] &&
    [ -f "$WORKTRUNK_TEST_CAS_BARRIERS/locked-ref" ] &&
    [ "$5" = "$(cat "$WORKTRUNK_TEST_CAS_BARRIERS/locked-ref")" ]; then
-  case "$WORKTRUNK_TEST_CAS_FAILURE" in
-    classification-error)
-      touch "$WORKTRUNK_TEST_CAS_BARRIERS/classification-error"
-      printf 'classification unavailable\n' >&2
-      exit 128
-      ;;
-    classification-interrupt)
-      touch "$WORKTRUNK_TEST_CAS_BARRIERS/classification-interrupt"
-      kill -INT $$
-      ;;
-  esac
+  if [ "$WORKTRUNK_TEST_CAS_FAILURE" = classification-error ]; then
+    touch "$WORKTRUNK_TEST_CAS_BARRIERS/classification-error"
+    printf 'classification unavailable\n' >&2
+    exit 128
+  fi
 fi
 if [ "$1 $2" = 'update-ref -d' ] &&
    mkdir "$WORKTRUNK_TEST_CAS_BARRIERS/first" 2>/dev/null; then
@@ -2953,15 +2866,11 @@ if [ "$1 $2" = 'update-ref -d' ] &&
     moved)
       {real} update-ref "$3" "$WORKTRUNK_TEST_CAS_ADVANCE" || exit 2
       ;;
-    locked|classification-error|classification-interrupt)
+    locked|classification-error)
       printf '%s\n' "$3" > "$WORKTRUNK_TEST_CAS_BARRIERS/locked-ref"
       lock="$WORKTRUNK_TEST_CAS_COMMON/$3.lock"
       mkdir -p "${{lock%/*}}"
       printf 'external writer\n' > "$lock"
-      ;;
-    mutation-interrupt)
-      touch "$WORKTRUNK_TEST_CAS_BARRIERS/mutation-interrupt"
-      kill -INT $$
       ;;
   esac
 fi
@@ -2973,14 +2882,7 @@ fi
         SerializedDeleteFailure::Moved => "moved",
         SerializedDeleteFailure::Locked => "locked",
         SerializedDeleteFailure::ClassificationError => "classification-error",
-        SerializedDeleteFailure::MutationInterrupt => "mutation-interrupt",
-        SerializedDeleteFailure::ClassificationInterrupt => "classification-interrupt",
     };
-    let interrupted = matches!(
-        failure,
-        SerializedDeleteFailure::MutationInterrupt
-            | SerializedDeleteFailure::ClassificationInterrupt
-    );
     let mut cmd = repo.wt_command();
     prepend_path(&mut cmd, &wrapper);
     let mut child = cmd
@@ -3050,7 +2952,7 @@ fi
         "{stderr}"
     );
     let calls = prune_delete_calls(&wrapper);
-    assert_eq!(calls.len(), if interrupted { 1 } else { 8 }, "{stderr}");
+    assert_eq!(calls.len(), 8, "{stderr}");
     let first_ref = std::fs::read_to_string(barriers.join("first-ref")).unwrap();
     let mut attempted = std::collections::HashSet::new();
     for call in calls {
@@ -3070,8 +2972,7 @@ fi
             .args(["rev-parse", "--verify", &reference])
             .run()
             .unwrap();
-        let retained = interrupted
-            || (failure != SerializedDeleteFailure::None && reference == first_ref.trim());
+        let retained = failure != SerializedDeleteFailure::None && reference == first_ref.trim();
         assert_eq!(result.status.success(), retained, "{name}: {stderr}");
         if retained {
             assert_eq!(
@@ -3084,14 +2985,7 @@ fi
             );
         }
     }
-    if interrupted {
-        assert_eq!(
-            crate::common::shell_exit_code(&output.status),
-            Some(130),
-            "{stderr}"
-        );
-        assert!(barriers.join(mode).exists());
-    } else if failure == SerializedDeleteFailure::Moved {
+    if failure == SerializedDeleteFailure::Moved {
         assert!(stderr.contains("moved during deletion"), "{stderr}");
     } else if failure != SerializedDeleteFailure::None {
         assert!(stderr.contains(".lock"), "{stderr}");
@@ -3317,7 +3211,6 @@ fn write_failing_branch_delete_wrapper(dir: &std::path::Path, real_git: &std::pa
         &format!(
             r#"
 if has_delete "$WT_TEST_FAIL_DELETE_BRANCH"; then
-  [ -z "$WORKTRUNK_TEST_FAIL_DELETE_INTERRUPT" ] || kill -INT "$$"
   if [ -n "$WORKTRUNK_TEST_FAIL_DELETE_REPLACEMENT_SHA" ]; then
     {real} update-ref "refs/heads/$WT_TEST_FAIL_DELETE_BRANCH" "$WORKTRUNK_TEST_FAIL_DELETE_REPLACEMENT_SHA" || exit 2
   else

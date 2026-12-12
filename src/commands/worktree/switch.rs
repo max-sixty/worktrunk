@@ -20,9 +20,9 @@ use worktrunk::config::{
 };
 use worktrunk::git::remote_ref::{self, RemoteRefInfo, parse_ref_url};
 use worktrunk::git::{
-    ErrorCategory, ErrorExt, ForgeKind, GitError, GitRemoteUrl, RefType, Repository,
-    ResolvedWorktree, Selector, SwitchSuggestionCtx, WorktreeId, add_hook_retry_hint,
-    branch_tracks_ref, current_or_recover, resolve_input_path,
+    ErrorCategory, ForgeKind, GitError, GitRemoteUrl, RefType, Repository, ResolvedWorktree,
+    Selector, SwitchSuggestionCtx, WorktreeId, add_hook_retry_hint, branch_tracks_ref,
+    current_or_recover, resolve_input_path,
 };
 use worktrunk::path::{canonicalize_with_parents, format_path_for_display};
 use worktrunk::shell_exec::{ShellEscapeMode, shell_cwd};
@@ -284,7 +284,7 @@ fn choose_pr_forge(repo: &Repository) -> anyhow::Result<ForgeKind> {
         return Ok(ForgeKind::GitHub);
     };
 
-    if remote_ref::gitea::is_authed_for(&host)? && !remote_ref::github::is_authed_for(&host) {
+    if remote_ref::gitea::is_authed_for(&host) && !remote_ref::github::is_authed_for(&host) {
         Ok(ForgeKind::Gitea)
     } else {
         Ok(ForgeKind::GitHub)
@@ -1544,7 +1544,6 @@ fn detect_branch_namespace_conflict(repo: &Repository, branch: &str) -> Option<S
 }
 
 /// Classify a failed `git worktree add` before inspecting any further Git state.
-/// Interruptions retain their native error beneath a single-line context.
 /// Ordinary failures identify namespace conflicts or render the command output.
 ///
 /// Regular branch creation inspects whether the failed add left its `-b` branch
@@ -1556,9 +1555,6 @@ fn worktree_creation_error(
     base_branch: Option<String>,
     inspect_leftover: bool,
 ) -> anyhow::Error {
-    if err.interrupt_signal().is_some() {
-        return err.context("Worktree creation interrupted");
-    }
     // Git stores refs as paths, so `release` and `release/2026.4` cannot coexist.
     if let Some(conflicting) = detect_branch_namespace_conflict(repo, &branch) {
         return GitError::BranchNamespaceConflict {
@@ -2109,18 +2105,13 @@ impl SwitchPipeline<'_> {
             // --execute, show hints only — don't interrupt with a prompt. Skip when
             // change_dir is false (the user opted out of cd, so shell integration
             // is irrelevant) and on the picker path (no `binary_name`).
-            // Best-effort: don't fail the switch if the offer fails, but stop on
-            // cancellation.
+            // Best-effort: don't fail the switch if the offer fails.
             if let Some(binary_name) = shell_integration_binary
                 && change_dir
                 && !is_shell_integration_active()
             {
                 let skip_prompt = execute.is_some();
-                if let Err(err) = prompt_shell_integration(repo, config, binary_name, skip_prompt)
-                    && err.interrupt_signal().is_some()
-                {
-                    return Err(err);
-                }
+                let _ = prompt_shell_integration(repo, config, binary_name, skip_prompt);
             }
 
             // Build template vars for base/target context (used by both hooks and

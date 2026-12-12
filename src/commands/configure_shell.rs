@@ -362,7 +362,7 @@ pub fn handle_configure_shell(
     skip_confirmation: bool,
     dry_run: bool,
     cmd: String,
-) -> Result<ScanResult, ShellConfigError> {
+) -> Result<ScanResult, String> {
     shell::validate_shell_command_name(&cmd)?;
 
     // First, do a dry-run to see what would be changed
@@ -415,7 +415,7 @@ pub fn handle_configure_shell(
             prompt,
         )?
     {
-        return Err("Cancelled by user".to_string().into());
+        return Err("Cancelled by user".to_string());
     }
 
     apply_confirmed_shell_config(preview, shell_filter, &cmd)
@@ -436,7 +436,7 @@ pub(crate) fn apply_confirmed_shell_config(
     mut preview: ScanResult,
     shell_filter: Option<Shell>,
     cmd: &str,
-) -> Result<ScanResult, ShellConfigError> {
+) -> Result<ScanResult, String> {
     if !install_changes_needed(&preview) {
         preview.legacy_cleanups = collect_legacy_cleanups(&preview.configured, cmd, false);
         return Ok(preview);
@@ -520,62 +520,18 @@ fn should_auto_configure_powershell() -> bool {
     }
 }
 
-/// Why a shell config scan or edit failed. A cancelled PowerShell profile
-/// query stays typed, so a consumer that treats ordinary failures as "not
-/// configured" still stops the command instead of moving on to its next step.
-#[derive(Debug)]
-pub enum ShellConfigError {
-    /// The profile query was cancelled by this signal.
-    Interrupted(i32),
-    Failed(String),
-}
-
-impl ShellConfigError {
-    fn config_paths(shell: Shell, error: std::io::Error) -> Self {
-        match shell::profile_query_interruption(&error) {
-            Some(signal) => Self::Interrupted(signal),
-            None => Self::Failed(format!("Failed to get config paths for {shell}: {error}")),
-        }
-    }
-
-    /// Prefix an ordinary failure with `context`; a cancellation stays typed.
-    pub(crate) fn context(self, context: &str) -> anyhow::Error {
-        match self {
-            Self::Failed(message) => anyhow::anyhow!("{context}: {message}"),
-            interrupted => interrupted.into(),
-        }
-    }
-}
-
-impl From<String> for ShellConfigError {
-    fn from(message: String) -> Self {
-        Self::Failed(message)
-    }
-}
-
-impl From<ShellConfigError> for anyhow::Error {
-    fn from(error: ShellConfigError) -> Self {
-        match error {
-            ShellConfigError::Interrupted(signal) => {
-                worktrunk::git::WorktrunkError::Interrupted { signal, hint: None }.into()
-            }
-            ShellConfigError::Failed(message) => anyhow::anyhow!(message),
-        }
-    }
-}
-
 /// Read or apply shell integration files. Completion planning belongs to the
 /// installation flow so a completion error cannot hide integration status.
 pub fn scan_shell_configs(
     shell_filter: Option<Shell>,
     dry_run: bool,
     cmd: &str,
-) -> Result<ScanResult, ShellConfigError> {
+) -> Result<ScanResult, String> {
     scan_shell_configs_inner(shell_filter, dry_run, cmd, false)
 }
 
 /// Preview an install while retaining rc-file failures so other shells can be offered.
-pub(crate) fn preview_shell_configs_for_install(cmd: &str) -> Result<ScanResult, ShellConfigError> {
+pub(crate) fn preview_shell_configs_for_install(cmd: &str) -> Result<ScanResult, String> {
     scan_shell_configs_inner(None, true, cmd, true)
 }
 
@@ -584,7 +540,7 @@ fn scan_shell_configs_inner(
     dry_run: bool,
     cmd: &str,
     continue_on_error: bool,
-) -> Result<ScanResult, ShellConfigError> {
+) -> Result<ScanResult, String> {
     shell::validate_shell_command_name(cmd)?;
 
     // Iterate every supported shell. Shells the user doesn't have are filtered
@@ -611,7 +567,7 @@ fn scan_shell_configs_inner(
     for shell in shells {
         let paths = shell
             .config_paths(cmd)
-            .map_err(|e| ShellConfigError::config_paths(shell, e))?;
+            .map_err(|e| format!("Failed to get config paths for {shell}: {e}"))?;
 
         // Find the first existing config file
         let target_path = paths.iter().find(|p| p.exists());
@@ -669,7 +625,7 @@ fn scan_shell_configs_inner(
                     Err(e) => {
                         let message = format!("Failed to configure {shell}: {e}");
                         if !continue_on_error {
-                            return Err(message.into());
+                            return Err(message);
                         }
                         failures.push(message);
                     }
@@ -1318,7 +1274,7 @@ pub fn handle_unconfigure_shell(
     shell_filter: Option<Shell>,
     skip_confirmation: bool,
     dry_run: bool,
-) -> Result<UninstallScanResult, ShellConfigError> {
+) -> Result<UninstallScanResult, String> {
     let preview = scan_for_uninstall(shell_filter)?;
 
     // If nothing to do, return early
@@ -1344,12 +1300,12 @@ pub fn handle_unconfigure_shell(
     if !skip_confirmation
         && !prompt_for_uninstall_confirmation(&preview.results, &preview.completion_results)?
     {
-        return Err("Cancelled by user".to_string().into());
+        return Err("Cancelled by user".to_string());
     }
 
     // User confirmed (or --yes flag was used), so apply exactly the paths and
     // rc-line multiplicities represented by the preview above.
-    Ok(preview.apply()?)
+    preview.apply()
 }
 
 /// Uninstall scans the shell-owned directories and removes every worktrunk-managed
@@ -1361,9 +1317,7 @@ pub fn handle_unconfigure_shell(
 /// completion header for `completions/`). For Bash/Zsh/PowerShell (line-based),
 /// it scans the rc/profile files and uses `is_shell_integration_line_for_uninstall_any_cmd`.
 /// No `--cmd` is needed because the marker is the content, not the file name.
-fn scan_for_uninstall(
-    shell_filter: Option<Shell>,
-) -> Result<UninstallScanResult, ShellConfigError> {
+fn scan_for_uninstall(shell_filter: Option<Shell>) -> Result<UninstallScanResult, String> {
     // For uninstall, scan every shell (Shell::all includes PowerShell) to clean
     // up any existing profiles.
     let default_shells = Shell::all();
@@ -1444,8 +1398,7 @@ fn scan_for_uninstall(
             }
 
             Shell::Bash | Shell::Zsh | Shell::PowerShell => {
-                let paths = shell::line_based_config_paths(shell, &home)
-                    .map_err(|e| ShellConfigError::config_paths(shell, e))?;
+                let paths = shell::line_based_config_paths(shell, &home);
                 let mut found = false;
 
                 for path in &paths {
@@ -1768,16 +1721,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_shell_config_error_config_paths_ordinary_failure() {
-        let error = ShellConfigError::config_paths(Shell::Bash, std::io::Error::other("no home"));
-        assert!(
-            matches!(&error, ShellConfigError::Failed(message)
-                if message == "Failed to get config paths for bash: no home"),
-            "{error:?}"
-        );
-    }
-
-    #[test]
     fn test_config_action_description() {
         assert_eq!(ConfigAction::Added.description(), "Added");
         assert_eq!(
@@ -1961,16 +1904,8 @@ mod tests {
         // Fish and Nushell are configured via wrapper files, not line-based rc
         // edits, so the line-based path list is empty for them.
         let home = Path::new("/home/user");
-        assert!(
-            shell::line_based_config_paths(Shell::Fish, home)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            shell::line_based_config_paths(Shell::Nushell, home)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(shell::line_based_config_paths(Shell::Fish, home).is_empty());
+        assert!(shell::line_based_config_paths(Shell::Nushell, home).is_empty());
     }
 
     #[test]

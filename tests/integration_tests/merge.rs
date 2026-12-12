@@ -4355,32 +4355,6 @@ command = "cat >/dev/null; echo 'simulated LLM failure' >&2 && exit 1"
     );
 }
 
-/// A message generator that SIGTERM terminates cancels the command, exiting
-/// 128 + the signal, as any foreground child Ctrl-C or SIGTERM ends does.
-#[rstest]
-#[cfg(unix)]
-fn test_step_squash_dry_run_llm_terminated(repo_with_multi_commit_feature: TestRepo) {
-    let repo = repo_with_multi_commit_feature;
-    let feature_wt = repo.worktree_path("feature");
-    let worktrunk_config = r#"
-[commit.generation]
-command = "cat >/dev/null; kill -TERM $$"
-"#;
-    fs::write(repo.test_config_path(), worktrunk_config).unwrap();
-
-    let output = make_snapshot_cmd(&repo, "step", &["squash", "--dry-run"], Some(feature_wt))
-        .output()
-        .expect("wt step squash --dry-run failed to spawn");
-    // wt dies by the signal itself, so an enclosing wt stops its pipeline too.
-    use std::os::unix::process::ExitStatusExt;
-    assert_eq!(
-        output.status.signal(),
-        Some(nix::libc::SIGTERM),
-        "stderr:\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-}
-
 // =============================================================================
 // --branch (commit another worktree) tests
 // =============================================================================
@@ -4658,6 +4632,30 @@ fn stop_feature_mid_merge(repo: &mut TestRepo) -> PathBuf {
     );
 
     feature_wt
+}
+
+/// Git says how to go on when it stops at a conflict, but not when a signal ends
+/// it partway, so wt names the way out of the rebase left in progress.
+#[rstest]
+#[cfg(unix)]
+fn test_step_rebase_killed_partway(mut repo: TestRepo) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let feature_wt = feature_conflicting_with_main(&mut repo);
+    // Git runs this hook after moving onto the target, before the first pick.
+    let hooks = repo.home_path().join("git-hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(&hook, "#!/bin/sh\nkill -KILL $PPID\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    repo.run_git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["rebase", "main"],
+        Some(&feature_wt)
+    ));
 }
 
 /// Mid-rebase, HEAD is detached on a linear extension of the target, so the

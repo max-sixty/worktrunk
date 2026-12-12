@@ -519,7 +519,6 @@ static GIT_COMMON_DIR_CACHE: LazyLock<DashMap<PathBuf, PathBuf>> = LazyLock::new
 /// [`Repository::prune_worktree_entry`] and [`Repository::remove_worktree`]
 /// take its write side. The branch deletion coordinator serializes safe ref
 /// mutations, which contend on Git's packed-refs lock even for different branches.
-/// Its interruption state lasts for this process's CLI invocation.
 ///
 /// Registry guards are non-reentrant: a guarded operation must not call another
 /// registry accessor. In `wt step prune`, the command's `output_lock` precedes

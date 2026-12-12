@@ -7,18 +7,16 @@
 //!
 //! A failed deletion returns `false` only when a fresh exact ref read confirms
 //! a different live SHA. Missing, unchanged or unreadable refs keep the original
-//! Git error. Ordinary failures affect only their caller. An interruption in
-//! either the mutation or its failure classification is latched before releasing
-//! the mutex, so waiting and later calls cannot mutate after cancellation. The
-//! repository's process-wide coordinator lives for one CLI invocation.
+//! Git error, and a failure affects only its caller. Once wt has received a
+//! signal that cancels the command, waiting and later calls delete nothing.
 
 use std::sync::Mutex;
 
-use super::{ErrorExt, Repository, WorktrunkError};
+use super::Repository;
 
 #[derive(Debug, Default)]
 pub(super) struct RefDeletionCoordinator {
-    interrupted: Mutex<Option<i32>>,
+    serialized: Mutex<()>,
 }
 
 impl RefDeletionCoordinator {
@@ -30,38 +28,26 @@ impl RefDeletionCoordinator {
         expected_sha: &str,
     ) -> anyhow::Result<bool> {
         tracing::debug!(ref_name, "Waiting for safe branch deletion");
-        let mut interrupted = self
-            .interrupted
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Branch deletion coordinator stopped"))?;
-        if let Some(signal) = *interrupted {
-            return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
-        }
+        // The guard protects (), so poison cannot corrupt shared data.
+        let _serialized = self.serialized.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(unix)]
+        crate::signal_forwarder::check_cancelled()?;
 
-        let result = match repo.run_command(&["update-ref", "-d", ref_name, expected_sha]) {
-            Ok(_) => Ok(true),
-            Err(error) if error.interrupt_signal().is_some() => Err(error),
-            Err(error) => {
+        repo.run_command(&["update-ref", "-d", ref_name, expected_sha])
+            .map(|_| true)
+            .or_else(|error| {
                 match repo.run_command(&["show-ref", "--verify", "--hash", "--", ref_name]) {
                     Ok(live_sha) if live_sha.trim() != expected_sha => Ok(false),
-                    Err(read_error) if read_error.interrupt_signal().is_some() => Err(read_error),
                     _ => Err(error),
                 }
-            }
-        };
-        if let Err(error) = &result
-            && let Some(signal) = error.interrupt_signal()
-        {
-            *interrupted = Some(signal);
-            return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
-        }
-        result
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::ErrorExt;
     use crate::testing::TestRepo;
 
     /// A packed ref with an advanced loose override must retain its new commit.
@@ -154,26 +140,5 @@ mod tests {
                     .is_err()
             );
         }
-    }
-
-    #[test]
-    fn cancellation_prevents_later_calls_from_mutating_refs() {
-        let test = TestRepo::with_initial_commit();
-        test.run_git(&["branch", "candidate"]);
-        let sha = test.git_output(&["rev-parse", "candidate"]);
-        let repo = Repository::at(test.root_path()).unwrap();
-        *repo.branch_deletions().interrupted.lock().unwrap() = Some(2);
-        // A fresh repository shares the same command-lifetime cancellation.
-        let fresh = Repository::at(test.root_path()).unwrap();
-        for repo in [&repo, &fresh] {
-            let error = repo
-                .branch_deletions()
-                .delete(repo, "refs/heads/candidate", &sha)
-                .unwrap_err()
-                .context("branch removal");
-            assert_eq!(error.interrupt_signal(), Some(2));
-            assert_eq!(error.exit_status(), 130);
-        }
-        assert_eq!(test.git_output(&["rev-parse", "candidate"]), sha);
     }
 }

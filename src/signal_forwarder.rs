@@ -1,19 +1,35 @@
-//! Foreground commands share the caller's Unix job group, independently of stdin.
+//! Signals wt receives while its foreground children run, and the cancellation
+//! they cause.
 //!
-//! The terminal delivers Ctrl-C and Ctrl-Z to the whole job, so wt and its
-//! child both receive the key. Like make or cargo, and unlike a shell's
+//! Foreground commands share the caller's Unix job group, independently of
+//! stdin. The terminal delivers Ctrl-C and Ctrl-Z to the whole job, so wt and
+//! its child both receive the key. Like make or cargo, and unlike a shell's
 //! wait-and-cooperative-exit, wt treats its own receipt of SIGINT while a
 //! child runs as cancellation: the child handles the key its own way and is
 //! never signalled for it, but once it exits the command starts nothing more
-//! and exits interrupted, whatever status the child chose. Receipt is the
-//! evidence; a numeric exit status such as 130 never is. A child the command
-//! hands the terminal to ([`TerminalInterrupt::ChildInput`]: a pager, an
-//! `--execute` program, a custom subcommand, an alias's last serial step) owns
-//! the key as input instead, and its exit status stands. SIGTERM addressed to
-//! wt cancels its command and is forwarded to live direct children by PID;
-//! SharedChild serializes those deliveries with reaping. No caller group is killed.
-//! A group-wide TERM may also reach a child through this PID forwarding;
-//! repeated TERM deliveries never trigger escalation here.
+//! and exits interrupted, whatever status the child chose. SIGTERM addressed
+//! to wt cancels its command and is forwarded to live direct children by PID;
+//! SharedChild serializes those deliveries with reaping. No caller group is
+//! killed. A group-wide TERM may also reach a child through this PID
+//! forwarding; repeated TERM deliveries never trigger escalation here.
+//!
+//! Only a signal wt receives cancels. A child that a signal ended while wt
+//! received none has failed, like a child that exited nonzero, because that
+//! signal was addressed to the child.
+//!
+//! With no foreground child running, both signals keep their native default
+//! and end wt at once. That covers captured children, such as every Git
+//! command whose output wt reads, and the gaps between pipeline steps, so code
+//! that handles a captured child's failure has no cancellation to check for.
+//! The error of a foreground child carries the signal wt received while it ran
+//! ([`interrupt_signal`](crate::git::ErrorExt::interrupt_signal)), and a loop
+//! that continues past failures checks it before its next step.
+//!
+//! A child the command hands the terminal to
+//! ([`TerminalInterrupt::ChildInput`]: a pager, an `--execute` program, a
+//! custom subcommand, an alias's last serial step) owns the key as input, and
+//! its exit status stands.
+//!
 //! The process owner receives signals and performs foreground admission and
 //! retirement on the same thread, so a handler cannot lag behind a spawn on a
 //! different thread.
@@ -22,18 +38,17 @@
 //! Spawn return commits admission. Startup cancellation retires an uncommitted
 //! child with TERM; its cleanup is best effort, while admitted children finish
 //! native-key cleanup. TERM is cooperative, with no escalation.
-//! Ignored inherited dispositions stay ignored. Outside active commands, signal
-//! handlers retain native default behavior, including between pipeline steps.
-//! A confirmed INT/TERM child exit wakes all current foreground scopes, so
-//! parallel output waits also stop. Execution leases end with direct waits;
-//! output observers remain through EOF and keep reading the scope's latched
-//! SIGINT flag, so a key received at any point stops the remaining drain.
-//! A command-operation guard retains cancellation across gaps between foreground
-//! scopes without disabling idle native defaults. New scopes share that operation's
-//! latch; dropping the guard makes the next operation independent.
+//! Ignored inherited dispositions stay ignored.
+//!
+//! Execution leases end with direct waits; output observers remain through EOF
+//! and keep reading the command's flags, so a key received at any point stops
+//! the remaining drain. [`CommandOperation`] owns those flags, so cancellation
+//! outlives the scope that received the signal and every later or parallel
+//! scope of the command sees it. Dropping the guard makes the next operation
+//! independent.
 
 use crate::shell_exec::TerminalInterrupt;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 
@@ -48,80 +63,27 @@ struct Activity {
     count: usize,
     idle: Arc<AtomicBool>,
     watched: Vec<i32>,
-    scopes: Vec<Weak<Interruption>>,
-    operation: Weak<OperationCancellation>,
-}
-
-// A typed child interruption cancels the current foreground operation,
-// including parallel scopes whose direct children have already finished.
-// Weak observers neither retain completed scopes nor carry cancellation into
-// a later operation. Callbacks only wake waiters; they never run under Activity.
-struct Interruption {
-    signal: Arc<AtomicI32>,
-    admission: AtomicI32,
-    wake: OnceLock<Arc<dyn Fn() + Send + Sync>>,
-}
-
-impl Interruption {
-    fn signal(&self) -> Option<i32> {
-        match self.signal.load(Ordering::SeqCst) {
-            0 => None,
-            signal => Some(signal),
-        }
-    }
-}
-
-/// Publish a typed interruption accepted by the foreground command.
-/// Capture callers use this when propagating cancellation, so aggregating
-/// concurrent errors cannot discard cancellation behind an earlier diagnostic.
-pub fn cancel_foreground(signal: i32) {
-    let Some(Ok(state)) = ACTIVITY.get() else {
-        return;
-    };
-    let scopes: Vec<_> = {
-        let mut activity = state.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(operation) = activity.operation.upgrade() {
-            let _ =
-                operation
-                    .signal
-                    .compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
-        }
-        activity.scopes.retain(|scope| scope.strong_count() != 0);
-        let scopes: Vec<_> = activity.scopes.iter().filter_map(Weak::upgrade).collect();
-        for scope in &scopes {
-            let _ = scope
-                .signal
-                .compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
-        }
-        scopes
-    };
-    for scope in scopes {
-        if let Some(wake) = scope.wake.get() {
-            wake();
-        }
-    }
+    operation: Weak<Cancellation>,
 }
 
 static ACTIVITY: OnceLock<Result<Mutex<Activity>, String>> = OnceLock::new();
 
+/// The signals wt received that cancel a command. Signal handlers set the
+/// flags, so they hold whatever the children did with the same signals.
 #[derive(Default)]
-struct OperationCancellation {
-    signal: Arc<AtomicI32>,
+struct Cancellation {
     terminated: Arc<AtomicBool>,
-    /// Terminal SIGINT wt received while a [`TerminalInterrupt::Cancels`]
-    /// scope ran. Those scopes register this flag; handoff scopes do not.
+    /// SIGINT received while a [`TerminalInterrupt::Cancels`] scope ran, or
+    /// before a [`TerminalInterrupt::ChildInput`] scope started its child.
     interrupted: Arc<AtomicBool>,
 }
 
-impl OperationCancellation {
+impl Cancellation {
     fn signal(&self) -> Option<i32> {
         if self.terminated.load(Ordering::SeqCst) {
             Some(SIGTERM)
         } else {
-            match self.signal.load(Ordering::SeqCst) {
-                0 => self.interrupted.load(Ordering::SeqCst).then_some(SIGINT),
-                signal => Some(signal),
-            }
+            self.interrupted.load(Ordering::SeqCst).then_some(SIGINT)
         }
     }
 }
@@ -130,7 +92,7 @@ impl OperationCancellation {
 /// This guard holds no execution lease: idle terminal signals keep native defaults.
 pub struct CommandOperation {
     state: &'static Mutex<Activity>,
-    cancellation: Arc<OperationCancellation>,
+    cancellation: Arc<Cancellation>,
     _registration: Registration,
 }
 
@@ -143,7 +105,7 @@ impl CommandOperation {
                 "a command operation is already active",
             ));
         }
-        let cancellation = Arc::new(OperationCancellation::default());
+        let cancellation = Arc::new(Cancellation::default());
         let mut registration = Registration(Vec::new());
         if activity.watched.contains(&SIGTERM) {
             registration.0.push(signal_hook::flag::register(
@@ -170,6 +132,14 @@ impl Drop for CommandOperation {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .operation = Weak::new();
+    }
+}
+
+/// Refuses the current command's next step once wt has received a signal.
+pub fn check_cancelled() -> Result<(), crate::git::WorktrunkError> {
+    match operation_interrupt_signal() {
+        Some(signal) => Err(crate::git::WorktrunkError::Interrupted { signal }),
+        None => Ok(()),
     }
 }
 
@@ -208,7 +178,6 @@ impl Lease {
                     count: 0,
                     idle,
                     watched,
-                    scopes: Vec::new(),
                     operation: Weak::new(),
                 }))
             })
@@ -257,19 +226,18 @@ impl Drop for Registration {
 pub struct ForegroundSignals {
     signals: Signals,
     admission: Admission,
-    terminal_interrupt: TerminalInterrupt,
     lease: Lease,
     registration: Registration,
 }
 
 #[derive(Clone)]
 struct Admission {
-    terminated: Arc<AtomicBool>,
-    /// SIGINT received since install. A `Cancels` scope shares the operation's
-    /// flag and keeps observing it while children run; a `ChildInput` scope
-    /// consults its own flag only until spawn commits admission.
+    /// The command's flags, or this scope's own outside a [`CommandOperation`].
+    cancellation: Arc<Cancellation>,
+    /// SIGINT received since install. A `Cancels` scope registers the
+    /// cancellation's own flag; a `ChildInput` scope registers a separate one,
+    /// which cancels the command only until its child has started.
     interrupted: Arc<AtomicBool>,
-    scope: Arc<Interruption>,
 }
 
 /// Physical child status and independent foreground cancellation.
@@ -286,33 +254,19 @@ impl ForegroundSignals {
         // existing leases intact. Recover as the other Activity owners do.
         let mut activity = state.lock().unwrap_or_else(|error| error.into_inner());
         let operation = activity.operation.upgrade();
-        let scope = Arc::new(Interruption {
-            signal: operation
-                .as_ref()
-                .map(|operation| operation.signal.clone())
-                .unwrap_or_default(),
-            admission: AtomicI32::new(0),
-            wake: OnceLock::new(),
-        });
-        let watched = &activity.watched;
-        let terminated = operation
-            .as_ref()
-            .map(|operation| operation.terminated.clone())
-            .unwrap_or_default();
-        let interrupted = match (&operation, terminal_interrupt) {
-            (Some(operation), TerminalInterrupt::Cancels) => operation.interrupted.clone(),
-            _ => Arc::default(),
+        // CommandOperation already registered its TERM flag.
+        let term_registered = operation.is_some();
+        let cancellation = operation.unwrap_or_default();
+        let interrupted = match terminal_interrupt {
+            TerminalInterrupt::Cancels => cancellation.interrupted.clone(),
+            TerminalInterrupt::ChildInput => Arc::default(),
         };
         let mut registration = Registration(Vec::new());
-        for &signal in watched {
-            if signal == SIGTERM && operation.is_some() {
-                // CommandOperation already registered this shared TERM flag.
-                continue;
-            }
-            let flag = if signal == SIGTERM {
-                terminated.clone()
-            } else {
-                interrupted.clone()
+        for &signal in &activity.watched {
+            let flag = match signal {
+                SIGTERM if term_registered => continue,
+                SIGTERM => cancellation.terminated.clone(),
+                _ => interrupted.clone(),
             };
             registration
                 .0
@@ -321,23 +275,19 @@ impl ForegroundSignals {
         // signal-hook creates its wake socket pair internally, with the same
         // macOS close-on-exec window as our own output sockets.
         let signals = crate::shell_exec::with_process_creation_guard(|| {
-            Signals::new(watched.iter().copied())
+            Signals::new(activity.watched.iter().copied())
         })?;
         // Admit only after handlers are ready. Before this point an idle job
         // keeps its native default, and an overlapping job latches startup keys.
-        activity.scopes.retain(|scope| scope.strong_count() != 0);
-        activity.scopes.push(Arc::downgrade(&scope));
         activity.count += 1;
         activity.idle.store(false, Ordering::SeqCst);
         drop(activity);
         Ok(Self {
             signals,
             admission: Admission {
-                terminated,
+                cancellation,
                 interrupted,
-                scope,
             },
-            terminal_interrupt,
             registration,
             lease: Lease(state),
         })
@@ -345,8 +295,7 @@ impl ForegroundSignals {
 
     /// Admission commits when spawn returns. A cancelled in-flight child may
     /// have missed the native key; retire only that uncommitted child with TERM.
-    /// Earlier admitted children finish native-key cleanup. Publish the admission
-    /// origin before its teardown can report a different physical child signal.
+    /// Earlier admitted children finish native-key cleanup.
     pub fn spawn(&self, command: &mut std::process::Command) -> anyhow::Result<SharedChild> {
         let admission = self.admission.clone();
         crate::shell_exec::with_process_owner(command, move |command| admission.spawn(command))?
@@ -355,48 +304,37 @@ impl ForegroundSignals {
     /// Wait for the owned direct child and stop its signal listener on every path.
     pub fn wait(self, child: &Arc<SharedChild>) -> std::io::Result<ForegroundOutcome> {
         let forwarder = self.forward_to_children(vec![child.clone()], || {});
-        let waited = crate::shell_exec::wait_foreground_child(child);
+        let waited = crate::shell_exec::wait_shared_child(child, None);
         if waited.is_err() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let admission = forwarder.admission_interrupt_signal();
         let stopped = forwarder.stop();
         Ok(ForegroundOutcome {
             status: waited?,
-            cancellation: stopped?.or(admission),
+            cancellation: stopped?,
         })
     }
 
+    /// Forward TERM to `children`, and call `wake` for each signal received.
     pub fn forward_to_children(
         self,
         children: Vec<Arc<SharedChild>>,
-        wake: impl Fn() + Send + Sync + 'static,
+        wake: impl Fn() + Send + 'static,
     ) -> ActiveForwarder {
         let handle = self.signals.handle();
         let Self {
             mut signals,
-            admission:
-                Admission {
-                    terminated,
-                    interrupted,
-                    scope,
-                },
-            terminal_interrupt,
+            admission,
             registration,
             lease,
         } = self;
-        let wake = scope.wake.get_or_init(|| Arc::new(wake)).clone();
-        if scope.signal().is_some() {
-            wake();
-        }
         let listener = thread::spawn(move || {
             for signal in signals.forever() {
                 if tracing::enabled!(target: crate::trace::WT_TRACE_TARGET, tracing::Level::DEBUG) {
                     crate::trace::instant(&format!("Foreground signal received:{signal}"));
                 }
                 if signal == SIGTERM {
-                    cancel_foreground(signal);
                     for child in &children {
                         let _ = child.send_signal(signal);
                         let _ = child.send_signal(SIGCONT);
@@ -410,9 +348,7 @@ impl ForegroundSignals {
         ActiveForwarder {
             handle,
             listener: Some(listener),
-            terminated,
-            interrupted: (terminal_interrupt == TerminalInterrupt::Cancels).then_some(interrupted),
-            scope,
+            cancellation: admission.cancellation,
             _registration: registration,
             _lease: Some(lease),
         }
@@ -420,25 +356,24 @@ impl ForegroundSignals {
 }
 
 impl Admission {
+    /// The signal that stops this scope's child from starting. A SIGINT that
+    /// arrives before the child does was not input for it, so it cancels the
+    /// command in either kind of scope.
     fn interrupt_signal(&self) -> Option<i32> {
-        if self.terminated.load(Ordering::SeqCst) {
-            Some(SIGTERM)
-        } else {
-            self.scope
-                .signal()
-                .or_else(|| self.interrupted.load(Ordering::SeqCst).then_some(SIGINT))
+        if self.interrupted.load(Ordering::SeqCst) {
+            self.cancellation.interrupted.store(true, Ordering::SeqCst);
         }
+        self.cancellation.signal()
     }
 
     fn spawn(&self, command: &mut std::process::Command) -> anyhow::Result<SharedChild> {
         if let Some(signal) = self.interrupt_signal() {
-            self.cancel(signal);
-            return Err(crate::git::WorktrunkError::Interrupted { signal, hint: None }.into());
+            return Err(crate::git::WorktrunkError::Interrupted { signal }.into());
         }
-        match crate::shell_exec::spawn_shared_child_here(command) {
-            Ok(child) => {
-                if let Some(signal) = self.interrupt_signal() {
-                    self.cancel(signal);
+        let spawned = crate::shell_exec::spawn_shared_child_here(command);
+        match (spawned, self.interrupt_signal()) {
+            (Ok(child), cancelled) => {
+                if cancelled.is_some() {
                     let _ = child.send_signal(SIGTERM);
                     let _ = child.send_signal(SIGCONT);
                 } else if tracing::enabled!(target: crate::trace::WT_TRACE_TARGET, tracing::Level::DEBUG)
@@ -447,69 +382,30 @@ impl Admission {
                 }
                 Ok(child)
             }
-            Err(error) => {
-                if let Some(signal) = self.interrupt_signal() {
-                    self.cancel(signal);
-                    return Err(
-                        crate::git::WorktrunkError::Interrupted { signal, hint: None }.into(),
-                    );
-                }
-                Err(error.into())
+            (Err(_), Some(signal)) => {
+                Err(crate::git::WorktrunkError::Interrupted { signal }.into())
             }
+            (Err(error), None) => Err(error.into()),
         }
-    }
-
-    fn cancel(&self, signal: i32) {
-        let _ =
-            self.scope
-                .admission
-                .compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
-        cancel_foreground(signal);
     }
 }
 
 pub struct ActiveForwarder {
     handle: Handle,
     listener: Option<thread::JoinHandle<()>>,
-    terminated: Arc<AtomicBool>,
-    /// The scope's latched SIGINT, absent for a terminal handoff.
-    interrupted: Option<Arc<AtomicBool>>,
-    scope: Arc<Interruption>,
+    cancellation: Arc<Cancellation>,
     _lease: Option<Lease>,
     _registration: Registration,
 }
 
 impl ActiveForwarder {
-    /// The semantic startup cancellation, before any owned teardown signal.
-    pub fn admission_interrupt_signal(&self) -> Option<i32> {
-        match self.scope.admission.load(Ordering::SeqCst) {
-            0 => None,
-            signal => Some(signal),
-        }
-    }
-
     /// Release direct execution while continuing to observe output cancellation.
     pub fn finish_children(&mut self) {
         self._lease.take();
     }
 
     pub fn interrupt_signal(&self) -> Option<i32> {
-        if self.terminated.load(Ordering::SeqCst) {
-            Some(SIGTERM)
-        } else {
-            self.scope.signal().or_else(|| {
-                if self
-                    .interrupted
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::SeqCst))
-                {
-                    cancel_foreground(SIGINT);
-                    Some(SIGINT)
-                } else {
-                    None
-                }
-            })
-        }
+        self.cancellation.signal()
     }
 
     pub fn stop(mut self) -> std::io::Result<Option<i32>> {
@@ -816,10 +712,6 @@ mod tests {
                     assert_eq!(error.interrupt_signal(), Some(SIGTERM));
                 }
             }
-            assert_eq!(
-                foreground.admission.scope.admission.load(Ordering::SeqCst),
-                SIGTERM
-            );
             assert_eq!(operation.interrupt_signal(), Some(SIGTERM));
             assert_eq!(
                 foreground
@@ -857,16 +749,22 @@ mod tests {
         let temp = crate::testing::tempdir().unwrap();
         let marker = temp.path().join("late-command-ran");
         let operation = CommandOperation::start().unwrap();
-        let error = Cmd::new("python3")
-            .args(["-c", "import os,signal; signal.signal(signal.SIGINT,signal.SIG_DFL); os.kill(os.getpid(),signal.SIGINT)"])
+        // A child that a signal ended has failed; wt received nothing.
+        let error = Cmd::new("sh")
+            .args(["-c", "kill -TERM $$"])
             .forward_signals()
             .stream()
             .unwrap_err();
-        assert_eq!(error.interrupt_signal(), Some(SIGINT));
+        assert_eq!(error.interrupt_signal(), None);
+        assert_eq!(operation.interrupt_signal(), None);
+
+        let foreground = ForegroundSignals::install(TerminalInterrupt::Cancels).unwrap();
+        signal_hook::low_level::raise(SIGINT).unwrap();
+        drop(foreground);
         assert_eq!(operation.interrupt_signal(), Some(SIGINT));
 
-        // The first command and its signal scope have finished. A new scope
-        // must still refuse work from the same cancelled operation.
+        // The scope that received the signal has retired. A new scope must
+        // still refuse work from the same cancelled operation.
         let error = Cmd::new("sh")
             .args(["-c", "touch \"$1\"", "sh", marker.to_str().unwrap()])
             .forward_signals()
@@ -874,6 +772,16 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.interrupt_signal(), Some(SIGINT));
         assert!(!marker.exists());
+        // Nor does a removal that was waiting its turn delete its branch.
+        let test = crate::testing::TestRepo::with_initial_commit();
+        test.run_git(&["branch", "candidate"]);
+        let repo = crate::git::Repository::at(test.root_path()).unwrap();
+        let refs = repo.capture_refs().unwrap();
+        let error = crate::git::delete_branch_if_safe(&repo, &refs, "candidate", "main", false)
+            .err()
+            .unwrap();
+        assert_eq!(error.interrupt_signal(), Some(SIGINT));
+        test.run_git(&["rev-parse", "--verify", "refs/heads/candidate"]);
         drop(operation);
 
         let next = CommandOperation::start().unwrap();

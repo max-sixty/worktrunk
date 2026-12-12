@@ -396,11 +396,6 @@ mod tests {
             assert_eq!(signal, Some(sig), "signal field for {sig}");
             assert_eq!(code, expected_code, "exit code for {sig}");
             assert_eq!(message, expected_msg, "message for {sig}");
-            assert_eq!(
-                err.interrupt_signal(),
-                matches!(sig, 2 | 15).then_some(sig),
-                "interrupt_signal for {sig}"
-            );
         }
     }
 
@@ -413,7 +408,5 @@ mod tests {
         assert_eq!(signal, None);
         assert_eq!(code, 2);
         assert_eq!(message, "pre-merge user:my-step failed: exit code 2");
-        // Non-signal errors must NOT trip the interrupt abort path.
-        assert_eq!(err.interrupt_signal(), None);
     }
 }

@@ -35,8 +35,8 @@
 //! exits, whatever status the child chose; [`Cmd::hand_off_terminal`] leaves
 //! the key to a final interactive child instead (see [`TerminalInterrupt`]).
 //! SIGTERM addressed only to wt is forwarded
-//! to owned direct children and cancels the command. Child signal exits propagate
-//! through `WorktrunkError::ChildProcessExited` to stop foreground loops.
+//! to owned direct children and cancels the command. A child that a signal
+//! ended while wt received none has failed, like one that exited nonzero.
 //! Detached background commands and timeout-bounded captures have separate
 //! ownership: those commands may create a private group for tree cancellation.
 //!
@@ -54,9 +54,6 @@
 //! retaining its synchronized reaping and PID-safe signal delivery. Other
 //! platforms use SharedChild's native waits and deadlines. macOS waits do not
 //! change SIGCHLD dispositions or masks, including when a deadline expires.
-//! Foreground waits publish native INT/TERM to current foreground scopes.
-//! Captures and pagers do not publish cancellation themselves; command consumers
-//! decide whether to propagate their typed failures to the foreground operation.
 //!
 //! **Why not `wait-timeout`.** wt used it until #3856. Its `SIGCHLD` handler
 //! pokes an `AF_UNIX` socketpair with `send()` and `panic!`s on any errno but
@@ -1031,10 +1028,10 @@ fn run_with_timeout_impl(
     let readers = (|| {
         Ok::<_, std::io::Error>((
             child_stdout
-                .map(|stream| pipe::PipeReader::new(stream, Some(deadline), None))
+                .map(|stream| pipe::PipeReader::new(stream, Some(deadline)))
                 .transpose()?,
             child_stderr
-                .map(|stream| pipe::PipeReader::new(stream, Some(deadline), None))
+                .map(|stream| pipe::PipeReader::new(stream, Some(deadline)))
                 .transpose()?,
         ))
     })();
@@ -1079,23 +1076,10 @@ fn run_with_timeout_impl(
         let output = match collect() {
             Ok(output) => output,
             Err(error) => {
-                // A child already ended by a native INT/TERM stays cancelled even
-                // when a descendant holding its pipes ran the readers to the
-                // deadline; reporting `TimedOut` would let callers fall back as
-                // if the command were merely slow. The probe leaves the leader
-                // unreaped for the teardown, and signalling its zombie cannot
-                // change the status the final `wait` then reports.
-                let interrupted = exited_by_native_interrupt(child.id());
                 kill_timed_out_tree(child.id());
                 let _ = child.kill();
-                return match child.wait() {
-                    Ok(status) if interrupted => Ok(std::process::Output {
-                        status,
-                        stdout: Vec::new(),
-                        stderr: Vec::new(),
-                    }),
-                    _ => Err(error),
-                };
+                let _ = child.wait();
+                return Err(error);
             }
         };
         let status = match wait_shared_child(&child, Some(deadline)) {
@@ -1115,51 +1099,6 @@ fn run_with_timeout_impl(
             stderr: output.1,
         })
     })
-}
-
-/// Whether SIGINT/SIGTERM already ended `pid`, read with `WNOWAIT` so the
-/// child stays unreaped and keeps pinning its pgid for the teardown.
-#[cfg(target_os = "linux")]
-fn exited_by_native_interrupt(pid: u32) -> bool {
-    use nix::sys::signal::Signal;
-    use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
-    matches!(
-        waitid(
-            Id::Pid(nix::unistd::Pid::from_raw(pid as i32)),
-            WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT | WaitPidFlag::WNOHANG,
-        ),
-        Ok(WaitStatus::Signaled(_, Signal::SIGINT | Signal::SIGTERM, _))
-    )
-}
-
-/// Darwin's `waitid` with the same flags; nix doesn't wrap it there. Darwin
-/// leaves `siginfo` untouched for a running child, hence the zeroed buffer,
-/// and can report a stop through `WEXITED`, hence matching `CLD_KILLED` only.
-#[cfg(target_vendor = "apple")]
-#[allow(unsafe_code)]
-fn exited_by_native_interrupt(pid: u32) -> bool {
-    use nix::libc;
-    // SAFETY: `siginfo_t` is plain data; all-zero is a valid value.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    // SAFETY: `info` is a valid, exclusively borrowed `siginfo_t`.
-    let ret = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
-        )
-    };
-    ret == 0
-        && info.si_signo == libc::SIGCHLD
-        && info.si_code == libc::CLD_KILLED
-        && matches!(info.si_status, libc::SIGINT | libc::SIGTERM)
-}
-
-/// No unreaped status probe here: a deadline-bound cancellation stays `TimedOut`.
-#[cfg(all(unix, not(target_os = "linux"), not(target_vendor = "apple")))]
-fn exited_by_native_interrupt(_pid: u32) -> bool {
-    false
 }
 
 /// Tear down the process tree of a child that outlived its timeout.
@@ -1404,7 +1343,7 @@ pub struct StreamCommandError {
     pub output: String,
     /// The command string, e.g., "git worktree add /path -b fix main".
     pub command: String,
-    /// Native status, retaining signal identity for cancellation and rendering.
+    /// Native status, retaining signal identity for rendering.
     pub status: std::process::ExitStatus,
 }
 
@@ -1969,7 +1908,7 @@ impl Cmd {
     ///
     /// The child shares the caller's foreground group, so it receives the key
     /// alongside wt. wt's own receipt of SIGINT cancels the command once the
-    /// child exits ([`TerminalInterrupt::Cancels`]); signal exits do too.
+    /// child exits ([`TerminalInterrupt::Cancels`]).
     /// Only affects `.stream()` on Unix. No-op on Windows.
     pub fn forward_signals(mut self) -> Self {
         self.forward_signals = Some(TerminalInterrupt::Cancels);
@@ -2563,28 +2502,6 @@ impl Cmd {
 
         let stdout = child.take_stdout().expect("stdout was piped");
         let stderr = child.take_stderr().expect("stderr was piped");
-        #[cfg(unix)]
-        let prepared = (|| {
-            let (control, cancel) = socket_pair()?;
-            let control = Arc::new(control);
-            Ok::<_, std::io::Error>((
-                pipe::PipeReader::new(stdout, None, Some(control.clone()))?,
-                pipe::PipeReader::new(stderr, None, Some(control))?,
-                cancel,
-            ))
-        })();
-        #[cfg(unix)]
-        let (stdout, stderr, cancel) = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                trace.fail(&error);
-                return Err(error).context("Failed to prepare command output");
-            }
-        };
-        #[cfg(unix)]
-        let mut cancel = Some(cancel);
 
         // Shared state: readers stream directly once `streaming` is set, and
         // buffer until then.
@@ -2627,16 +2544,6 @@ impl Cmd {
             // Phase 2: block until the child exits.
             wait_shared_child(&child, None)
         };
-        #[cfg(unix)]
-        if match &wait_result {
-            Ok(status) => matches!(
-                std::os::unix::process::ExitStatusExt::signal(status),
-                Some(signal_hook::consts::SIGINT | signal_hook::consts::SIGTERM)
-            ),
-            Err(_) => true,
-        } {
-            cancel.take();
-        }
         if wait_result.is_err() {
             let _ = child.kill();
             let _ = child.wait();
@@ -2682,20 +2589,6 @@ pub fn wait_shared_child(
     };
     let status =
         status.ok_or_else(|| std::io::Error::new(ErrorKind::TimedOut, "command timed out"))?;
-    Ok(status)
-}
-
-/// Wait for a foreground child and publish native cancellation to current scopes.
-/// Captures and diff-preview pagers use the neutral wait instead; their command
-/// consumers decide whether to propagate typed cancellation.
-pub fn wait_foreground_child(child: &SharedChild) -> std::io::Result<std::process::ExitStatus> {
-    let status = wait_shared_child(child, None)?;
-    #[cfg(unix)]
-    if let Some(signal @ (signal_hook::consts::SIGINT | signal_hook::consts::SIGTERM)) =
-        std::os::unix::process::ExitStatusExt::signal(&status)
-    {
-        crate::signal_forwarder::cancel_foreground(signal);
-    }
     Ok(status)
 }
 
@@ -3450,26 +3343,6 @@ print(*counts)
             elapsed < Duration::from_secs(10),
             "timeout waited on the grandchild: {elapsed:?}"
         );
-    }
-
-    /// A child that INT/TERM already ended keeps that status when a descendant
-    /// holds its pipes past the deadline, instead of reading as `TimedOut`.
-    #[test]
-    #[cfg(unix)]
-    fn test_cmd_timeout_keeps_native_interrupt_with_pipe_holding_descendant() {
-        use signal_hook::consts::{SIGINT, SIGTERM};
-        use std::os::unix::process::ExitStatusExt;
-        for (name, signal) in [("INT", SIGINT), ("TERM", SIGTERM)] {
-            let start = std::time::Instant::now();
-            let output = Cmd::new("sh")
-                .args(["-c", &format!("sleep 30 & kill -{name} $$")])
-                // Long enough that `kill` lands first even under suite load.
-                .timeout(Duration::from_secs(2))
-                .run()
-                .unwrap();
-            assert_eq!(output.status.signal(), Some(signal));
-            assert!(start.elapsed() < Duration::from_secs(20));
-        }
     }
 
     #[test]

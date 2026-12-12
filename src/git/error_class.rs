@@ -496,10 +496,7 @@ mod tests {
             status(program().context(WorktrunkError::AlreadyDisplayed)),
             37
         );
-        let killed = WorktrunkError::Interrupted {
-            signal: 9,
-            hint: None,
-        };
+        let killed = WorktrunkError::Interrupted { signal: 9 };
         assert_eq!(status(killed.into()), 137);
         // A class given above the program's failure decides instead.
         let step = program().context(UserCommandFailed.error("Failed in feature"));
@@ -514,10 +511,7 @@ mod tests {
         let err = hook_failed(child_exit(0, Some(2)).into());
         assert_eq!(err.class(), Cancelled.into());
 
-        let killed = anyhow::Error::from(WorktrunkError::Interrupted {
-            signal: 9,
-            hint: None,
-        });
+        let killed = anyhow::Error::from(WorktrunkError::Interrupted { signal: 9 });
         assert_eq!(killed.class(), UserCommandFailed.into());
     }
 
