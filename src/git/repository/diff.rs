@@ -615,16 +615,13 @@ impl Repository {
 
     /// SHA-keyed ahead/behind counts.
     ///
-    /// Inputs are commit SHAs. An in-memory cache coalesces concurrent
-    /// requests; a persistent SHA-keyed cache
-    /// (`ahead-behind/{base_sha}-{head_sha}.json`) serves later runs. Both
-    /// are content-addressed, so entries are never stale. `wt list`
-    /// populates this per branch (and in bulk from a `for-each-ref
-    /// %(ahead-behind)` batch when most entries are cold); subsequent runs
-    /// are pure cache reads. Returns
-    /// `(ahead, behind)` where ahead is commits in head not in base;
-    /// orphan branches (no common ancestor) yield `(0, 0)` — caller should
-    /// distinguish via [`Self::merge_base_by_sha`].
+    /// Concurrent requests for the same commit pair share one result. Later
+    /// runs read it from disk. [`Self::prime_ahead_behind`] fills the same
+    /// cache for groups of uncached heads that share a base.
+    ///
+    /// Returns the number of commits unique to the head and to the base,
+    /// respectively. Unrelated histories return `(0, 0)`. To distinguish
+    /// them from identical tips, use [`Self::merge_base_by_sha`].
     pub fn ahead_behind_by_sha(
         &self,
         base_sha: &str,
