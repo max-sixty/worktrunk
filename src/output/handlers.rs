@@ -12,7 +12,7 @@ use worktrunk::shell_exec::{Cmd, shell_cwd};
 use worktrunk::styling::{eprint, format_bash_with_gutter, stderr};
 
 use crate::commands::command_executor::CommandContext;
-use crate::commands::command_executor::{FailureStrategy, ForegroundStdin};
+use crate::commands::command_executor::ForegroundStdin;
 use crate::commands::hook_plan::{ApprovedHookPlan, execute_planned_hook, register_planned};
 use crate::commands::hooks::HookAnnouncer;
 use crate::commands::process::{
@@ -1879,7 +1879,6 @@ fn execute_pre_remove_hooks_if_needed(
         &command_ctx,
         worktrunk::HookType::PreRemove,
         &extra_vars,
-        FailureStrategy::FailFast,
         display_path,
     )
 }

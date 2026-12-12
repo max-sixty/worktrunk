@@ -25,11 +25,13 @@ use crate::output::print_json;
 
 use super::command_approval::approve_hooks_filtered;
 use super::command_executor::{
-    CommandContext, FailureStrategy, PreparedStep, prepare_steps, render_template_preview,
+    CommandContext, PreparedStep, prepare_steps, render_template_preview,
 };
 use super::context::CommandEnv;
 use super::hook_filter::{ParsedFilter, selected_hook_configs};
-use super::hooks::{HookAnnouncer, prepare_selected, run_hooks_foreground};
+use super::hooks::{
+    HookAnnouncer, prepare_selected, run_hooks_foreground, run_post_hooks_foreground,
+};
 use super::project_config::command_label;
 use super::template_vars::TemplateVars;
 use worktrunk::config::HookSource;
@@ -342,12 +344,12 @@ pub fn run_hook(
         return Ok(());
     }
 
-    // pre-* hooks block (fail-fast); post-* hooks default to background
-    // (`--foreground` runs them inline with warn-on-failure for debugging).
+    // pre-* hooks block, stopping at the first failure; post-* hooks default
+    // to background, and `--foreground` runs the same steps inline.
     if hook_type.is_pre() {
-        run_hooks_foreground(&ctx, steps, hook_type, FailureStrategy::FailFast).map(drop)
+        run_hooks_foreground(&ctx, steps, hook_type).map(drop)
     } else if foreground.unwrap_or(false) {
-        run_hooks_foreground(&ctx, steps, hook_type, FailureStrategy::Warn).map(drop)
+        run_post_hooks_foreground(&ctx, steps, hook_type)
     } else {
         // Each source runs independently, including when names are filtered.
         let mut announcer = HookAnnouncer::new(ctx.repo, false);

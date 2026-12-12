@@ -55,9 +55,7 @@ use worktrunk::config::{
 use worktrunk::git::add_hook_skip_hint;
 
 use super::command_approval::approve_command_batch;
-use super::command_executor::{
-    CommandContext, FailureStrategy, PipelineKind, execute_pipeline_foreground,
-};
+use super::command_executor::{CommandContext, PipelineKind, execute_pipeline_foreground};
 use super::hooks::{HookAnnouncer, prepare_selected, sourced_steps_to_foreground};
 use super::project_config::{ApprovableCommand, Phase};
 use worktrunk::config::HookSource;
@@ -359,8 +357,7 @@ impl ApprovedHookPlan {
 /// Foreground execution of a covered hook from the approved plan.
 ///
 /// Replaces `execute_hook` for `pre-merge` / `pre-remove` / `pre-start`. The
-/// signature carries no config — only the plan, the render context, and the
-/// failure strategy.
+/// signature carries no config — only the plan and the render context.
 ///
 /// `anchor` is the worktree the hook runs in (usually `ctx.worktree_path`).
 /// It is *not* a config handle — just the lookup key into the frozen plan. The
@@ -372,7 +369,6 @@ pub fn execute_planned_hook(
     ctx: &CommandContext<'_>,
     hook_type: HookType,
     extra_vars: &[(&str, &str)],
-    failure_strategy: FailureStrategy,
     display_path: Option<&Path>,
 ) -> anyhow::Result<()> {
     let sourced = prepare_selected(plan.lookup(hook_type, anchor), ctx, extra_vars, hook_type)?;
@@ -384,7 +380,7 @@ pub fn execute_planned_hook(
         display_path: display_path.map(Path::to_path_buf),
     };
     let foreground = sourced_steps_to_foreground(sourced, &kind, ctx.stdin);
-    execute_pipeline_foreground(&foreground, ctx.repo, ctx.worktree_path, failure_strategy)
+    execute_pipeline_foreground(&foreground, ctx.repo, ctx.worktree_path)
         .map_err(add_hook_skip_hint)
 }
 

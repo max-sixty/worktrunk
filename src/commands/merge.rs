@@ -15,7 +15,6 @@ use worktrunk::styling::{eprintln, info_message};
 use crate::output::print_json;
 
 use super::command_approval::approve_commit_template_append;
-use super::command_executor::FailureStrategy;
 use super::commit::{CommitOptions, HookGate, PreApprovedGuidance};
 use super::context::CommandEnv;
 use super::flag_pair;
@@ -488,7 +487,6 @@ fn merge_in(
                 &ctx,
                 HookType::PreMerge,
                 &vars.as_extra_vars(),
-                FailureStrategy::FailFast,
                 crate::output::pre_hook_display_path(ctx.worktree_path),
             )?;
         }

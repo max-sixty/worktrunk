@@ -59,8 +59,8 @@ use worktrunk::trace::Span;
 
 use crate::commands::command_approval::approve_alias_commands;
 use crate::commands::command_executor::{
-    CommandContext, FailureStrategy, PipelineKind, PreparedCommand, build_hook_context,
-    execute_pipeline_foreground, map_config_steps,
+    CommandContext, PipelineKind, PreparedCommand, build_hook_context, execute_pipeline_foreground,
+    map_config_steps,
 };
 use crate::commands::hook_announcement::{
     SourcedStep, format_pipeline_summary_from_names, step_names_from_config,
@@ -749,7 +749,7 @@ fn run_alias(
         )
     };
 
-    execute_pipeline_foreground(&foreground_steps, repo, &wt_path, FailureStrategy::FailFast)
+    execute_pipeline_foreground(&foreground_steps, repo, &wt_path)
 }
 
 /// Which help page is being augmented. Controls the "shadowed by built-in"
