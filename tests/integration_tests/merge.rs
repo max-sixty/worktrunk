@@ -4634,6 +4634,30 @@ fn stop_feature_mid_merge(repo: &mut TestRepo) -> PathBuf {
     feature_wt
 }
 
+/// Git says how to go on when it stops at a conflict, but not when a signal ends
+/// it partway, so wt names the way out of the rebase left in progress.
+#[rstest]
+#[cfg(unix)]
+fn test_step_rebase_killed_partway(mut repo: TestRepo) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let feature_wt = feature_conflicting_with_main(&mut repo);
+    // Git runs this hook after moving onto the target, before the first pick.
+    let hooks = repo.home_path().join("git-hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(&hook, "#!/bin/sh\nkill -KILL $PPID\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    repo.run_git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["rebase", "main"],
+        Some(&feature_wt)
+    ));
+}
+
 /// Mid-rebase, HEAD is detached on a linear extension of the target, so the
 /// ancestry check alone reads as up to date. `wt step rebase` has to refuse
 /// rather than report success over a tree that still holds conflict markers.

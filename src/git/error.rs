@@ -623,10 +623,12 @@ pub enum GitError {
     NotRebased {
         target_branch: String,
     },
-    /// `git rebase` failed without leaving a rebase in progress.
+    /// `git rebase` itself failed, rather than stopping for the user.
     RebaseFailed {
         target_branch: String,
         error: String,
+        /// Git left the rebase in progress.
+        in_progress: bool,
     },
     PushFailed {
         target_branch: String,
@@ -1573,7 +1575,17 @@ impl GitError {
 
             GitError::RebaseFailed { error, .. } | GitError::PushFailed { error, .. } => {
                 let title = self.title();
-                write!(f, "{}", format_error_block(error_message(&title), error))
+                write!(f, "{}", format_error_block(error_message(&title), error))?;
+                if let GitError::RebaseFailed {
+                    in_progress: true, ..
+                } = self
+                {
+                    let hint = cformat!(
+                        "Rebase left in progress; to abort, run <underline>git rebase --abort</>"
+                    );
+                    write!(f, "\n{}", hint_message(hint))?;
+                }
+                Ok(())
             }
 
             GitError::MergeTargetDivergedFromUpstream {

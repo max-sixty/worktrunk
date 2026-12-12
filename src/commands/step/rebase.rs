@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use color_print::cformat;
-use worktrunk::git::{ErrorExt, InProgressOperation, Repository};
+use worktrunk::git::{CommandError, ErrorExt, InProgressOperation, Repository};
 use worktrunk::styling::{eprintln, progress_message, success_message};
 
 use super::super::repository_ext::RepositoryCliExt;
@@ -64,7 +64,7 @@ pub fn handle_rebase(repo: &Repository, target: Option<&str>) -> anyhow::Result<
         &integration_target,
     ]);
 
-    // If rebase failed, classify the failure (incomplete vs other).
+    // If rebase failed, classify the failure (stopped partway vs other).
     if let Err(e) = rebase_result {
         let state = repo.operation_in_progress()?;
         let is_rebasing = matches!(state, Some(InProgressOperation::Rebase));
@@ -94,14 +94,18 @@ pub fn handle_rebase(repo: &Repository, target: Option<&str>) -> anyhow::Result<
     })
 }
 
-/// Turn a failed `git rebase` invocation into the right typed error: whatever
-/// stopped Git, a rebase still in progress is one the user has to finish.
+/// Turn a failed `git rebase` invocation into the right typed error.
+///
+/// Git stops partway for the user, such as at a conflict, and says how to go
+/// on. A Git that a signal ended says nothing, so that is a failure of Git, and
+/// its error names the way out of a rebase it left in progress.
 fn classify_rebase_failure(e: anyhow::Error, is_rebasing: bool, target: &str) -> anyhow::Error {
+    let killed = CommandError::find_in(&e).is_some_and(|error| error.signal.is_some());
     // Pull git's stderr from the typed leaf when present so we get the raw
     // conflict-marker bytes regardless of how many `.context(...)` layers wrap
     // the error.
     let detail = e.display_message();
-    if is_rebasing {
+    if is_rebasing && !killed {
         return worktrunk::git::GitError::RebaseConflict {
             target_branch: target.to_string(),
             git_output: detail,
@@ -111,6 +115,7 @@ fn classify_rebase_failure(e: anyhow::Error, is_rebasing: bool, target: &str) ->
     worktrunk::git::GitError::RebaseFailed {
         target_branch: target.to_string(),
         error: detail,
+        in_progress: is_rebasing,
     }
     .into()
 }
