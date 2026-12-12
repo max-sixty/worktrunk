@@ -160,8 +160,9 @@ jobs:
           dist build ${{ needs.plan.outputs.tag-flag }} --print=linkage --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
           echo "dist ran successfully"
       # The release publishes only once SignPath has signed the Windows
-      # binaries with SignPath Foundation's certificate, and an Approver
-      # approves each signing request by hand in SignPath.
+      # binaries with SignPath Foundation's certificate, which needs an
+      # Approver to approve each signing request. The release skill covers
+      # approving it.
       - name: Upload unsigned Windows artifact
         if: contains(matrix.targets, 'x86_64-pc-windows-msvc')
         id: upload-unsigned-windows-artifact
@@ -187,7 +188,8 @@ jobs:
           # this one; build.rs sets it from the crate version.
           parameters: |
             version: ${{ toJSON(fromJson(needs.plan.outputs.val).releases[0].app_version) }}
-          # Approval waits on a person, so allow most of the job's six hours.
+          # Approval waits on whoever runs the release, so allow most of the
+          # job's six hours.
           wait-for-completion-timeout-in-seconds: 18000
           # A scratch directory, not target/distrib: SignPath names the
           # download after the artifact, so it would land beside the build as
