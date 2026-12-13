@@ -1235,7 +1235,7 @@ pub fn collect(
                 .iter()
                 .map(|branch| branch.commit_sha.as_str()),
         )
-        .filter(|sha| *sha != worktrunk::git::NULL_OID)
+        .filter(|sha| !worktrunk::git::is_null_oid(sha))
         .collect();
     let commit_details_map = match repo.commit_details_many(&all_shas) {
         Ok(map) => {
@@ -2315,7 +2315,7 @@ pub fn populate_item(
     // timestamp/message bundle is skipped for prunable rows to match the old
     // task-queue UX where probes against a missing worktree dir failed.
     let is_prunable = item.worktree_data().is_some_and(|d| d.is_prunable());
-    if item.head() != worktrunk::git::NULL_OID
+    if !worktrunk::git::is_null_oid(item.head())
         && let Ok(map) = repo.commit_details_many(&[item.head()])
         && let Some((short_sha, timestamp, commit_message)) = map.get(item.head())
     {

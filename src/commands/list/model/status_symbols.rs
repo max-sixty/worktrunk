@@ -123,7 +123,7 @@
 //!    [`tier_would_conflict`](super::state::tier_would_conflict).
 //! 5. Otherwise fall through to `–/↕/↑/↓/None` from `counts` + `is_clean`.
 //!
-//! **Exception — unborn items (`HEAD == NULL_OID`):** all commit-dependent
+//! **Exception — unborn items (HEAD is the null OID):** all commit-dependent
 //! tasks are skipped at spawn time. Their fields are seeded with "no commits"
 //! sentinels (`counts = (0, 0)`, `is_orphan = false`, integration signals
 //! conservatively false, `has_merge_tree_conflicts = false`). With those

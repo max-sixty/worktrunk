@@ -4629,6 +4629,54 @@ fn test_list_unborn_worktree_no_task_failures(repo: TestRepo) {
     );
 }
 
+/// The unborn-worktree handling above, in a SHA-256 repository, where git
+/// reports the unborn HEAD as 64 zeros rather than the SHA-1 null OID.
+#[test]
+fn test_list_unborn_worktree_in_sha256_repo() {
+    let repo = TestRepo::init_repo(&[
+        "init",
+        "--quiet",
+        "--initial-branch=main",
+        "--object-format=sha256",
+    ]);
+    repo.commit("initial");
+    let orphan_path = repo.root_path().parent().unwrap().join("repo.orphan");
+    repo.run_git(&[
+        "worktree",
+        "add",
+        "--orphan",
+        "-b",
+        "orphan",
+        orphan_path.to_str().unwrap(),
+    ]);
+    std::fs::write(orphan_path.join("untracked.txt"), "content\n").unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["list", "--format=json"])
+        .current_dir(repo.root_path())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "wt list failed; stderr:\n{stderr}");
+    assert!(
+        stderr.is_empty(),
+        "wt list should not run commands against the null OID; stderr:\n{stderr}"
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let orphan = json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["branch"] == "orphan")
+        .expect("orphan row");
+    assert!(
+        orphan["head"].is_null(),
+        "unborn HEAD has no commit: {orphan}"
+    );
+}
+
 /// A corrupt (present but unreadable) commit object still fails the whole
 /// `git log --no-walk` batch — `--ignore-missing` only skips absent objects —
 /// so `wt list` reports the batch failure instead of leaving every row's
