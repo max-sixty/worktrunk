@@ -21,7 +21,7 @@
     },
     {
       "path": "src/commands/for_each.rs",
-      "reason": "wt step for-each: per-worktree loop must break on a signal-derived child exit"
+      "reason": "wt step for-each: per-worktree loop must break when wt receives a signal while a child runs; a child a signal ended on its own is a failed visit"
     },
     {
       "path": "src/git/error.rs",
