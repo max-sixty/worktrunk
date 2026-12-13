@@ -357,7 +357,7 @@ pub fn work_items_for_worktree(
         needs_mtime: options.needs_mtime,
     };
 
-    let has_commits = item.head() != worktrunk::git::NULL_OID;
+    let has_commits = !worktrunk::git::is_null_oid(item.head());
 
     let mut items = Vec::with_capacity(15);
 

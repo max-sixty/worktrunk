@@ -395,6 +395,44 @@ fn test_prune_skips_unborn_worktree(mut repo: TestRepo) {
     );
 }
 
+/// The unborn-worktree skip above, in a SHA-256 repository. Git reports an
+/// unborn HEAD there as 64 zeros, not 40, so a skip keyed on the SHA-1 null
+/// OID let the worktree through to `git rev-parse` and aborted the prune.
+#[test]
+fn test_prune_skips_unborn_worktree_in_sha256_repo() {
+    let repo = TestRepo::init_repo(&[
+        "init",
+        "--quiet",
+        "--initial-branch=main",
+        "--object-format=sha256",
+    ]);
+    repo.commit("initial");
+
+    let orphan_path = repo.root_path().parent().unwrap().join("repo.orphan");
+    repo.run_git(&[
+        "worktree",
+        "add",
+        "--orphan",
+        "-b",
+        "orphan",
+        orphan_path.to_str().unwrap(),
+    ]);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "prune", "--yes", "--min-age=0s"])
+        .current_dir(repo.root_path())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "wt step prune should skip the unborn worktree; stderr:\n{stderr}"
+    );
+    assert!(orphan_path.exists(), "unborn worktree should remain");
+}
+
 /// Prune deletes orphan branches (integrated branches without worktrees).
 ///
 /// Two orphan branches exercise the "N branches" plural path in the summary.

@@ -82,8 +82,16 @@ use crate::sync::Semaphore;
 use std::sync::LazyLock;
 static HEAVY_OPS_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(4));
 
-/// The null OID returned by git when no commits exist (e.g., `git rev-parse HEAD` on an unborn branch).
+/// The SHA-1 null OID, which git reports as HEAD for an unborn branch.
+///
+/// A SHA-256 repository reports 64 zeros instead, so test a reported OID with
+/// [`is_null_oid`] rather than comparing against this constant.
 pub const NULL_OID: &str = "0000000000000000000000000000000000000000";
+
+/// Whether `oid` is git's null OID in either object format (40 or 64 zeros).
+pub fn is_null_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b == b'0')
+}
 
 /// Whether `dir` is itself a git directory — a bare repository, or the `.git`
 /// directory of a non-bare one.
@@ -897,7 +905,7 @@ impl WorktreeInfo {
     ///
     /// Unborn branches (no commits yet) have the null OID as their HEAD.
     pub fn has_commits(&self) -> bool {
-        self.head != NULL_OID
+        !is_null_oid(&self.head)
     }
 
     /// Returns the worktree directory name.
