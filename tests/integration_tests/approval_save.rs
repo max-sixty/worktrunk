@@ -558,53 +558,20 @@ fn test_truly_concurrent_approve_with_threads() {
     }
 }
 
-///
-/// This tests the lower-level `approve_commands()` method fails when permissions
-/// are denied. On an execution path the higher-level `approve_command_batch()`
+/// This tests the lower-level `approve_commands()` method fails when the file
+/// cannot be written. On an execution path the higher-level `approve_command_batch()`
 /// catches this error and displays a warning, allowing commands to execute even
 /// when the approval can't be saved; `wt config approvals add` instead
 /// propagates it, since the record is all that command produces.
-///
-/// TODO: Find a way to test permission errors without skipping when running as root.
-/// Currently skips in containerized environments (Claude Code web, Docker) where
-/// root can write to read-only files. Consider using capabilities or other mechanisms
-/// to test permission handling in all environments.
 #[test]
-#[cfg(unix)]
-fn test_permission_error_prevents_save() {
-    use std::fs::Permissions;
-    use std::os::unix::fs::PermissionsExt;
-
+fn test_unwritable_location_prevents_save() {
     let temp_dir = worktrunk::testing::tempdir().unwrap();
-    let approvals_path = temp_dir.path().join("readonly").join("approvals.toml");
 
-    // Create the directory and initial approvals file
-    let approvals_dir = approvals_path.parent().unwrap();
-    fs::create_dir_all(approvals_dir).unwrap();
-    let initial_approvals = Approvals::default();
-    initial_approvals.save_to(&approvals_path).unwrap();
-
-    // Make the directory read-only (prevents writing new files)
-    #[cfg(unix)]
-    {
-        let readonly_perms = Permissions::from_mode(0o444);
-        fs::set_permissions(approvals_dir, readonly_perms).unwrap();
-    }
-
-    // Test if permissions actually restrict us (skip if running as root)
-    // Root can write to read-only directories, so the test would be meaningless
-    let test_file = approvals_dir.join("test_write");
-    if fs::write(&test_file, "test").is_ok() {
-        // Running as root or permissions don't work
-        // Restore write permissions and skip test
-        #[cfg(unix)]
-        {
-            let writable_perms = Permissions::from_mode(0o755);
-            fs::set_permissions(approvals_dir, writable_perms).unwrap();
-        }
-        eprintln!("Skipping permission test - running with elevated privileges");
-        return;
-    }
+    // A regular file where the approvals directory would go: the save fails on
+    // every platform and under root, with no permission bits involved.
+    let blocker = temp_dir.path().join("blocker");
+    fs::write(&blocker, "").unwrap();
+    let approvals_path = blocker.join("approvals.toml");
 
     // Try to save a new approval - this should fail
     let mut approvals = Approvals::default();
@@ -614,21 +581,12 @@ fn test_permission_error_prevents_save() {
         &ApprovalsLocation::with_sibling_config(&approvals_path),
     );
 
-    // Restore write permissions so temp_dir can be cleaned up
-    #[cfg(unix)]
-    {
-        let writable_perms = Permissions::from_mode(0o755);
-        fs::set_permissions(approvals_dir, writable_perms).unwrap();
-    }
-
-    // Verify the save failed
     assert!(
         result.is_err(),
-        "Expected save to fail due to permissions, but it succeeded"
+        "Expected save to fail for an unwritable location, but it succeeded"
     );
 
-    // This test verifies the save operation correctly fails with permission
-    // errors. What `approve_command_batch` does with that failure is covered by
+    // What `approve_command_batch` does with that failure is covered by
     // `test_add_approvals_yes_fails_when_approvals_cannot_be_saved`
     // (propagates, for `wt config approvals add`) and by the warning path it
     // takes for a command that merely runs project commands.

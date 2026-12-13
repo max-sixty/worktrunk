@@ -1,6 +1,6 @@
 //! `wt config plugins claude hook`, the command behind every hook in the
 //! Claude Code plugin's `hooks/hooks.json`.
-use crate::common::{TestRepo, repo};
+use crate::common::{TestRepo, activity_marker, repo};
 use rstest::rstest;
 use std::io::Write as _;
 use std::path::Path;
@@ -37,17 +37,6 @@ fn spawn_hook(mut cmd: Command, cwd: &Path, payload: &str) -> Output {
     child.wait_with_output().unwrap()
 }
 
-/// The activity marker of the worktree at `dir`.
-fn marker(repo: &TestRepo, dir: &Path) -> String {
-    let output = repo
-        .wt_command()
-        .args(["config", "state", "marker", "get"])
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
-}
-
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -66,8 +55,8 @@ fn test_claude_hook_markers_follow_project_dir(mut repo: TestRepo) {
         r#"{"hook_event_name":"UserPromptSubmit","prompt":"hi"}"#,
     );
     assert!(prompt.status.success());
-    assert_eq!(marker(&repo, &root), "🤖");
-    assert_eq!(marker(&repo, &feature), "");
+    assert_eq!(activity_marker(&repo, &root), "🤖");
+    assert_eq!(activity_marker(&repo, &feature), "");
 
     let stop = run_hook(&repo, &feature, &root, r#"{"hook_event_name":"Stop"}"#);
     assert!(stop.status.success());
@@ -75,7 +64,7 @@ fn test_claude_hook_markers_follow_project_dir(mut repo: TestRepo) {
         stop.stderr.is_empty(),
         "marker hook wrote to stderr: {stop:?}"
     );
-    assert_eq!(marker(&repo, &root), "💬");
+    assert_eq!(activity_marker(&repo, &root), "💬");
 
     let end = run_hook(
         &repo,
@@ -84,7 +73,7 @@ fn test_claude_hook_markers_follow_project_dir(mut repo: TestRepo) {
         r#"{"hook_event_name":"SessionEnd","reason":"exit"}"#,
     );
     assert!(end.status.success());
-    assert_eq!(marker(&repo, &root), "");
+    assert_eq!(activity_marker(&repo, &root), "");
 }
 
 /// A turn that ends without `Stop` — on an API error (`StopFailure`) or an
@@ -102,12 +91,12 @@ fn test_claude_hook_non_stop_turn_ends_mark_waiting(repo: TestRepo) {
             root,
             r#"{"hook_event_name":"UserPromptSubmit"}"#,
         );
-        assert_eq!(marker(&repo, root), "🤖");
+        assert_eq!(activity_marker(&repo, root), "🤖");
 
         let output = run_hook(&repo, root, root, payload);
         assert!(output.status.success(), "{payload}: {output:?}");
         assert!(output.stderr.is_empty(), "{payload}: {output:?}");
-        assert_eq!(marker(&repo, root), "💬", "{payload}");
+        assert_eq!(activity_marker(&repo, root), "💬", "{payload}");
     }
 }
 
@@ -145,7 +134,7 @@ fn test_claude_hook_marker_waits_for_config_lock(repo: TestRepo) {
     let output = run_hook(&repo, root, root, r#"{"hook_event_name":"Stop"}"#);
     release.join().unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(marker(&repo, root), "💬");
+    assert_eq!(activity_marker(&repo, root), "💬");
 }
 
 /// A detached worktree has no branch to attach a marker to.
@@ -159,7 +148,7 @@ fn test_claude_hook_marker_detached_worktree(repo: TestRepo) {
         r#"{"hook_event_name":"UserPromptSubmit"}"#,
     );
     assert!(prompt.status.success(), "{prompt:?}");
-    assert_eq!(marker(&repo, root), "🤖");
+    assert_eq!(activity_marker(&repo, root), "🤖");
 
     repo.run_git(&["checkout", "--detach"]);
     let output = run_hook(&repo, root, root, r#"{"hook_event_name":"Stop"}"#);
@@ -168,7 +157,7 @@ fn test_claude_hook_marker_detached_worktree(repo: TestRepo) {
     assert_eq!(stdout(&output), "");
 
     repo.run_git(&["checkout", "main"]);
-    assert_eq!(marker(&repo, root), "🤖");
+    assert_eq!(activity_marker(&repo, root), "🤖");
 }
 
 /// `PermissionRequest` answers an `EnterWorktree` into a managed worktree with
@@ -200,7 +189,7 @@ fn test_claude_hook_permission_request(mut repo: TestRepo) {
         decision["hookSpecificOutput"]["decision"]["behavior"],
         "allow"
     );
-    assert_eq!(marker(&repo, &root), "");
+    assert_eq!(activity_marker(&repo, &root), "");
 
     for (tool, tool_input) in [
         ("Bash", serde_json::json!({ "command": "ls" })),
@@ -210,7 +199,7 @@ fn test_claude_hook_permission_request(mut repo: TestRepo) {
         let declined = run_hook(&repo, &root, &root, &request(tool, tool_input));
         assert!(declined.status.success(), "{declined:?}");
         assert_eq!(stdout(&declined), "");
-        assert_eq!(marker(&repo, &root), "💬");
+        assert_eq!(activity_marker(&repo, &root), "💬");
     }
 }
 
