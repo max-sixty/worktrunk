@@ -419,6 +419,7 @@ one's notes with `gh release view`.
 | OpenCode | `anomalyco/opencode` | plugins API in `~/.config/opencode/plugins/` |
 | Pi | `earendil-works/pi` | the extension events `dev/pi-extension.ts` uses, loaded from `~/.pi/agent/extensions/` |
 | oh-my-pi | `can1357/oh-my-pi` | the hook events `dev/omp-hook.ts` uses, loaded from `~/.omp/agent/hooks/pre/` by its extension runner |
+| Copilot CLI | `github/copilot-cli` | the hook events `dev/copilot-hooks.json` uses, installed as `hooks/worktrunk.json` under `$COPILOT_HOME` (default `~/.copilot`) |
 
 What to flag:
 
