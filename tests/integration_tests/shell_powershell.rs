@@ -249,7 +249,7 @@ fn test_powershell_wrapper_stops_when_temp_file_fails() {
         &mock_bin,
         r#"
 if ($env:COMPLETE) { exit 0 }
-[IO.File]::WriteAllText($env:WORKTRUNK_TEST_MARKER, 'ran')
+[IO.File]::WriteAllText($env:WORKTRUNK_TEST_MARKER, "cd file: $env:WORKTRUNK_DIRECTIVE_CD_FILE")
 exit 0
 "#,
     )
@@ -261,6 +261,7 @@ exit 0
     let mock_bin_escaped = mock_bin.display().to_string().replace('\'', "''");
     let script = format!(
         r#"
+Write-Output "tmp=$env:TMP temp=$env:TEMP temppath=$([IO.Path]::GetTempPath()) version=$($PSVersionTable.PSVersion)"
 $env:WORKTRUNK_BIN = '{mock_bin_escaped}'
 {wrapper}
 wt switch feature
@@ -268,24 +269,31 @@ Write-Output "code=$LASTEXITCODE"
 "#
     );
 
-    let output = Command::new("pwsh")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .env("TMP", &missing_temp)
-        .env("TEMP", &missing_temp)
-        .env("TMPDIR", &missing_temp)
-        .env("WORKTRUNK_TEST_MARKER", &marker)
-        .output()
-        .expect("Failed to run pwsh");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !marker.exists(),
-        "wt ran without a cd file.\nstdout: {stdout}\nstderr: {stderr}",
-    );
-    assert!(
-        stdout.contains("code=1"),
-        "a failed temp file must set $LASTEXITCODE to 1.\nstdout: {stdout}\nstderr: {stderr}",
-    );
+    let mut shells = vec!["pwsh"];
+    if cfg!(windows) {
+        shells.push("powershell");
+    }
+    let mut failures = Vec::new();
+    for shell in shells {
+        let _ = std::fs::remove_file(&marker);
+        let output = Command::new(shell)
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env("TMP", &missing_temp)
+            .env("TEMP", &missing_temp)
+            .env("TMPDIR", &missing_temp)
+            .env("WORKTRUNK_TEST_MARKER", &marker)
+            .output()
+            .unwrap_or_else(|e| panic!("Failed to run {shell}: {e}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let ran = std::fs::read_to_string(&marker).ok();
+        if ran.is_some() || !stdout.contains("code=1") {
+            failures.push(format!(
+                "{shell}: wt ran without a cd file or $LASTEXITCODE wasn't 1.\nmarker: {ran:?}\nstdout: {stdout}\nstderr: {stderr}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 /// A directive naming a directory that no longer exists leaves the shell where
