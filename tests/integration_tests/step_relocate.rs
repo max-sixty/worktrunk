@@ -1889,3 +1889,169 @@ fn test_relocate_main_leaves_shell_in_nested_worktree(repo: TestRepo) {
         "the shell in `other` should stay put, not follow `feature`"
     );
 }
+
+/// A template that nests worktrees under directories nothing has created yet
+/// still relocates: `git worktree move` doesn't create leading directories, so
+/// relocate creates the destination's parent first, as `wt switch --create`
+/// (via `git worktree add`) does for the same template.
+#[rstest]
+fn test_relocate_creates_missing_parent_dirs(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+
+    let wrong_path = parent.join("wrong-location");
+    repo.run_git(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature",
+        wrong_path.to_str().unwrap(),
+    ]);
+
+    let worktrunk_config = r#"
+worktree-path = "../nested/deeper/{{ branch | sanitize }}"
+"#;
+    fs::write(repo.test_config_path(), worktrunk_config).unwrap();
+
+    let expected_path = parent.join("nested/deeper/feature");
+    assert!(!expected_path.parent().unwrap().exists());
+
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "feature"], None)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "relocate should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert!(!wrong_path.exists(), "old path should be gone");
+    assert_branch_at(&repo, &expected_path, "feature");
+}
+
+/// When the destination's parent can't be created (a file sits where a
+/// directory is needed), relocate fails clearly and leaves the worktree put.
+#[rstest]
+fn test_relocate_parent_dir_blocked_by_file(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+
+    let wrong_path = parent.join("wrong-location");
+    repo.run_git(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature",
+        wrong_path.to_str().unwrap(),
+    ]);
+
+    let worktrunk_config = r#"
+worktree-path = "../blocker/{{ branch | sanitize }}"
+"#;
+    fs::write(repo.test_config_path(), worktrunk_config).unwrap();
+    fs::write(parent.join("blocker"), "not a directory").unwrap();
+
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "feature"], None)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "relocate should fail: {stderr}");
+    assert!(stderr.contains("Failed to create"), "{stderr}");
+
+    assert_branch_at(&repo, &wrong_path, "feature");
+}
+
+/// Set up `b` checked out at `wt/a` and `a/x/y` elsewhere, under a template
+/// that sends `a/x/y` to `wt/a/x/y`: inside `b`'s current directory.
+fn setup_destination_inside_worktree(repo: &TestRepo) -> (std::path::PathBuf, std::path::PathBuf) {
+    let parent = worktree_parent(repo);
+    let b_path = parent.join("wt/a");
+    let axy_path = parent.join("elsewhere");
+    for (branch, path) in [("b", &b_path), ("a/x/y", &axy_path)] {
+        repo.run_git(&["worktree", "add", "-b", branch, path.to_str().unwrap()]);
+    }
+    fs::write(axy_path.join("untracked.txt"), "keep me").unwrap();
+
+    let worktrunk_config = r#"
+worktree-path = "../wt/{{ branch }}"
+"#;
+    fs::write(repo.test_config_path(), worktrunk_config).unwrap();
+    (b_path, axy_path)
+}
+
+/// A destination inside a worktree that is itself about to move waits for it
+/// to leave, rather than nesting one checkout inside the other. Naming `a/x/y`
+/// first makes it the first candidate the executor reaches.
+#[rstest]
+fn test_relocate_waits_for_enclosing_worktree_to_move(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    let (_, axy_path) = setup_destination_inside_worktree(&repo);
+
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "a/x/y", "b"], None)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "relocate should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert!(!axy_path.exists(), "old path should be gone");
+    assert_branch_at(&repo, &parent.join("wt/b"), "b");
+    assert_branch_at(&repo, &parent.join("wt/a/x/y"), "a/x/y");
+    assert!(
+        !parent.join("wt/b/x").exists(),
+        "a/x/y must not have been carried along inside b"
+    );
+    assert_eq!(
+        fs::read_to_string(parent.join("wt/a/x/y/untracked.txt")).unwrap(),
+        "keep me"
+    );
+    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
+    assert!(!list.contains("prunable"), "{list}");
+}
+
+/// A destination inside a worktree that stays put is skipped, and nothing is
+/// created inside that worktree.
+#[rstest]
+fn test_relocate_skips_destination_inside_stationary_worktree(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    let (b_path, axy_path) = setup_destination_inside_worktree(&repo);
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "a/x/y"],
+        None
+    ));
+
+    assert_branch_at(&repo, &axy_path, "a/x/y");
+    assert_branch_at(&repo, &b_path, "b");
+    assert!(
+        !b_path.join("x").exists(),
+        "nothing should be created inside b"
+    );
+    assert!(!parent.join("wt/b").exists());
+}
+
+/// Two worktrees whose destinations each sit inside the other's current
+/// directory can't move without nesting one inside the other, so both are
+/// skipped and stay where they are.
+#[rstest]
+fn test_relocate_skips_mutually_enclosing_destinations(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    let p_path = parent.join("wt/q");
+    let q_path = parent.join("wt/p");
+    for (branch, path) in [("p/1", &p_path), ("q/1", &q_path)] {
+        repo.run_git(&["worktree", "add", "-b", branch, path.to_str().unwrap()]);
+    }
+    let worktrunk_config = r#"
+worktree-path = "../wt/{{ branch }}"
+"#;
+    fs::write(repo.test_config_path(), worktrunk_config).unwrap();
+
+    assert_cmd_snapshot!(make_snapshot_cmd(&repo, "step", &["relocate"], None));
+
+    assert_branch_at(&repo, &p_path, "p/1");
+    assert_branch_at(&repo, &q_path, "q/1");
+    assert!(!p_path.join("1").exists() && !q_path.join("1").exists());
+    assert_staging_empty(&repo);
+}
