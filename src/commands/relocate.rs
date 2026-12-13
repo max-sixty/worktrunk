@@ -735,9 +735,14 @@ impl<'a> RelocationExecutor<'a> {
     /// Check if target path is empty (not occupied by a pending worktree).
     ///
     /// Returns:
-    /// - `Some(true)` if target doesn't exist or occupant has moved
+    /// - `Some(true)` if target doesn't exist
     /// - `Some(false)` if target is occupied by another pending worktree
     /// - `None` if target is unexpectedly blocked (not in our tracking)
+    ///
+    /// A path that exists after its tracked occupant moved holds something
+    /// else, such as a parent directory a later move created. `git worktree
+    /// move` into an existing directory moves the worktree inside it, so that
+    /// counts as blocked.
     fn is_target_empty(&self, idx: usize) -> Option<bool> {
         let expected = &self.pending[idx].expected_path;
 
@@ -750,7 +755,8 @@ impl<'a> RelocationExecutor<'a> {
         // Check if it's a worktree we're tracking
         self.current_locations
             .get(&canonical)
-            .map(|occupant_idx| self.moved.contains(occupant_idx))
+            .filter(|occupant_idx| !self.moved.contains(occupant_idx))
+            .map(|_| false)
     }
 
     /// If `idx`'s target is occupied by a worktree we've already classified as
@@ -943,6 +949,19 @@ impl<'a> RelocationExecutor<'a> {
                     "{}",
                     cformat!(
                         "Cannot move <bold>{branch}</> to {dest_display} — another worktree now encloses that path; it remains @ {temp_display}"
+                    )
+                );
+            }
+            // A worktree that couldn't move can still sit at the target, or a
+            // later move can have created it as a parent directory. `git
+            // worktree move` would then move this one inside that directory,
+            // so leave it registered where it is.
+            if candidate.expected_path.exists() {
+                let temp_display = format_path_for_display(&temp.temp_path);
+                bail!(
+                    "{}",
+                    cformat!(
+                        "Cannot move <bold>{branch}</> to {dest_display} — that path already exists; it remains @ {temp_display}"
                     )
                 );
             }

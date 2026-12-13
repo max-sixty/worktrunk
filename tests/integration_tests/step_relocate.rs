@@ -2138,3 +2138,74 @@ fn test_relocate_leaves_staged_worktree_when_target_became_enclosed(repo: TestRe
     assert_branch_at(&repo, &staged, "m-k");
     assert_none_prunable(&repo);
 }
+
+/// A worktree parked in staging whose target is still occupied when it comes
+/// back stays parked. Here `a-x`'s move creates `wt/a` as its parent, so `a`
+/// is skipped and keeps `wt/v`, the target of `v` in staging; `git worktree
+/// move` into that existing directory would nest `v` inside `a`.
+#[rstest]
+fn test_relocate_leaves_staged_worktree_when_target_still_occupied(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    fs::write(
+        repo.test_config_path(),
+        "worktree-path = \"../wt/{{ branch | replace('-', '/') }}\"\n",
+    )
+    .unwrap();
+
+    // `v` and `a` sit in each other's targets; `a-x`'s target nests in `v`.
+    let v_path = parent.join("wt/a");
+    add_worktree_at(&repo, "v", &v_path);
+    fs::write(v_path.join("untracked.txt"), "keep me").unwrap();
+    add_worktree_at(&repo, "a", &parent.join("wt/v"));
+    add_worktree_at(&repo, "a-x", &parent.join("elsewhere"));
+
+    // Arguments fix the processing order.
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "v", "a-x", "a"], None)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "relocate should fail: {stderr}");
+    assert!(stderr.contains("that path already exists"), "{stderr}");
+
+    assert_branch_at(&repo, &parent.join("wt/v"), "a");
+    assert_branch_at(&repo, &parent.join("wt/a/x"), "a-x");
+    let staged = fs::read_dir(repo.root_path().join(".git/wt/staging/relocate"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.join("untracked.txt").exists())
+        .expect("v should remain in staging with its files");
+    assert_branch_at(&repo, &staged, "v");
+    assert_none_prunable(&repo);
+}
+
+/// A target whose occupant moved away but that a later move recreated as a
+/// parent directory is skipped. `o` leaves `wt/a`, then `a-x`'s move creates
+/// `wt/a`; moving `a` there would land it inside, at `wt/a/<name>`.
+#[rstest]
+fn test_relocate_skips_target_recreated_as_parent(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    fs::write(
+        repo.test_config_path(),
+        "worktree-path = \"../wt/{{ branch | replace('-', '/') }}\"\n",
+    )
+    .unwrap();
+
+    add_worktree_at(&repo, "o", &parent.join("wt/a"));
+    let a_path = parent.join("elsewhere-a");
+    add_worktree_at(&repo, "a", &a_path);
+    add_worktree_at(&repo, "a-x", &parent.join("elsewhere-x"));
+
+    // Arguments fix the processing order.
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "o", "a-x", "a"], None)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Skipping"), "{stderr}");
+
+    assert_branch_at(&repo, &parent.join("wt/o"), "o");
+    assert_branch_at(&repo, &parent.join("wt/a/x"), "a-x");
+    assert_branch_at(&repo, &a_path, "a");
+    assert_none_prunable(&repo);
+}
