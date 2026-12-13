@@ -236,6 +236,58 @@ exit $LASTEXITCODE
     assert_eq!(std::fs::read_dir(&temp_path).unwrap().count(), 0);
 }
 
+/// A cd file that can't be created stops the wrapper before it runs `wt`, as
+/// the bash, zsh and fish wrappers stop on a failed `mktemp`.
+#[test]
+fn test_powershell_wrapper_stops_when_temp_file_fails() {
+    let temp_dir = worktrunk::testing::test_tempdir();
+    let missing_temp = temp_dir.path().join("missing-temp");
+    let marker = temp_dir.path().join("wt-ran");
+
+    let mock_bin = temp_dir.path().join("mock-wt.ps1");
+    std::fs::write(
+        &mock_bin,
+        r#"
+if ($env:COMPLETE) { exit 0 }
+[IO.File]::WriteAllText($env:WORKTRUNK_TEST_MARKER, 'ran')
+exit 0
+"#,
+    )
+    .unwrap();
+
+    let wrapper = ShellInit::with_prefix(Shell::PowerShell, "wt".to_string())
+        .generate()
+        .unwrap();
+    let mock_bin_escaped = mock_bin.display().to_string().replace('\'', "''");
+    let script = format!(
+        r#"
+$env:WORKTRUNK_BIN = '{mock_bin_escaped}'
+{wrapper}
+wt switch feature
+Write-Output "code=$LASTEXITCODE"
+"#
+    );
+
+    let output = Command::new("pwsh")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .env("TMP", &missing_temp)
+        .env("TEMP", &missing_temp)
+        .env("TMPDIR", &missing_temp)
+        .env("WORKTRUNK_TEST_MARKER", &marker)
+        .output()
+        .expect("Failed to run pwsh");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !marker.exists(),
+        "wt ran without a cd file.\nstdout: {stdout}\nstderr: {stderr}",
+    );
+    assert!(
+        stdout.contains("code=1"),
+        "a failed temp file must set $LASTEXITCODE to 1.\nstdout: {stdout}\nstderr: {stderr}",
+    );
+}
+
 /// A directive naming a directory that no longer exists leaves the shell where
 /// it was, so the wrapper reports failure even though `wt` itself exited 0, as
 /// the bash, zsh and fish wrappers do.
