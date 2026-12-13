@@ -207,7 +207,7 @@ fn test_run_hook_pre_merge_requires_approval(repo: TestRepo) {
 
     repo.commit("Add pre-merge hook");
 
-    // Decline approval to verify the prompt appears
+    // The hook still needs approval; without a terminal, wt refuses rather than prompting
     snapshot_noninteractive(
         "run_hook_pre_merge_requires_approval",
         &repo,
@@ -225,7 +225,7 @@ fn test_run_hook_post_merge_requires_approval(repo: TestRepo) {
 
     repo.commit("Add post-merge hook");
 
-    // Decline approval to verify the prompt appears
+    // The hook still needs approval; without a terminal, wt refuses rather than prompting
     snapshot_noninteractive(
         "run_hook_post_merge_requires_approval",
         &repo,
@@ -426,7 +426,6 @@ test = "echo 'Running project test'"
     repo.commit("Add pre-merge hook");
 
     // Running with project: prefix should still require approval
-    // Decline to verify the prompt appears
     snapshot_noninteractive(
         "project_prefix_requires_approval",
         &repo,
