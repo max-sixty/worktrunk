@@ -503,6 +503,22 @@ pub fn merge_scenario(mut repo: TestRepo) -> (TestRepo, PathBuf) {
 // PTY functions
 // =============================================================================
 
+/// The activity marker `wt config state marker get` reports for the worktree
+/// at `dir`, or `""` when none is set.
+///
+/// Asserts the command succeeded: an empty marker exits 0, so a failure would
+/// otherwise read as an absent marker.
+pub fn activity_marker(repo: &TestRepo, dir: &Path) -> String {
+    let output = repo
+        .wt_command()
+        .args(["config", "state", "marker", "get"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "marker get failed: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
 /// Returns a PTY system with platform-appropriate setup.
 ///
 /// On Unix, this blocks SIGTTIN/SIGTTOU signals to prevent test processes from

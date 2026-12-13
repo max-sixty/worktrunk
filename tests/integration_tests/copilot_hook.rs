@@ -6,6 +6,8 @@ use std::path::Path;
 use rstest::rstest;
 use tempfile::TempDir;
 
+#[cfg(feature = "shell-integration-tests")]
+use crate::common::activity_marker;
 use crate::common::{
     TestRepo, repo, set_temp_home_env, set_xdg_config_path, temp_home, wt_command,
 };
@@ -220,17 +222,6 @@ fn test_config_show_copilot_hooks_status(
 }
 
 #[cfg(feature = "shell-integration-tests")]
-fn marker(repo: &TestRepo, dir: &Path) -> String {
-    let output = repo
-        .wt_command()
-        .args(["config", "state", "marker", "get"])
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
-}
-
-#[cfg(feature = "shell-integration-tests")]
 fn link_or_copy_wt(wt_bin: &Path, dest: &Path) {
     if fs::hard_link(wt_bin, dest).is_err() {
         fs::copy(wt_bin, dest).expect("failed to copy wt binary");
@@ -279,7 +270,11 @@ fn test_copilot_hooks_json_commands_end_to_end(mut repo: TestRepo) {
         let command = hooks["hooks"][event][0]["bash"].as_str().unwrap();
         let output = run_bash(command, &feature, Some(&wt_bin), None);
         assert!(output.status.success(), "{event} failed: {output:?}");
-        assert_eq!(marker(&repo, &feature), expected_marker, "{event} marker");
+        assert_eq!(
+            activity_marker(&repo, &feature),
+            expected_marker,
+            "{event} marker"
+        );
 
         // Outside a git repository, the hook exits 0 without touching the repo.
         let outside = run_bash(command, &non_repo, Some(&wt_bin), None);
@@ -339,7 +334,7 @@ fn test_copilot_hooks_json_commands_end_to_end(mut repo: TestRepo) {
         !sentinel.exists(),
         "WindowsApps wt alias should never be executed"
     );
-    assert_eq!(marker(&repo, &feature), "");
+    assert_eq!(activity_marker(&repo, &feature), "");
 }
 
 #[cfg(feature = "shell-integration-tests")]
@@ -410,7 +405,7 @@ fn test_copilot_hooks_json_powershell_commands_end_to_end(mut repo: TestRepo) {
         let output = run_pwsh(command, &feature, Some(&wt_bin), None);
         assert!(output.status.success(), "{event} failed: {output:?}");
         assert_eq!(
-            marker(&repo, &feature),
+            activity_marker(&repo, &feature),
             expected_marker,
             "{event} powershell marker"
         );
@@ -443,13 +438,21 @@ fn test_copilot_hooks_json_powershell_commands_end_to_end(mut repo: TestRepo) {
     let git_wt_path = join_with_system_path(&[git_wt_dir.path()], &clean_system_path);
     let out = run_pwsh(prompt_cmd, &feature, None, Some(&git_wt_path));
     assert!(out.status.success(), "git-wt.exe prompt failed: {out:?}");
-    assert_eq!(marker(&repo, &feature), "🤖", "git-wt.exe set marker");
+    assert_eq!(
+        activity_marker(&repo, &feature),
+        "🤖",
+        "git-wt.exe set marker"
+    );
     let out = run_pwsh(end_cmd, &feature, None, Some(&git_wt_path));
     assert!(
         out.status.success(),
         "git-wt.exe sessionEnd failed: {out:?}"
     );
-    assert_eq!(marker(&repo, &feature), "", "git-wt.exe cleared marker");
+    assert_eq!(
+        activity_marker(&repo, &feature),
+        "",
+        "git-wt.exe cleared marker"
+    );
 
     // Case 3: Only `WindowsApps/wt.exe` on PATH must be skipped.
     let only_winapps_root = worktrunk::testing::tempdir().unwrap();
@@ -480,7 +483,7 @@ fn test_copilot_hooks_json_powershell_commands_end_to_end(mut repo: TestRepo) {
     let only_out = run_pwsh(prompt_cmd, &feature, None, Some(&only_winapps_path));
     assert!(only_out.status.success(), "{only_out:?}");
     assert_eq!(
-        marker(&repo, &feature),
+        activity_marker(&repo, &feature),
         "",
         "WindowsApps wt.exe must be skipped"
     );
@@ -510,7 +513,7 @@ fn test_copilot_hooks_json_powershell_commands_end_to_end(mut repo: TestRepo) {
         "precedence prompt failed: {prec_prompt:?}"
     );
     assert_eq!(
-        marker(&repo, &feature),
+        activity_marker(&repo, &feature),
         "🤖",
         "real wt.exe after WindowsApps should set marker"
     );
@@ -520,7 +523,7 @@ fn test_copilot_hooks_json_powershell_commands_end_to_end(mut repo: TestRepo) {
         "precedence sessionEnd failed: {prec_end:?}"
     );
     assert_eq!(
-        marker(&repo, &feature),
+        activity_marker(&repo, &feature),
         "",
         "real wt.exe after WindowsApps should clear marker"
     );

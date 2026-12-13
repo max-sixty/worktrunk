@@ -4,28 +4,16 @@ use crate::common::{TestRepo, make_snapshot_cmd, repo};
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 use std::fs;
-use std::io::Write;
 use std::process::Stdio;
 
-/// Helper to create snapshot with test environment
-fn snapshot_approval(test_name: &str, repo: &TestRepo, args: &[&str], approve: bool) {
-    let mut cmd = make_snapshot_cmd(repo, "switch", args, None);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+/// Snapshot `wt <subcommand> <args>` run without a terminal, where a command
+/// needing approval cannot prompt.
+fn snapshot_noninteractive(test_name: &str, repo: &TestRepo, subcommand: &str, args: &[&str]) {
+    let output = make_snapshot_cmd(repo, subcommand, args, None)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
 
-    let mut child = cmd.spawn().unwrap();
-
-    // Write approval response
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        let response = if approve { b"y\n" } else { b"n\n" };
-        stdin.write_all(response).unwrap();
-    }
-
-    let output = child.wait_with_output().unwrap();
-
-    // Use insta snapshot for combined output
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined = format!(
@@ -44,11 +32,11 @@ fn test_approval_single_command(repo: TestRepo) {
 
     repo.commit("Add config");
 
-    snapshot_approval(
+    snapshot_noninteractive(
         "approval_single_command",
         &repo,
+        "switch",
         &["--create", "feature/test-approval"],
-        false,
     );
 }
 
@@ -65,11 +53,11 @@ pwd = "cd {{ worktree_path }} && pwd"
 
     repo.commit("Add config");
 
-    snapshot_approval(
+    snapshot_noninteractive(
         "approval_multiple_commands",
         &repo,
+        "switch",
         &["--create", "test/nested-branch"],
-        false,
     );
 }
 
@@ -96,11 +84,11 @@ approved-commands = ["echo 'Second command'"]
         repo.project_id()
     ));
 
-    snapshot_approval(
+    snapshot_noninteractive(
         "approval_mixed_approved_unapproved",
         &repo,
+        "switch",
         &["--create", "test-mixed"],
-        false,
     );
 }
 
@@ -122,12 +110,12 @@ fn test_yes_flag_does_not_save_approvals(repo: TestRepo) {
         .output()
         .unwrap();
 
-    // Run again WITHOUT --yes - should prompt
-    snapshot_approval(
+    // Run again without --yes: the commands still need approval
+    snapshot_noninteractive(
         "yes_does_not_save_approvals_second_run",
         &repo,
+        "switch",
         &["--create", "test-yes-2"],
-        false,
     );
 }
 
@@ -182,11 +170,11 @@ approved-commands = ["echo 'Second command'"]
     )
     .unwrap();
 
-    snapshot_approval(
+    snapshot_noninteractive(
         "decline_approval_skips_only_unapproved",
         &repo,
+        "switch",
         &["--create", "test-decline"],
-        false,
     );
 }
 
@@ -202,43 +190,12 @@ test = "echo 'Running tests...'"
 
     repo.commit("Add config");
 
-    snapshot_approval(
+    snapshot_noninteractive(
         "approval_named_commands",
         &repo,
+        "switch",
         &["--create", "test-named"],
-        false,
     );
-}
-
-/// Helper for step hook snapshot tests with approval prompt
-fn snapshot_run_hook(test_name: &str, repo: &TestRepo, hook_type: &str, approve: bool) {
-    let mut cmd = make_snapshot_cmd(repo, "hook", &[hook_type], None);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd.spawn().unwrap();
-
-    // Write approval response
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        let response = if approve { b"y\n" } else { b"n\n" };
-        stdin.write_all(response).unwrap();
-    }
-
-    let output = child.wait_with_output().unwrap();
-
-    // Use insta snapshot for combined output
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = format!(
-        "exit_code: {}\n----- stdout -----\n{}\n----- stderr -----\n{}",
-        output.status.code().unwrap_or(-1),
-        stdout,
-        stderr
-    );
-
-    insta::assert_snapshot!(test_name, combined);
 }
 
 ///
@@ -251,11 +208,11 @@ fn test_run_hook_pre_merge_requires_approval(repo: TestRepo) {
     repo.commit("Add pre-merge hook");
 
     // Decline approval to verify the prompt appears
-    snapshot_run_hook(
+    snapshot_noninteractive(
         "run_hook_pre_merge_requires_approval",
         &repo,
-        "pre-merge",
-        false,
+        "hook",
+        &["pre-merge"],
     );
 }
 
@@ -269,11 +226,11 @@ fn test_run_hook_post_merge_requires_approval(repo: TestRepo) {
     repo.commit("Add post-merge hook");
 
     // Decline approval to verify the prompt appears
-    snapshot_run_hook(
+    snapshot_noninteractive(
         "run_hook_post_merge_requires_approval",
         &repo,
-        "post-merge",
-        false,
+        "hook",
+        &["post-merge"],
     );
 }
 
@@ -455,37 +412,6 @@ fn test_step_hook_name_filter_on_unnamed_command(repo: TestRepo) {
     );
 }
 
-/// Helper for step hook snapshot tests with extra args and approval prompt
-fn snapshot_run_hook_with_args(test_name: &str, repo: &TestRepo, args: &[&str], approve: bool) {
-    let mut cmd = make_snapshot_cmd(repo, "hook", args, None);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd.spawn().unwrap();
-
-    // Write approval response
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        let response = if approve { b"y\n" } else { b"n\n" };
-        stdin.write_all(response).unwrap();
-    }
-
-    let output = child.wait_with_output().unwrap();
-
-    // Use insta snapshot for combined output
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = format!(
-        "exit_code: {}\n----- stdout -----\n{}\n----- stderr -----\n{}",
-        output.status.code().unwrap_or(-1),
-        stdout,
-        stderr
-    );
-
-    insta::assert_snapshot!(test_name, combined);
-}
-
 ///
 /// This verifies the fix for the approval bypass vulnerability where `project:name`
 /// filter syntax was not correctly parsed by the approval gate, allowing project
@@ -501,11 +427,11 @@ test = "echo 'Running project test'"
 
     // Running with project: prefix should still require approval
     // Decline to verify the prompt appears
-    snapshot_run_hook_with_args(
+    snapshot_noninteractive(
         "project_prefix_requires_approval",
         &repo,
+        "hook",
         &["pre-merge", "project:test"],
-        false,
     );
 }
 
@@ -521,11 +447,11 @@ fn test_project_prefix_all_requires_approval(repo: TestRepo) {
     repo.commit("Add pre-merge hooks");
 
     // Running with project: (no name) should require approval for all project hooks
-    snapshot_run_hook_with_args(
+    snapshot_noninteractive(
         "project_prefix_all_requires_approval",
         &repo,
+        "hook",
         &["pre-merge", "project:"],
-        false,
     );
 }
 

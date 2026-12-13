@@ -1,6 +1,6 @@
 //! `wt config plugins antigravity hook`, the command behind every hook in
 //! `plugins/worktrunk/hooks.json`.
-use crate::common::{TestRepo, repo};
+use crate::common::{TestRepo, activity_marker, repo};
 use rstest::rstest;
 use std::io::Write as _;
 use std::path::Path;
@@ -21,16 +21,6 @@ fn run_hook(repo: &TestRepo, process_cwd: &Path, payload: &str) -> Output {
         .write_all(payload.as_bytes())
         .unwrap();
     child.wait_with_output().unwrap()
-}
-
-fn marker(repo: &TestRepo, dir: &Path) -> String {
-    let output = repo
-        .wt_command()
-        .args(["config", "state", "marker", "get"])
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
 }
 
 fn stdout_json(output: &Output) -> serde_json::Value {
@@ -65,8 +55,8 @@ fn test_antigravity_hook_lifecycle_markers(mut repo: TestRepo) {
     assert!(pre_invocation.status.success(), "{pre_invocation:?}");
     assert!(pre_invocation.stderr.is_empty(), "{pre_invocation:?}");
     assert_eq!(stdout_json(&pre_invocation), serde_json::json!({}));
-    assert_eq!(marker(&repo, &feature), "🤖");
-    assert_eq!(marker(&repo, &root), "");
+    assert_eq!(activity_marker(&repo, &feature), "🤖");
+    assert_eq!(activity_marker(&repo, &root), "");
 
     let ask = run_hook(
         &repo,
@@ -83,7 +73,7 @@ fn test_antigravity_hook_lifecycle_markers(mut repo: TestRepo) {
         stdout_json(&ask),
         serde_json::json!({ "decision": "allow" })
     );
-    assert_eq!(marker(&repo, &feature), "💬");
+    assert_eq!(activity_marker(&repo, &feature), "💬");
 
     // Resume working on next invocation, then fall back to workspacePaths when
     // cwd is absent (as in SessionStart payloads).
@@ -98,7 +88,7 @@ fn test_antigravity_hook_lifecycle_markers(mut repo: TestRepo) {
     );
     assert!(session_start.status.success(), "{session_start:?}");
     assert_eq!(stdout_json(&session_start), serde_json::json!({}));
-    assert_eq!(marker(&repo, &feature), "🤖");
+    assert_eq!(activity_marker(&repo, &feature), "🤖");
 
     // PostToolUse and PostInvocation leave the marker alone and return `{}`.
     for event in ["PostToolUse", "PostInvocation"] {
@@ -113,7 +103,7 @@ fn test_antigravity_hook_lifecycle_markers(mut repo: TestRepo) {
         );
         assert!(noop.status.success(), "{noop:?}");
         assert_eq!(stdout_json(&noop), serde_json::json!({}));
-        assert_eq!(marker(&repo, &feature), "🤖");
+        assert_eq!(activity_marker(&repo, &feature), "🤖");
     }
 
     let stop = run_hook(
@@ -130,7 +120,7 @@ fn test_antigravity_hook_lifecycle_markers(mut repo: TestRepo) {
     assert!(stop.status.success(), "{stop:?}");
     assert!(stop.stderr.is_empty(), "{stop:?}");
     assert_eq!(stdout_json(&stop), serde_json::json!({}));
-    assert_eq!(marker(&repo, &feature), "💬");
+    assert_eq!(activity_marker(&repo, &feature), "💬");
 
     // Non-repo cwd falls back to workspacePaths rather than stopping early
     // (transitioning 💬 → 🤖 proves the fallback ran rather than no-oping).
@@ -146,7 +136,7 @@ fn test_antigravity_hook_lifecycle_markers(mut repo: TestRepo) {
     );
     assert!(non_repo_cwd.status.success(), "{non_repo_cwd:?}");
     assert_eq!(stdout_json(&non_repo_cwd), serde_json::json!({}));
-    assert_eq!(marker(&repo, &feature), "🤖");
+    assert_eq!(activity_marker(&repo, &feature), "🤖");
 }
 
 /// Without `cwd` or `workspacePaths`, the hook must not fall back to the
@@ -161,7 +151,7 @@ fn test_antigravity_hook_missing_or_non_repo_target(repo: TestRepo) {
     let no_paths = run_hook(&repo, root, r#"{"hookEventName":"PreInvocation"}"#);
     assert!(no_paths.status.success(), "{no_paths:?}");
     assert_eq!(stdout_json(&no_paths), serde_json::json!({}));
-    assert_eq!(marker(&repo, root), "");
+    assert_eq!(activity_marker(&repo, root), "");
 
     let missing = repo.home_path().join("missing");
     let non_repo = run_hook(
@@ -175,7 +165,7 @@ fn test_antigravity_hook_missing_or_non_repo_target(repo: TestRepo) {
     );
     assert!(non_repo.status.success(), "{non_repo:?}");
     assert_eq!(stdout_json(&non_repo), serde_json::json!({}));
-    assert_eq!(marker(&repo, root), "");
+    assert_eq!(activity_marker(&repo, root), "");
 
     let invalid = run_hook(&repo, root, "not json");
     assert!(!invalid.status.success());
@@ -250,7 +240,7 @@ fn test_antigravity_hooks_json_commands_end_to_end(repo: TestRepo) {
         let live = run_shell_command(command, &wt_bin, &payload);
         assert!(live.status.success(), "{event} live failed: {live:?}");
         assert_eq!(stdout_json(&live), expected_json, "{event} live stdout");
-        assert_eq!(marker(&repo, repo.root_path()), expected_marker);
+        assert_eq!(activity_marker(&repo, repo.root_path()), expected_marker);
 
         let fallback = run_shell_command(command, Path::new("/nonexistent/wt"), &payload);
         assert!(
