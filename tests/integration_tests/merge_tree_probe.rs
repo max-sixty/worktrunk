@@ -59,7 +59,7 @@ fn wait_for(path: &Path, what: &str) {
 }
 
 /// The supervisor relays git's exit status and stdout, and records the bit
-/// under the cache pair it was given, which here differs from the commits.
+/// under `(a, cache_b)`, where `cache_b` here differs from the commit `b`.
 #[test]
 fn test_merge_tree_probe_records_bit_and_relays_result() {
     let (repo, main_sha, feature_sha) = conflicting_repo();
@@ -69,13 +69,13 @@ fn test_merge_tree_probe_records_bit_and_relays_result() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(&dir)
-        .args([&main_sha, &feature_sha, "aaaa", "bbbb"])
+        .args([&main_sha, &feature_sha, "bbbb"])
         .output()
         .unwrap();
     assert_eq!(conflict.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&conflict.stdout).contains("CONFLICT"));
     assert_eq!(
-        std::fs::read_to_string(bit_path(&repo, "aaaa", "bbbb")).unwrap(),
+        std::fs::read_to_string(bit_path(&repo, &main_sha, "bbbb")).unwrap(),
         "true"
     );
 
@@ -83,7 +83,7 @@ fn test_merge_tree_probe_records_bit_and_relays_result() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(&dir)
-        .args([&main_sha, &main_sha, &main_sha, &main_sha])
+        .args([&main_sha, &main_sha, &main_sha])
         .output()
         .unwrap();
     assert_eq!(clean.status.code(), Some(0));
@@ -99,12 +99,12 @@ fn test_merge_tree_probe_records_bit_and_relays_result() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(&dir)
-        .args(["--no-such-option", &main_sha, "cccc", "dddd"])
+        .args(["--no-such-option", &main_sha, "dddd"])
         .output()
         .unwrap();
     assert_eq!(error.status.code(), Some(129));
     assert!(!String::from_utf8_lossy(&error.stderr).is_empty());
-    assert!(!bit_path(&repo, "cccc", "dddd").exists());
+    assert!(!bit_path(&repo, "--no-such-option", "dddd").exists());
 
     let usage = repo
         .wt_command()
@@ -119,13 +119,13 @@ fn test_merge_tree_probe_records_bit_and_relays_result() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(&dir)
-        .args([&main_sha, &feature_sha, "eeee", "ffff"])
+        .args([&main_sha, &feature_sha, "ffff"])
         .env("PATH", empty_path.path())
         .output()
         .unwrap();
     assert_eq!(no_git.status.code(), Some(128));
     assert!(String::from_utf8_lossy(&no_git.stderr).contains("Failed to execute"));
-    assert!(!bit_path(&repo, "eeee", "ffff").exists());
+    assert!(!bit_path(&repo, &main_sha, "ffff").exists());
 }
 
 /// Cache keys become file names and git arguments, so they must be UTF-8.
@@ -139,7 +139,7 @@ fn test_merge_tree_probe_rejects_non_utf8_arguments() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(cache_dir(&repo))
-        .args([&main_sha, &main_sha, &main_sha])
+        .args([&main_sha, &main_sha])
         .arg(std::ffi::OsStr::from_bytes(b"\xff"))
         .output()
         .unwrap();
@@ -170,7 +170,7 @@ fn test_merge_tree_probe_records_bit_after_caller_is_gone() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(cache_dir(&repo))
-        .args([&main_sha, &feature_sha, &main_sha, &feature_sha])
+        .args([&main_sha, &feature_sha, &feature_sha])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -203,7 +203,7 @@ fn test_merge_tree_probe_relays_git_signal() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(cache_dir(&repo))
-        .args([&main_sha, &feature_sha, &main_sha, &feature_sha])
+        .args([&main_sha, &feature_sha, &feature_sha])
         .output()
         .unwrap();
     assert_eq!(output.status.signal(), Some(15));

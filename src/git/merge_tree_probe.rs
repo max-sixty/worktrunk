@@ -65,21 +65,15 @@ pub(crate) fn supervisor_program() -> Option<&'static Path> {
 }
 
 /// Supervisor arguments, after the subcommand name: the conflict-cache
-/// directory, the two commits for git, and the cache key pair. The pair differs
-/// from the commits for a dirty worktree, whose probe commit is ephemeral.
-pub(crate) fn supervisor_args(
-    cache_dir: &Path,
-    a: &str,
-    b: &str,
-    cache_a: &str,
-    cache_b: &str,
-) -> Vec<OsString> {
+/// directory, the two commits for git, and the cache key for `b`. The bit is
+/// stored under `(a, cache_b)`; `cache_b` differs from `b` only for a dirty
+/// worktree, whose probe commit is ephemeral.
+pub(crate) fn supervisor_args(cache_dir: &Path, a: &str, b: &str, cache_b: &str) -> Vec<OsString> {
     vec![
         SUBCOMMAND.into(),
         cache_dir.into(),
         a.into(),
         b.into(),
-        cache_a.into(),
         cache_b.into(),
     ]
 }
@@ -94,16 +88,14 @@ pub fn dispatch(argv: impl IntoIterator<Item = OsString>) -> Option<i32> {
     Some(run(&argv.collect::<Vec<_>>()))
 }
 
-/// Run `wt _merge-tree-probe <cache-dir> <a> <b> <cache-a> <cache-b>` and
-/// return the process exit code. `args` excludes the subcommand name.
+/// Run `wt _merge-tree-probe <cache-dir> <a> <b> <cache-b>` and return the
+/// process exit code. `args` excludes the subcommand name.
 fn run(args: &[OsString]) -> i32 {
-    let [cache_dir, a, b, cache_a, cache_b] = args else {
-        eprintln!("usage: wt {SUBCOMMAND} <cache-dir> <a> <b> <cache-a> <cache-b>");
+    let [cache_dir, a, b, cache_b] = args else {
+        eprintln!("usage: wt {SUBCOMMAND} <cache-dir> <a> <b> <cache-b>");
         return 2;
     };
-    let (Some(a), Some(b), Some(cache_a), Some(cache_b)) =
-        (a.to_str(), b.to_str(), cache_a.to_str(), cache_b.to_str())
-    else {
+    let (Some(a), Some(b), Some(cache_b)) = (a.to_str(), b.to_str(), cache_b.to_str()) else {
         eprintln!("wt {SUBCOMMAND}: commit arguments must be UTF-8");
         return 2;
     };
@@ -123,11 +115,9 @@ fn run(args: &[OsString]) -> i32 {
     // Exit 0 = clean, 1 = conflict; anything else records nothing.
     match output.status.code() {
         Some(0) => {
-            super::sha_cache::put_merge_conflicts_in(Path::new(cache_dir), cache_a, cache_b, false)
+            super::sha_cache::put_merge_conflicts_in(Path::new(cache_dir), a, cache_b, false)
         }
-        Some(1) => {
-            super::sha_cache::put_merge_conflicts_in(Path::new(cache_dir), cache_a, cache_b, true)
-        }
+        Some(1) => super::sha_cache::put_merge_conflicts_in(Path::new(cache_dir), a, cache_b, true),
         _ => {}
     }
 
