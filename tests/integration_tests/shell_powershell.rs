@@ -241,7 +241,12 @@ exit $LASTEXITCODE
 #[test]
 fn test_powershell_wrapper_stops_when_temp_file_fails() {
     let temp_dir = worktrunk::testing::test_tempdir();
-    let missing_temp = temp_dir.path().join("missing-temp");
+    // A temp directory beneath a regular file, which nothing can create. A
+    // merely missing directory isn't enough: on Windows the PowerShell process
+    // creates it before the wrapper runs, so GetTempFileName succeeds there.
+    let blocker = temp_dir.path().join("not-a-directory");
+    std::fs::write(&blocker, "").unwrap();
+    let missing_temp = blocker.join("temp");
     let marker = temp_dir.path().join("wt-ran");
 
     let mock_bin = temp_dir.path().join("mock-wt.ps1");
@@ -261,7 +266,6 @@ exit 0
     let mock_bin_escaped = mock_bin.display().to_string().replace('\'', "''");
     let script = format!(
         r#"
-Write-Output "tmp=$env:TMP temp=$env:TEMP temppath=$([IO.Path]::GetTempPath()) version=$($PSVersionTable.PSVersion)"
 $env:WORKTRUNK_BIN = '{mock_bin_escaped}'
 {wrapper}
 wt switch feature
@@ -269,6 +273,8 @@ Write-Output "code=$LASTEXITCODE"
 "#
     );
 
+    // The wrapper also loads in Windows PowerShell, whose .NET Framework
+    // creates temp files through a different API.
     let mut shells = vec!["pwsh"];
     if cfg!(windows) {
         shells.push("powershell");
