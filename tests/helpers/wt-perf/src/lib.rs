@@ -619,10 +619,9 @@ pub fn setup_fake_remote(repo_path: &Path) {
 
 /// Invalidate caches for any repo (auto-detects worktrees).
 ///
-/// Resolves the git common directory from `repo_path/.git` — handling
-/// linked worktrees, where `.git` is a file holding a gitdir pointer
-/// rather than a directory — so the same cache is cleared regardless
-/// of which worktree of a repo `repo_path` names.
+/// Resolves the git common directory through [`resolve_git_common_dir`], so
+/// the same cache is cleared regardless of which worktree of a repo, or which
+/// directory inside it, `repo_path` names.
 ///
 /// Clears:
 /// - Commit graph (`objects/info/commit-graph*`)
@@ -721,37 +720,24 @@ fn remove_dir_if_exists(path: &Path) {
     }
 }
 
-/// Resolve git's common directory for `repo_path` from the filesystem.
+/// Git's common directory for the repository containing `path`, as reported
+/// by `git rev-parse --git-common-dir`.
 ///
-/// - Normal repo: `<repo>/.git` is a directory — use it directly.
-/// - Linked worktree: `<repo>/.git` is a file containing
-///   `gitdir: <main>/.git/worktrees/<name>`. The common dir is the
-///   parent of that worktree-private dir's parent.
-///
-/// Returns `None` for bare repos (no `.git` entry) or non-repo paths;
-/// the caller treats that as "nothing to invalidate."
-fn resolve_git_common_dir(repo_path: &Path) -> Option<PathBuf> {
-    let dot_git = repo_path.join(".git");
-    let file_type = std::fs::symlink_metadata(&dot_git).ok()?.file_type();
-
-    if file_type.is_dir() {
-        return Some(dot_git);
-    }
-    if !file_type.is_file() {
+/// Any path inside a worktree resolves — a subdirectory, a linked worktree, or
+/// a bare repository — and every worktree of a repo resolves to the same
+/// directory. Returns `None` when `path` isn't inside a git repository; the
+/// invalidation helpers treat that as "nothing to invalidate."
+pub fn resolve_git_common_dir(path: &Path) -> Option<PathBuf> {
+    let output = git_command()
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
         return None;
     }
-
-    // `.git` is a gitdir pointer: `gitdir: <path>` (path may be relative
-    // to repo_path). Strip `worktrees/<name>` to reach the common dir.
-    let content = std::fs::read_to_string(&dot_git).ok()?;
-    let gitdir = content.lines().find_map(|l| l.strip_prefix("gitdir: "))?;
-    let pointed = PathBuf::from(gitdir.trim());
-    let pointed = if pointed.is_absolute() {
-        pointed
-    } else {
-        repo_path.join(pointed)
-    };
-    pointed.parent()?.parent().map(Path::to_path_buf)
+    let common = String::from_utf8(output.stdout).ok()?;
+    Some(PathBuf::from(common.trim_end_matches(['\n', '\r'])))
 }
 
 /// Root of wt-perf's on-disk fixtures: `<cargo-target-dir>/wt-perf`.
@@ -1615,6 +1601,33 @@ mod tests {
         assert!(
             !run_git_ok(&repo, &["config", "--get", "worktrunk.default-branch"]),
             "default-branch cache must be cleared"
+        );
+    }
+
+    /// `wt-perf timeline` accepts a directory anywhere inside a repo, so its
+    /// `--cold` must resolve the same repo from a subdirectory rather than
+    /// requiring `.git` at the given path.
+    #[test]
+    fn invalidate_resolves_from_a_subdirectory() {
+        let fixture = create_simple(&SimpleRepoConfig {
+            commits_on_main: 1,
+            files: 1,
+            total_worktrees: 1,
+            worktree_commits_ahead: 0,
+            worktree_uncommitted_files: 0,
+        });
+        let subdir = fixture.path().join("src");
+        assert!(subdir.is_dir(), "setup precondition: fixture has src/");
+        let git_dir = resolve_git_common_dir(fixture.path()).unwrap();
+        assert_eq!(resolve_git_common_dir(&subdir).as_deref(), Some(&*git_dir));
+        let cache_dir = git_dir.join("wt/cache/probe");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        invalidate_probe_caches(&subdir);
+
+        assert!(
+            !git_dir.join("wt/cache").exists(),
+            "wt cache must be cleared"
         );
     }
 

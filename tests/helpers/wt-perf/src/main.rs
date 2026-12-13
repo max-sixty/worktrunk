@@ -8,7 +8,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
-use wt_perf::{FixtureRecipe, add_prune_populations, canonicalize, invalidate_caches_auto};
+use wt_perf::{
+    FixtureRecipe, add_prune_populations, canonicalize, invalidate_caches_auto,
+    resolve_git_common_dir,
+};
 
 #[derive(Parser)]
 #[command(name = "wt-perf")]
@@ -275,7 +278,7 @@ fn run_timeline(cold: bool, chrome: bool, wt_args: &[String]) {
             eprintln!("Invalid --cold repo path: {e}");
             std::process::exit(1);
         });
-        if !path.join(".git").exists() {
+        if resolve_git_common_dir(&path).is_none() {
             eprintln!("--cold target is not a git repository: {}", path.display());
             std::process::exit(1);
         }
@@ -369,23 +372,12 @@ fn wt_target_dir(wt_args: &[String]) -> PathBuf {
 /// when `dir` isn't inside a git repository. The common dir is shared across
 /// linked worktrees, so this resolves to the same file wt writes.
 fn trace_jsonl_path(dir: &std::path::Path) -> Option<PathBuf> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--git-common-dir"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let common = String::from_utf8(out.stdout).ok()?;
-    let common = PathBuf::from(common.trim());
-    let common = if common.is_absolute() {
-        common
-    } else {
-        dir.join(common)
-    };
-    Some(common.join("wt").join("logs").join("trace.jsonl"))
+    Some(
+        resolve_git_common_dir(dir)?
+            .join("wt")
+            .join("logs")
+            .join("trace.jsonl"),
+    )
 }
 
 /// Read trace input from file or stdin, parse entries, and exit if empty.
