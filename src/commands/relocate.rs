@@ -693,11 +693,11 @@ impl<'a> RelocationExecutor<'a> {
         } else {
             // `git worktree move` doesn't create leading directories, unlike
             // the `git worktree add` behind `wt switch --create`.
-            if let Some(dest_parent) = dest_path.parent() {
-                std::fs::create_dir_all(dest_parent).with_context(|| {
-                    format!("Failed to create {}", format_path_for_display(dest_parent))
-                })?;
-            }
+            dest_path
+                .parent()
+                .map(std::fs::create_dir_all)
+                .transpose()
+                .with_context(|| format!("Failed to create the parent of {dest_display}"))?;
             let src = src_path.to_string_lossy();
             let dest = dest_path.to_string_lossy();
             self.repo
