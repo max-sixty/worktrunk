@@ -637,7 +637,12 @@ impl<'a> RelocationExecutor<'a> {
                         // move (or forms a cycle `break_cycle` resolves).
                     }
                     None => {
-                        // Target unexpectedly blocked (TOCTOU race or same-target conflict)
+                        // Target blocked by something untracked: a path a
+                        // later move created as its parent, a TOCTOU race, or
+                        // a same-target conflict. Counting the skip as
+                        // progress lets the next pass propagate it to a
+                        // worktree waiting on this one, before `break_cycle`
+                        // would park that worktree in staging for good.
                         let branch = self.pending[i].branch();
                         let blocked_path = format_path_for_display(&self.pending[i].expected_path);
                         let msg = cformat!(
@@ -649,6 +654,7 @@ impl<'a> RelocationExecutor<'a> {
                             branch: branch.to_string(),
                             reason: "target_occupied",
                         });
+                        made_progress = true;
                     }
                 }
             }

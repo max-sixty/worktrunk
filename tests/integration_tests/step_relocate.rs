@@ -2209,3 +2209,37 @@ fn test_relocate_skips_target_recreated_as_parent(repo: TestRepo) {
     assert_branch_at(&repo, &a_path, "a");
     assert_none_prunable(&repo);
 }
+
+/// A worktree waiting on one that is skipped mid-run is skipped too, not
+/// parked in staging. `a` waits on `o` for `wt/a`, then `a-x`'s move
+/// recreates `wt/a` and `a` is skipped where it stands, at `wt/d`, the
+/// target of `d`.
+#[rstest]
+fn test_relocate_propagates_skip_of_target_recreated_as_parent(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    fs::write(
+        repo.test_config_path(),
+        "worktree-path = \"../wt/{{ branch | replace('-', '/') }}\"\n",
+    )
+    .unwrap();
+
+    add_worktree_at(&repo, "o", &parent.join("wt/a"));
+    add_worktree_at(&repo, "a", &parent.join("wt/d"));
+    let d_path = parent.join("elsewhere-d");
+    add_worktree_at(&repo, "d", &d_path);
+    add_worktree_at(&repo, "a-x", &parent.join("elsewhere-x"));
+
+    // Arguments fix the processing order.
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "d", "a", "o", "a-x"], None)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("blocked by"), "{stderr}");
+
+    assert_branch_at(&repo, &parent.join("wt/o"), "o");
+    assert_branch_at(&repo, &parent.join("wt/a/x"), "a-x");
+    assert_branch_at(&repo, &parent.join("wt/d"), "a");
+    assert_branch_at(&repo, &d_path, "d");
+    assert_none_prunable(&repo);
+}
