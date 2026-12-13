@@ -236,6 +236,72 @@ exit $LASTEXITCODE
     assert_eq!(std::fs::read_dir(&temp_path).unwrap().count(), 0);
 }
 
+/// A cd file that can't be created stops the wrapper before it runs `wt`, as
+/// the bash, zsh and fish wrappers stop on a failed `mktemp`.
+#[test]
+fn test_powershell_wrapper_stops_when_temp_file_fails() {
+    let temp_dir = worktrunk::testing::test_tempdir();
+    // A temp directory beneath a regular file, which nothing can create. A
+    // merely missing directory isn't enough: on Windows the PowerShell process
+    // creates it before the wrapper runs, so GetTempFileName succeeds there.
+    let blocker = temp_dir.path().join("not-a-directory");
+    std::fs::write(&blocker, "").unwrap();
+    let missing_temp = blocker.join("temp");
+    let marker = temp_dir.path().join("wt-ran");
+
+    let mock_bin = temp_dir.path().join("mock-wt.ps1");
+    std::fs::write(
+        &mock_bin,
+        r#"
+if ($env:COMPLETE) { exit 0 }
+[IO.File]::WriteAllText($env:WORKTRUNK_TEST_MARKER, "cd file: $env:WORKTRUNK_DIRECTIVE_CD_FILE")
+exit 0
+"#,
+    )
+    .unwrap();
+
+    let wrapper = ShellInit::with_prefix(Shell::PowerShell, "wt".to_string())
+        .generate()
+        .unwrap();
+    let mock_bin_escaped = mock_bin.display().to_string().replace('\'', "''");
+    let script = format!(
+        r#"
+$env:WORKTRUNK_BIN = '{mock_bin_escaped}'
+{wrapper}
+wt switch feature
+Write-Output "code=$LASTEXITCODE"
+"#
+    );
+
+    // The wrapper also loads in Windows PowerShell, whose .NET Framework
+    // creates temp files through a different API.
+    let mut shells = vec!["pwsh"];
+    if cfg!(windows) {
+        shells.push("powershell");
+    }
+    let mut failures = Vec::new();
+    for shell in shells {
+        let _ = std::fs::remove_file(&marker);
+        let output = Command::new(shell)
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env("TMP", &missing_temp)
+            .env("TEMP", &missing_temp)
+            .env("TMPDIR", &missing_temp)
+            .env("WORKTRUNK_TEST_MARKER", &marker)
+            .output()
+            .unwrap_or_else(|e| panic!("Failed to run {shell}: {e}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let ran = std::fs::read_to_string(&marker).ok();
+        if ran.is_some() || !stdout.contains("code=1") {
+            failures.push(format!(
+                "{shell}: wt ran without a cd file or $LASTEXITCODE wasn't 1.\nmarker: {ran:?}\nstdout: {stdout}\nstderr: {stderr}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// A directive naming a directory that no longer exists leaves the shell where
 /// it was, so the wrapper reports failure even though `wt` itself exited 0, as
 /// the bash, zsh and fish wrappers do.
