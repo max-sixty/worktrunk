@@ -1416,11 +1416,8 @@ impl GitError {
 
             GitError::BranchDeletionFailed { error, .. } => {
                 let title = self.title();
-                write!(
-                    f,
-                    "{}",
-                    format_error_block(error_message(&title), &error.display_message())
-                )?;
+                let mut message =
+                    format_error_block(error_message(&title), &error.display_message());
                 // The gutter carries only the cause's title, so a stale cached
                 // default branch — the integration target the deletion was
                 // checked against — would lose its cache-reset hint.
@@ -1431,9 +1428,10 @@ impl GitError {
                     )
                 });
                 if stale_cache {
-                    write!(f, "\n{}", hint_message(stale_default_branch_hint()))?;
+                    message.push('\n');
+                    message.push_str(&hint_message(stale_default_branch_hint()).to_string());
                 }
-                Ok(())
+                write!(f, "{message}")
             }
 
             GitError::WorktreeRemovalFailed {
