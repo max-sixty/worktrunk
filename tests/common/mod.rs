@@ -347,28 +347,9 @@ pub fn repo_with_remote(mut repo: TestRepo) -> TestRepo {
     repo
 }
 
-/// Repo with default branch available for merge operations.
-///
-/// The primary worktree is already on main, so no separate worktree is needed.
-/// This fixture exists for compatibility with tests that expect it.
-///
-/// Use `#[from(repo_with_main_worktree)]` in rstest:
-/// ```ignore
-/// #[rstest]
-/// fn test_merge(#[from(repo_with_main_worktree)] mut repo: TestRepo) {
-///     let feature_wt = repo.add_worktree("feature");
-///     // primary is on main, ready for merge
-/// }
-/// ```
-#[rstest::fixture]
-pub fn repo_with_main_worktree(repo: TestRepo) -> TestRepo {
-    // Primary is already on main - no separate worktree needed
-    repo
-}
-
 /// Repo with main worktree and a feature branch with one commit.
 ///
-/// Builds on `repo_with_main_worktree`, adding a "feature" worktree with a
+/// Builds on `repo`, adding a "feature" worktree with a
 /// single commit. Access the feature worktree path via `repo.worktrees["feature"]`.
 ///
 /// Use directly or with `#[from(repo_with_feature_worktree)]` in rstest:
@@ -381,14 +362,9 @@ pub fn repo_with_main_worktree(repo: TestRepo) -> TestRepo {
 /// }
 /// ```
 #[rstest::fixture]
-pub fn repo_with_feature_worktree(mut repo_with_main_worktree: TestRepo) -> TestRepo {
-    repo_with_main_worktree.add_worktree_with_commit(
-        "feature",
-        "feature.txt",
-        "feature content",
-        "Add feature file",
-    );
-    repo_with_main_worktree
+pub fn repo_with_feature_worktree(mut repo: TestRepo) -> TestRepo {
+    repo.add_feature();
+    repo
 }
 
 /// Repo with remote and a feature branch with one commit.
@@ -441,7 +417,7 @@ pub fn repo_with_alternate_primary(repo: TestRepo) -> TestRepo {
 
 /// Repo with main worktree and a feature branch with two commits.
 ///
-/// Builds on `repo_with_main_worktree`, adding a "feature" worktree with two
+/// Builds on `repo`, adding a "feature" worktree with two
 /// commits (file1.txt and file2.txt). Useful for testing squash merges.
 /// Access the feature worktree path via `repo.worktrees["feature"]`.
 ///
@@ -454,21 +430,11 @@ pub fn repo_with_alternate_primary(repo: TestRepo) -> TestRepo {
 /// }
 /// ```
 #[rstest::fixture]
-pub fn repo_with_multi_commit_feature(mut repo_with_main_worktree: TestRepo) -> TestRepo {
-    let feature_wt = repo_with_main_worktree.add_worktree("feature");
-    repo_with_main_worktree.commit_in_worktree(
-        &feature_wt,
-        "file1.txt",
-        "content 1",
-        "feat: add file 1",
-    );
-    repo_with_main_worktree.commit_in_worktree(
-        &feature_wt,
-        "file2.txt",
-        "content 2",
-        "feat: add file 2",
-    );
-    repo_with_main_worktree
+pub fn repo_with_multi_commit_feature(mut repo: TestRepo) -> TestRepo {
+    let feature_wt = repo.add_worktree("feature");
+    repo.commit_in_worktree(&feature_wt, "file1.txt", "content 1", "feat: add file 1");
+    repo.commit_in_worktree(&feature_wt, "file2.txt", "content 2", "feat: add file 2");
+    repo
 }
 
 /// Merge test setup with a single commit on feature branch.
@@ -489,13 +455,7 @@ pub fn repo_with_multi_commit_feature(mut repo_with_main_worktree: TestRepo) -> 
 /// ```
 #[rstest::fixture]
 pub fn merge_scenario(mut repo: TestRepo) -> (TestRepo, PathBuf) {
-    // Create a feature worktree and make a commit
-    // Primary stays on main - no need for separate main worktree
-    let feature_wt = repo.add_worktree("feature");
-    std::fs::write(feature_wt.join("feature.txt"), "feature content").unwrap();
-    repo.run_git_in(&feature_wt, &["add", "feature.txt"]);
-    repo.run_git_in(&feature_wt, &["commit", "-m", "Add feature file"]);
-
+    let feature_wt = repo.add_feature();
     (repo, feature_wt)
 }
 
