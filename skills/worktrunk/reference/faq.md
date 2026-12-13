@@ -221,7 +221,7 @@ Deleting a branch also clears its [marker](https://worktrunk.dev/config/#wt-conf
 - `wt config state clear` — clears config keys, caches, markers, hints, variables, logs, and stale trash
 - `wt config shell install` — replaces an existing fish or Nushell wrapper file whole, and removes one an older version installed at a previous location (fish `conf.d/wt.fish`, Nushell `<config-dir>/vendor/autoload/wt.nu`), printing each removal; [Files created](https://worktrunk.dev/shell-integration/#files-created) names the file each shell gets
 - `wt config shell uninstall` — removes recognized initialization lines from bash/zsh/PowerShell rc files, and deletes wrapper and completion files carrying worktrunk's content markers (fish `functions/`, `conf.d/`, and `completions/`; nushell `vendor/autoload`). Customized initialization lines must be removed manually. Every removed line is printed
-- `wt config plugins copilot uninstall` / `wt config plugins opencode uninstall` / `wt config plugins pi uninstall` / `wt config plugins omp uninstall` — deletes that agent's Worktrunk hooks or plugin file. Only worktrunk's own file is touched; the rest of the agent's config directory is left alone
+- `wt config plugins copilot uninstall` / `wt config plugins opencode uninstall` / `wt config plugins pi uninstall` / `wt config plugins omp uninstall` — deletes the `worktrunk.json` or `worktrunk.ts` file its install wrote, leaving the rest of the agent's config directory alone
 
 See [What files does Worktrunk create?](#what-files-does-worktrunk-create) for details.
 
