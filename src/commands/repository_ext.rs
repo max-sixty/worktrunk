@@ -349,6 +349,18 @@ impl RepositoryCliExt for Repository {
                     target,
                     deletion_mode,
                 );
+                // With no verdict, the deletion step would report the branch as
+                // unmerged; a cached default branch that no longer exists is the
+                // real reason, and it has a fix the user can run.
+                if integration_reason.is_none()
+                    && !deletion_mode.should_keep()
+                    && !deletion_mode.is_force()
+                    && let Some(err) = default_branch
+                        .as_deref()
+                        .and_then(|branch| self.missing_default_branch_error(branch))
+                {
+                    return Err(err);
+                }
                 return Ok(RemovalPlan::BranchOnly {
                     branch_name: branch,
                     deletion_mode,

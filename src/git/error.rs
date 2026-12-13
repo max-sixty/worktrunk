@@ -1230,9 +1230,7 @@ impl GitError {
                     f,
                     "{}\n{}",
                     error_message(&title),
-                    hint_message(cformat!(
-                        "Reset the cached value with <underline>wt config state default-branch clear</>, or set it explicitly with <underline>wt config state default-branch set BRANCH</>"
-                    ))
+                    hint_message(stale_default_branch_hint())
                 )
             }
 
@@ -1422,7 +1420,20 @@ impl GitError {
                     f,
                     "{}",
                     format_error_block(error_message(&title), &error.display_message())
-                )
+                )?;
+                // The gutter carries only the cause's title, so a stale cached
+                // default branch — the integration target the deletion was
+                // checked against — would lose its cache-reset hint.
+                let stale_cache = error.chain().any(|cause| {
+                    matches!(
+                        cause.downcast_ref::<GitError>(),
+                        Some(GitError::StaleDefaultBranch { .. })
+                    )
+                });
+                if stale_cache {
+                    write!(f, "\n{}", hint_message(stale_default_branch_hint()))?;
+                }
+                Ok(())
             }
 
             GitError::WorktreeRemovalFailed {
@@ -2221,6 +2232,13 @@ fn pr_mr_switch_hint(
             )
         }
     }
+}
+
+/// How to recover from [`GitError::StaleDefaultBranch`].
+fn stale_default_branch_hint() -> String {
+    cformat!(
+        "Reset the cached value with <underline>wt config state default-branch clear</>, or set it explicitly with <underline>wt config state default-branch set BRANCH</>"
+    )
 }
 
 /// Format an error with header and gutter content
