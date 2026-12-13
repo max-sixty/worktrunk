@@ -1927,3 +1927,34 @@ worktree-path = "../nested/deeper/{{ branch | sanitize }}"
     assert!(!wrong_path.exists(), "old path should be gone");
     assert_branch_at(&repo, &expected_path, "feature");
 }
+
+/// When the destination's parent can't be created (a file sits where a
+/// directory is needed), relocate fails clearly and leaves the worktree put.
+#[rstest]
+fn test_relocate_parent_dir_blocked_by_file(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+
+    let wrong_path = parent.join("wrong-location");
+    repo.run_git(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature",
+        wrong_path.to_str().unwrap(),
+    ]);
+
+    let worktrunk_config = r#"
+worktree-path = "../blocker/{{ branch | sanitize }}"
+"#;
+    fs::write(repo.test_config_path(), worktrunk_config).unwrap();
+    fs::write(parent.join("blocker"), "not a directory").unwrap();
+
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "feature"], None)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "relocate should fail: {stderr}");
+    assert!(stderr.contains("Failed to create"), "{stderr}");
+
+    assert_branch_at(&repo, &wrong_path, "feature");
+}
