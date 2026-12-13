@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "featureId": "feat_custom_approval_gate",
   "title": "Project-command approval gate and command execution",
-  "summary": "Worktrunk runs arbitrary project-defined hook commands, alias steps, and --execute bodies. These must only run after the approval gate (`Approvals` + `approve_command_batch` / `approve_or_skip`) clears them. Bypassing the gate = remote code execution on `wt switch`. Also handles signal-derived child exits (Ctrl-C must abort, not get swallowed by `FailureStrategy::Warn`). See AGENTS.md > Project Commands Run Only After Approval and Signal Handling.",
+  "summary": "Worktrunk runs arbitrary project-defined hook commands, alias steps, and --execute bodies. These must only run after the approval gate (`Approvals` + `approve_command_batch` / `approve_or_skip`) clears them. Bypassing the gate = remote code execution on `wt switch`. Also handles cancellation: a Ctrl-C wt receives while a command runs aborts the pipeline rather than running the next step. See AGENTS.md > Project Commands Run Only After Approval and Signal Handling.",
   "kind": "library",
   "source": "manual",
   "confidence": "high",
   "entrypoints": [
     {
       "path": "src/commands/command_executor.rs",
-      "symbol": "handle_command_error",
+      "symbol": "command_error",
       "route": null,
       "command": null
     }

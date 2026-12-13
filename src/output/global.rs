@@ -384,7 +384,8 @@ pub fn execute(
 }
 
 /// Preserve a user program's status without printing wt's own error afterward.
-/// wt ends by the signal that ended the program, as it does for an alias.
+/// A program a signal ended makes wt exit `128 + signal`, dying by SIGINT or
+/// SIGTERM itself, as it does for an alias.
 fn suppress_child_exit_message(result: anyhow::Result<()>) -> anyhow::Result<()> {
     result.map_err(|err| match err.downcast_ref::<WorktrunkError>() {
         Some(child) => match child.ending_signal() {

@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "featureId": "feat_custom_signal_handling",
   "title": "Signal handling: Ctrl-C aborts every child-process loop",
-  "summary": "Foreground children share the caller's job group, so a terminal Ctrl-C reaches wt and the child alike; wt never signals the child for it. wt's own receipt of SIGINT/SIGTERM while a child runs is the cancellation evidence: once the child exits, every foreground loop that runs multiple child processes (`wt step for-each`, hook pipelines, alias steps, concurrent groups) MUST start nothing more and exit interrupted, instead of charging into the next iteration: otherwise one Ctrl-C against `wt merge` runs the remaining hook steps, with FailureStrategy::Warn silently swallowing each interrupt. Detect via `err.interrupt_signal()` (the worktrunk::git::ErrorExt trait) and propagate WorktrunkError::Interrupted; the check happens before any FailureStrategy branch. Never infer cancellation from a numeric exit code such as 130. A final interactive child (pager, --execute program, custom subcommand, an alias's last serial step) owns the key as input instead. See AGENTS.md > Signal Handling and src/signal_forwarder.rs.",
+  "summary": "Foreground children share the caller's job group, so a terminal Ctrl-C reaches wt and the child alike; wt never signals the child for it. wt's own receipt of SIGINT/SIGTERM while a child runs is the cancellation evidence: once the child exits, every foreground loop that runs multiple child processes (`wt step for-each`, hook pipelines, alias steps, concurrent groups) MUST start nothing more and exit interrupted, instead of charging into the next iteration: otherwise one Ctrl-C against `wt merge` runs the remaining hook steps. Detect via `err.interrupt_signal()` (the worktrunk::git::ErrorExt trait) and propagate WorktrunkError::Interrupted. A child that a signal ended while wt received none has failed, like a nonzero exit, because that signal was addressed to the child. Code that falls back on a captured child's failure calls `check_cancelled()` first. Never infer cancellation from a numeric exit code such as 130. A final interactive child (pager, --execute program, custom subcommand, an alias's last serial step) owns the key as input instead. See AGENTS.md > Signal Handling and src/signal_forwarder.rs.",
   "kind": "library",
   "source": "manual",
   "confidence": "high",
   "entrypoints": [
     {
       "path": "src/commands/command_executor.rs",
-      "symbol": "handle_command_error",
+      "symbol": "command_error",
       "route": null,
       "command": null
     }
@@ -17,11 +17,11 @@
   "ownedFiles": [
     {
       "path": "src/commands/command_executor.rs",
-      "reason": "handle_command_error: enforces signal-abort for hook and alias pipelines, foreground and concurrent groups, before any FailureStrategy branch — FailureStrategy::Warn must not swallow signal-derived errors"
+      "reason": "command_error: a signal wt received while a hook or alias command ran bypasses the step's error wrapper and returns Interrupted, so foreground and concurrent pipelines abort"
     },
     {
       "path": "src/commands/for_each.rs",
-      "reason": "wt step for-each: per-worktree loop must break on a signal-derived child exit"
+      "reason": "wt step for-each: per-worktree loop must break when wt receives a signal while a child runs; a child a signal ended on its own is a failed visit"
     },
     {
       "path": "src/git/error.rs",
@@ -31,7 +31,7 @@
   "contextFiles": [
     {
       "path": "src/shell_exec.rs",
-      "reason": "Cmd: spawns foreground children into the caller's job group and classifies native SIGINT/SIGTERM exits in capture mode"
+      "reason": "Cmd: spawns foreground children into the caller's job group"
     },
     {
       "path": "src/signal_forwarder.rs",
@@ -39,7 +39,7 @@
     },
     {
       "path": "AGENTS.md",
-      "reason": "Signal Handling policy: every child-process loop aborts on a signal"
+      "reason": "Signal Handling policy: a command is cancelled only when wt itself receives SIGINT or SIGTERM"
     }
   ],
   "tests": [

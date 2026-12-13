@@ -720,7 +720,8 @@ pub fn hook_error_wrapper(
 /// Children that exit with a code surface under `AlreadyDisplayed` so `wt`
 /// propagates the alias's exit status; the child reported its own failure.
 /// A child that a signal ended surfaces as `Interrupted`, as a custom
-/// subcommand does, so `wt` ends by that signal too.
+/// subcommand does, so `wt` exits `128 + signal` and, for SIGINT or SIGTERM,
+/// dies by that signal.
 /// Anything else (template errors, spawn failures) is wrapped with the alias
 /// and configured member names.
 pub fn alias_error_wrapper(alias_name: String) -> ErrorWrapper {
