@@ -2096,3 +2096,45 @@ fn test_relocate_skips_target_inside_blocked_worktree(repo: TestRepo) {
     assert_branch_at(&repo, &elsewhere, "a/x");
     assert!(!parent.join("wt/a/x").exists());
 }
+
+/// A worktree parked in staging whose target a later move enclosed stays
+/// parked, registered with git, rather than moving inside the other worktree.
+#[rstest]
+fn test_relocate_leaves_staged_worktree_when_target_became_enclosed(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    fs::write(
+        repo.test_config_path(),
+        "worktree-path = \"../wt/{{ branch | replace('-', '/') }}\"\n",
+    )
+    .unwrap();
+
+    // `m` waits on `j-1` for `wt/m`, so it goes to staging first. `j-1` (at
+    // `wt/m`) and `m-k` (at `wt/j`) each sit around the other's target, so
+    // `m-k` goes to staging too and `j-1` moves out. `m` then returns to
+    // `wt/m`, which encloses `m-k`'s target `wt/m/k`.
+    add_worktree_at(&repo, "m", &parent.join("elsewhere"));
+    add_worktree_at(&repo, "j-1", &parent.join("wt/m"));
+    let k_path = parent.join("wt/j");
+    add_worktree_at(&repo, "m-k", &k_path);
+    fs::write(k_path.join("untracked.txt"), "keep me").unwrap();
+
+    // Arguments fix the processing order.
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "m", "j-1", "m-k"], None)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "relocate should fail: {stderr}");
+    assert!(stderr.contains("another worktree now encloses"), "{stderr}");
+
+    assert_branch_at(&repo, &parent.join("wt/m"), "m");
+    assert_branch_at(&repo, &parent.join("wt/j/1"), "j-1");
+    assert!(!parent.join("wt/m/k").exists());
+    let staged = fs::read_dir(repo.root_path().join(".git/wt/staging/relocate"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.join("untracked.txt").exists())
+        .expect("m-k should remain in staging with its files");
+    assert_branch_at(&repo, &staged, "m-k");
+    assert_none_prunable(&repo);
+}

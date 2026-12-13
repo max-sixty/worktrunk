@@ -99,8 +99,8 @@ enum Containment {
     /// No other worktree's directory encloses the destination.
     Clear,
     /// Only pending worktrees that haven't moved yet enclose it; it may clear
-    /// once they move. Holds the first such index.
-    Pending(usize),
+    /// once they move.
+    Pending,
     /// A worktree that will stay where it is encloses it; holds that
     /// worktree's branch, or `None` when detached.
     Fixed(Option<String>),
@@ -589,7 +589,7 @@ impl<'a> RelocationExecutor<'a> {
                 match self.containment(i) {
                     Containment::Clear => {}
                     // Wait for the enclosing worktree to move away.
-                    Containment::Pending(_) => continue,
+                    Containment::Pending => continue,
                     Containment::Fixed(occupant) => {
                         let branch = self.pending[i].branch().to_string();
                         let occupant = occupant.as_deref().unwrap_or("(detached)");
@@ -698,24 +698,38 @@ impl<'a> RelocationExecutor<'a> {
     /// in the relocation.
     fn containment(&self, idx: usize) -> Containment {
         let dest = canonicalize_with_parents(&self.pending[idx].expected_path);
-        let encloses = |path: &Path| {
-            let path = canonicalize_with_parents(path);
-            dest != path && dest.starts_with(&path)
-        };
-        if let Some((_, branch)) = self.stationary.iter().find(|(path, _)| encloses(path)) {
+        if let Some((_, branch)) = self
+            .stationary
+            .iter()
+            .find(|(path, _)| encloses(path, &dest))
+        {
             return Containment::Fixed(branch.clone());
         }
-        let mut waiting_on = None;
-        for (i, position) in self.positions.iter().enumerate() {
-            if i == idx || !position.as_deref().is_some_and(encloses) {
-                continue;
-            }
+        let mut waiting = false;
+        for i in self.pending_enclosing(idx) {
             if self.moved.contains(&i) || self.blocked.contains(&i) {
                 return Containment::Fixed(Some(self.pending[i].branch().to_string()));
             }
-            waiting_on.get_or_insert(i);
+            waiting = true;
         }
-        waiting_on.map_or(Containment::Clear, Containment::Pending)
+        if waiting {
+            Containment::Pending
+        } else {
+            Containment::Clear
+        }
+    }
+
+    /// Indices of the other pending worktrees whose directory, where it sits
+    /// now, strictly encloses `idx`'s destination.
+    fn pending_enclosing(&self, idx: usize) -> impl Iterator<Item = usize> + '_ {
+        let dest = canonicalize_with_parents(&self.pending[idx].expected_path);
+        self.positions
+            .iter()
+            .enumerate()
+            .filter(move |&(i, position)| {
+                i != idx && position.as_deref().is_some_and(|p| encloses(p, &dest))
+            })
+            .map(|(i, _)| i)
     }
 
     /// Check if target path is empty (not occupied by a pending worktree).
@@ -852,12 +866,10 @@ impl<'a> RelocationExecutor<'a> {
         // Every remaining worktree waits on an enclosing one — say `x` sits
         // where `y`'s target nests and `y` where `x`'s does. Temp-moving an
         // enclosing worktree (always linked) frees the target nested in it.
-        let cycle_idx = cycle_idx.or_else(|| {
-            remaining().find_map(|i| match self.containment(i) {
-                Containment::Pending(container) => Some(container),
-                _ => None,
-            })
-        });
+        // Any enclosing worktree still here is pending: one that moved or was
+        // skipped would have got its nested dependent skipped already.
+        let cycle_idx =
+            cycle_idx.or_else(|| remaining().find_map(|i| self.pending_enclosing(i).next()));
 
         // Fallback to any remaining (shouldn't happen in practice)
         let cycle_idx = cycle_idx.or_else(|| {
@@ -968,15 +980,23 @@ impl<'a> RelocationExecutor<'a> {
 /// directories, unlike the `git worktree add` behind `wt switch --create`.
 /// Callers first rule out a destination inside another worktree.
 fn create_parent_dir(dest: &Path) -> anyhow::Result<()> {
-    let Some(parent) = dest.parent() else {
-        return Ok(());
-    };
-    std::fs::create_dir_all(parent).with_context(|| {
-        format!(
-            "Failed to create the parent of {}",
-            format_path_for_display(dest)
-        )
-    })
+    dest.parent()
+        .map(std::fs::create_dir_all)
+        .transpose()
+        .with_context(|| {
+            format!(
+                "Failed to create the parent of {}",
+                format_path_for_display(dest)
+            )
+        })?;
+    Ok(())
+}
+
+/// Whether `path` strictly encloses `dest`, both canonicalized as far as they
+/// exist.
+fn encloses(path: &Path, dest: &Path) -> bool {
+    let path = canonicalize_with_parents(path);
+    dest != path && dest.starts_with(&path)
 }
 
 /// Send the shell to the worktree's new path if it stood in the worktree that
