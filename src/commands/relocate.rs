@@ -7,6 +7,9 @@
 //! - Swap/cycle scenarios (worktrees occupy each other's targets)
 //! - Blocked targets (non-worktree paths, with optional `--clobber`)
 //! - Main worktree special handling (can't use `git worktree move`)
+//! - Nested targets: a destination inside another linked worktree's current
+//!   directory waits for that worktree to move away, and is skipped if it
+//!   won't; missing parent directories are created only after that check
 //!
 //! The algorithm uses explicit types to represent each stage of the pipeline:
 //!
@@ -27,7 +30,7 @@ use anyhow::{Context, bail};
 use color_print::cformat;
 use worktrunk::config::UserConfig;
 use worktrunk::git::{ErrorExt, Repository, WorktreeInfo, format_unresolved_conflicts};
-use worktrunk::path::{format_path_for_display, paths_match};
+use worktrunk::path::{canonicalize_with_parents, format_path_for_display, paths_match};
 use worktrunk::styling::{
     eprintln, format_with_gutter, hint_message, info_message, println, progress_message,
     success_message, warning_message,
@@ -85,6 +88,24 @@ struct TempRelocation {
     original_path: PathBuf,
 }
 
+/// Whether a destination lies inside another linked worktree's directory.
+///
+/// Moving a worktree inside another hides it in that worktree's tree: when the
+/// outer one moves or is removed, the inner one's files go with it and git
+/// lists the inner one as prunable. The main worktree is no such container —
+/// its directory never moves, and the `.worktrees/{{ branch }}` layout nests
+/// every linked worktree under it.
+enum Containment {
+    /// No other worktree's directory encloses the destination.
+    Clear,
+    /// Only pending worktrees that haven't moved yet enclose it; it may clear
+    /// once they move. Holds the first such index.
+    Pending(usize),
+    /// A worktree that will stay where it is encloses it; holds that
+    /// worktree's branch, or `None` when detached.
+    Fixed(Option<String>),
+}
+
 /// Where the user's shell stands: its cwd and the pending worktree holding it.
 #[derive(Clone, Copy)]
 struct ShellPosition<'a> {
@@ -129,6 +150,14 @@ pub struct RelocationExecutor<'a> {
     temp_relocated: Vec<TempRelocation>,
     /// Temp directory for cycle breaking
     temp_dir: PathBuf,
+    /// Where each pending worktree's directory sits now, by index in pending:
+    /// its original path, its temp path, or its destination once moved. The
+    /// main worktree's directory never moves, so it holds `None` until its
+    /// branch lands in a new linked worktree at the destination.
+    positions: Vec<Option<PathBuf>>,
+    /// Linked worktrees outside the relocation, with their branches. They stay
+    /// put, so a destination inside one stays inside it.
+    stationary: Vec<(PathBuf, Option<String>)>,
     /// Per-branch records (used for JSON output and counting).
     pub relocated_entries: Vec<RelocatedEntry>,
     pub skipped_entries: Vec<SkippedEntry>,
@@ -445,6 +474,19 @@ impl<'a> RelocationExecutor<'a> {
             current_locations.insert(canonical, i);
         }
 
+        let positions = validated
+            .iter()
+            .map(|c| (!c.is_main).then(|| c.wt.path.clone()))
+            .collect();
+        let repo_path = repo.repo_path()?;
+        let stationary = repo
+            .list_worktrees()?
+            .iter()
+            .filter(|wt| !paths_match(&wt.path, repo_path))
+            .filter(|wt| !validated.iter().any(|c| paths_match(&c.wt.path, &wt.path)))
+            .map(|wt| (wt.path.clone(), wt.branch.clone()))
+            .collect();
+
         let mut blocked: HashSet<usize> = HashSet::new();
         let mut skipped_entries: Vec<SkippedEntry> = Vec::new();
 
@@ -520,6 +562,8 @@ impl<'a> RelocationExecutor<'a> {
             moved: HashSet::new(),
             temp_relocated: Vec::new(),
             temp_dir,
+            positions,
+            stationary,
             relocated_entries: Vec::new(),
             skipped_entries,
         })
@@ -540,6 +584,27 @@ impl<'a> RelocationExecutor<'a> {
             for i in 0..self.pending.len() {
                 if self.moved.contains(&i) || self.blocked.contains(&i) {
                     continue;
+                }
+
+                match self.containment(i) {
+                    Containment::Clear => {}
+                    // Wait for the enclosing worktree to move away.
+                    Containment::Pending(_) => continue,
+                    Containment::Fixed(occupant) => {
+                        let branch = self.pending[i].branch().to_string();
+                        let occupant = occupant.as_deref().unwrap_or("(detached)");
+                        let msg = cformat!(
+                            "Skipping <bold>{branch}</> (target is inside worktree for <bold>{occupant}</>)"
+                        );
+                        eprintln!("{}", warning_message(msg));
+                        self.blocked.insert(i);
+                        self.skipped_entries.push(SkippedEntry {
+                            branch,
+                            reason: "target_inside_worktree",
+                        });
+                        made_progress = true;
+                        continue;
+                    }
                 }
 
                 match self.is_target_empty(i) {
@@ -628,6 +693,31 @@ impl<'a> RelocationExecutor<'a> {
             .map(|index| ShellPosition { cwd, index }))
     }
 
+    /// Whether `idx`'s destination lies strictly inside another linked
+    /// worktree's directory, judged by where each worktree sits at this point
+    /// in the relocation.
+    fn containment(&self, idx: usize) -> Containment {
+        let dest = canonicalize_with_parents(&self.pending[idx].expected_path);
+        let encloses = |path: &Path| {
+            let path = canonicalize_with_parents(path);
+            dest != path && dest.starts_with(&path)
+        };
+        if let Some((_, branch)) = self.stationary.iter().find(|(path, _)| encloses(path)) {
+            return Containment::Fixed(branch.clone());
+        }
+        let mut waiting_on = None;
+        for (i, position) in self.positions.iter().enumerate() {
+            if i == idx || !position.as_deref().is_some_and(encloses) {
+                continue;
+            }
+            if self.moved.contains(&i) || self.blocked.contains(&i) {
+                return Containment::Fixed(Some(self.pending[i].branch().to_string()));
+            }
+            waiting_on.get_or_insert(i);
+        }
+        waiting_on.map_or(Containment::Clear, Containment::Pending)
+    }
+
     /// Check if target path is empty (not occupied by a pending worktree).
     ///
     /// Returns:
@@ -691,6 +781,7 @@ impl<'a> RelocationExecutor<'a> {
         if is_main {
             self.move_main_worktree(idx, default_branch)?;
         } else {
+            create_parent_dir(&dest_path)?;
             let src = src_path.to_string_lossy();
             let dest = dest_path.to_string_lossy();
             self.repo
@@ -703,6 +794,7 @@ impl<'a> RelocationExecutor<'a> {
         eprintln!("{}", success_message(msg));
 
         self.moved.insert(idx);
+        self.positions[idx] = Some(dest_path.clone());
         self.relocated_entries.push(RelocatedEntry {
             branch,
             from: src_path.clone(),
@@ -745,10 +837,27 @@ impl<'a> RelocationExecutor<'a> {
     ///
     /// Returns `true` if a worktree was moved to temp, `false` if no cycles remain.
     fn break_cycle(&mut self) -> anyhow::Result<bool> {
-        // Find a non-main worktree to temp-move (git worktree move can't move main)
-        let cycle_idx = (0..self.pending.len())
-            .filter(|&i| !self.moved.contains(&i) && !self.blocked.contains(&i))
+        // Find a non-main worktree to temp-move (git worktree move can't move
+        // main). Skip one waiting for an enclosing worktree to leave: that's
+        // not a cycle, and from the temp location it could only return into
+        // the same enclosure.
+        let remaining = || {
+            (0..self.pending.len())
+                .filter(|&i| !self.moved.contains(&i) && !self.blocked.contains(&i))
+        };
+        let cycle_idx = remaining()
+            .filter(|&i| matches!(self.containment(i), Containment::Clear))
             .find(|&i| !self.pending[i].is_main);
+
+        // Every remaining worktree waits on an enclosing one — say `x` sits
+        // where `y`'s target nests and `y` where `x`'s does. Temp-moving an
+        // enclosing worktree (always linked) frees the target nested in it.
+        let cycle_idx = cycle_idx.or_else(|| {
+            remaining().find_map(|i| match self.containment(i) {
+                Containment::Pending(container) => Some(container),
+                _ => None,
+            })
+        });
 
         // Fallback to any remaining (shouldn't happen in practice)
         let cycle_idx = cycle_idx.or_else(|| {
@@ -789,6 +898,7 @@ impl<'a> RelocationExecutor<'a> {
             .canonicalize()
             .unwrap_or_else(|_| candidate.wt.path.clone());
         self.current_locations.remove(&old_canonical);
+        self.positions[i] = Some(temp_path.clone());
 
         self.temp_relocated.push(TempRelocation {
             index: i,
@@ -812,6 +922,20 @@ impl<'a> RelocationExecutor<'a> {
             let src_display = format_path_for_display(&temp.original_path);
             let dest_display = format_path_for_display(&candidate.expected_path);
 
+            // A worktree that moved after this one went to temp can now
+            // enclose its target. Moving in would hide it inside that
+            // worktree, so leave it registered where it is.
+            if !matches!(self.containment(temp.index), Containment::Clear) {
+                let temp_display = format_path_for_display(&temp.temp_path);
+                bail!(
+                    "{}",
+                    cformat!(
+                        "Cannot move <bold>{branch}</> to {dest_display} — another worktree now encloses that path; it remains @ {temp_display}"
+                    )
+                );
+            }
+            create_parent_dir(&candidate.expected_path)?;
+
             let src = temp.temp_path.to_string_lossy();
             let dest = candidate.expected_path.to_string_lossy();
             self.repo
@@ -822,6 +946,7 @@ impl<'a> RelocationExecutor<'a> {
             let msg = cformat!("Relocated <bold>{branch}</>: {src_display} → {dest_display}");
             eprintln!("{}", success_message(msg));
 
+            self.positions[temp.index] = Some(candidate.expected_path.clone());
             self.relocated_entries.push(RelocatedEntry {
                 branch: branch.to_string(),
                 from: temp.original_path.clone(),
@@ -837,6 +962,21 @@ impl<'a> RelocationExecutor<'a> {
 
         Ok(())
     }
+}
+
+/// Create `dest`'s parent directory: `git worktree move` doesn't create leading
+/// directories, unlike the `git worktree add` behind `wt switch --create`.
+/// Callers first rule out a destination inside another worktree.
+fn create_parent_dir(dest: &Path) -> anyhow::Result<()> {
+    let Some(parent) = dest.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(parent).with_context(|| {
+        format!(
+            "Failed to create the parent of {}",
+            format_path_for_display(dest)
+        )
+    })
 }
 
 /// Send the shell to the worktree's new path if it stood in the worktree that

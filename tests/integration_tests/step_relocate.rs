@@ -1889,3 +1889,210 @@ fn test_relocate_main_leaves_shell_in_nested_worktree(repo: TestRepo) {
         "the shell in `other` should stay put, not follow `feature`"
     );
 }
+
+/// A template that nests worktrees under directories nothing has created yet
+/// still relocates: `git worktree move` doesn't create leading directories, so
+/// relocate creates the destination's parent first, as `wt switch --create`
+/// (via `git worktree add`) does for the same template.
+#[rstest]
+fn test_relocate_creates_missing_parent_dirs(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+
+    let wrong_path = parent.join("wrong-location");
+    repo.run_git(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature",
+        wrong_path.to_str().unwrap(),
+    ]);
+
+    let worktrunk_config = r#"
+worktree-path = "../nested/deeper/{{ branch | sanitize }}"
+"#;
+    fs::write(repo.test_config_path(), worktrunk_config).unwrap();
+
+    let expected_path = parent.join("nested/deeper/feature");
+    assert!(!expected_path.parent().unwrap().exists());
+
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "feature"], None)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "relocate should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert!(!wrong_path.exists(), "old path should be gone");
+    assert_branch_at(&repo, &expected_path, "feature");
+}
+
+/// When the destination's parent can't be created (a file sits where a
+/// directory is needed), relocate fails clearly and leaves the worktree put.
+#[rstest]
+fn test_relocate_parent_dir_blocked_by_file(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+
+    let wrong_path = parent.join("wrong-location");
+    repo.run_git(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature",
+        wrong_path.to_str().unwrap(),
+    ]);
+
+    let worktrunk_config = r#"
+worktree-path = "../blocker/{{ branch | sanitize }}"
+"#;
+    fs::write(repo.test_config_path(), worktrunk_config).unwrap();
+    fs::write(parent.join("blocker"), "not a directory").unwrap();
+
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "feature"], None)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "relocate should fail: {stderr}");
+    assert!(stderr.contains("Failed to create"), "{stderr}");
+
+    assert_branch_at(&repo, &wrong_path, "feature");
+}
+
+/// Add a linked worktree for a new branch `branch` at `path`.
+fn add_worktree_at(repo: &TestRepo, branch: &str, path: &Path) {
+    repo.run_git(&["worktree", "add", "-b", branch, path.to_str().unwrap()]);
+}
+
+/// Assert that git lists no worktree as prunable — a worktree moved inside
+/// another that then moved would show up here with its files gone.
+fn assert_none_prunable(repo: &TestRepo) {
+    let output = repo
+        .git_command()
+        .args(["worktree", "list", "--porcelain"])
+        .run()
+        .unwrap();
+    let list = String::from_utf8_lossy(&output.stdout);
+    assert!(!list.contains("prunable"), "{list}");
+}
+
+/// A destination nested in a worktree that is about to move waits for it to
+/// leave. With `b` checked out at `wt/a`, `a/x/y`'s target `wt/a/x/y` is
+/// inside `b`; moving there first would carry `a/x/y` along when `b` moves to
+/// `wt/b`, leaving it prunable with its files inside `b`.
+#[rstest]
+fn test_relocate_waits_for_enclosing_worktree_to_move(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    fs::write(
+        repo.test_config_path(),
+        "worktree-path = \"../wt/{{ branch }}\"\n",
+    )
+    .unwrap();
+
+    let elsewhere = parent.join("elsewhere");
+    add_worktree_at(&repo, "a/x/y", &elsewhere);
+    fs::write(elsewhere.join("untracked.txt"), "keep me").unwrap();
+    add_worktree_at(&repo, "b", &parent.join("wt/a"));
+
+    let output = make_snapshot_cmd(&repo, "step", &["relocate"], None)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "relocate should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert_branch_at(&repo, &parent.join("wt/b"), "b");
+    assert_branch_at(&repo, &parent.join("wt/a/x/y"), "a/x/y");
+    assert_eq!(
+        fs::read_to_string(parent.join("wt/a/x/y/untracked.txt")).unwrap(),
+        "keep me"
+    );
+    assert!(!parent.join("wt/b/x").exists());
+    assert_none_prunable(&repo);
+    assert_staging_empty(&repo);
+}
+
+/// Two worktrees whose targets each nest inside the other's current
+/// directory: neither can go first, so one steps aside to the staging area.
+#[rstest]
+fn test_relocate_mutually_enclosing_targets(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    fs::write(
+        repo.test_config_path(),
+        "worktree-path = \"../wt/{{ branch }}\"\n",
+    )
+    .unwrap();
+
+    // `a/1`'s target `wt/a/1` is inside `b/1`'s directory, and vice versa.
+    add_worktree_at(&repo, "a/1", &parent.join("wt/b"));
+    add_worktree_at(&repo, "b/1", &parent.join("wt/a"));
+
+    let output = make_snapshot_cmd(&repo, "step", &["relocate"], None)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "relocate should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert_branch_at(&repo, &parent.join("wt/a/1"), "a/1");
+    assert_branch_at(&repo, &parent.join("wt/b/1"), "b/1");
+    assert_none_prunable(&repo);
+    assert_staging_empty(&repo);
+}
+
+/// A destination nested in a worktree that stays put is skipped: moving there
+/// would hide the worktree inside the other one, where removing the outer
+/// worktree deletes it.
+#[rstest]
+fn test_relocate_skips_target_inside_stationary_worktree(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    fs::write(
+        repo.test_config_path(),
+        "worktree-path = \"../wt/{{ branch }}\"\n",
+    )
+    .unwrap();
+
+    // `c` sits at `wt/a`, which encloses `a/x`'s target; relocating only
+    // `a/x` leaves `c` where it is.
+    add_worktree_at(&repo, "c", &parent.join("wt/a"));
+    let elsewhere = parent.join("elsewhere");
+    add_worktree_at(&repo, "a/x", &elsewhere);
+
+    assert_cmd_snapshot!(make_snapshot_cmd(&repo, "step", &["relocate", "a/x"], None));
+
+    assert_branch_at(&repo, &elsewhere, "a/x");
+    assert!(!parent.join("wt/a/x").exists());
+}
+
+/// A destination nested in a pending worktree that relocate had to skip is
+/// skipped too: the enclosing worktree won't vacate.
+#[rstest]
+fn test_relocate_skips_target_inside_blocked_worktree(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    fs::write(
+        repo.test_config_path(),
+        "worktree-path = \"../wt/{{ branch }}\"\n",
+    )
+    .unwrap();
+
+    // `c` at `wt/a` can't reach `wt/c`, where a file sits.
+    add_worktree_at(&repo, "c", &parent.join("wt/a"));
+    fs::write(parent.join("wt/c"), "not a worktree").unwrap();
+    let elsewhere = parent.join("elsewhere");
+    add_worktree_at(&repo, "a/x", &elsewhere);
+
+    let output = make_snapshot_cmd(&repo, "step", &["relocate"], None)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("target is inside worktree for"), "{stderr}");
+
+    assert_branch_at(&repo, &parent.join("wt/a"), "c");
+    assert_branch_at(&repo, &elsewhere, "a/x");
+    assert!(!parent.join("wt/a/x").exists());
+}
