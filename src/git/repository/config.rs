@@ -767,6 +767,22 @@ impl Repository {
         GitError::StaleDefaultBranch { branch }.into()
     }
 
+    /// The cache-aware error for a `target` that failed to resolve, when that
+    /// target is the cached default branch and its ref is missing.
+    ///
+    /// Integration checks (`wt remove`'s branch deletion, `wt step prune`)
+    /// take the default branch as given rather than through
+    /// `require_target_*`, so without this translation a renamed default
+    /// branch surfaces as git's bare `Needed a single revision`. Returns
+    /// `None` when `target` isn't the default branch or the ref does exist,
+    /// leaving the caller's own error in place.
+    pub fn missing_default_branch_error(&self, target: &str) -> Option<anyhow::Error> {
+        if self.default_branch().as_deref() != Some(target) || self.ref_exists(target).ok()? {
+            return None;
+        }
+        Some(self.uncached_default_branch_error(target.to_string()))
+    }
+
     /// True when `branch` is checked out as an unborn HEAD (no commits yet)
     /// in some worktree — e.g. a freshly `git init`'d repo before its first
     /// commit. Such a branch has no `refs/heads/<branch>` ref, so the

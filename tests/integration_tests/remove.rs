@@ -7323,3 +7323,66 @@ fn test_remove_worktree_git_failure_preserves_context(mut repo: TestRepo) {
             .unwrap()
     );
 }
+
+/// A default branch renamed after `worktrunk.default-branch` cached the old
+/// name: the integration check behind branch deletion names the stale cache
+/// and how to reset it instead of passing through git's `Needed a single
+/// revision`. The branch is kept either way.
+#[rstest]
+fn test_remove_with_stale_default_branch_cache(mut repo: TestRepo) {
+    let worktree_path = repo.add_worktree("feature");
+    repo.run_git(&["config", "worktrunk.default-branch", "main"]);
+    repo.run_git(&["branch", "-m", "main", "next"]);
+
+    let output = make_snapshot_cmd(&repo, "remove", &["feature", "--foreground"], None)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Default branch main does not exist locally")
+            && stderr.contains("wt config state default-branch clear")
+            && !stderr.contains("Needed a single revision"),
+        "{stderr}"
+    );
+    assert!(!worktree_path.exists());
+    repo.run_git(&["rev-parse", "--verify", "refs/heads/feature"]);
+}
+
+/// Without a worktree, the same stale cache stops the removal before it
+/// reports the branch as unmerged.
+#[rstest]
+fn test_remove_branch_only_with_stale_default_branch_cache(repo: TestRepo) {
+    repo.run_git(&["branch", "feature"]);
+    repo.run_git(&["config", "worktrunk.default-branch", "main"]);
+    repo.run_git(&["branch", "-m", "main", "next"]);
+
+    let output = make_snapshot_cmd(&repo, "remove", &["feature"], None)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Default branch main does not exist locally")
+            && stderr.contains("wt config state default-branch clear")
+            && !stderr.contains("unmerged"),
+        "{stderr}"
+    );
+    repo.run_git(&["rev-parse", "--verify", "refs/heads/feature"]);
+
+    // Force deletion checks no integration, so the stale cache doesn't block it.
+    let output = make_snapshot_cmd(&repo, "remove", &["-D", "feature"], None)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let branches = repo.git_output(&["branch", "--list", "feature"]);
+    assert!(branches.trim().is_empty(), "{branches}");
+}

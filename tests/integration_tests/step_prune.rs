@@ -3659,3 +3659,33 @@ fn test_prune_reap_no_processes(mut repo: TestRepo) {
     );
     assert!(!wt_path.exists());
 }
+
+/// A default branch renamed after `worktrunk.default-branch` cached the old
+/// name: prune names the stale cache and how to reset it instead of git's
+/// `Needed a single revision`.
+#[rstest]
+fn test_prune_with_stale_default_branch_cache(mut repo: TestRepo) {
+    let worktree_path = repo.add_worktree("feature");
+    repo.run_git(&["config", "worktrunk.default-branch", "main"]);
+    repo.run_git(&["branch", "-m", "main", "next"]);
+
+    for args in [
+        &["prune", "--dry-run", "--min-age=0s"][..],
+        &["prune", "--yes", "--min-age=0s"][..],
+    ] {
+        let output = make_snapshot_cmd(&repo, "step", args, None)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr)
+            .ansi_strip()
+            .into_owned();
+        assert!(!output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("Default branch main does not exist locally")
+                && stderr.contains("wt config state default-branch clear")
+                && !stderr.contains("Needed a single revision"),
+            "{stderr}"
+        );
+    }
+    assert!(worktree_path.exists());
+}

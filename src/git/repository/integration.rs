@@ -915,7 +915,9 @@ impl Repository {
         // captured snapshot post-`update-ref` observes the new local target
         // SHA correctly. (PR #2507's `ref_is_ancestor` workaround dissolves
         // here.)
-        let target_sha = self.resolve_through(Some(snapshot), target)?;
+        let target_sha = self
+            .resolve_through(Some(snapshot), target)
+            .map_err(|err| self.missing_default_branch_error(target).unwrap_or(err))?;
 
         let (check_local, fallback_upstream) = match upstream {
             None => (true, None),
