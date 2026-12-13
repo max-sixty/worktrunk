@@ -69,11 +69,11 @@ metadata:
     ```bash
     API=https://app.signpath.io/Api/v1/56bf7020-7661-4b4e-ad77-b627278eaefd/SigningRequests
     AUTH="Authorization: Bearer $TOKEN"
-    curl -sfH "$AUTH" "$API?projectSlug=worktrunk&signingPolicySlug=release-signing&signingRequestStatus=WaitingForApproval"
+    curl -sfH "$AUTH" "$API?projectSlug=worktrunk&signingPolicySlug=release-signing&signingRequestStatus=WaitingForApproval" | jq -r '.signingRequests[].signingRequestId'
     curl -sfH "$AUTH" "$API/<id>" | jq '{status, parameters, origin}'
     curl -sfX POST -H "$AUTH" "$API/<id>/Approve"
     ```
-    Approve the request whose `origin` names this repository, the `vX.Y.Z` tag, the tag's commit (`git rev-parse vX.Y.Z^{commit}`), and this run as its build. A request from an earlier attempt that timed out stays waiting, so take the newest. If the job times out before approval, re-run the failed jobs and approve the new attempt's request. If the token is missing or the API refuses it, send max-sixty the Windows job's link instead: its live log shows the request's URL ("You can view the signing request here"), and `gh` shows no log until the job ends. If a request is denied, stop and report it.
+    Approve the request whose `origin` names this repository, the `vX.Y.Z` tag (`repositoryData.branchName` holds the bare tag), the tag's commit (`git rev-parse vX.Y.Z^{commit}`), and this run's current attempt as its build (`buildData.url` ends in `/actions/runs/<run-id>/attempts/<n>`). Requests from earlier attempts that timed out stay waiting; leave them. If the job times out before approval, re-run the failed jobs and approve the new attempt's request. SignPath's connector refuses a request from a run's fourth attempt ("Too many workflow reruns"). Once a run's re-runs are used up and the version hasn't published anywhere (no crates.io version, no GitHub release), deleting the tag and pushing it again on the same commit starts a fresh run; ask max-sixty first, since it deletes a pushed tag. If the token is missing or the API refuses it, send max-sixty the Windows job's link instead: its live log shows the request's URL ("You can view the signing request here"), and `gh` shows no log until the job ends. If a request is denied, stop and report it.
 
     If the run fails, re-run its failed jobs when the cause is transient. Otherwise land the fix on `main` and release it as the next patch version, leaving the vX.Y.Z tag in place. Installers such as aqua check that the signing certificate names `release.yaml@refs/tags/<version>`, so each version's release has to come from the run its own tag push started.
 
