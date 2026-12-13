@@ -371,9 +371,22 @@ fn wt_target_dir(wt_args: &[String]) -> PathBuf {
 /// `<git-common-dir>/wt/logs/trace.jsonl` for the repo at `dir`, or `None`
 /// when `dir` isn't inside a git repository. The common dir is shared across
 /// linked worktrees, so this resolves to the same file wt writes.
+///
+/// Runs git with the user's own environment and config, as the `wt` child does,
+/// rather than the test-hermetic [`resolve_git_common_dir`]: an inherited
+/// `GIT_DIR` or a global `safe.directory` must locate the same repo wt wrote to.
 fn trace_jsonl_path(dir: &std::path::Path) -> Option<PathBuf> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let common = String::from_utf8(out.stdout).ok()?;
     Some(
-        resolve_git_common_dir(dir)?
+        PathBuf::from(common.trim_end_matches(['\n', '\r']))
             .join("wt")
             .join("logs")
             .join("trace.jsonl"),
