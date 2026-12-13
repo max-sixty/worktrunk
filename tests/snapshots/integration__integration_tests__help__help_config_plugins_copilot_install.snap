@@ -83,6 +83,6 @@ Writes the Worktrunk hooks file to Copilot CLI's user hooks directory.
 [1m[32mHooks location[0m
 
 The default location is [2m~/.copilot/hooks/worktrunk.json[0m.
-[2m$COPILOT_HOME[0m overrides the [2m~/.copilot[0m directory (for example, [2m$COPILOT_HOME/hooks/worktrunk.json[0m).
+[2m$COPILOT_HOME[0m overrides the [2m~/.copilot[0m directory.
 
 ----- stderr -----

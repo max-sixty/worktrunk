@@ -342,7 +342,7 @@ $ wt config plugins copilot install --yes
 ## Hooks location
 
 The default location is `~/.copilot/hooks/worktrunk.json`.
-`$COPILOT_HOME` overrides the `~/.copilot` directory (for example, `$COPILOT_HOME/hooks/worktrunk.json`)."#
+`$COPILOT_HOME` overrides the `~/.copilot` directory."#
     )]
     Install,
 
