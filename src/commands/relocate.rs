@@ -6,6 +6,8 @@
 //! - Simple relocations (target is empty)
 //! - Swap/cycle scenarios (worktrees occupy each other's targets)
 //! - Blocked targets (non-worktree paths, with optional `--clobber`)
+//! - Worktrees holding another worktree, and targets containing one (moving
+//!   either would carry that worktree along, see `held_worktrees`)
 //! - Main worktree special handling (can't use `git worktree move`)
 //!
 //! The algorithm uses explicit types to represent each stage of the pipeline:
@@ -485,6 +487,21 @@ impl<'a> RelocationExecutor<'a> {
                 continue;
             }
 
+            // A worktree inside the target would go along with it to the
+            // `--clobber` backup, unregistered.
+            if let Some(inner) = worktree_inside(repo, expected_path)? {
+                let msg = cformat!(
+                    "Skipping <bold>{branch}</> (target contains worktree for <bold>{inner}</>)"
+                );
+                eprintln!("{}", warning_message(msg));
+                blocked.insert(i);
+                skipped_entries.push(SkippedEntry {
+                    branch: branch.to_string(),
+                    reason: "target_contains_worktree",
+                });
+                continue;
+            }
+
             if clobber {
                 // Atomically move the blocker aside to a timestamped backup.
                 // A backup name already taken is never overwritten — the move
@@ -543,10 +560,14 @@ impl<'a> RelocationExecutor<'a> {
                 }
 
                 match self.is_target_empty(i) {
-                    Some(true) => {
+                    // A worktree holding another waits, since the inner one
+                    // may still move out; `break_cycle` skips it if nothing
+                    // else can move.
+                    Some(true) if self.held_worktrees(&[i])?.is_empty() => {
                         self.move_worktree(i, default_branch, shell)?;
                         made_progress = true;
                     }
+                    Some(true) => {}
                     Some(false) => {
                         // Target occupied by another pending worktree. If that
                         // occupant is itself blocked it will never vacate, so
@@ -672,6 +693,31 @@ impl<'a> RelocationExecutor<'a> {
             .filter(|occupant_idx| self.blocked.contains(occupant_idx))
     }
 
+    /// For each of `indices` whose directory holds another registered
+    /// worktree, that index and the inner worktree's branch.
+    ///
+    /// `git worktree move` would carry the inner worktree along without
+    /// updating its registration: git then lists it as prunable, and its files
+    /// sit inside the outer worktree at a path no template names. Git leaves
+    /// that to whoever typed the paths; relocate chooses its own moves, so it
+    /// doesn't move a worktree while it holds another. An earlier move in the
+    /// same run can land a worktree inside this one, which `self.repo`'s cached
+    /// listing predates, so this reads the registry afresh. Relocating the main
+    /// worktree leaves its directory in place, so it carries nothing along.
+    fn held_worktrees(&self, indices: &[usize]) -> anyhow::Result<Vec<(usize, String)>> {
+        let repo = Repository::at(self.repo.repo_path()?)?;
+        let mut held = Vec::new();
+        for &idx in indices {
+            if self.pending[idx].is_main {
+                continue;
+            }
+            if let Some(inner) = worktree_inside(&repo, &self.pending[idx].wt.path)? {
+                held.push((idx, inner));
+            }
+        }
+        Ok(held)
+    }
+
     /// Move a single worktree to its expected path.
     fn move_worktree(
         &mut self,
@@ -748,24 +794,49 @@ impl<'a> RelocationExecutor<'a> {
         Ok(())
     }
 
-    /// Break a cycle by moving one worktree to a temp location.
+    /// Called when a pass moves nothing: skip the worktrees still holding
+    /// another, or else break a cycle by moving one worktree to a temp
+    /// location.
     ///
-    /// Returns `true` if a worktree was moved to temp, `false` if no cycles remain.
+    /// Returns `true` if it skipped or moved a worktree, `false` if none remain.
     fn break_cycle(&mut self) -> anyhow::Result<bool> {
-        // Find a non-main worktree to temp-move (git worktree move can't move main)
-        let cycle_idx = (0..self.pending.len())
-            .filter(|&i| !self.moved.contains(&i) && !self.blocked.contains(&i))
-            .find(|&i| !self.pending[i].is_main);
-
-        // Fallback to any remaining (shouldn't happen in practice)
-        let cycle_idx = cycle_idx.or_else(|| {
-            (0..self.pending.len())
-                .find(|&i| !self.moved.contains(&i) && !self.blocked.contains(&i))
-        });
-
-        let Some(i) = cycle_idx else {
+        let remaining: Vec<usize> = (0..self.pending.len())
+            .filter(|i| !self.moved.contains(i) && !self.blocked.contains(i))
+            .collect();
+        if remaining.is_empty() {
             return Ok(false);
-        };
+        }
+
+        // Skip every worktree still holding another before parking one: a
+        // skip found after the park could leave the parked worktree's target
+        // occupied. The next pass propagates these skips to the worktrees
+        // waiting on them.
+        let held = self.held_worktrees(&remaining)?;
+        for (idx, inner) in &held {
+            let branch = self.pending[*idx].branch().to_string();
+            eprintln!(
+                "{}",
+                warning_message(cformat!(
+                    "Skipping <bold>{branch}</> (contains worktree for <bold>{inner}</>)"
+                ))
+            );
+            self.blocked.insert(*idx);
+            self.skipped_entries.push(SkippedEntry {
+                branch,
+                reason: "contains_worktree",
+            });
+        }
+        if !held.is_empty() {
+            return Ok(true);
+        }
+
+        // Prefer a non-main worktree (git worktree move can't move main);
+        // falling back to main shouldn't happen in practice.
+        let i = remaining
+            .iter()
+            .copied()
+            .find(|&i| !self.pending[i].is_main)
+            .unwrap_or(remaining[0]);
 
         let candidate = &self.pending[i];
         let branch = candidate.branch();
@@ -844,6 +915,18 @@ impl<'a> RelocationExecutor<'a> {
 
         Ok(())
     }
+}
+
+/// The branch of a registered worktree inside `path`, or `(detached)` for a
+/// detached one.
+fn worktree_inside(repo: &Repository, path: &Path) -> anyhow::Result<Option<String>> {
+    let Some(inner) = repo.worktree_nested_in(path)? else {
+        return Ok(None);
+    };
+    let branch = repo
+        .worktree_at_path(&inner)?
+        .and_then(|(_, branch)| branch);
+    Ok(Some(branch.unwrap_or_else(|| "(detached)".into())))
 }
 
 /// Send the shell to the worktree's new path if it stood in the worktree that
