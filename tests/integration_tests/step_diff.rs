@@ -149,9 +149,9 @@ fn test_step_diff_sweeps_stale_indexes(repo: TestRepo, #[case] fallback: bool) {
     file.set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
         .unwrap();
     drop(file);
-    // A matching directory cannot be removed as a file; cleanup must continue.
+    // An owner that can't be opened fails this removal; cleanup must continue.
     let obstacle = index_dir.join("worktrunk-temp-index-directory");
-    fs::create_dir(&obstacle).unwrap();
+    fs::create_dir_all(obstacle.join("owner")).unwrap();
     fs::File::open(&obstacle)
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
@@ -178,10 +178,8 @@ fn test_step_diff_sweeps_stale_indexes(repo: TestRepo, #[case] fallback: bool) {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains(&format!(
-            "Failed to remove stale temporary index {}:",
-            obstacle.display()
-        )),
+        String::from_utf8_lossy(&output.stderr)
+            .contains(&format!("Failed to remove stale {}:", obstacle.display())),
         "cleanup failure should be visible in debug logging"
     );
     assert_eq!(
@@ -189,7 +187,10 @@ fn test_step_diff_sweeps_stale_indexes(repo: TestRepo, #[case] fallback: bool) {
         "untracked.txt"
     );
     assert!(!orphan.exists(), "stale index must be reclaimed");
-    assert!(obstacle.is_dir(), "cleanup must not remove directories");
+    assert!(
+        obstacle.is_dir(),
+        "a directory whose owner can't be checked must stay"
+    );
     assert_eq!(fs::read(real_index).unwrap(), before);
     assert!(
         fs::read_dir(index_dir).unwrap().all(|entry| {

@@ -168,6 +168,7 @@ mod integration;
 mod ref_snapshot;
 mod remotes;
 pub mod sha_cache;
+mod temp_dir;
 mod working_tree;
 mod worktrees;
 
@@ -177,6 +178,7 @@ pub use branch::is_valid_branch_name;
 pub use diff::{CommitMessageDetail, PreparedDiff};
 pub use integration::{BranchDiffSpec, IntegrationTargets, select_comparison_base};
 pub use ref_snapshot::RefSnapshot;
+use temp_dir::{OwnedTempDir, TempDirKind};
 pub(super) use working_tree::path_to_logging_context;
 use working_tree::registration_worktree_path;
 pub use working_tree::{InProgressOperation, SafetyBackup, TempIndex, WorkingTree};
@@ -366,10 +368,6 @@ pub(super) struct RepoCache {
     /// are not interchangeable, so a `normal` entry must never be served to
     /// a caller that needs `all` (and vice versa).
     pub(super) status_porcelain: DashMap<(PathBuf, bool), Vec<u8>>,
-    /// Process-scoped object databases created by observational repository
-    /// clones. Original clones consult this shared set so Worktrunk's own
-    /// temporary directories never appear as untracked worktree content.
-    pub(super) observation_object_directories: DashMap<PathBuf, ()>,
 }
 
 /// Result of resolving a worktree name.
@@ -787,26 +785,12 @@ pub struct Repository {
     temporary_object_store: Option<Arc<TemporaryObjectStore>>,
 }
 
-/// A process-scoped object database plus its visibility registration.
-///
-/// The shared registration lets repository clones that do not carry the
-/// redirect exclude Worktrunk's own directory from untracked-file views. It
-/// must disappear with the last redirected clone so a subsequently-created
-/// user path at the same location is visible again.
+/// A process-scoped object database, removed when the last redirected clone
+/// drops it.
 #[derive(Debug)]
 struct TemporaryObjectStore {
-    directory: tempfile::TempDir,
+    directory: OwnedTempDir,
     alternates: OsString,
-    registered_path: PathBuf,
-    cache: Arc<RepoCache>,
-}
-
-impl Drop for TemporaryObjectStore {
-    fn drop(&mut self) {
-        self.cache
-            .observation_object_directories
-            .remove(&self.registered_path);
-    }
 }
 
 /// Accept only complete selector batches; an unborn HEAD is Git's one
@@ -918,28 +902,18 @@ impl Repository {
     /// checkout. If the system temporary directory is unavailable, the store
     /// falls back to the Git common directory. A *mutating* command must never
     /// redirect because its commit would disappear with the store.
+    ///
+    /// The first temporary directory a process creates sweeps abandoned ones
+    /// from the system temp directory (see `temp_dir`), so call this after the
+    /// command's first output.
     pub fn redirect_objects_for_observation(&self) -> anyhow::Result<Self> {
         let alternate = self.object_database_path();
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("worktrunk-list-objects-");
-        let directory = match builder.tempdir() {
-            Ok(directory) => directory,
-            Err(temp_error) => builder.tempdir_in(&self.git_common_dir).context(format!(
-                "Failed to create temporary object database in the system temp directory or Git common directory; system temp error: {temp_error}"
-            ))?,
-        };
+        let directory = OwnedTempDir::create(TempDirKind::ListObjects, &self.git_common_dir)?;
         let alternates = alternate_object_directories(&alternate);
-        let registered_path = directory.path().to_path_buf();
-        self.cache
-            .observation_object_directories
-            .insert(registered_path.clone(), ());
-
         let mut clone = self.clone();
         clone.temporary_object_store = Some(Arc::new(TemporaryObjectStore {
             directory,
             alternates,
-            registered_path,
-            cache: Arc::clone(&self.cache),
         }));
         Ok(clone)
     }

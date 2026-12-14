@@ -4050,9 +4050,7 @@ command = "cat >/dev/null && echo 'feat: add new_file'"
 /// `--dry-run` should mirror `--stage` against a temp index so the prompt reflects what a
 /// real run would send the LLM — including untracked files that aren't yet in the index.
 #[rstest]
-#[case::default(false)]
-#[case::glob_pathspecs(true)]
-fn test_step_commit_dry_run_stages_untracked(repo: TestRepo, #[case] glob_pathspecs: bool) {
+fn test_step_commit_dry_run_stages_untracked(repo: TestRepo) {
     // Untracked, never `git add`'d. Default --stage=all would pick this up at commit time.
     fs::write(repo.root_path().join("untracked.txt"), "untracked content")
         .expect("Failed to write file");
@@ -4064,10 +4062,8 @@ command = "cat >/dev/null && echo 'feat: add untracked'"
     fs::write(repo.test_config_path(), worktrunk_config).unwrap();
 
     let output = make_snapshot_cmd(&repo, "step", &["commit", "--dry-run"], None)
-        // The worktree-root case exercises the empty relative path in the
-        // temporary-index exclusion.
+        // The temporary index is created inside the worktree being staged.
         .env("TMPDIR", repo.root_path())
-        .env("GIT_GLOB_PATHSPECS", if glob_pathspecs { "1" } else { "0" })
         .output()
         .expect("wt step commit --dry-run failed");
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -4252,7 +4248,7 @@ fn test_step_commit_dry_run_propagates_git_add_failure(repo: TestRepo) {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("git add -A -- . failed"),
+        stderr.contains("git add -A failed"),
         "expected the failing git add command; got stderr:\n{stderr}"
     );
 }

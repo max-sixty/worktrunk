@@ -207,7 +207,8 @@ fn test_merge_tree_probe_relays_git_signal() {
 /// from it without running the merge driver again. The driver resolves the
 /// merge cleanly, as a structural merge driver such as mergiraf does, so
 /// `^…±` shows the merged tree's counts (`+1 -0`), not the three-dot
-/// fallback's (`+1 -1`).
+/// fallback's (`+1 -1`). The timed-out list leaves its object database to the
+/// probe, and the next list removes it once it is an hour old.
 #[cfg(unix)]
 #[test]
 fn test_list_reuses_abandoned_probe() {
@@ -217,6 +218,8 @@ fn test_list_reuses_abandoned_probe() {
     let scratch = crate::common::test_tempdir();
     let runs = scratch.path().join("runs");
     let release = scratch.path().join("release");
+    let tmp = scratch.path().join("tmp");
+    std::fs::create_dir(&tmp).unwrap();
     install_merge_driver(
         &repo,
         &format!(
@@ -229,6 +232,7 @@ fn test_list_reuses_abandoned_probe() {
     let output = repo
         .wt_command()
         .args(["--config-set", "list.timeout-ms = 1000", "list"])
+        .env("TMPDIR", &tmp)
         .output()
         .unwrap();
     assert!(
@@ -246,16 +250,38 @@ fn test_list_reuses_abandoned_probe() {
         std::fs::read_to_string(&record)
             .is_ok_and(|json| serde_json::from_str::<serde_json::Value>(&json).is_ok())
     });
+    // The timed-out list left its object database behind for the probe. Age it
+    // past the sweep's hour.
+    let stores: Vec<_> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("worktrunk-list-objects-")
+        })
+        .collect();
+    assert_eq!(stores.len(), 1, "{stores:?}");
+    std::fs::File::open(&stores[0])
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
+        .unwrap();
 
     let output = repo
         .wt_command()
         .args(["list", "--format=json"])
+        .env("TMPDIR", &tmp)
         .output()
         .unwrap();
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !stores[0].exists(),
+        "the second list must remove the abandoned object database"
     );
     assert_eq!(
         std::fs::read_to_string(&runs).unwrap(),
