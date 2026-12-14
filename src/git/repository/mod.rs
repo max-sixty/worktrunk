@@ -297,18 +297,19 @@ pub(super) struct RepoCache {
     /// branch row peels the same default-branch tip to its tree. Resolved via
     /// [`Repository::commit_to_tree_sha`].
     pub(super) commit_tree: DashMap<String, String>,
-    /// In-memory merge-tree outcome cache: (a_sha, b_sha) -> outcome.
-    /// `git merge-tree --write-tree` is the costliest op in `wt list`, and the
-    /// conflict probe (`has_merge_conflicts_by_sha`), the integration probe
+    /// In-memory outcomes of the merge-tree probes this process ran:
+    /// (a_sha, b_sha) -> outcome. `git merge-tree --write-tree` is the
+    /// costliest op in `wt list`, and the conflict probe
+    /// (`has_merge_conflicts_by_sha`), the integration probe
     /// (`merge_integration_probe_by_sha` via `would_merge_add_to_target`) and
     /// the `^…±` stats (`merge_add_diff_stats_by_sha`) run the identical
-    /// `(target, branch)` merge per row for three different answers. Their
-    /// persistent caches (`merge-tree-conflicts`, `merge-add-probe`,
-    /// `merge-add-stats`) are keyed separately, so a cold run would spawn the
-    /// subprocess once per caller; this front collapses them to one via the
-    /// entry-lock pattern (same as [`Self::merge_base`]). Keys are commit SHAs
-    /// in call order — see `Repository::merge_tree_outcome`.
-    pub(super) merge_tree: DashMap<(String, String), integration::MergeTreeOutcome>,
+    /// `(target, branch)` merge per row for three different answers. On a cold
+    /// run none finds a recorded outcome, so each would spawn the probe; this
+    /// front collapses them to one via the entry-lock pattern (same as
+    /// [`Self::merge_base`]). Keys are commit SHAs in call order — see
+    /// `Repository::probed_merge_tree_outcome`.
+    pub(super) merge_tree:
+        DashMap<(String, String), crate::git::merge_tree_probe::MergeTreeOutcome>,
     /// Effective remote URLs: remote_name -> effective URL (with `url.insteadOf` applied).
     /// Separate from `all_config` because `git remote get-url` applies
     /// `url.insteadOf` rewrites that aren't visible in raw config.
@@ -348,10 +349,6 @@ pub(super) struct RepoCache {
     /// Sits in front of the persistent `sha_cache` to prevent parallel tasks
     /// from racing through the file-based cache for the same SHA pair.
     pub(super) diff_stats: DashMap<(String, String), LineDiff>,
-    /// In-memory merge-add stats cache: (target_sha, branch_sha) -> LineDiff.
-    /// Same front-over-disk role as [`Self::diff_stats`], for
-    /// [`Repository::merge_add_diff_stats_by_sha`].
-    pub(super) merge_add_stats: DashMap<(String, String), LineDiff>,
 
     // ========== Per-worktree values (keyed by path) ==========
     //

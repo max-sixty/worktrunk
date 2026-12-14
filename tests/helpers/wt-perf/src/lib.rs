@@ -627,7 +627,7 @@ pub fn setup_fake_remote(repo_path: &Path) {
 /// Clears:
 /// - Commit graph (`objects/info/commit-graph*`)
 /// - All of `.git/wt/cache/` — worktrunk's persistent SHA-keyed caches
-///   (merge-tree-conflicts, merge-add-probe, is-ancestor, has-added-changes,
+///   (merge-tree, merge-add-probe, is-ancestor, has-added-changes,
 ///   diff-stats) plus sibling caches (ci-status, summaries)
 /// - `worktrunk.default-branch` in git config — worktrunk's cache of the
 ///   default branch name (repopulated on next `wt` invocation via

@@ -1515,7 +1515,7 @@ fn test_state_clear_all_comprehensive(repo: TestRepo) {
 
     // Git commands cache (SHA-keyed)
     let git_dir = repo.root_path().join(".git");
-    let sha_cache_dir = git_dir.join("wt/cache/merge-tree-conflicts");
+    let sha_cache_dir = git_dir.join("wt/cache/merge-tree");
     std::fs::create_dir_all(&sha_cache_dir).unwrap();
     std::fs::write(sha_cache_dir.join("abc123-def456.json"), "true").unwrap();
 
@@ -1778,7 +1778,7 @@ fn test_state_cache_clear_with_entries(repo: TestRepo) {
     );
     write_summary_cache(&repo, "feature", "aaaaaaaaaaaaaaaa", "Short summary", 0);
     let git_dir = repo.root_path().join(".git");
-    let sha_cache_dir = git_dir.join("wt/cache/merge-tree-conflicts");
+    let sha_cache_dir = git_dir.join("wt/cache/merge-tree");
     std::fs::create_dir_all(&sha_cache_dir).unwrap();
     std::fs::write(sha_cache_dir.join("abc123-def456.json"), "true").unwrap();
     repo.git_command()
@@ -2051,7 +2051,7 @@ fn test_state_get_comprehensive(repo: TestRepo) {
     std::fs::create_dir_all(trash_dir.join("myproject.bugfix-9999999999")).unwrap();
 
     // Create git commands cache entries (SHA-keyed caches)
-    let sha_cache_dir = git_dir.join("wt/cache/merge-tree-conflicts");
+    let sha_cache_dir = git_dir.join("wt/cache/merge-tree");
     std::fs::create_dir_all(&sha_cache_dir).unwrap();
     std::fs::write(sha_cache_dir.join("aaaa-bbbb.json"), "{}").unwrap();
     std::fs::write(sha_cache_dir.join("cccc-dddd.json"), "{}").unwrap();

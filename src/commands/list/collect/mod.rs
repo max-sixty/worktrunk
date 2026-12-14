@@ -342,12 +342,11 @@
 //!
 //! | Directory | Module | Key | Staleness |
 //! |-----------|--------|-----|-----------|
-//! | `merge-tree-conflicts/` | `git::repository::sha_cache` | `{sha1}-{sha2}.json` (sorted) | Never — content-addressed |
+//! | `merge-tree/` | `git::repository::sha_cache` | `{target_sha}-{branch_sha}.json` | Never — content-addressed |
 //! | `merge-add-probe/` | `git::repository::sha_cache` | `{branch_sha}-{target_sha}.json` | Never — content-addressed |
 //! | `is-ancestor/` | `git::repository::sha_cache` | `{base_sha}-{head_sha}.json` | Never — content-addressed |
 //! | `has-added-changes/` | `git::repository::sha_cache` | `{branch_sha}-{target_sha}.json` | Never — content-addressed |
 //! | `diff-stats/` | `git::repository::sha_cache` | `{base_sha}-{head_sha}.json` | Never — content-addressed |
-//! | `merge-add-stats/` | `git::repository::sha_cache` | `{target_sha}-{branch_sha}.json` | Never — content-addressed |
 //! | `ahead-behind/` | `git::repository::sha_cache` | `{base_sha}-{head_sha}.json` | Never — content-addressed |
 //! | `merge-base/` | `git::repository::sha_cache` | `{sha1}-{sha2}.json` (sorted) | Never — content-addressed |
 //! | `ci-status/` | `commands::list::ci_status::cache` | `{branch}.json` | TTL 30–60s + HEAD SHA check |
@@ -356,7 +355,7 @@
 //! ### Key schemes
 //!
 //! - **SHA-pair**: pure function of two commit SHAs. Never stale, no TTL, no invalidation.
-//!   Used by all `sha_cache` kinds (merge-tree conflicts, merge-add probes, ancestry
+//!   Used by all `sha_cache` kinds (merge-tree outcomes, merge-add probes, ancestry
 //!   checks, file-change probes, diff stats, ahead/behind counts, merge-base).
 //! - **Branch + TTL + HEAD**: external mutable state (CI API, remote refs). TTL bounds
 //!   staleness; the HEAD check invalidates early when the branch moves.
@@ -370,12 +369,12 @@
 //!
 //! | Task | Cache |
 //! |------|-------|
-//! | `MergeTreeConflicts` | `sha_cache` (merge-tree-conflicts) |
-//! | `WorkingTreeConflicts` | `sha_cache` (merge-tree-conflicts, tree-SHA keyed) |
-//! | `WouldMergeAdd` | `sha_cache` (merge-add-probe) |
+//! | `MergeTreeConflicts` | `sha_cache` (merge-tree) |
+//! | `WorkingTreeConflicts` | `sha_cache` (merge-tree, tree-SHA keyed) |
+//! | `WouldMergeAdd` | `sha_cache` (merge-add-probe, then merge-tree) |
 //! | `IsAncestor` | `sha_cache` (is-ancestor) |
 //! | `HasFileChanges` | `sha_cache` (has-added-changes) |
-//! | `BranchDiff` | `sha_cache` (merge-add-stats; diff-stats for the three-dot fallback on a conflicting merge; both skipped when sparse checkout is active) |
+//! | `BranchDiff` | `sha_cache` (merge-tree; diff-stats for the three-dot fallback on a conflicting merge; both skipped when sparse checkout is active) |
 //! | `AheadBehind`, `Upstream` | `sha_cache` (ahead-behind for counts, merge-base for the orphan check); on a cold cache both columns are pre-filled from `for-each-ref %(ahead-behind:SHA)` walks — one against the default branch (`^↕`, in `RefSnapshot::capture_ahead_behind`) and one per unique upstream SHA (`Remote⇅`, in `Repository::prime_upstream_ahead_behind_cache`) |
 //! | `CiStatus` | `ci_status::cache` |
 //! | `SummaryGenerate` | `summary` |
@@ -1160,7 +1159,7 @@ pub fn collect(
 
     // When the persisted default doesn't resolve, drop it for downstream
     // tasks. Tasks that resolve against it (ahead-behind,
-    // merge-tree-conflicts, etc.) would otherwise emit a cascade of "ambiguous
+    // merge-tree, etc.) would otherwise emit a cascade of "ambiguous
     // argument" errors; passing `None` here preserves the old None-returns
     // silent-skip behavior that callers already handle for repos with no
     // default branch. This follows the missing value, not the warning: a repo

@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use dashmap::mapref::entry::Entry;
 
+use crate::git::merge_tree_probe::MergeTreeOutcome;
 use crate::git::{CommandError, PlumbingDiff};
 use crate::shell_exec::Cmd;
 
-use super::integration::MergeTreeOutcome;
 use super::working_tree::{TempIndex, WorkingTree, path_to_logging_context};
 use super::{DiffStats, LineDiff, Repository};
 
@@ -709,71 +709,53 @@ impl Repository {
     /// branch against the target's current content, so counts can also differ
     /// from the three-dot diff on a branch the target has since overlapped.
     ///
-    /// Shares the merge-tree subprocess with the integration and conflict
-    /// probes through the in-memory merge-tree map, so the cold cost over the
-    /// three-dot diff is one tree-to-tree diff in its place. Falls back to the
-    /// three-dot [`Self::branch_diff_stats_by_sha`] when there is no merged
-    /// tree to measure — a conflicting merge, or an orphan branch.
-    ///
-    /// Caches the stats, never the merged tree: nothing references the tree
-    /// `merge-tree --write-tree` writes, so `git gc` can prune it.
+    /// Reads the line counts the merge-tree probe measured, which it shares
+    /// with the integration and conflict probes (see
+    /// [`Self::merge_tree_outcome`]), so a warm run spawns nothing. Falls back
+    /// to the three-dot [`Self::branch_diff_stats_by_sha`] when there is no
+    /// merged tree to measure — a conflicting merge, or an orphan branch.
     pub fn merge_add_diff_stats_by_sha(
         &self,
         target_sha: &str,
         branch_sha: &str,
-    ) -> anyhow::Result<LineDiff> {
-        // Same sparse-checkout rule as the three-dot diff: the pathspec makes
-        // the result depend on the checkout, not only the two SHAs.
-        let sparse_paths = self.sparse_checkout_paths();
-        if !sparse_paths.is_empty() {
-            return self.compute_merge_add_diff_stats(target_sha, branch_sha, sparse_paths);
-        }
-
-        match self
-            .cache
-            .merge_add_stats
-            .entry((target_sha.to_string(), branch_sha.to_string()))
-        {
-            Entry::Occupied(e) => Ok(*e.get()),
-            Entry::Vacant(e) => {
-                if let Some(cached) =
-                    super::sha_cache::merge_add_stats(self, target_sha, branch_sha)
-                {
-                    return Ok(*e.insert(cached));
-                }
-                let result =
-                    self.compute_merge_add_diff_stats(target_sha, branch_sha, sparse_paths)?;
-                super::sha_cache::put_merge_add_stats(self, target_sha, branch_sha, result);
-                Ok(*e.insert(result))
-            }
-        }
-    }
-
-    fn compute_merge_add_diff_stats(
-        &self,
-        target_sha: &str,
-        branch_sha: &str,
-        sparse_paths: &[String],
     ) -> anyhow::Result<LineDiff> {
         // Unrelated histories can't be merge-tree simulated (git refuses with
         // exit 128); the three-dot path reports them as empty.
         if self.merge_base_by_sha(target_sha, branch_sha)?.is_none() {
             return self.branch_diff_stats_by_sha(target_sha, branch_sha);
         }
-        let merged_tree = match self.merge_tree_outcome(target_sha, branch_sha)? {
-            MergeTreeOutcome::Clean { tree } => tree,
-            MergeTreeOutcome::Conflict => {
-                return self.branch_diff_stats_by_sha(target_sha, branch_sha);
-            }
-        };
 
-        let _guard = super::super::HEAVY_OPS_SEMAPHORE.acquire();
-        self.tree_shortstat(target_sha, &merged_tree, sparse_paths)
+        let sparse_paths = self.sparse_checkout_paths();
+        if sparse_paths.is_empty() {
+            match self.merge_tree_outcome(target_sha, branch_sha)? {
+                MergeTreeOutcome::Clean {
+                    diff: Some(diff), ..
+                } => return Ok(diff),
+                MergeTreeOutcome::Conflict => {
+                    return self.branch_diff_stats_by_sha(target_sha, branch_sha);
+                }
+                // Only a dirty worktree's probe leaves the counts unmeasured.
+                MergeTreeOutcome::Clean { diff: None, .. } => {}
+            }
+        }
+
+        // Same sparse-checkout rule as the three-dot diff: the pathspec makes
+        // the result depend on the checkout, not only the two SHAs, so the
+        // probe's counts don't apply. Measure a tree this process merged; the
+        // tree of a recorded outcome may no longer exist.
+        match self.probed_merge_tree_outcome(target_sha, branch_sha)? {
+            MergeTreeOutcome::Clean { tree, .. } => {
+                let _guard = super::super::HEAVY_OPS_SEMAPHORE.acquire();
+                self.tree_shortstat(target_sha, &tree, sparse_paths)
+            }
+            MergeTreeOutcome::Conflict => self.branch_diff_stats_by_sha(target_sha, branch_sha),
+        }
     }
 
     /// `git diff-tree --shortstat` line counts from tree-ish `from` to `to`,
-    /// limited to `sparse_paths` when a sparse checkout is active. Shared by
-    /// both `^…±` measures so they count lines the same way.
+    /// limited to `sparse_paths` when a sparse checkout is active. Its
+    /// arguments come from [`crate::git::diff::tree_shortstat_args`], as the
+    /// merge-tree probe's do, so every `^…±` measure counts lines the same way.
     fn tree_shortstat(
         &self,
         from: &str,
@@ -786,8 +768,7 @@ impl Repository {
             .iter()
             .map(|path| format!(":(top){path}"))
             .collect();
-        let mut args =
-            PlumbingDiff::Tree.args(&["-r", "--shortstat", "--find-renames", from, to, "--"]);
+        let mut args = crate::git::diff::tree_shortstat_args(from, to);
         args.extend(sparse_pathspecs.iter().map(String::as_str));
 
         let stdout = self.run_command(&args)?;

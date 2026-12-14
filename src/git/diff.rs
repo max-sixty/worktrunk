@@ -163,6 +163,13 @@ impl PlumbingDiff {
     }
 }
 
+/// `git diff-tree` arguments for the line counts `wt list` reports from
+/// tree-ish `from` to `to`, read with [`LineDiff::from_shortstat`]. Pathspecs
+/// go after them.
+pub(crate) fn tree_shortstat_args<'a>(from: &'a str, to: &'a str) -> Vec<&'a str> {
+    PlumbingDiff::Tree.args(&["-r", "--shortstat", "--find-renames", from, to, "--"])
+}
+
 #[cfg(test)]
 mod tests {
     use insta::assert_snapshot;

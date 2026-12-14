@@ -1,9 +1,7 @@
 //! `wt _merge-tree-probe`: the hidden supervisor that runs `git merge-tree`
-//! and records its conflict bit before relaying git's result (#4585).
+//! and records its outcome before printing it (#4585).
 
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Stdio;
 #[cfg(unix)]
@@ -31,13 +29,15 @@ fn conflicting_repo() -> (TestRepo, String, String) {
 }
 
 fn cache_dir(repo: &TestRepo) -> PathBuf {
-    repo.root_path().join(".git/wt/cache/merge-tree-conflicts")
+    repo.root_path().join(".git/wt/cache/merge-tree")
 }
 
-/// The on-disk key is symmetric: sorted SHAs joined by `-`.
-fn bit_path(repo: &TestRepo, a: &str, b: &str) -> PathBuf {
-    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-    cache_dir(repo).join(format!("{lo}-{hi}.json"))
+fn record_path(repo: &TestRepo, a: &str, key: &str) -> PathBuf {
+    cache_dir(repo).join(format!("{a}-{key}.json"))
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// Route every merge through a shell merge driver.
@@ -58,10 +58,11 @@ fn wait_for(path: &Path, what: &str) {
     }
 }
 
-/// The supervisor relays git's exit status and stdout, and records the bit
-/// under `(a, cache_b)`, where `cache_b` here differs from the commit `b`.
+/// The supervisor records the outcome and prints it, under `(a, b)`, or under
+/// `(a, dirty-key)` and unmeasured for a dirty worktree's probe commit. A
+/// failing git command's status and stderr are relayed instead.
 #[test]
-fn test_merge_tree_probe_records_bit_and_relays_result() {
+fn test_merge_tree_probe_records_and_prints_outcome() {
     let (repo, main_sha, feature_sha) = conflicting_repo();
     let dir = cache_dir(&repo);
 
@@ -69,29 +70,30 @@ fn test_merge_tree_probe_records_bit_and_relays_result() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(&dir)
-        .args([&main_sha, &feature_sha, "bbbb"])
+        .args([&main_sha, &feature_sha])
         .output()
         .unwrap();
-    assert_eq!(conflict.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&conflict.stdout).contains("CONFLICT"));
+    assert_eq!(conflict.status.code(), Some(0));
+    let recorded = read_json(&record_path(&repo, &main_sha, &feature_sha));
+    assert_eq!(recorded, serde_json::json!("conflict"));
     assert_eq!(
-        std::fs::read_to_string(bit_path(&repo, &main_sha, "bbbb")).unwrap(),
-        "true"
+        serde_json::from_slice::<serde_json::Value>(&conflict.stdout).unwrap(),
+        recorded
     );
 
+    // `main` merged with itself is `main`'s tree.
     let clean = repo
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(&dir)
-        .args([&main_sha, &main_sha, &main_sha])
+        .args([&main_sha, &main_sha, "bbbb"])
         .output()
         .unwrap();
     assert_eq!(clean.status.code(), Some(0));
     let tree = repo.git_output(&["rev-parse", "main^{tree}"]);
-    assert_eq!(String::from_utf8_lossy(&clean.stdout).trim(), tree);
     assert_eq!(
-        std::fs::read_to_string(bit_path(&repo, &main_sha, &main_sha)).unwrap(),
-        "false"
+        read_json(&record_path(&repo, &main_sha, "bbbb")),
+        serde_json::json!({"clean": {"tree": tree, "diff": null}})
     );
 
     // A git usage error (exit 129) records nothing and relays git's stderr.
@@ -104,7 +106,7 @@ fn test_merge_tree_probe_records_bit_and_relays_result() {
         .unwrap();
     assert_eq!(error.status.code(), Some(129));
     assert!(!String::from_utf8_lossy(&error.stderr).is_empty());
-    assert!(!bit_path(&repo, "--no-such-option", "dddd").exists());
+    assert!(!record_path(&repo, "--no-such-option", "dddd").exists());
 
     let usage = repo
         .wt_command()
@@ -125,7 +127,7 @@ fn test_merge_tree_probe_records_bit_and_relays_result() {
         .unwrap();
     assert_eq!(no_git.status.code(), Some(128));
     assert!(String::from_utf8_lossy(&no_git.stderr).contains("Failed to execute"));
-    assert!(!bit_path(&repo, &main_sha, "ffff").exists());
+    assert!(!record_path(&repo, &main_sha, "ffff").exists());
 }
 
 /// Cache keys become file names and git arguments, so they must be UTF-8.
@@ -149,7 +151,7 @@ fn test_merge_tree_probe_rejects_non_utf8_arguments() {
 /// The #4585 case. The caller stops reading and exits while a merge driver is
 /// still running. When the driver then writes to stderr, the caller's pipe has
 /// no reader. Git's stderr is the supervisor's own pipe, so git finishes and
-/// the bit is recorded anyway.
+/// the outcome is recorded anyway.
 #[cfg(unix)]
 #[test]
 fn test_merge_tree_probe_records_bit_after_caller_is_gone() {
@@ -170,7 +172,7 @@ fn test_merge_tree_probe_records_bit_after_caller_is_gone() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(cache_dir(&repo))
-        .args([&main_sha, &feature_sha, &feature_sha])
+        .args([&main_sha, &feature_sha])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -183,8 +185,8 @@ fn test_merge_tree_probe_records_bit_after_caller_is_gone() {
 
     child.wait().unwrap();
     assert_eq!(
-        std::fs::read_to_string(bit_path(&repo, &main_sha, &feature_sha)).unwrap(),
-        "true"
+        read_json(&record_path(&repo, &main_sha, &feature_sha)),
+        serde_json::json!("conflict")
     );
 }
 
@@ -203,28 +205,45 @@ fn test_merge_tree_probe_relays_git_signal() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(cache_dir(&repo))
-        .args([&main_sha, &feature_sha, &feature_sha])
+        .args([&main_sha, &feature_sha])
         .output()
         .unwrap();
     assert_eq!(output.status.signal(), Some(15));
-    assert!(!bit_path(&repo, &main_sha, &feature_sha).exists());
+    assert!(!record_path(&repo, &main_sha, &feature_sha).exists());
 }
 
 /// End to end: `wt list` gives up on a slow probe at its deadline and exits.
-/// The probe it left running still records the conflict bit.
+/// The probe it left running records the outcome, and the next `wt list`
+/// answers every column that reads the merge (conflicts, integration, `^…±`)
+/// from it without running the merge driver again. The merge is clean, as a
+/// structural merge driver such as mergiraf makes it.
 #[cfg(unix)]
 #[test]
-fn test_list_abandoned_probe_records_bit() {
-    let (repo, main_sha, feature_sha) = conflicting_repo();
-    let worktree = repo.root_path().parent().unwrap().join("repo.feature");
+fn test_list_reuses_abandoned_probe() {
+    let repo = TestRepo::with_initial_commit();
+    let root = repo.root_path().to_path_buf();
+    std::fs::write(root.join("f.txt"), "a\nb\nc\nd\ne\n").unwrap();
+    repo.run_git(&["add", "f.txt"]);
+    repo.run_git(&["commit", "-m", "base"]);
+    repo.run_git(&["branch", "feature"]);
+    std::fs::write(root.join("f.txt"), "MAIN\nb\nc\nd\ne\n").unwrap();
+    repo.run_git(&["commit", "-am", "main"]);
+    let main_sha = repo.git_output(&["rev-parse", "main"]);
+    let worktree = root.parent().unwrap().join("repo.feature");
     repo.run_git(&["worktree", "add", worktree.to_str().unwrap(), "feature"]);
+    std::fs::write(worktree.join("f.txt"), "a\nb\nc\nd\nFEAT\n").unwrap();
+    repo.run_git(&["-C", worktree.to_str().unwrap(), "commit", "-am", "feature"]);
+    let feature_sha = repo.git_output(&["rev-parse", "feature"]);
+
     let scratch = crate::common::test_tempdir();
+    let runs = scratch.path().join("runs");
     let started = scratch.path().join("started");
     let release = scratch.path().join("release");
     install_merge_driver(
         &repo,
         &format!(
-            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; echo driver progress >&2; exit 1",
+            "echo run >> '{}'; touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; git merge-file %A %O %B",
+            runs.display(),
             started.display(),
             release.display()
         ),
@@ -241,10 +260,38 @@ fn test_list_abandoned_probe_records_bit() {
         String::from_utf8_lossy(&output.stderr)
     );
     wait_for(&started, "wt list to start the merge-tree probe");
-    let bit = bit_path(&repo, &main_sha, &feature_sha);
-    assert!(!bit.exists(), "the probe must still be running");
+    let record = record_path(&repo, &main_sha, &feature_sha);
+    assert!(!record.exists(), "the probe must still be running");
 
     std::fs::write(&release, "").unwrap();
-    wait_for(&bit, "the abandoned probe to record its conflict bit");
-    assert_eq!(std::fs::read_to_string(&bit).unwrap(), "true");
+    wait_for(&record, "the abandoned probe to record its outcome");
+
+    let output = repo
+        .wt_command()
+        .args(["list", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&runs).unwrap(),
+        "run\n",
+        "the second list must not run the merge driver"
+    );
+    let list: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let feature = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["branch"] == "feature")
+        .unwrap();
+    assert_eq!(feature["display"]["state"], "diverged");
+    assert_eq!(
+        feature["default_branch"]["diff"],
+        serde_json::json!({"added": 1, "deleted": 1})
+    );
+    assert_eq!(feature["default_branch"]["merge_conflicts"], false);
 }
