@@ -600,7 +600,10 @@ pub enum GitError {
         reason: Option<String>,
     },
     WorktreeContainsWorktree {
-        /// The target's branch, or its directory name when detached.
+        /// What was refused: `remove`, or `back up` for `--clobber`.
+        action: &'static str,
+        /// The target's branch, its directory name when detached, or the
+        /// path being backed up.
         name: String,
         nested: PathBuf,
     },
@@ -973,9 +976,13 @@ impl GitError {
                 cformat!("Cannot remove <bold>{branch}</>, worktree is locked{reason_text}")
             }
 
-            GitError::WorktreeContainsWorktree { name, nested } => {
+            GitError::WorktreeContainsWorktree {
+                action,
+                name,
+                nested,
+            } => {
                 let nested = format_path_for_display(nested);
-                cformat!("Cannot remove <bold>{name}</>; contains worktree @ <bold>{nested}</>")
+                cformat!("Cannot {action} <bold>{name}</>; contains worktree @ <bold>{nested}</>")
             }
 
             GitError::ConflictingChanges { target_branch, .. } => cformat!(

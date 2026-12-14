@@ -2668,6 +2668,29 @@ fn test_switch_clobber_backs_up_stale_directory(repo: TestRepo) {
     );
 }
 
+/// `--clobber` refuses a directory that holds a worktree: backing it up would
+/// carry that worktree along and leave git listing it as prunable.
+#[rstest]
+fn test_switch_clobber_refuses_directory_holding_worktree(mut repo: TestRepo) {
+    let repo_name = repo.root_path().file_name().unwrap().to_str().unwrap();
+    let expected_path = repo
+        .root_path()
+        .parent()
+        .unwrap()
+        .join(format!("{repo_name}.clobber-nested"));
+    repo.add_worktree_at_path("inner", &expected_path.join("inner"));
+
+    snapshot_switch(
+        "switch_clobber_refuses_directory_holding_worktree",
+        &repo,
+        &["--create", "--clobber", "clobber-nested"],
+    );
+
+    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
+    assert!(!list.contains("prunable"), "{list}");
+    assert!(expected_path.join("inner/.git").exists());
+}
+
 #[rstest]
 fn test_switch_clobber_backs_up_stale_file(repo: TestRepo) {
     // Calculate where the worktree would be created

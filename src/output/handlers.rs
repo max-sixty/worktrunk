@@ -2139,7 +2139,12 @@ fn handle_removed_worktree_output(
             .branch_name
             .map_or_else(|| path_dir_name(ctx.worktree_path), |branch| branch)
             .to_string();
-        return Err(GitError::WorktreeContainsWorktree { name, nested }.into());
+        return Err(GitError::WorktreeContainsWorktree {
+            action: "remove",
+            name,
+            nested,
+        }
+        .into());
     }
 
     // The pre-rename `ensure_clean` catches a hook-dirtied worktree, and the
