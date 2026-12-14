@@ -837,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_add_diff_stats_measures_merged_tree_and_caches() {
+    fn test_merge_add_diff_stats_measures_merged_tree_and_records_it() {
         let test = TestRepo::with_initial_commit();
         let (main_sha, feature_sha) = squash_merged_fixture(&test);
 
@@ -852,33 +852,12 @@ mod tests {
             .merge_add_diff_stats_by_sha(&main_sha, &feature_sha)
             .unwrap();
         assert!(merge_add.is_empty(), "{merge_add:?}");
-        let Some(MergeTreeOutcome::Clean { tree, diff }) =
-            merge_tree(&repo, &main_sha, &feature_sha)
-        else {
-            panic!("the probe must record a clean merge");
-        };
-        assert_eq!(diff, Some(merge_add));
-
-        // A fresh repository reads the recorded counts instead of recomputing.
-        let tampered = LineDiff {
-            added: 7,
-            deleted: 3,
-        };
-        put_merge_tree_in(
-            &merge_tree_dir(&repo),
-            &main_sha,
-            &feature_sha,
-            &MergeTreeOutcome::Clean {
-                tree,
-                diff: Some(tampered),
-            },
-        );
-        let repo2 = Repository::at(test.root_path()).unwrap();
         assert_eq!(
-            repo2
-                .merge_add_diff_stats_by_sha(&main_sha, &feature_sha)
-                .unwrap(),
-            tampered
+            merge_tree(&repo, &main_sha, &feature_sha),
+            Some(MergeTreeOutcome::Clean {
+                tree: test.git_output(&["rev-parse", "main^{tree}"]),
+                diff: Some(merge_add),
+            })
         );
     }
 

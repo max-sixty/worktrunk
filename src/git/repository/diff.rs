@@ -775,23 +775,21 @@ impl Repository {
         }
 
         let sparse_paths = self.sparse_checkout_paths();
-        if sparse_paths.is_empty() {
-            match self.merge_tree_outcome(target_sha, branch_sha)? {
-                MergeTreeOutcome::Clean {
-                    diff: Some(diff), ..
-                } => return Ok(diff),
-                MergeTreeOutcome::Conflict => {
-                    return self.branch_diff_stats_by_sha(target_sha, branch_sha);
-                }
-                // Only a dirty worktree's probe leaves the counts unmeasured.
-                MergeTreeOutcome::Clean { diff: None, .. } => {}
+        match self.merge_tree_outcome(target_sha, branch_sha)? {
+            MergeTreeOutcome::Conflict => {
+                return self.branch_diff_stats_by_sha(target_sha, branch_sha);
             }
+            // The counts cover every path, so only a full checkout reads them.
+            MergeTreeOutcome::Clean {
+                diff: Some(diff), ..
+            } if sparse_paths.is_empty() => return Ok(diff),
+            MergeTreeOutcome::Clean { .. } => {}
         }
 
         // Same sparse-checkout rule as the three-dot diff: the pathspec makes
-        // the result depend on the checkout, not only the two SHAs, so the
-        // probe's counts don't apply. Measure a tree this process merged; the
-        // tree of a recorded outcome may no longer exist.
+        // the count depend on the checkout, not only the two SHAs. Measure a
+        // tree this process merged, since a recorded outcome's tree may no
+        // longer exist.
         match self.probed_merge_tree_outcome(target_sha, branch_sha)? {
             MergeTreeOutcome::Clean { tree, .. } => {
                 let _guard = super::super::HEAVY_OPS_SEMAPHORE.acquire();

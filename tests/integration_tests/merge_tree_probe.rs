@@ -4,8 +4,6 @@
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Stdio;
-#[cfg(unix)]
-use std::time::{Duration, Instant};
 
 use crate::common::TestRepo;
 
@@ -49,18 +47,9 @@ fn install_merge_driver(repo: &TestRepo, driver: &str) {
     std::fs::write(info.join("attributes"), "* merge=slow\n").unwrap();
 }
 
-#[cfg(unix)]
-fn wait_for(path: &Path, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !path.exists() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// The supervisor records the outcome and prints it, under `(a, b)`, or under
-/// `(a, dirty-key)` and unmeasured for a dirty worktree's probe commit. A
-/// failing git command's status and stderr are relayed instead.
+/// The supervisor records the outcome under `(a, key)` and prints it, with a
+/// clean merge's line counts only under `--count`. A failing git command's
+/// status and stderr are relayed instead.
 #[test]
 fn test_merge_tree_probe_records_and_prints_outcome() {
     let (repo, main_sha, feature_sha) = conflicting_repo();
@@ -70,7 +59,7 @@ fn test_merge_tree_probe_records_and_prints_outcome() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(&dir)
-        .args([&main_sha, &feature_sha])
+        .args([&main_sha, &feature_sha, &feature_sha, "--count"])
         .output()
         .unwrap();
     assert_eq!(conflict.status.code(), Some(0));
@@ -172,12 +161,12 @@ fn test_merge_tree_probe_records_bit_after_caller_is_gone() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(cache_dir(&repo))
-        .args([&main_sha, &feature_sha])
+        .args([&main_sha, &feature_sha, &feature_sha])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    wait_for(&started, "the merge driver to start");
+    crate::common::wait_for_file(&started);
     // The caller is gone: nothing reads either pipe any more.
     drop(child.stdout.take());
     drop(child.stderr.take());
@@ -205,7 +194,7 @@ fn test_merge_tree_probe_relays_git_signal() {
         .wt_command()
         .arg("_merge-tree-probe")
         .arg(cache_dir(&repo))
-        .args([&main_sha, &feature_sha])
+        .args([&main_sha, &feature_sha, &feature_sha])
         .output()
         .unwrap();
     assert_eq!(output.status.signal(), Some(15));
@@ -215,36 +204,24 @@ fn test_merge_tree_probe_relays_git_signal() {
 /// End to end: `wt list` gives up on a slow probe at its deadline and exits.
 /// The probe it left running records the outcome, and the next `wt list`
 /// answers every column that reads the merge (conflicts, integration, `^…±`)
-/// from it without running the merge driver again. The merge is clean, as a
-/// structural merge driver such as mergiraf makes it.
+/// from it without running the merge driver again. The driver resolves the
+/// merge cleanly, as a structural merge driver such as mergiraf does, so
+/// `^…±` shows the merged tree's counts (`+1 -0`), not the three-dot
+/// fallback's (`+1 -1`).
 #[cfg(unix)]
 #[test]
 fn test_list_reuses_abandoned_probe() {
-    let repo = TestRepo::with_initial_commit();
-    let root = repo.root_path().to_path_buf();
-    std::fs::write(root.join("f.txt"), "a\nb\nc\nd\ne\n").unwrap();
-    repo.run_git(&["add", "f.txt"]);
-    repo.run_git(&["commit", "-m", "base"]);
-    repo.run_git(&["branch", "feature"]);
-    std::fs::write(root.join("f.txt"), "MAIN\nb\nc\nd\ne\n").unwrap();
-    repo.run_git(&["commit", "-am", "main"]);
-    let main_sha = repo.git_output(&["rev-parse", "main"]);
-    let worktree = root.parent().unwrap().join("repo.feature");
+    let (repo, main_sha, feature_sha) = conflicting_repo();
+    let worktree = repo.root_path().parent().unwrap().join("repo.feature");
     repo.run_git(&["worktree", "add", worktree.to_str().unwrap(), "feature"]);
-    std::fs::write(worktree.join("f.txt"), "a\nb\nc\nd\nFEAT\n").unwrap();
-    repo.run_git(&["-C", worktree.to_str().unwrap(), "commit", "-am", "feature"]);
-    let feature_sha = repo.git_output(&["rev-parse", "feature"]);
-
     let scratch = crate::common::test_tempdir();
     let runs = scratch.path().join("runs");
-    let started = scratch.path().join("started");
     let release = scratch.path().join("release");
     install_merge_driver(
         &repo,
         &format!(
-            "echo run >> '{}'; touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; git merge-file %A %O %B",
+            "echo run >> '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; printf 'a\\nMAIN\\nFEAT\\nc\\n' > %A",
             runs.display(),
-            started.display(),
             release.display()
         ),
     );
@@ -259,12 +236,16 @@ fn test_list_reuses_abandoned_probe() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    wait_for(&started, "wt list to start the merge-tree probe");
+    crate::common::wait_for_file(&runs);
     let record = record_path(&repo, &main_sha, &feature_sha);
     assert!(!record.exists(), "the probe must still be running");
 
     std::fs::write(&release, "").unwrap();
-    wait_for(&record, "the abandoned probe to record its outcome");
+    // A record that exists may still be mid-write.
+    crate::common::wait_for("the abandoned probe to record its outcome", || {
+        std::fs::read_to_string(&record)
+            .is_ok_and(|json| serde_json::from_str::<serde_json::Value>(&json).is_ok())
+    });
 
     let output = repo
         .wt_command()
@@ -291,7 +272,7 @@ fn test_list_reuses_abandoned_probe() {
     assert_eq!(feature["display"]["state"], "diverged");
     assert_eq!(
         feature["default_branch"]["diff"],
-        serde_json::json!({"added": 1, "deleted": 1})
+        serde_json::json!({"added": 1, "deleted": 0})
     );
     assert_eq!(feature["default_branch"]["merge_conflicts"], false);
 }

@@ -298,16 +298,11 @@ pub(super) struct RepoCache {
     /// [`Repository::commit_to_tree_sha`].
     pub(super) commit_tree: DashMap<String, String>,
     /// In-memory outcomes of the merge-tree probes this process ran:
-    /// (a_sha, b_sha) -> outcome. `git merge-tree --write-tree` is the
-    /// costliest op in `wt list`, and the conflict probe
-    /// (`has_merge_conflicts_by_sha`), the integration probe
-    /// (`merge_integration_probe_by_sha` via `would_merge_add_to_target`) and
-    /// the `^…±` stats (`merge_add_diff_stats_by_sha`) run the identical
-    /// `(target, branch)` merge per row for three different answers. On a cold
-    /// run none finds a recorded outcome, so each would spawn the probe; this
-    /// front collapses them to one via the entry-lock pattern (same as
-    /// [`Self::merge_base`]). Keys are commit SHAs in call order — see
-    /// `Repository::probed_merge_tree_outcome`.
+    /// (a_sha, b_sha) -> outcome. The conflict, integration and `^…±` checks
+    /// run the identical `(target, branch)` merge per row; on a cold run none
+    /// finds a recorded outcome, so this front collapses them to one probe via
+    /// the entry-lock pattern (same as [`Self::merge_base`]). Keys are commit
+    /// SHAs in call order — see `Repository::probed_merge_tree_outcome`.
     pub(super) merge_tree:
         DashMap<(String, String), crate::git::merge_tree_probe::MergeTreeOutcome>,
     /// Effective remote URLs: remote_name -> effective URL (with `url.insteadOf` applied).

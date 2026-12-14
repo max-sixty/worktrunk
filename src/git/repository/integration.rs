@@ -285,17 +285,8 @@ impl Repository {
 
     /// The outcome of `git merge-tree --write-tree <a> <b>`: one a probe
     /// recorded, else a fresh one from [`Self::probed_merge_tree_outcome`].
-    ///
-    /// `git merge-tree` is the costliest operation in `wt list`, and three
-    /// callers ask it the same question per row:
-    /// [`Self::has_merge_conflicts_by_sha`] wants the conflict bit (for the
-    /// `WouldConflict` column), [`Self::would_merge_add_to_target`] wants the
-    /// resulting tree (for the integration column), and
-    /// [`Self::merge_add_diff_stats_by_sha`] wants its line counts against the
-    /// target (for the `^…±` column) — all run `merge-tree --write-tree
-    /// <target> <branch>`. The probe records one outcome that answers all
-    /// three, so a probe that outlived an earlier `wt` serves every column
-    /// (see [`crate::git::merge_tree_probe`]).
+    /// The conflict, integration and `^…±` checks all read it; see
+    /// [`crate::git::merge_tree_probe`].
     pub(super) fn merge_tree_outcome(&self, a: &str, b: &str) -> anyhow::Result<MergeTreeOutcome> {
         match super::sha_cache::merge_tree(self, a, b) {
             Some(outcome) => Ok(outcome),
@@ -303,33 +294,26 @@ impl Repository {
         }
     }
 
-    /// The outcome of a `git merge-tree --write-tree <a> <b>` probe this
-    /// process ran, so its tree is in this process's object store, memoized in
-    /// the in-memory [`RepoCache::merge_tree`](super::RepoCache::merge_tree)
-    /// cache. On a cold run the entry lock collapses the three callers of
-    /// [`Self::merge_tree_outcome`] — and any cross-row repeat of the same pair
-    /// — to a single spawn, mirroring [`Self::merge_base_by_sha`].
+    /// The outcome of a merge-tree probe this process ran, so its tree is in
+    /// this process's object store. The in-memory
+    /// [`RepoCache::merge_tree`](super::RepoCache::merge_tree) entry lock
+    /// collapses concurrent callers for the same pair to one probe.
     pub(super) fn probed_merge_tree_outcome(
         &self,
         a: &str,
         b: &str,
     ) -> anyhow::Result<MergeTreeOutcome> {
-        use dashmap::mapref::entry::Entry;
-
-        // Keyed in call order, not normalized: every call site passes
-        // `(target, branch)`, and the outcome's line counts are measured
-        // against `a`.
-        match self.cache.merge_tree.entry((a.to_string(), b.to_string())) {
-            Entry::Occupied(e) => Ok(e.get().clone()),
-            Entry::Vacant(e) => {
-                let outcome = self.compute_merge_tree_outcome(a, b, None)?;
-                Ok(e.insert(outcome).clone())
-            }
-        }
+        // Keyed in call order: every call site passes `(target, branch)`.
+        let outcome = self
+            .cache
+            .merge_tree
+            .entry((a.to_string(), b.to_string()))
+            .or_try_insert_with(|| self.compute_merge_tree_outcome(a, b, None))?;
+        Ok(outcome.clone())
     }
 
-    /// Run a fresh merge-tree probe for `(a, b)`; see
-    /// [`merge_tree_probe::probe`] for `dirty_key`.
+    /// Run a fresh merge-tree probe for `(a, b)`, recorded under `(a, b)`, or
+    /// under `dirty_key` for a dirty worktree's ephemeral probe commit `b`.
     fn compute_merge_tree_outcome(
         &self,
         a: &str,
@@ -349,27 +333,24 @@ impl Repository {
             )
         };
         let dir = super::sha_cache::merge_tree_dir(self);
+        let key = dirty_key.unwrap_or(b);
+        // Only `^…±` reads the line counts, and only for a full checkout.
+        let count = dirty_key.is_none() && self.sparse_checkout_paths().is_empty();
         let Some(program) = merge_tree_probe::supervisor_program() else {
-            return merge_tree_probe::probe(
-                |args| configure(Cmd::new("git").args(args)),
-                &dir,
-                a,
-                b,
-                dirty_key,
-            );
+            let git = |args: &[&str]| configure(Cmd::new("git").args(args));
+            return merge_tree_probe::probe(git, &dir, a, b, key, count);
         };
 
-        let output = configure(
-            Cmd::new(program).args(merge_tree_probe::supervisor_args(&dir, a, b, dirty_key)),
-        )
-        .run()
-        .with_context(|| {
-            format!(
-                "Failed to execute: {} {}",
-                program.display(),
-                merge_tree_probe::SUBCOMMAND
-            )
-        })?;
+        let args = merge_tree_probe::supervisor_args(&dir, a, b, key, count);
+        let output = configure(Cmd::new(program).args(args))
+            .run()
+            .with_context(|| {
+                format!(
+                    "Failed to execute: {} {}",
+                    program.display(),
+                    merge_tree_probe::SUBCOMMAND
+                )
+            })?;
         if !output.status.success() {
             // The supervisor relays the failing git command's stderr and exit
             // status.

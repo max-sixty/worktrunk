@@ -15,7 +15,10 @@
 //! as a `MergeTreeOutcome` that carries everything those columns derive from
 //! the merged tree. That includes `^…±`'s line counts, which need the tree
 //! object, measured here while it still exists: `wt list` writes it into a
-//! temporary object database that goes away after the run.
+//! temporary object database that goes away after the run. The caller skips
+//! the count where nothing would read it: a dirty worktree's probe, which
+//! answers only the conflict column, and a sparse checkout, whose `^…±`
+//! counts only the checkout's paths and so diffs a tree of its own.
 //!
 //! The binary runs the probe as `wt _merge-tree-probe`, a hidden subcommand
 //! that records the outcome and prints it as JSON, or relays the failing git
@@ -59,9 +62,8 @@ pub const SUBCOMMAND: &str = "_merge-tree-probe";
 #[serde(rename_all = "snake_case")]
 pub(crate) enum MergeTreeOutcome {
     /// `tree` is the merged tree; `diff` counts the lines it changes against
-    /// `a`, or is `None` for a dirty worktree's probe, which answers only the
-    /// conflict check. The tree object may no longer exist, so read `diff`
-    /// rather than diffing `tree`.
+    /// `a`, or is `None` when the probe didn't count them. The tree object may
+    /// no longer exist, so read `diff` rather than diffing `tree`.
     Clean {
         tree: String,
         diff: Option<LineDiff>,
@@ -89,65 +91,61 @@ pub(crate) fn supervisor_program() -> Option<&'static Path> {
         .as_deref()
 }
 
-/// Supervisor arguments, after the subcommand name: [`probe`]'s arguments.
+/// Supervisor arguments, after the subcommand name: [`probe`]'s arguments,
+/// with `--count` last when `count` is set.
 pub(crate) fn supervisor_args(
     cache_dir: &Path,
     a: &str,
     b: &str,
-    dirty_key: Option<&str>,
+    key: &str,
+    count: bool,
 ) -> Vec<OsString> {
-    let mut args = vec![SUBCOMMAND.into(), cache_dir.into(), a.into(), b.into()];
-    args.extend(dirty_key.map(OsString::from));
+    let mut args = vec![
+        SUBCOMMAND.into(),
+        cache_dir.into(),
+        a.into(),
+        b.into(),
+        key.into(),
+    ];
+    args.extend(count.then(|| "--count".into()));
     args
 }
 
-/// Run `git merge-tree --write-tree <a> <b>` and, for a clean merge, measure
-/// the merged tree against `a`. Records the outcome under `(a, b)` in the
-/// `merge-tree` cache directory `dir`. A dirty worktree's probe commit `b` is
-/// ephemeral, so its outcome is recorded under `(a, dirty_key)` instead, and
-/// unmeasured. `git` builds each git command.
+/// Run `git merge-tree --write-tree <a> <b>` and record the outcome under
+/// `(a, key)` in the `merge-tree` cache directory `dir`. `key` is `b`, except
+/// for a dirty worktree's ephemeral probe commit. With `count`, a clean
+/// merge's line counts against `a` are recorded too; a failed count leaves
+/// them out, for `^…±` to measure itself. `git` builds each git command.
 pub(crate) fn probe(
     git: impl Fn(&[&str]) -> Cmd,
     dir: &Path,
     a: &str,
     b: &str,
-    dirty_key: Option<&str>,
+    key: &str,
+    count: bool,
 ) -> anyhow::Result<MergeTreeOutcome> {
-    let run = |args: &[&str]| {
-        git(args)
-            .run()
-            .with_context(|| format!("Failed to execute: git {}", args.join(" ")))
-    };
-    let failed = |args: &[&str], output| CommandError::from_failed_output("git", args, output);
-
     // Exit codes: 0 = clean, 1 = conflicts (git also uses 1 for unresolvable
     // arguments, but callers pass commit SHAs), anything else = an error.
-    let merge_args = ["merge-tree", "--write-tree", a, b];
-    let merge = run(&merge_args)?;
+    let args = ["merge-tree", "--write-tree", a, b];
+    let merge = git(&args)
+        .run()
+        .with_context(|| format!("Failed to execute: git {}", args.join(" ")))?;
     let outcome = match merge.status.code() {
         Some(0) => {
             // The first line of stdout is the merged tree.
             let stdout = String::from_utf8_lossy(&merge.stdout);
             let tree = stdout.lines().next().unwrap_or("").trim().to_string();
-            let diff = match dirty_key {
-                Some(_) => None,
-                None => {
-                    let stat_args = super::diff::tree_shortstat_args(a, &tree);
-                    let stat = run(&stat_args)?;
-                    if !stat.status.success() {
-                        return Err(failed(&stat_args, &stat).into());
-                    }
-                    Some(LineDiff::from_shortstat(&String::from_utf8_lossy(
-                        &stat.stdout,
-                    )))
-                }
-            };
+            let diff = count
+                .then(|| git(&super::diff::tree_shortstat_args(a, &tree)).run().ok())
+                .flatten()
+                .filter(|stat| stat.status.success())
+                .map(|stat| LineDiff::from_shortstat(&String::from_utf8_lossy(&stat.stdout)));
             MergeTreeOutcome::Clean { tree, diff }
         }
         Some(1) => MergeTreeOutcome::Conflict,
-        _ => return Err(failed(&merge_args, &merge).into()),
+        _ => return Err(CommandError::from_failed_output("git", &args, &merge).into()),
     };
-    super::sha_cache::put_merge_tree_in(dir, a, dirty_key.unwrap_or(b), &outcome);
+    super::sha_cache::put_merge_tree_in(dir, a, key, &outcome);
     Ok(outcome)
 }
 
@@ -161,31 +159,25 @@ pub fn dispatch(argv: impl IntoIterator<Item = OsString>) -> Option<i32> {
     Some(run(&argv.collect::<Vec<_>>()))
 }
 
-/// Run `wt _merge-tree-probe <cache-dir> <a> <b> [<dirty-key>]` and return the
-/// process exit code. `args` excludes the subcommand name.
+/// Run `wt _merge-tree-probe <cache-dir> <a> <b> <key> [--count]` and return
+/// the process exit code. `args` excludes the subcommand name.
 fn run(args: &[OsString]) -> i32 {
-    let (dir, a, b, dirty_key) = match args {
-        [dir, a, b] => (dir, a, b, None),
-        [dir, a, b, key] => (dir, a, b, Some(key)),
-        _ => {
-            eprintln!("usage: wt {SUBCOMMAND} <cache-dir> <a> <b> [<dirty-key>]");
-            return 2;
-        }
+    let (args, count) = match args {
+        [rest @ .., flag] if flag == "--count" => (rest, true),
+        _ => (args, false),
     };
-    let dirty_key = dirty_key.map_or(Some(None), |key| key.to_str().map(Some));
-    let (Some(a), Some(b), Some(dirty_key)) = (a.to_str(), b.to_str(), dirty_key) else {
+    let [dir, a, b, key] = args else {
+        eprintln!("usage: wt {SUBCOMMAND} <cache-dir> <a> <b> <key> [--count]");
+        return 2;
+    };
+    let (Some(a), Some(b), Some(key)) = (a.to_str(), b.to_str(), key.to_str()) else {
         eprintln!("wt {SUBCOMMAND}: commit arguments must be UTF-8");
         return 2;
     };
 
     // The caller set the cwd and the object-store environment; both carry over.
-    match probe(
-        |args| Cmd::new("git").args(args),
-        Path::new(dir),
-        a,
-        b,
-        dirty_key,
-    ) {
+    let git = |args: &[&str]| Cmd::new("git").args(args);
+    match probe(git, Path::new(dir), a, b, key, count) {
         // The caller may be gone; a failed write is not an error.
         Ok(outcome) => {
             let mut stdout = std::io::stdout().lock();
