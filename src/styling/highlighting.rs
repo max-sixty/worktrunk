@@ -107,6 +107,9 @@ pub fn format_toml(content: &str) -> String {
         .enumerate()
         .map(|(y, line)| {
             let mut line_output = format!("{gutter} {gutter:#} ");
+            // Unstyled tokens (keys, operators, whitespace) render as one dim run;
+            // synoptic emits keys and `=` as separate tokens.
+            let mut plain = String::new();
 
             for token in highlighter.line(y, line) {
                 let (text, style) = match token {
@@ -115,11 +118,17 @@ pub fn format_toml(content: &str) -> String {
                 };
 
                 if let Some(s) = style {
+                    if !plain.is_empty() {
+                        line_output.push_str(&format!("{dim}{plain}{dim:#}"));
+                        plain.clear();
+                    }
                     line_output.push_str(&format!("{s}{text}{s:#}"));
                 } else {
-                    // Unstyled tokens (keys, operators, whitespace) rendered dim
-                    line_output.push_str(&format!("{dim}{text}{dim:#}"));
+                    plain.push_str(&text);
                 }
+            }
+            if !plain.is_empty() {
+                line_output.push_str(&format!("{dim}{plain}{dim:#}"));
             }
 
             line_output

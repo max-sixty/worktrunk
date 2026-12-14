@@ -27,6 +27,7 @@ info:
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
@@ -433,7 +434,7 @@ Available variables:
 Default template:
 
 [107m [0m [2m[36m[commit.generation][0m
-[107m [0m [2mtemplate = [0m[2m[32m""[0m[2m[32m"[0m
+[107m [0m [2mtemplate = [0m[2m[32m"""[0m
 [107m [0m [2m[32m<task>Write a commit message for the staged changes below.</task>[0m
 [107m [0m 
 [107m [0m [2m[32m<format>[0m
@@ -443,7 +444,7 @@ Default template:
 [107m [0m [2m[32m</format>[0m
 [107m [0m 
 [107m [0m [2m[32m<style>[0m
-[107m [0m [2m[32m- Imperative mood: "[0m[2mAdd feature[0m[2m[32m" not "[0m[2mAdded feature[0m[2m[32m"[0m
+[107m [0m [2m[32m- Imperative mood: "Add feature" not "Added feature"[0m
 [107m [0m [2m[32m- Match recent commit style (conventional commits if used)[0m
 [107m [0m [2m[32m- Describe the change, not the intent or benefit[0m
 [107m [0m [2m[32m</style>[0m
@@ -471,7 +472,7 @@ Default template:
 [107m [0m [2m[32m{% endfor %}</recent_commits>{% endif %}[0m
 [107m [0m [2m[32m</context>[0m
 [107m [0m 
-[107m [0m [2m[32m"[0m[2m[32m""[0m
+[107m [0m [2m[32m"""[0m
 
 [1mSquash template[0m
 
@@ -483,7 +484,7 @@ Available variables (in addition to commit template variables):
 Default template:
 
 [107m [0m [2m[36m[commit.generation][0m
-[107m [0m [2msquash-template = [0m[2m[32m""[0m[2m[32m"[0m
+[107m [0m [2msquash-template = [0m[2m[32m"""[0m
 [107m [0m [2m[32m<task>Write a commit message for the change in <diff>, which is everything the squash will record. <commits> lists what it folds in.</task>[0m
 [107m [0m 
 [107m [0m [2m[32m<format>[0m
@@ -493,7 +494,7 @@ Default template:
 [107m [0m [2m[32m</format>[0m
 [107m [0m 
 [107m [0m [2m[32m<style>[0m
-[107m [0m [2m[32m- Imperative mood: "[0m[2mAdd feature[0m[2m[32m" not "[0m[2mAdded feature[0m[2m[32m"[0m
+[107m [0m [2m[32m- Imperative mood: "Add feature" not "Added feature"[0m
 [107m [0m [2m[32m- Match the style of commits being squashed (conventional commits if used)[0m
 [107m [0m [2m[32m- Describe the change, not the intent or benefit[0m
 [107m [0m [2m[32m</style>[0m
@@ -506,7 +507,7 @@ Default template:
 [107m [0m [2m[32m{{ project_guidance }}[0m
 [107m [0m [2m[32m</project-guidance>[0m
 [107m [0m [2m[32m{% endif %}[0m
-[107m [0m [2m[32m<commits branch="[0m[2m{{ branch }}[0m[2m[32m" target="[0m[2m{{ target_branch }}[0m[2m[32m">[0m
+[107m [0m [2m[32m<commits branch="{{ branch }}" target="{{ target_branch }}">[0m
 [107m [0m [2m[32m{% for detail in commit_details %}- {{ detail.subject }}[0m
 [107m [0m [2m[32m{% endfor %}</commits>[0m
 [107m [0m 
@@ -518,16 +519,16 @@ Default template:
 [107m [0m [2m[32m{{ git_diff }}[0m
 [107m [0m [2m[32m</diff>[0m
 [107m [0m 
-[107m [0m [2m[32m"[0m[2m[32m""[0m
+[107m [0m [2m[32m"""[0m
 
 [1mAppending to the prompt[0m
 
 [2mtemplate-append[0m adds personal conventions to the commit and squash prompts without restating the whole template:
 
 [107m [0m [2m[36m[commit.generation][0m
-[107m [0m [2mtemplate-append = [0m[2m[32m""[0m[2m[32m"[0m
+[107m [0m [2mtemplate-append = [0m[2m[32m"""[0m
 [107m [0m [2m[32m- Explain the rationale in the body, not just the change[0m
-[107m [0m [2m[32m"[0m[2m[32m""[0m
+[107m [0m [2m[32m"""[0m
 
 See the LLM commits guide for how the fragment renders and its project-config counterpart.
 
@@ -571,10 +572,10 @@ When many repositories share one self-hosted host, name it once in user config w
 [2mtemplate-append[0m adds project-wide conventions to the LLM commit and squash prompts, shared so every teammate's LLM sees the same style guide:
 
 [107m [0m [2m[36m[commit.generation][0m
-[107m [0m [2mtemplate-append = [0m[2m[32m""[0m[2m[32m"[0m
+[107m [0m [2mtemplate-append = [0m[2m[32m"""[0m
 [107m [0m [2m[32m- Use conventional commits (feat:, fix:, docs:, …)[0m
 [107m [0m [2m[32m- Reference the relevant issue ID in the body[0m
-[107m [0m [2m[32m"[0m[2m[32m""[0m
+[107m [0m [2m[32m"""[0m
 
 The first time the fragment is used (and whenever it changes), [2mwt[0m prompts the user to approve it — the same one-shot gate as project-defined hooks. Only [2mtemplate-append[0m is honored from the project file; the LLM command and the main prompt template stay in user config. See the LLM commits guide for how the fragment renders.
 
