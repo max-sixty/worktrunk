@@ -163,6 +163,8 @@
 //!    (global pool)                       ├─ inventory_snapshot    J1's branch inventories
 //!                                        │     for-each-ref refs/remotes/ unless J1 ran it
 //!                                        │     prime_ahead_behind for rendered comparisons
+//!                                        ├─ sweep_abandoned_temp_dirs
+//!                                        │     read the system temp dir; remove abandoned
 //!                                        └─ prime_worktree_path_caches
 //!                                              canonicalize + read .git × worktrees
 //!                                              └─ spawn start_fsmonitor_daemon_at × worktrees
@@ -1706,6 +1708,11 @@ pub fn collect(
         if options.tasks.is_empty() {
             return;
         }
+
+        // Remove the temporary directories earlier runs left behind, such as
+        // the object database of a run that exited with tasks still running.
+        // After the skeleton, since it reads the whole system temp directory.
+        s.spawn(|_| worktrunk::git::sweep_abandoned_temp_dirs());
 
         // Seed root/git-dir for every worktree from the list we already
         // fetched, so the per-worktree tasks don't each fork `git rev-parse

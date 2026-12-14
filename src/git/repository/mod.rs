@@ -168,6 +168,7 @@ mod integration;
 mod ref_snapshot;
 mod remotes;
 pub mod sha_cache;
+mod temp_dir;
 mod working_tree;
 mod worktrees;
 
@@ -177,6 +178,7 @@ pub use branch::is_valid_branch_name;
 pub use diff::{CommitMessageDetail, PreparedDiff};
 pub use integration::{BranchDiffSpec, IntegrationTargets, select_comparison_base};
 pub use ref_snapshot::RefSnapshot;
+pub use temp_dir::sweep_abandoned_temp_dirs;
 pub(super) use working_tree::path_to_logging_context;
 use working_tree::registration_worktree_path;
 pub use working_tree::{InProgressOperation, SafetyBackup, TempIndex, WorkingTree};
@@ -795,7 +797,7 @@ pub struct Repository {
 /// user path at the same location is visible again.
 #[derive(Debug)]
 struct TemporaryObjectStore {
-    directory: tempfile::TempDir,
+    directory: temp_dir::OwnedTempDir,
     alternates: OsString,
     registered_path: PathBuf,
     cache: Arc<RepoCache>,
@@ -920,14 +922,10 @@ impl Repository {
     /// redirect because its commit would disappear with the store.
     pub fn redirect_objects_for_observation(&self) -> anyhow::Result<Self> {
         let alternate = self.object_database_path();
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("worktrunk-list-objects-");
-        let directory = match builder.tempdir() {
-            Ok(directory) => directory,
-            Err(temp_error) => builder.tempdir_in(&self.git_common_dir).context(format!(
-                "Failed to create temporary object database in the system temp directory or Git common directory; system temp error: {temp_error}"
-            ))?,
-        };
+        let directory = temp_dir::OwnedTempDir::create(
+            temp_dir::TempDirKind::ListObjects,
+            &self.git_common_dir,
+        )?;
         let alternates = alternate_object_directories(&alternate);
         let registered_path = directory.path().to_path_buf();
         self.cache

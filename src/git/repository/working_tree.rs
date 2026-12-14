@@ -3,8 +3,6 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
 use dashmap::mapref::entry::Entry;
@@ -16,63 +14,9 @@ use crate::styling::{eprintln, hint_message, suggest_command};
 use color_print::cformat;
 use dunce::canonicalize;
 
+use super::temp_dir::{OwnedTempDir, TempDirKind};
 use super::{GitError, LineDiff, Repository};
 use crate::git::{CommandError, PlumbingDiff};
-
-const TEMP_INDEX_PREFIX: &str = "worktrunk-temp-index-";
-const TEMP_INDEX_MAX_AGE: Duration = Duration::from_secs(60 * 60);
-
-/// Reclaim index copies and Git's `.lock` siblings left by abrupt exits.
-/// Each current index lives in a private directory with a locked owner file.
-/// Git replaces index files, so the lock must live beside the index rather than
-/// on its inode. Age limits retention; the owner lock proves the directory is
-/// abandoned. Legacy flat indexes have no ownership marker and retain their
-/// age-only cleanup. Normal exits remove the directory through `TempDir`.
-fn sweep_stale_temp_indexes(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let now = SystemTime::now();
-    for entry in entries.filter_map(Result::ok) {
-        if !entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(TEMP_INDEX_PREFIX))
-        {
-            continue;
-        }
-        let expired = entry
-            .metadata()
-            .ok()
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age >= TEMP_INDEX_MAX_AGE);
-        if !expired {
-            continue;
-        }
-        let removal = (|| -> std::io::Result<()> {
-            if entry.file_type()?.is_dir() {
-                let owner = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(entry.path().join("owner"))?;
-                match owner.try_lock() {
-                    Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
-                    result => result.map_err(std::io::Error::from)?,
-                }
-                std::fs::remove_dir_all(entry.path())
-            } else {
-                std::fs::remove_file(entry.path())
-            }
-        })();
-        if let Err(error) = removal {
-            tracing::debug!(
-                "Failed to remove stale temporary index {}: {error}",
-                entry.path().display()
-            );
-        }
-    }
-}
 
 /// A safety backup: an immutable snapshot of uncommitted changes and the ref
 /// whose reflog retains it. The backup commit's parent is the HEAD the changes
@@ -1179,32 +1123,8 @@ impl<'a> WorkingTree<'a> {
         // A private directory owns the index and Git's replacement `.lock`.
         // Its stable owner lock protects both across Git's atomic renames,
         // including a command suspended beyond the cleanup retention period.
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(TEMP_INDEX_PREFIX);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        // Parallel probes don't wait for the one caller doing this sweep.
-        static SWEPT_SYSTEM_TEMP: AtomicBool = AtomicBool::new(false);
-        if !SWEPT_SYSTEM_TEMP.swap(true, Ordering::Relaxed) {
-            sweep_stale_temp_indexes(&std::env::temp_dir());
-        }
-        let directory = match builder.tempdir() {
-            Ok(directory) => directory,
-            Err(temp_error) => {
-                sweep_stale_temp_indexes(&git_dir);
-                builder.tempdir_in(&git_dir).context(format!(
-                    "Failed to create temporary index in the system temp directory or Git directory; system temp error: {temp_error}"
-                ))?
-            }
-        };
-        let owner = std::fs::File::create_new(directory.path().join("owner"))
-            .context("Failed to create temporary index owner")?;
-        owner
-            .lock()
-            .context("Failed to lock temporary index owner")?;
+        super::temp_dir::sweep_abandoned_temp_dirs();
+        let directory = OwnedTempDir::create(TempDirKind::Index, &git_dir)?;
         let temp = directory.path().join("index");
         let mut real_index_file = match std::fs::File::open(&real_index) {
             Ok(file) => Some(file),
@@ -1221,7 +1141,6 @@ impl<'a> WorkingTree<'a> {
         Ok(TempIndex {
             temp,
             directory,
-            _owner: owner,
             worktree_root,
             log_ctx,
             object_store_environment: self.repo.object_store_environment().map(
@@ -1430,9 +1349,7 @@ impl<'a> WorkingTree<'a> {
 /// the full list.
 pub struct TempIndex {
     temp: PathBuf,
-    // Field drop order removes the directory before releasing its owner lock.
-    directory: tempfile::TempDir,
-    _owner: std::fs::File,
+    directory: OwnedTempDir,
     worktree_root: PathBuf,
     log_ctx: String,
     /// Copied from the [`Repository`] so a redirected `wt list` writes the temp
@@ -1561,7 +1478,8 @@ impl TempIndex {
             // directory contents regardless of inherited GIT_GLOB_PATHSPECS.
             for suffix in ["*", "*/**"] {
                 args.push(format!(
-                    ":(top,exclude,glob){relative}{separator}{TEMP_INDEX_PREFIX}{suffix}"
+                    ":(top,exclude,glob){relative}{separator}{prefix}{suffix}",
+                    prefix = TempDirKind::Index.prefix()
                 ));
             }
         }
@@ -1633,75 +1551,6 @@ mod tests {
     use crate::git::{LineDiff, Repository};
     use crate::shell_exec::Cmd;
     use crate::testing::TestRepo;
-
-    #[test]
-    fn sweep_stale_temp_indexes_preserves_recent_and_unrelated_entries() {
-        use super::{TEMP_INDEX_MAX_AGE, sweep_stale_temp_indexes};
-        use std::time::{Duration, SystemTime};
-
-        let dir = crate::testing::test_tempdir();
-        let now = SystemTime::now();
-        let old = now - TEMP_INDEX_MAX_AGE - Duration::from_secs(60);
-        for (name, modified) in [
-            ("worktrunk-temp-index-old", old),
-            ("worktrunk-temp-index-old.lock", old),
-            ("worktrunk-temp-index-recent", now),
-            ("worktrunk-temp-index-recent.lock", now),
-            ("worktrunk-temp-index-future", now + TEMP_INDEX_MAX_AGE),
-            ("unrelated", old),
-        ] {
-            let file = std::fs::File::create(dir.path().join(name)).unwrap();
-            file.set_times(std::fs::FileTimes::new().set_modified(modified))
-                .unwrap();
-        }
-
-        sweep_stale_temp_indexes(dir.path());
-        let mut remaining: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        remaining.sort();
-        assert_eq!(
-            remaining,
-            [
-                "unrelated",
-                "worktrunk-temp-index-future",
-                "worktrunk-temp-index-recent",
-                "worktrunk-temp-index-recent.lock",
-            ]
-        );
-        sweep_stale_temp_indexes(&dir.path().join("missing"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn sweep_stale_temp_index_directory_requires_released_owner() {
-        use super::sweep_stale_temp_indexes;
-
-        let dir = crate::testing::test_tempdir();
-        let index_dir = dir.path().join("worktrunk-temp-index-owned");
-        std::fs::create_dir(&index_dir).unwrap();
-        let owner = std::fs::File::create_new(index_dir.join("owner")).unwrap();
-        owner.lock().unwrap();
-        std::fs::write(index_dir.join("index"), "staged data").unwrap();
-        std::fs::write(index_dir.join("index.lock"), "pending index").unwrap();
-        std::fs::File::open(&index_dir)
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
-            .unwrap();
-
-        sweep_stale_temp_indexes(dir.path());
-        assert_eq!(
-            std::fs::read(index_dir.join("index")).unwrap(),
-            b"staged data"
-        );
-        assert!(index_dir.join("index.lock").exists());
-        // Parallel tests can fork with this descriptor before the child execs.
-        // Explicitly unlock: closing our copy need not release the child's.
-        owner.unlock().unwrap();
-        sweep_stale_temp_indexes(dir.path());
-        assert!(!index_dir.exists());
-    }
 
     #[test]
     fn lock_reason_errors_when_locked_is_unreadable() {
