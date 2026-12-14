@@ -16,8 +16,8 @@
 //! database. So the first [`OwnedTempDir::create`] in each process sweeps the
 //! system temp directory, and one that falls back to a Git directory sweeps
 //! that. The sweep removes a directory once it is an hour old and its owner
-//! file is unlocked. An object database from before owner files has none, and
-//! goes by age alone.
+//! file is unlocked or missing. An object database from before owner files has
+//! none.
 //!
 //! The hour is the grace period of a `wt _merge-tree-probe` that outlives
 //! `wt list`: it goes on writing into the object database after `wt` exits and
@@ -163,9 +163,7 @@ fn remove_abandoned(entry: &DirEntry, kind: TempDirKind) -> io::Result<()> {
         .write(true)
         .open(path.join("owner"))
     {
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                && matches!(kind, TempDirKind::ListObjects) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         owner => match owner?.try_lock() {
             Err(TryLockError::WouldBlock) => return Ok(()),
             result => result.map_err(io::Error::from)?,
