@@ -2033,7 +2033,7 @@ fn test_powershell_profile_query_cancellation_stops_install(
         .current_dir(repo.root_path())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
-    let child = cmd.spawn().unwrap();
+    let mut child = cmd.spawn().unwrap();
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while mock_calls(&log_dir, "pwsh").is_empty() {
@@ -2041,6 +2041,15 @@ fn test_powershell_profile_query_cancellation_stops_install(
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(child.id() as i32), signal).unwrap();
+    // `kill` returns once the signal is pending, not once wt's handler has
+    // run. Holding the query until wt exits keeps a starved signal thread
+    // from losing the race to the profile write. A wt that ignores the
+    // signal stays blocked, so the release then lets it finish and the exit
+    // status below fails.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     fs::write(mock_bin.join("release"), "").unwrap();
 
     let output = child.wait_with_output().unwrap();
