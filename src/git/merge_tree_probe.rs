@@ -12,7 +12,7 @@
 //! pair could stay unanswered indefinitely (#4585).
 //!
 //! The probe therefore records the outcome itself, in the `merge-tree` cache,
-//! as a [`MergeTreeOutcome`] that carries everything those columns derive from
+//! as a `MergeTreeOutcome` that carries everything those columns derive from
 //! the merged tree. That includes `^…±`'s line counts, which need the tree
 //! object, measured here while it still exists: `wt list` writes it into a
 //! temporary object database that goes away after the run.
@@ -37,7 +37,7 @@
 //!   probe's own.
 //! - **Opt-in.** Only the `wt` binary can run the subcommand, so it enables the
 //!   supervisor with [`enable`]. Other users of the library (unit tests,
-//!   benchmarks) run [`probe`] in-process.
+//!   benchmarks) run `probe` in-process.
 
 use std::ffi::OsString;
 use std::io::Write;

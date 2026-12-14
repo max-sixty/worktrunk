@@ -760,9 +760,9 @@ impl Repository {
     ///
     /// Reads the line counts the merge-tree probe measured, which it shares
     /// with the integration and conflict probes (see
-    /// [`Self::merge_tree_outcome`]), so a warm run spawns nothing. Falls back
-    /// to the three-dot [`Self::branch_diff_stats_by_sha`] when there is no
-    /// merged tree to measure — a conflicting merge, or an orphan branch.
+    /// `Repository::merge_tree_outcome`), so a warm run spawns nothing. Falls
+    /// back to the three-dot [`Self::branch_diff_stats_by_sha`] when there is
+    /// no merged tree to measure — a conflicting merge, or an orphan branch.
     pub fn merge_add_diff_stats_by_sha(
         &self,
         target_sha: &str,
