@@ -368,10 +368,6 @@ pub(super) struct RepoCache {
     /// are not interchangeable, so a `normal` entry must never be served to
     /// a caller that needs `all` (and vice versa).
     pub(super) status_porcelain: DashMap<(PathBuf, bool), Vec<u8>>,
-    /// Process-scoped object databases created by observational repository
-    /// clones. Original clones consult this shared set so Worktrunk's own
-    /// temporary directories never appear as untracked worktree content.
-    pub(super) observation_object_directories: DashMap<PathBuf, ()>,
 }
 
 /// Result of resolving a worktree name.
@@ -789,26 +785,12 @@ pub struct Repository {
     temporary_object_store: Option<Arc<TemporaryObjectStore>>,
 }
 
-/// A process-scoped object database plus its visibility registration.
-///
-/// The shared registration lets repository clones that do not carry the
-/// redirect exclude Worktrunk's own directory from untracked-file views. It
-/// must disappear with the last redirected clone so a subsequently-created
-/// user path at the same location is visible again.
+/// A process-scoped object database, removed when the last redirected clone
+/// drops it.
 #[derive(Debug)]
 struct TemporaryObjectStore {
     directory: OwnedTempDir,
     alternates: OsString,
-    registered_path: PathBuf,
-    cache: Arc<RepoCache>,
-}
-
-impl Drop for TemporaryObjectStore {
-    fn drop(&mut self) {
-        self.cache
-            .observation_object_directories
-            .remove(&self.registered_path);
-    }
 }
 
 /// Accept only complete selector batches; an unborn HEAD is Git's one
@@ -928,17 +910,10 @@ impl Repository {
         let alternate = self.object_database_path();
         let directory = OwnedTempDir::create(TempDirKind::ListObjects, &self.git_common_dir)?;
         let alternates = alternate_object_directories(&alternate);
-        let registered_path = directory.path().to_path_buf();
-        self.cache
-            .observation_object_directories
-            .insert(registered_path.clone(), ());
-
         let mut clone = self.clone();
         clone.temporary_object_store = Some(Arc::new(TemporaryObjectStore {
             directory,
             alternates,
-            registered_path,
-            cache: Arc::clone(&self.cache),
         }));
         Ok(clone)
     }

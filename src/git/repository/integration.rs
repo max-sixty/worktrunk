@@ -1582,7 +1582,7 @@ mod read_only_object_store_tests {
     }
 
     #[test]
-    fn redirected_object_directory_unregisters_on_drop() {
+    fn redirected_object_directory_is_removed_on_drop() {
         let test = TestRepo::with_initial_commit();
         let redirected = test.repo.redirect_objects_for_observation().unwrap();
         let directory = redirected
@@ -1590,22 +1590,10 @@ mod read_only_object_store_tests {
             .unwrap()
             .0
             .to_path_buf();
-        assert!(
-            test.repo
-                .cache
-                .observation_object_directories
-                .contains_key(&directory)
-        );
+        assert!(directory.is_dir());
 
         drop(redirected);
 
-        assert!(
-            !test
-                .repo
-                .cache
-                .observation_object_directories
-                .contains_key(&directory)
-        );
         assert!(!directory.exists());
     }
 

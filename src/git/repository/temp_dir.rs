@@ -43,7 +43,7 @@ pub(super) enum TempDirKind {
 }
 
 impl TempDirKind {
-    pub(super) fn prefix(self) -> &'static str {
+    fn prefix(self) -> &'static str {
         match self {
             Self::Index => "worktrunk-temp-index-",
             Self::ListObjects => "worktrunk-list-objects-",
