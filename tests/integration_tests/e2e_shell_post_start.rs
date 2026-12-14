@@ -4,10 +4,44 @@
 use crate::common::{
     TestRepo, repo, resolve_git_common_dir,
     shell::{execute_shell_script, generate_init_code, path_export_syntax, wt_bin_dir},
-    wait_for_file, wait_for_file_content,
+    wait_for_file_content,
 };
 use rstest::rstest;
 use std::fs;
+
+/// File the test script creates in the new worktree once `wt` has returned.
+const RELEASE_FLAG: &str = "released.flag";
+
+/// A post-start command that touches `<name>.started`, waits up to 30s for
+/// [`RELEASE_FLAG`] and for each `<peer>.started`, then writes `released` to
+/// `<name>.txt`, or `timed-out` if any of them never appeared.
+///
+/// The script creates the flag only after `wt` returns, so a `wt` that waited
+/// for its background hooks leaves `timed-out` behind; so does a peer that
+/// never ran at the same time.
+fn gated_hook(name: &str, peers: &[&str]) -> String {
+    let mut files = vec![RELEASE_FLAG.to_string()];
+    files.extend(peers.iter().map(|peer| format!("{peer}.started")));
+    let ready = files
+        .iter()
+        .map(|file| format!("[ -f {file} ]"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    format!(
+        "touch {name}.started; i=0; until {ready} || [ $i -ge 300 ]; do sleep 0.1; i=$((i+1)); done; if {ready}; then echo released; else echo timed-out; fi > {name}.txt"
+    )
+}
+
+/// Wait for a [`gated_hook`]'s output and check it was released.
+fn assert_released(worktree: &std::path::Path, name: &str) {
+    let marker = worktree.join(format!("{name}.txt"));
+    wait_for_file_content(&marker);
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap().trim(),
+        "released",
+        "post-start hook `{name}` timed out: wt waited for it, or its peers didn't run alongside it"
+    );
+}
 
 #[rstest]
 // Test with bash and fish
@@ -17,20 +51,19 @@ fn test_shell_integration_post_start_background(#[case] shell: &str, repo: TestR
     // Create project config with background command
     let config_dir = repo.root_path().join(".config");
     fs::create_dir_all(&config_dir).unwrap();
+    let hook = gated_hook("bg_marker", &[]);
     fs::write(
         config_dir.join("wt.toml"),
-        r#"post-start = "sleep 0.05 && echo 'Background task done' > bg_marker.txt""#,
+        format!("post-start = \"{hook}\"\n"),
     )
     .unwrap();
 
     repo.commit("Add post-start config");
 
     // Pre-approve the command
-    repo.write_test_approvals(
-        r#"[projects."../origin"]
-approved-commands = ["sleep 0.05 && echo 'Background task done' > bg_marker.txt"]
-"#,
-    );
+    repo.write_test_approvals(&format!(
+        "[projects.\"../origin\"]\napproved-commands = [\"{hook}\"]\n"
+    ));
 
     let init_code = generate_init_code(&repo, shell);
     let bin_path = wt_bin_dir();
@@ -42,9 +75,11 @@ approved-commands = ["sleep 0.05 && echo 'Background task done' > bg_marker.txt"
         wt switch --create bg-feature
         echo "Switched to worktree"
         pwd
+        touch {}
         "#,
         path_export_syntax(shell, &bin_path),
-        init_code
+        init_code,
+        RELEASE_FLAG
     );
 
     let output = execute_shell_script(&repo, shell, &script);
@@ -85,43 +120,30 @@ approved-commands = ["sleep 0.05 && echo 'Background task done' > bg_marker.txt"
         log_files
     );
 
-    // Wait for background command to complete AND flush content (allow plenty of margin on CI)
-    let marker_file = worktree_path.join("bg_marker.txt");
-    wait_for_file_content(marker_file.as_path());
-
-    let content = fs::read_to_string(&marker_file).unwrap();
-    assert!(
-        content.contains("Background task done"),
-        "Expected background task output, got: {}",
-        content
-    );
+    // The hook was still waiting when the shell got control back.
+    assert_released(&worktree_path, "bg_marker");
 }
 
 #[rstest]
 fn test_bash_shell_integration_post_start_parallel(repo: TestRepo) {
-    // Create project config with multiple background commands
+    // Each task waits for the other to start, so they only finish released
+    // when they run at the same time.
+    let task1 = gated_hook("task1", &["task2"]);
+    let task2 = gated_hook("task2", &["task1"]);
     let config_dir = repo.root_path().join(".config");
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(
         config_dir.join("wt.toml"),
-        r#"[post-start]
-task1 = "sleep 0.05 && echo 'Task 1' > task1.txt"
-task2 = "sleep 0.05 && echo 'Task 2' > task2.txt"
-"#,
+        format!("[post-start]\ntask1 = \"{task1}\"\ntask2 = \"{task2}\"\n"),
     )
     .unwrap();
 
     repo.commit("Add multiple post-start commands");
 
     // Pre-approve commands
-    repo.write_test_approvals(
-        r#"[projects."../origin"]
-approved-commands = [
-    "sleep 0.05 && echo 'Task 1' > task1.txt",
-    "sleep 0.05 && echo 'Task 2' > task2.txt",
-]
-"#,
-    );
+    repo.write_test_approvals(&format!(
+        "[projects.\"../origin\"]\napproved-commands = [\"{task1}\", \"{task2}\"]\n"
+    ));
 
     let init_code = generate_init_code(&repo, "bash");
     let bin_path = wt_bin_dir();
@@ -132,28 +154,25 @@ approved-commands = [
         {}
         wt switch --create parallel-test
         echo "Returned from wt"
+        touch {}
         "#,
-        bin_path, init_code
+        bin_path, init_code, RELEASE_FLAG
     );
 
     let output = execute_shell_script(&repo, "bash", &script);
-
-    // Verify shell returned immediately (didn't wait for background tasks)
     assert!(
         output.contains("Returned from wt"),
-        "Expected immediate return from wt, got: {}",
+        "Expected wt to return, got: {}",
         output
     );
 
-    // Wait for background commands to complete
     let worktree_path = repo
         .root_path()
         .parent()
         .unwrap()
         .join("repo.parallel-test");
-
-    wait_for_file(worktree_path.join("task1.txt").as_path());
-    wait_for_file(worktree_path.join("task2.txt").as_path());
+    assert_released(&worktree_path, "task1");
+    assert_released(&worktree_path, "task2");
 }
 
 #[rstest]
@@ -215,65 +234,6 @@ approved-commands = ["echo 'Setup done' > setup.txt"]
     assert!(
         content.contains("Setup done"),
         "Expected setup output, got: {}",
-        content
-    );
-}
-
-#[cfg(unix)]
-#[rstest]
-fn test_fish_shell_integration_post_start_background(repo: TestRepo) {
-    // Create project config with background command
-    let config_dir = repo.root_path().join(".config");
-    fs::create_dir_all(&config_dir).unwrap();
-    fs::write(
-        config_dir.join("wt.toml"),
-        r#"[post-start]
-fish_bg = "sleep 0.05 && echo 'Fish background done' > fish_bg.txt"
-"#,
-    )
-    .unwrap();
-
-    repo.commit("Add fish background command");
-
-    // Pre-approve command
-    repo.write_test_approvals(
-        r#"[projects."../origin"]
-approved-commands = ["sleep 0.05 && echo 'Fish background done' > fish_bg.txt"]
-"#,
-    );
-
-    let init_code = generate_init_code(&repo, "fish");
-    let bin_path = wt_bin_dir();
-
-    let script = format!(
-        r#"
-        set -x PATH {} $PATH
-        {}
-        wt switch --create fish-bg-test
-        echo "Fish shell returned"
-        pwd
-        "#,
-        bin_path, init_code
-    );
-
-    let output = execute_shell_script(&repo, "fish", &script);
-
-    // Verify fish shell returned immediately
-    assert!(
-        output.contains("Fish shell returned") && output.contains("fish-bg-test"),
-        "Expected fish shell to return immediately, got: {}",
-        output
-    );
-
-    // Wait for background command AND flush content (allow plenty of margin on CI)
-    let worktree_path = repo.root_path().parent().unwrap().join("repo.fish-bg-test");
-    let marker_file = worktree_path.join("fish_bg.txt");
-    wait_for_file_content(marker_file.as_path());
-
-    let content = fs::read_to_string(&marker_file).unwrap();
-    assert!(
-        content.contains("Fish background done"),
-        "Expected fish background output, got: {}",
         content
     );
 }
