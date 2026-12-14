@@ -162,7 +162,7 @@ pub use repository::{
     PreparedDiff, RefSnapshot, Repository, ResolvedWorktree, SafetyBackup, Selector,
     StaleWorktreeWork, TempIndex, WorkingTree, base_path, duplicated_branches,
     is_valid_branch_name, normalize_selector, resolve_input_path, select_comparison_base,
-    set_base_path, sweep_abandoned_temp_dirs,
+    set_base_path,
 };
 pub use url::parse_owner_repo;
 pub use url::{GitRemoteUrl, GitRepoInfo, GitRepoProvider};

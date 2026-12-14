@@ -139,7 +139,6 @@
 //! ```text
 //! collect() thread                         rayon workers
 //! ────────────────                         ─────────────
-//! redirect_objects_for_observation
 //! J1 rayon::scope ───────────────────────┬─ list_worktrees        [cell]  worktree list --porcelain
 //!    (global pool; body = spawns only)   │     └─ finalize_worktrees:     rev-parse --git-dir × detached
 //!                                        │        (run_concurrently: children only, no pool wait)
@@ -159,12 +158,11 @@
 //!          then spawn preview precompute onto COLLECT_POOL (first row: every mode;
 //!          branch-only rows: default mode), then maybe_spawn_comments (its job
 //!          resolves the forge, which may fork `git remote get-url`)
+//! redirect_objects_for_observation         first temp dir of the process: sweep the system temp dir
 //! J2 rayon::scope ───────────────────────┬─ switch_previous
 //!    (global pool)                       ├─ inventory_snapshot    J1's branch inventories
 //!                                        │     for-each-ref refs/remotes/ unless J1 ran it
 //!                                        │     prime_ahead_behind for rendered comparisons
-//!                                        ├─ sweep_abandoned_temp_dirs
-//!                                        │     read the system temp dir; remove abandoned
 //!                                        └─ prime_worktree_path_caches
 //!                                              canonicalize + read .git × worktrees
 //!                                              └─ spawn start_fsmonitor_daemon_at × worktrees
@@ -930,12 +928,6 @@ pub fn collect(
     render_target: RenderTarget,
     needs_mtime: bool,
 ) -> anyhow::Result<Option<super::model::ListData>> {
-    // `wt list`'s merge and conflict probes write ephemeral Git objects
-    // (`write-tree`, `commit-tree`, `merge-tree --write-tree`) that nothing
-    // references. Redirect them into a temporary object database so they leave
-    // no unreachable objects behind and still work in a read-only checkout.
-    let redirected = repo.redirect_objects_for_observation()?;
-    let repo = &redirected;
     let show_progress = matches!(render_target, RenderTarget::Table { progressive: true });
     let render_table = matches!(render_target, RenderTarget::Table { .. });
     worktrunk::trace::instant("List collect started");
@@ -1678,6 +1670,15 @@ pub fn collect(
     // These operations run in parallel using rayon::scope with single-level parallelism.
     // See module docs for the timing diagram.
 
+    // `wt list`'s merge and conflict probes write ephemeral Git objects
+    // (`write-tree`, `commit-tree`, `merge-tree --write-tree`) that nothing
+    // references. Redirect them into a temporary object database so they leave
+    // no unreachable objects behind and still work in a read-only checkout.
+    // Nothing before the skeleton writes objects, and creating the database
+    // sweeps the system temp directory.
+    let redirected = repo.redirect_objects_for_observation()?;
+    let repo = &redirected;
+
     // Collect worktree paths for fsmonitor starts (macOS only, fast, no git commands).
     // Git's builtin fsmonitor has race conditions under parallel load - pre-starting
     // daemons before parallel operations avoids hangs.
@@ -1708,11 +1709,6 @@ pub fn collect(
         if options.tasks.is_empty() {
             return;
         }
-
-        // Remove the temporary directories earlier runs left behind, such as
-        // the object database of a run that exited with tasks still running.
-        // After the skeleton, since it reads the whole system temp directory.
-        s.spawn(|_| worktrunk::git::sweep_abandoned_temp_dirs());
 
         // Seed root/git-dir for every worktree from the list we already
         // fetched, so the per-worktree tasks don't each fork `git rev-parse

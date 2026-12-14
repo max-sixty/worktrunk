@@ -1123,7 +1123,6 @@ impl<'a> WorkingTree<'a> {
         // A private directory owns the index and Git's replacement `.lock`.
         // Its stable owner lock protects both across Git's atomic renames,
         // including a command suspended beyond the cleanup retention period.
-        super::temp_dir::sweep_abandoned_temp_dirs();
         let directory = OwnedTempDir::create(TempDirKind::Index, &git_dir)?;
         let temp = directory.path().join("index");
         let mut real_index_file = match std::fs::File::open(&real_index) {

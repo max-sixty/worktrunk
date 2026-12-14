@@ -178,7 +178,6 @@ pub use branch::is_valid_branch_name;
 pub use diff::{CommitMessageDetail, PreparedDiff};
 pub use integration::{BranchDiffSpec, IntegrationTargets, select_comparison_base};
 pub use ref_snapshot::RefSnapshot;
-pub use temp_dir::sweep_abandoned_temp_dirs;
 pub(super) use working_tree::path_to_logging_context;
 use working_tree::registration_worktree_path;
 pub use working_tree::{InProgressOperation, SafetyBackup, TempIndex, WorkingTree};
@@ -920,6 +919,10 @@ impl Repository {
     /// checkout. If the system temporary directory is unavailable, the store
     /// falls back to the Git common directory. A *mutating* command must never
     /// redirect because its commit would disappear with the store.
+    ///
+    /// The first temporary directory a process creates sweeps abandoned ones
+    /// from the system temp directory (see `temp_dir`), so call this after the
+    /// command's first output.
     pub fn redirect_objects_for_observation(&self) -> anyhow::Result<Self> {
         let alternate = self.object_database_path();
         let directory = temp_dir::OwnedTempDir::create(

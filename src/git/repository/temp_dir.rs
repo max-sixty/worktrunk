@@ -13,13 +13,16 @@
 //! dropping the [`OwnedTempDir`] removes the directory. A process that exits
 //! without dropping it leaves the directory behind: a crash, or a `wt list`
 //! that exits with tasks still running, since those tasks hold the object
-//! database. [`sweep`] removes a directory once it is an hour old and its owner
-//! file is unlocked or missing. An object database from before owner files has
-//! none.
+//! database. So the first [`OwnedTempDir::create`] in each process sweeps the
+//! system temp directory, and one that falls back to a Git directory sweeps
+//! that. The sweep removes a directory once it is an hour old and its owner
+//! file is unlocked. An object database from before owner files has none, and
+//! goes by age alone.
 //!
-//! The hour also covers a `wt _merge-tree-probe` that outlives `wt list`. It
-//! goes on writing into the object database after `wt` exits and releases the
-//! lock, and needs the directory only until its merge finishes.
+//! The hour is the grace period of a `wt _merge-tree-probe` that outlives
+//! `wt list`: it goes on writing into the object database after `wt` exits and
+//! releases the lock. A probe still running an hour after the directory was
+//! made can lose it, and then records nothing; the next list runs it again.
 
 use std::fs::{DirEntry, File, OpenOptions, TryLockError};
 use std::io;
@@ -28,19 +31,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
+use strum::IntoEnumIterator;
 
 /// How old an unlocked directory must be before [`sweep`] removes it.
 const MAX_AGE: Duration = Duration::from_secs(60 * 60);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, strum::EnumIter)]
 pub(super) enum TempDirKind {
     Index,
     ListObjects,
 }
 
 impl TempDirKind {
-    const ALL: [Self; 2] = [Self::Index, Self::ListObjects];
-
     pub(super) fn prefix(self) -> &'static str {
         match self {
             Self::Index => "worktrunk-temp-index-",
@@ -70,10 +72,15 @@ pub(super) struct OwnedTempDir {
 
 impl OwnedTempDir {
     /// Create a `kind` directory in the system temp directory, or in
-    /// `fallback`, a Git directory, when that fails. Only the system temp
-    /// directory is swept for every process, so a fallback creation sweeps
-    /// `fallback` first.
+    /// `fallback`, a Git directory, when that fails. The sweep reads the whole
+    /// directory, so keep the first call off the path to a command's first
+    /// output.
     pub(super) fn create(kind: TempDirKind, fallback: &Path) -> anyhow::Result<Self> {
+        // Parallel callers don't wait for the one doing this sweep.
+        static SWEPT: AtomicBool = AtomicBool::new(false);
+        if !SWEPT.swap(true, Ordering::Relaxed) {
+            sweep(&std::env::temp_dir());
+        }
         let mut builder = tempfile::Builder::new();
         builder.prefix(kind.prefix());
         #[cfg(unix)]
@@ -109,31 +116,21 @@ impl OwnedTempDir {
     }
 }
 
-/// Sweep the system temp directory, at most once per process. Reads the whole
-/// directory, so callers keep it off the path to a command's first output.
-pub fn sweep_abandoned_temp_dirs() {
-    static SWEPT: AtomicBool = AtomicBool::new(false);
-    if !SWEPT.swap(true, Ordering::Relaxed) {
-        sweep(&std::env::temp_dir());
-    }
-}
-
 /// Remove the directories in `dir` that a process left behind (see the module
-/// docs). Flat `worktrunk-temp-index-*` files, from before each index had a
-/// directory, go by age alone. Best-effort: a failure is logged at debug level.
-pub(super) fn sweep(dir: &Path) {
+/// docs). Best-effort: a failure is logged at debug level.
+fn sweep(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     let now = SystemTime::now();
     for entry in entries.filter_map(Result::ok) {
-        if !entry.file_name().to_str().is_some_and(|name| {
-            TempDirKind::ALL
-                .iter()
-                .any(|kind| name.starts_with(kind.prefix()))
-        }) {
+        let Some(kind) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| TempDirKind::iter().find(|kind| name.starts_with(kind.prefix())))
+        else {
             continue;
-        }
+        };
         let expired = entry
             .metadata()
             .ok()
@@ -143,23 +140,30 @@ pub(super) fn sweep(dir: &Path) {
         if !expired {
             continue;
         }
-        if let Err(error) = remove_abandoned(&entry) {
+        if let Err(error) = remove_abandoned(&entry, kind) {
             tracing::debug!("Failed to remove stale {}: {error}", entry.path().display());
         }
     }
 }
 
-fn remove_abandoned(entry: &DirEntry) -> io::Result<()> {
+fn remove_abandoned(entry: &DirEntry, kind: TempDirKind) -> io::Result<()> {
     let path = entry.path();
     if !entry.file_type()?.is_dir() {
-        return std::fs::remove_file(path);
+        // Before each index had a directory, it was a flat file, which goes by
+        // age alone. Worktrunk makes no other file here.
+        return match kind {
+            TempDirKind::Index => std::fs::remove_file(path),
+            TempDirKind::ListObjects => Ok(()),
+        };
     }
     match OpenOptions::new()
         .read(true)
         .write(true)
         .open(path.join("owner"))
     {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && matches!(kind, TempDirKind::ListObjects) => {}
         owner => match owner?.try_lock() {
             Err(TryLockError::WouldBlock) => return Ok(()),
             result => result.map_err(io::Error::from)?,
@@ -192,6 +196,7 @@ mod tests {
             ("worktrunk-temp-index-old.lock", old),
             ("worktrunk-temp-index-recent", now),
             ("worktrunk-temp-index-future", now + MAX_AGE),
+            ("worktrunk-list-objects-file", old),
             ("unrelated", old),
         ] {
             let file = std::fs::File::create(dir.path().join(name)).unwrap();
@@ -204,6 +209,7 @@ mod tests {
             remaining(dir.path()),
             [
                 "unrelated",
+                "worktrunk-list-objects-file",
                 "worktrunk-temp-index-future",
                 "worktrunk-temp-index-recent",
             ]

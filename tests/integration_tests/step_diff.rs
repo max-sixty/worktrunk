@@ -149,9 +149,9 @@ fn test_step_diff_sweeps_stale_indexes(repo: TestRepo, #[case] fallback: bool) {
     file.set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
         .unwrap();
     drop(file);
-    // An owner that can't be opened keeps its directory; cleanup must continue.
+    // An index directory without an owner file is kept; cleanup must continue.
     let obstacle = index_dir.join("worktrunk-temp-index-directory");
-    fs::create_dir_all(obstacle.join("owner")).unwrap();
+    fs::create_dir(&obstacle).unwrap();
     fs::File::open(&obstacle)
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
@@ -187,10 +187,7 @@ fn test_step_diff_sweeps_stale_indexes(repo: TestRepo, #[case] fallback: bool) {
         "untracked.txt"
     );
     assert!(!orphan.exists(), "stale index must be reclaimed");
-    assert!(
-        obstacle.is_dir(),
-        "a failed removal must keep the directory"
-    );
+    assert!(obstacle.is_dir(), "an ownerless index directory must stay");
     assert_eq!(fs::read(real_index).unwrap(), before);
     assert!(
         fs::read_dir(index_dir).unwrap().all(|entry| {

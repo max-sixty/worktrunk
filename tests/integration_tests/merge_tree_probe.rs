@@ -208,7 +208,7 @@ fn test_merge_tree_probe_relays_git_signal() {
 /// merge cleanly, as a structural merge driver such as mergiraf does, so
 /// `^…±` shows the merged tree's counts (`+1 -0`), not the three-dot
 /// fallback's (`+1 -1`). The timed-out list leaves its object database to the
-/// probe, and a later list removes it once it is an hour old.
+/// probe, and the next list removes it once it is an hour old.
 #[cfg(unix)]
 #[test]
 fn test_list_reuses_abandoned_probe() {
@@ -250,22 +250,39 @@ fn test_list_reuses_abandoned_probe() {
         std::fs::read_to_string(&record)
             .is_ok_and(|json| serde_json::from_str::<serde_json::Value>(&json).is_ok())
     });
+    // The timed-out list left its object database behind for the probe. Age it
+    // past the sweep's hour.
+    let stores: Vec<_> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("worktrunk-list-objects-")
+        })
+        .collect();
+    assert_eq!(stores.len(), 1, "{stores:?}");
+    std::fs::File::open(&stores[0])
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
+        .unwrap();
 
-    let run_list = || {
-        let output = repo
-            .wt_command()
-            .args(["list", "--format=json"])
-            .env("TMPDIR", &tmp)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output
-    };
-    let output = run_list();
+    let output = repo
+        .wt_command()
+        .args(["list", "--format=json"])
+        .env("TMPDIR", &tmp)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !stores[0].exists(),
+        "the second list must remove the abandoned object database"
+    );
     assert_eq!(
         std::fs::read_to_string(&runs).unwrap(),
         "run\n",
@@ -284,26 +301,4 @@ fn test_list_reuses_abandoned_probe() {
         serde_json::json!({"added": 1, "deleted": 0})
     );
     assert_eq!(feature["default_branch"]["merge_conflicts"], false);
-
-    let stores: Vec<_> = std::fs::read_dir(&tmp)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("worktrunk-list-objects-")
-        })
-        .collect();
-    assert_eq!(
-        stores.len(),
-        1,
-        "only the timed-out list leaves one: {stores:?}"
-    );
-    std::fs::File::open(&stores[0])
-        .unwrap()
-        .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
-        .unwrap();
-    run_list();
-    assert!(!stores[0].exists(), "the next list must remove it");
 }
