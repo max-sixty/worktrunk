@@ -37,7 +37,7 @@ const KIND_DIFF_STATS: &str = "diff-stats";
 const KIND_AHEAD_BEHIND: &str = "ahead-behind";
 const KIND_MERGE_BASE: &str = "merge-base";
 
-/// All cache kind identifiers, used by [`clear_all`].
+/// All cache kind identifiers in use, cleared by [`clear_all`].
 const ALL_KINDS: &[&str] = &[
     KIND_MERGE_TREE,
     KIND_MERGE_ADD_PROBE,
@@ -47,6 +47,11 @@ const ALL_KINDS: &[&str] = &[
     KIND_AHEAD_BEHIND,
     KIND_MERGE_BASE,
 ];
+
+/// Kinds earlier releases wrote and nothing reads any more. Their entries
+/// stay on disk until the user clears state, so [`clear_all`] and
+/// [`count_all`] still cover them.
+const RETIRED_KINDS: &[&str] = &["merge-tree-conflicts", "merge-add-stats"];
 
 /// Build a symmetric filename from a SHA pair (order-independent).
 fn symmetric_key(sha1: &str, sha2: &str) -> String {
@@ -275,7 +280,7 @@ pub(super) fn put_merge_base(repo: &Repository, sha1: &str, sha2: &str, value: &
 /// missing-dir / concurrent-removal / error-propagation semantics.
 pub fn clear_all(repo: &Repository) -> anyhow::Result<usize> {
     let mut cleared = 0;
-    for kind in ALL_KINDS {
+    for kind in ALL_KINDS.iter().chain(RETIRED_KINDS) {
         cleared += cache::clear_json_files(&cache::cache_dir(repo, kind))?;
     }
     Ok(cleared)
@@ -288,6 +293,7 @@ pub fn clear_all(repo: &Repository) -> anyhow::Result<usize> {
 pub fn count_all(repo: &Repository) -> usize {
     ALL_KINDS
         .iter()
+        .chain(RETIRED_KINDS)
         .map(|kind| cache::count_json_files(&cache::cache_dir(repo, kind)))
         .sum()
 }
@@ -981,6 +987,21 @@ mod tests {
         assert_eq!(diff_stats(&repo, "a", "b"), None);
         assert_eq!(ahead_behind(&repo, "a", "b"), None);
         assert_eq!(merge_base(&repo, "a", "b"), None);
+    }
+
+    #[test]
+    fn test_clear_all_covers_retired_kinds() {
+        let test = TestRepo::with_initial_commit();
+        let repo = Repository::at(test.root_path()).unwrap();
+
+        // Entries an earlier release left under kinds nothing writes any more.
+        for kind in RETIRED_KINDS {
+            cache::write_json(&cache::cache_dir(&repo, kind).join("a-b.json"), &true);
+        }
+        assert_eq!(count_all(&repo), RETIRED_KINDS.len());
+
+        assert_eq!(clear_all(&repo).unwrap(), RETIRED_KINDS.len());
+        assert_eq!(count_all(&repo), 0);
     }
 
     #[test]
