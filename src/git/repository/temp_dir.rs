@@ -98,6 +98,10 @@ impl OwnedTempDir {
                 ))?
             }
         };
+        // When the system temp directory is inside a worktree, this keeps the
+        // directory out of Git's untracked files, as a virtualenv's does.
+        std::fs::write(directory.path().join(".gitignore"), "*\n")
+            .context("Failed to create temporary directory .gitignore")?;
         let owner = File::create_new(directory.path().join("owner"))
             .context("Failed to create temporary directory owner")?;
         owner
