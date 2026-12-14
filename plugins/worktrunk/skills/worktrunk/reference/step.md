@@ -978,6 +978,8 @@ refuses), unless `--commit` is passed.
 - **Locked** — unlock with `git worktree unlock`
 - **Target blocked** (without `--clobber`) — use `--clobber` to backup blocker
 - **Target is a worktree outside this relocation** — relocate or remove that worktree first
+- **Target contains a worktree** (even with `--clobber`) — relocate or remove that worktree first
+- **Contains another worktree** that can't move out first — relocate or remove the inner worktree first
 - **Unresolved conflicts** (with `--commit`) — resolve them first
 - **Detached HEAD** — no branch to compute expected path
 
