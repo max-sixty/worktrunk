@@ -1449,8 +1449,7 @@ fn test_state_clear_logs_sweeps_legacy_flat_files(repo: TestRepo) {
 
     let output = wt_state_cmd(&repo, "logs", "clear", &[]).output().unwrap();
     assert!(output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Cleared") && stderr.contains("2") && stderr.contains("log file"));
+    assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"[32m✓[39m [32mCleared [1m2[22m log files[39m");
     assert!(!log_dir.exists(), "log dir should be removed after sweep");
 }
 
