@@ -290,6 +290,7 @@ impl RepositoryCliExt for Repository {
             && let Some(nested) = self.worktree_nested_in(path)?
         {
             return Err(GitError::WorktreeContainsWorktree {
+                action: "remove",
                 name: branch
                     .clone()
                     .unwrap_or_else(|| path_dir_name(path).to_string()),
