@@ -553,16 +553,6 @@ pub fn stage_worktree_removal(
     Ok(rename_into_trash(repo, worktree_path, &git_dir))
 }
 
-/// [`Repository::worktree_nested_in`] against a fresh registry read.
-///
-/// Planning asks its own inventory. Merge cleanup also asks after approved
-/// pre-remove hooks, before the final removal gates, which is why this reads
-/// afresh. Keep this live registry read out of `stage_worktree_removal`: batch
-/// prune staging must not wait for another removal's registry teardown (#3954).
-pub fn nested_worktree(repo: &Repository, worktree_path: &Path) -> anyhow::Result<Option<PathBuf>> {
-    Repository::at(repo.discovery_path())?.worktree_nested_in(worktree_path)
-}
-
 /// Rename a worktree into `<git-common-dir>/wt/trash/` and prune git metadata.
 ///
 /// Returns `Some(staged_path)` on success, `None` if the rename failed. The
@@ -990,60 +980,6 @@ mod tests {
             other => panic!("expected WorktreeLocked without a reason, got {other:?}"),
         }
         assert!(worktree_path.exists());
-    }
-
-    #[test]
-    fn nested_worktree_reads_fresh_topology() {
-        let mut test = TestRepo::with_initial_commit();
-        let source = test.add_worktree("source");
-        let repo = Repository::at(test.root_path()).unwrap();
-        // Warm the cache before adding another checkout: the guard must read
-        // topology after planning, independently of that cache.
-        repo.list_worktrees().unwrap();
-        let late = test.add_worktree_at_path("late", &source.join("late"));
-        assert_eq!(nested_worktree(&repo, &source).unwrap(), Some(late));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn nested_worktree_resolves_symlinked_parent() {
-        let mut test = TestRepo::with_initial_commit();
-        let source = test.add_worktree("source");
-        let nested = test.add_worktree_at_path("nested", &source.join("nested"));
-        let alias = test.root_path().parent().unwrap().join("source-alias");
-        std::os::unix::fs::symlink(&source, &alias).unwrap();
-        let repo = Repository::at(test.root_path()).unwrap();
-        assert_eq!(nested_worktree(&repo, &alias).unwrap(), Some(nested));
-    }
-
-    #[test]
-    fn nested_worktree_skips_missing_checkout() {
-        let mut test = TestRepo::with_initial_commit();
-        let source = test.add_worktree("source");
-        let nested = test.add_worktree_at_path("nested", &source.join("nested"));
-        std::fs::rename(&nested, test.root_path().parent().unwrap().join("saved")).unwrap();
-        let repo = Repository::at(test.root_path()).unwrap();
-        assert_eq!(nested_worktree(&repo, &source).unwrap(), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn nested_worktree_refuses_unresolvable_checkout() {
-        let mut test = TestRepo::with_initial_commit();
-        let source = test.add_worktree("source");
-        let nested = test.add_worktree_at_path("nested", &source.join("nested"));
-        let saved = test.root_path().parent().unwrap().join("saved");
-        std::fs::rename(&nested, &saved).unwrap();
-        // A symlink loop is an actual resolution error, not evidence that the
-        // registered checkout is absent. Refuse cleanup rather than skip it.
-        std::os::unix::fs::symlink(&nested, &nested).unwrap();
-        let repo = Repository::at(test.root_path()).unwrap();
-        let err = nested_worktree(&repo, &source).unwrap_err();
-        assert!(
-            err.to_string().contains("Failed to resolve worktree @"),
-            "{err:?}"
-        );
-        assert!(saved.join(".git").exists());
     }
 
     /// Registry serialization starts after the fast-path rename, so worktree

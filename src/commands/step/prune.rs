@@ -36,7 +36,7 @@ use rayon::prelude::*;
 use worktrunk::HookType;
 use worktrunk::config::{Approvals, ProjectConfig, ProjectId, UserConfig};
 use worktrunk::git::{
-    BranchDeletionMode, GitError, IntegrationReason, RefSnapshot, Repository, WorktreeInfo,
+    BranchDeletionMode, IntegrationReason, RefSnapshot, Repository, WorktreeInfo,
 };
 use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{
@@ -408,8 +408,8 @@ struct CheckOutcome {
     plan: Option<RemovalPlan>,
     /// Whether the item passed the removability gate (see `plan`).
     removable: bool,
-    /// The checkout that made planning refuse this item. Unlike dirty or
-    /// locked, `wt list` doesn't show it, so the scan reports the skip.
+    /// A worktree inside this item's directory, which keeps the item. Unlike
+    /// dirty or locked, `wt list` doesn't show it, so the scan reports the skip.
     contains_worktree: Option<PathBuf>,
     /// What the removal takes, carried onto [`Candidate::deletes_branch`].
     deletes_branch: bool,
@@ -457,10 +457,10 @@ fn check_one(
         }
         _ => None,
     };
-    let planned = if stale_detached.is_some() {
+    let plan = if stale_detached.is_some() {
         None
     } else {
-        Some(match &item.source {
+        match &item.source {
             CheckSource::Orphan => repo.prepare_worktree_removal(
                 RemoveTarget::BranchOnly(item.integration_ref.clone()),
                 deletion_mode,
@@ -487,16 +487,22 @@ fn check_one(
                     Some(snapshot),
                 )
             }
-        })
+        }
+        .ok()
     };
-    let contains_worktree = planned
+    // Prune picks its own targets, so it leaves one whose directory holds
+    // another worktree: removing it would take along a worktree prune didn't
+    // pick. `wt remove` and `wt merge` remove such a worktree when named. A
+    // lookup that fails keeps the item, like a plan that fails.
+    let nested = plan
         .as_ref()
-        .and_then(|planned| planned.as_ref().err())
-        .and_then(|error| match error.downcast_ref::<GitError>() {
-            Some(GitError::WorktreeContainsWorktree { nested, .. }) => Some(nested.clone()),
-            _ => None,
-        });
-    let plan = planned.and_then(Result::ok);
+        .and_then(RemovalPlan::removed_worktree_path)
+        .map(|path| repo.worktree_nested_in(path));
+    let (plan, contains_worktree) = match nested {
+        Some(Ok(Some(nested))) => (None, Some(nested)),
+        Some(Err(_)) => (None, None),
+        _ => (plan, None),
+    };
     let removable = match stale_detached {
         Some(wt) => matches!(repo.stale_worktree_work(&wt.path), Ok(None)),
         None => plan.is_some(),

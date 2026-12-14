@@ -2897,3 +2897,44 @@ fn stale_worktree_work_preserves_native_registration_arguments() {
     let repo = Repository::at(test.root_path()).unwrap();
     assert_eq!(repo.stale_worktree_work(&checkout).unwrap(), None);
 }
+
+#[cfg(unix)]
+#[test]
+fn worktree_nested_in_resolves_symlinked_parent() {
+    let mut test = TestRepo::with_initial_commit();
+    let source = test.add_worktree("source");
+    let nested = test.add_worktree_at_path("nested", &source.join("nested"));
+    let alias = test.root_path().parent().unwrap().join("source-alias");
+    std::os::unix::fs::symlink(&source, &alias).unwrap();
+    let repo = Repository::at(test.root_path()).unwrap();
+    assert_eq!(repo.worktree_nested_in(&alias).unwrap(), Some(nested));
+}
+
+#[test]
+fn worktree_nested_in_skips_missing_checkout() {
+    let mut test = TestRepo::with_initial_commit();
+    let source = test.add_worktree("source");
+    let nested = test.add_worktree_at_path("nested", &source.join("nested"));
+    std::fs::rename(&nested, test.root_path().parent().unwrap().join("saved")).unwrap();
+    let repo = Repository::at(test.root_path()).unwrap();
+    assert_eq!(repo.worktree_nested_in(&source).unwrap(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_nested_in_refuses_unresolvable_checkout() {
+    let mut test = TestRepo::with_initial_commit();
+    let source = test.add_worktree("source");
+    let nested = test.add_worktree_at_path("nested", &source.join("nested"));
+    let saved = test.root_path().parent().unwrap().join("saved");
+    std::fs::rename(&nested, &saved).unwrap();
+    // A symlink loop is an actual resolution error, not evidence that the
+    // registered checkout is absent.
+    std::os::unix::fs::symlink(&nested, &nested).unwrap();
+    let repo = Repository::at(test.root_path()).unwrap();
+    let err = repo.worktree_nested_in(&source).unwrap_err();
+    assert!(
+        err.to_string().contains("Failed to resolve worktree @"),
+        "{err:?}"
+    );
+}

@@ -102,18 +102,18 @@ impl Repository {
     }
 
     /// A registered checkout inside `path`, from this repository's inventory
-    /// ([`Self::list_worktrees`]). Ignored nested checkouts are invisible to the
-    /// dirty gate, but renaming or removing their parent destroys their work.
-    /// Canonical paths catch registrations made through symlinks; a checkout
-    /// whose directory is gone has nothing to protect, while any other
-    /// resolution error fails closed.
+    /// ([`Self::list_worktrees`]). Moving `path` would carry that checkout
+    /// along and leave its registration prunable. Canonical paths catch
+    /// registrations made through symlinks; a checkout whose directory is gone
+    /// has nothing to carry, while any other resolution error fails closed.
     ///
-    /// Each checkout is resolved once per inventory, so a batch of removals
-    /// planned against one inventory resolves N paths, not N per target.
+    /// Checkouts are resolved once per inventory, however many paths are
+    /// checked against it.
     pub fn worktree_nested_in(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
         use std::ops::Bound::{Excluded, Unbounded};
 
-        let root = canonicalize(path).context("Failed to resolve worktree for removal")?;
+        let root = canonicalize(path)
+            .with_context(|| format!("Failed to resolve {}", format_path_for_display(path)))?;
         let checkouts = self.cache.checkout_paths.get_or_try_init(|| {
             let mut checkouts = std::collections::BTreeSet::new();
             for worktree in self.list_worktrees()? {
