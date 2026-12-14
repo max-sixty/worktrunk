@@ -92,12 +92,10 @@ impl OwnedTempDir {
             Ok(directory) => directory,
             Err(temp_error) => {
                 sweep(fallback);
-                builder.tempdir_in(fallback).with_context(|| {
-                    format!(
-                        "Failed to create {}; system temp error: {temp_error}",
-                        kind.description()
-                    )
-                })?
+                builder.tempdir_in(fallback).context(format!(
+                    "Failed to create {}; system temp error: {temp_error}",
+                    kind.description()
+                ))?
             }
         };
         let owner = File::create_new(directory.path().join("owner"))

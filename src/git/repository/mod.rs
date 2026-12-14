@@ -178,6 +178,7 @@ pub use branch::is_valid_branch_name;
 pub use diff::{CommitMessageDetail, PreparedDiff};
 pub use integration::{BranchDiffSpec, IntegrationTargets, select_comparison_base};
 pub use ref_snapshot::RefSnapshot;
+use temp_dir::{OwnedTempDir, TempDirKind};
 pub(super) use working_tree::path_to_logging_context;
 use working_tree::registration_worktree_path;
 pub use working_tree::{InProgressOperation, SafetyBackup, TempIndex, WorkingTree};
@@ -796,7 +797,7 @@ pub struct Repository {
 /// user path at the same location is visible again.
 #[derive(Debug)]
 struct TemporaryObjectStore {
-    directory: temp_dir::OwnedTempDir,
+    directory: OwnedTempDir,
     alternates: OsString,
     registered_path: PathBuf,
     cache: Arc<RepoCache>,
@@ -925,10 +926,7 @@ impl Repository {
     /// command's first output.
     pub fn redirect_objects_for_observation(&self) -> anyhow::Result<Self> {
         let alternate = self.object_database_path();
-        let directory = temp_dir::OwnedTempDir::create(
-            temp_dir::TempDirKind::ListObjects,
-            &self.git_common_dir,
-        )?;
+        let directory = OwnedTempDir::create(TempDirKind::ListObjects, &self.git_common_dir)?;
         let alternates = alternate_object_directories(&alternate);
         let registered_path = directory.path().to_path_buf();
         self.cache
