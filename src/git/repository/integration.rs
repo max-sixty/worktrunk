@@ -344,13 +344,7 @@ impl Repository {
         let args = merge_tree_probe::supervisor_args(&dir, a, b, key, count);
         let output = configure(Cmd::new(program).args(args))
             .run()
-            .with_context(|| {
-                format!(
-                    "Failed to execute: {} {}",
-                    program.display(),
-                    merge_tree_probe::SUBCOMMAND
-                )
-            })?;
+            .with_context(|| format!("Failed to execute: {}", program.display()))?;
         if !output.status.success() {
             // The supervisor relays the failing git command's stderr and exit
             // status.
@@ -1344,6 +1338,28 @@ mod merge_tree_error_tests {
             .has_merge_conflicts_by_tree_with_base_sha(&head_sha, &head_sha, &tree_sha)
             .unwrap();
         assert!(!conflicts);
+    }
+
+    /// A dirty worktree on a branch with no history in common with the base
+    /// can't be merged, which counts as a conflict rather than an error.
+    #[test]
+    fn working_tree_conflict_probe_on_unrelated_history_conflicts() {
+        let test = TestRepo::with_initial_commit();
+        let main_sha = test.git_output(&["rev-parse", "HEAD"]);
+        test.run_git(&["checkout", "--orphan", "orphan"]);
+        std::fs::write(test.root_path().join("o.txt"), "o\n").unwrap();
+        test.run_git(&["add", "o.txt"]);
+        test.run_git(&["commit", "-m", "orphan"]);
+        let orphan_sha = test.git_output(&["rev-parse", "HEAD"]);
+        std::fs::write(test.root_path().join("o.txt"), "dirty\n").unwrap();
+        test.run_git(&["add", "o.txt"]);
+        let tree_sha = test.git_output(&["write-tree"]);
+
+        let repo = Repository::at(test.root_path()).unwrap();
+        assert!(
+            repo.has_merge_conflicts_by_tree_with_base_sha(&main_sha, &orphan_sha, &tree_sha)
+                .unwrap()
+        );
     }
 }
 

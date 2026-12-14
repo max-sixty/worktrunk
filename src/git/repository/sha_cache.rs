@@ -319,10 +319,13 @@ mod tests {
 
     // Round-trip file I/O
 
-    fn clean(added: usize) -> MergeTreeOutcome {
+    fn clean() -> MergeTreeOutcome {
         MergeTreeOutcome::Clean {
             tree: "tttt".to_string(),
-            diff: Some(LineDiff { added, deleted: 0 }),
+            diff: Some(LineDiff {
+                added: 1,
+                deleted: 0,
+            }),
         }
     }
 
@@ -334,8 +337,8 @@ mod tests {
 
         assert_eq!(merge_tree(&repo, "aaaa", "bbbb"), None);
 
-        put_merge_tree_in(&dir, "aaaa", "bbbb", &clean(1));
-        assert_eq!(merge_tree(&repo, "aaaa", "bbbb"), Some(clean(1)));
+        put_merge_tree_in(&dir, "aaaa", "bbbb", &clean());
+        assert_eq!(merge_tree(&repo, "aaaa", "bbbb"), Some(clean()));
 
         // Asymmetric: the line counts are measured against the first commit
         assert_eq!(merge_tree(&repo, "bbbb", "aaaa"), None);
@@ -371,7 +374,7 @@ mod tests {
         let test = TestRepo::with_initial_commit();
         let repo = Repository::at(test.root_path()).unwrap();
 
-        put_merge_tree_in(&merge_tree_dir(&repo), "aaaa", "bbbb", &clean(1));
+        put_merge_tree_in(&merge_tree_dir(&repo), "aaaa", "bbbb", &clean());
         // Same SHA pair in a different kind is a separate entry
         assert_eq!(merge_add_probe(&repo, "aaaa", "bbbb"), None);
     }
@@ -382,7 +385,7 @@ mod tests {
         let repo = Repository::at(test.root_path()).unwrap();
 
         let dir = merge_tree_dir(&repo);
-        put_merge_tree_in(&dir, "aaaa", "bbbb", &clean(1));
+        put_merge_tree_in(&dir, "aaaa", "bbbb", &clean());
 
         fs::write(
             dir.join(asymmetric_key("aaaa", "bbbb")),
@@ -457,6 +460,7 @@ mod tests {
         let result = repo
             .has_merge_conflicts_by_tree_with_base_sha(&main_sha, &branch_head, &tree_sha)
             .unwrap();
+        assert!(!result, "a staged new file merges cleanly");
 
         // Verify the cache entry uses the composite key
         let dir = merge_tree_dir(&repo);
@@ -474,19 +478,14 @@ mod tests {
         );
 
         // Tamper with the cache and verify a fresh repo reads the tampered value
-        let tampered = !result;
-        let outcome = if tampered {
-            MergeTreeOutcome::Conflict
-        } else {
-            clean(0)
-        };
-        fs::write(entries[0].path(), serde_json::to_string(&outcome).unwrap()).unwrap();
+        let tampered = MergeTreeOutcome::Conflict;
+        fs::write(entries[0].path(), serde_json::to_string(&tampered).unwrap()).unwrap();
 
         let repo2 = Repository::at(test.root_path()).unwrap();
         let cached = repo2
             .has_merge_conflicts_by_tree_with_base_sha(&main_sha, &branch_head, &tree_sha)
             .unwrap();
-        assert_eq!(cached, tampered, "should read tampered value from cache");
+        assert!(cached, "should read the tampered conflict from the cache");
     }
 
     #[test]
@@ -947,7 +946,7 @@ mod tests {
         let repo = Repository::at(test.root_path()).unwrap();
 
         // Populate one entry in each kind
-        put_merge_tree_in(&merge_tree_dir(&repo), "a", "b", &clean(1));
+        put_merge_tree_in(&merge_tree_dir(&repo), "a", "b", &clean());
         put_merge_add_probe(
             &repo,
             "a",
