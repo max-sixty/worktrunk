@@ -65,8 +65,8 @@
 //!   branch, shared by the conflict probe, the integration probe and the branch line
 //!   diff (one spawn per pair; see `Repository::merge_tree_outcome`)
 //! - `git diff-tree -r --shortstat --find-renames <target> <merged-tree>` - Branch line
-//!   diffs: what merging would add. A conflicting merge falls back to
-//!   `<merge-base> <head>` (uses tree objects)
+//!   diffs: what merging would add, measured by the same probe. A conflicting merge
+//!   falls back to `<merge-base> <head>` (uses tree objects)
 //! - `git rev-parse <ref>` - Ref resolution (uses ref cache)
 //!
 //! Both line-diff columns use plumbing with rename detection on, so the user's diff

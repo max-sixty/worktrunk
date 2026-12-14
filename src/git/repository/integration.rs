@@ -7,6 +7,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
 use super::{RefSnapshot, Repository};
+use crate::git::merge_tree_probe::{self, MergeTreeOutcome};
 use crate::git::{IntegrationReason, PlumbingDiff, check_integration, compute_integration_lazy};
 use crate::shell_exec::Cmd;
 
@@ -136,19 +137,6 @@ pub struct MergeProbeResult {
 /// tuning.
 const PATCH_ID_SCAN_MAX_COMMITS: usize = 500;
 
-/// Outcome of `git merge-tree --write-tree`, classified by exit code.
-///
-/// Exit 0 → `Clean` carrying the resulting tree SHA; exit 1 → `Conflict`;
-/// anything else is an error (the helper bails). Both merge-tree callers
-/// share this dispatch; they differ only in what they do with a clean tree.
-/// `Clone` + `Debug` so the outcome can be memoized in
-/// [`RepoCache::merge_tree`](super::RepoCache::merge_tree).
-#[derive(Debug, Clone)]
-pub(in crate::git) enum MergeTreeOutcome {
-    Clean { tree: String },
-    Conflict,
-}
-
 impl Repository {
     /// Check if `base_sha` is an ancestor of `head_sha`, taking commit SHAs
     /// directly. Hits the persistent SHA-keyed cache without resolving any
@@ -232,11 +220,14 @@ impl Repository {
         base_sha: &str,
         head_sha: &str,
     ) -> anyhow::Result<bool> {
-        if let Some(cached) = super::sha_cache::merge_conflicts(self, base_sha, head_sha) {
-            return Ok(cached);
+        // Unrelated histories (no common ancestor) can't be merged — that's a conflict.
+        if self.merge_base_by_sha(base_sha, head_sha)?.is_none() {
+            return Ok(true);
         }
-
-        self.run_merge_tree(base_sha, head_sha, base_sha, head_sha)
+        Ok(matches!(
+            self.merge_tree_outcome(base_sha, head_sha)?,
+            MergeTreeOutcome::Conflict
+        ))
     }
 
     /// Check merge conflicts for a working tree represented by a tree SHA.
@@ -257,9 +248,14 @@ impl Repository {
         branch_head_sha: &str,
         tree_sha: &str,
     ) -> anyhow::Result<bool> {
-        let cache_head = format!("{branch_head_sha}+{tree_sha}");
-        if let Some(cached) = super::sha_cache::merge_conflicts(self, base_sha, &cache_head) {
-            return Ok(cached);
+        let key = format!("{branch_head_sha}+{tree_sha}");
+        if let Some(cached) = super::sha_cache::merge_tree(self, base_sha, &key) {
+            return Ok(matches!(cached, MergeTreeOutcome::Conflict));
+        }
+        // The ephemeral commit's only parent is the branch HEAD, so the two
+        // share a merge-base with `base_sha`.
+        if self.merge_base_by_sha(base_sha, branch_head_sha)?.is_none() {
+            return Ok(true);
         }
 
         // Cache miss — create an ephemeral commit so merge-tree can resolve
@@ -278,101 +274,85 @@ impl Repository {
             "-m",
             "",
         ])?;
-        let head_commit = head_commit.trim();
 
-        self.run_merge_tree(base_sha, head_commit, base_sha, &cache_head)
+        // No other caller passes the ephemeral commit, so this probe skips the
+        // in-memory memo.
+        Ok(matches!(
+            self.compute_merge_tree_outcome(base_sha, head_commit.trim(), Some(&key))?,
+            MergeTreeOutcome::Conflict
+        ))
     }
 
-    /// Run `git merge-tree --write-tree <a> <b>`, memoizing the outcome in the
-    /// in-memory [`RepoCache::merge_tree`](super::RepoCache::merge_tree) cache.
-    ///
-    /// `git merge-tree` is the costliest operation in `wt list`, and three
-    /// callers ask it the same question per row: [`Self::run_merge_tree`]
-    /// wants the conflict bit (for the `WouldConflict` column),
-    /// [`Self::would_merge_add_to_target`] wants the resulting tree (for the
-    /// integration column), and [`Self::merge_add_diff_stats_by_sha`] diffs
-    /// that tree against the target (for the `^…±` column) — all run
-    /// `merge-tree --write-tree <target> <branch>`. Their persistent caches
-    /// (`merge-tree-conflicts`, `merge-add-probe`, `merge-add-stats`) are
-    /// keyed separately, so on a cold run none sees the others and the
-    /// subprocess would fire once per caller. The shared entry lock collapses
-    /// them — and any cross-row repeat of the same pair — to a single spawn,
-    /// mirroring [`Self::merge_base_by_sha`].
+    /// The outcome of `git merge-tree --write-tree <a> <b>`: one a probe
+    /// recorded, else a fresh one from [`Self::probed_merge_tree_outcome`].
+    /// The conflict, integration and `^…±` checks all read it; see
+    /// [`crate::git::merge_tree_probe`].
     pub(super) fn merge_tree_outcome(&self, a: &str, b: &str) -> anyhow::Result<MergeTreeOutcome> {
-        use dashmap::mapref::entry::Entry;
-
-        // Keyed in call order, not normalized: every dedup call site passes
-        // `(target, branch)`, so they already share a key, and the cached
-        // outcome (a conflict flag, or the order-independent clean-merge tree)
-        // doesn't depend on argument order — a symmetric key would buy nothing.
-        match self.cache.merge_tree.entry((a.to_string(), b.to_string())) {
-            Entry::Occupied(e) => Ok(e.get().clone()),
-            Entry::Vacant(e) => {
-                let outcome = self.compute_merge_tree_outcome(a, b)?;
-                Ok(e.insert(outcome).clone())
-            }
+        match super::sha_cache::merge_tree(self, a, b) {
+            Some(outcome) => Ok(outcome),
+            None => self.probed_merge_tree_outcome(a, b),
         }
     }
 
-    /// Compute a fresh `git merge-tree --write-tree <a> <b>` outcome, classified
-    /// by exit code. Exit 1 → [`MergeTreeOutcome::Conflict`]; anything other
-    /// than success is an error; exit 0 → [`MergeTreeOutcome::Clean`] with the
-    /// resulting tree SHA (first line of stdout).
-    fn compute_merge_tree_outcome(&self, a: &str, b: &str) -> anyhow::Result<MergeTreeOutcome> {
-        // Exit codes: 0 = clean merge, 1 = conflicts (git also uses 1 for
-        // unresolvable args — callers pass pre-resolved commit SHAs, see
-        // `run_merge_tree`), anything else = error (corrupt repo, bad usage)
-        let args = ["merge-tree", "--write-tree", a, b];
-        // Not signalled on picker exit: a merge driver interrupted mid-run
-        // strands `.merge_file_*` temp files in the worktree (#4273).
-        let output = self
-            .with_object_store_env(
-                Cmd::new("git")
-                    .args(args)
-                    .current_dir(&self.discovery_path)
+    /// The outcome of a merge-tree probe this process ran, so its tree is in
+    /// this process's object store. The in-memory
+    /// [`RepoCache::merge_tree`](super::RepoCache::merge_tree) entry lock
+    /// collapses concurrent callers for the same pair to one probe.
+    pub(super) fn probed_merge_tree_outcome(
+        &self,
+        a: &str,
+        b: &str,
+    ) -> anyhow::Result<MergeTreeOutcome> {
+        // Keyed in call order: every call site passes `(target, branch)`.
+        let outcome = self
+            .cache
+            .merge_tree
+            .entry((a.to_string(), b.to_string()))
+            .or_try_insert_with(|| self.compute_merge_tree_outcome(a, b, None))?;
+        Ok(outcome.clone())
+    }
+
+    /// Run a fresh merge-tree probe for `(a, b)`, recorded under `(a, b)`, or
+    /// under `dirty_key` for a dirty worktree's ephemeral probe commit `b`.
+    fn compute_merge_tree_outcome(
+        &self,
+        a: &str,
+        b: &str,
+        dirty_key: Option<&str>,
+    ) -> anyhow::Result<MergeTreeOutcome> {
+        // Not signalled on cancellation: a merge driver interrupted mid-run
+        // strands `.merge_file_*` temp files in the worktree (#4273). In the
+        // `wt` binary the probe runs under `wt _merge-tree-probe`, which
+        // records the outcome itself, so a probe that outlives this process
+        // still answers the next run (#4585).
+        let configure = |cmd: Cmd| {
+            self.with_object_store_env(
+                cmd.current_dir(&self.discovery_path)
                     .context(self.logging_context())
                     .finish_once_started(),
             )
-            .run()
-            .with_context(|| format!("Failed to execute: git {}", args.join(" ")))?;
+        };
+        let dir = super::sha_cache::merge_tree_dir(self);
+        let key = dirty_key.unwrap_or(b);
+        // Only `^…±` reads the line counts, and only for a full checkout.
+        let count = dirty_key.is_none() && self.sparse_checkout_paths().is_empty();
+        let Some(program) = merge_tree_probe::supervisor_program() else {
+            let git = |args: &[&str]| configure(Cmd::new("git").args(args));
+            return merge_tree_probe::probe(git, &dir, a, b, key, count);
+        };
 
-        if output.status.code() == Some(1) {
-            return Ok(MergeTreeOutcome::Conflict);
-        }
+        let args = merge_tree_probe::supervisor_args(&dir, a, b, key, count);
+        let output = configure(Cmd::new(program).args(args))
+            .run()
+            .with_context(|| format!("Failed to execute: {}", program.display()))?;
         if !output.status.success() {
+            // The supervisor relays the failing git command's stderr and exit
+            // status.
+            let args = ["merge-tree", "--write-tree", a, b];
             return Err(crate::git::CommandError::from_failed_output("git", &args, &output).into());
         }
-
-        // Clean merge — first line of stdout is the resulting tree SHA.
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let tree = stdout.lines().next().unwrap_or("").trim().to_string();
-        Ok(MergeTreeOutcome::Clean { tree })
-    }
-
-    /// Run merge-tree and cache the result.
-    ///
-    /// `base_sha` and `head_sha` are passed to `git merge-tree` (must be
-    /// commit SHAs). `cache_base` and `cache_head` are used as the
-    /// sha_cache key pair.
-    fn run_merge_tree(
-        &self,
-        base_sha: &str,
-        head_sha: &str,
-        cache_base: &str,
-        cache_head: &str,
-    ) -> anyhow::Result<bool> {
-        // Unrelated histories (no common ancestor) can't be merged — that's a conflict.
-        if self.merge_base(base_sha, head_sha)?.is_none() {
-            super::sha_cache::put_merge_conflicts(self, cache_base, cache_head, true);
-            return Ok(true);
-        }
-
-        let conflicts = matches!(
-            self.merge_tree_outcome(base_sha, head_sha)?,
-            MergeTreeOutcome::Conflict
-        );
-        super::sha_cache::put_merge_conflicts(self, cache_base, cache_head, conflicts);
-        Ok(conflicts)
+        serde_json::from_slice(&output.stdout)
+            .context("Failed to read the merge-tree probe's outcome")
     }
 
     /// Check if merging a branch into target would add anything (not already integrated).
@@ -391,7 +371,7 @@ impl Repository {
         match self.merge_tree_outcome(target, branch)? {
             // Conflicts — caller should try patch-id fallback.
             MergeTreeOutcome::Conflict => Ok(None),
-            MergeTreeOutcome::Clean { tree } => {
+            MergeTreeOutcome::Clean { tree, .. } => {
                 // If the merge result differs from target's tree, merging would
                 // add something (the branch is not already integrated). The
                 // target is shared across every `wt list` row, so resolve its
@@ -1322,7 +1302,9 @@ mod merge_tree_error_tests {
         let repo = Repository::at(test.root_path()).unwrap();
         std::fs::write(test.root_path().join(".git/config"), "[bad\n").unwrap();
 
-        let err = repo.compute_merge_tree_outcome("HEAD", "HEAD").unwrap_err();
+        let err = repo
+            .compute_merge_tree_outcome("HEAD", "HEAD", None)
+            .unwrap_err();
         let cmd_err =
             crate::git::CommandError::find_in(&err).expect("error should carry a CommandError");
         assert_eq!(
@@ -1356,6 +1338,28 @@ mod merge_tree_error_tests {
             .has_merge_conflicts_by_tree_with_base_sha(&head_sha, &head_sha, &tree_sha)
             .unwrap();
         assert!(!conflicts);
+    }
+
+    /// A dirty worktree on a branch with no history in common with the base
+    /// can't be merged, which counts as a conflict rather than an error.
+    #[test]
+    fn working_tree_conflict_probe_on_unrelated_history_conflicts() {
+        let test = TestRepo::with_initial_commit();
+        let main_sha = test.git_output(&["rev-parse", "HEAD"]);
+        test.run_git(&["checkout", "--orphan", "orphan"]);
+        std::fs::write(test.root_path().join("o.txt"), "o\n").unwrap();
+        test.run_git(&["add", "o.txt"]);
+        test.run_git(&["commit", "-m", "orphan"]);
+        let orphan_sha = test.git_output(&["rev-parse", "HEAD"]);
+        std::fs::write(test.root_path().join("o.txt"), "dirty\n").unwrap();
+        test.run_git(&["add", "o.txt"]);
+        let tree_sha = test.git_output(&["write-tree"]);
+
+        let repo = Repository::at(test.root_path()).unwrap();
+        assert!(
+            repo.has_merge_conflicts_by_tree_with_base_sha(&main_sha, &orphan_sha, &tree_sha)
+                .unwrap()
+        );
     }
 }
 
