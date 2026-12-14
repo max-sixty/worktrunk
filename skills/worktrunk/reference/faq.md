@@ -97,7 +97,7 @@ With `-vv`, stderr shows the log directory. See [`wt config state logs`](https:/
 
 `RUST_LOG` overrides the flag baseline when set (`RUST_LOG=debug wt -v` lifts `-v` to debug-on-stderr).
 
-The flags only reach a command you type; shell completion runs as its own process with nowhere to pass one. Set `WORKTRUNK_VERBOSE=0|1|2` to apply the level to *every* invocation, completion included — it's the env-var equivalent of `-v`/`-vv`, so level 2 writes the same `trace.log`/`trace.jsonl`/`subprocess.log`/`diagnostic.md` files. An explicit `-v`/`-vv` on a command raises the level further but never lowers this baseline. To profile a slow tab-completion, run it the way your shell does — e.g. `WORKTRUNK_VERBOSE=2 COMPLETE=fish wt -- wt switch ''` — then render the result with `wt config state logs profile`.
+The flags only reach a command you type; shell completion runs as its own process with nowhere to pass one. Set `WORKTRUNK_VERBOSE=0|1|2` to apply the level to every `wt` command in that environment, completion included and background hooks excepted — it's the env-var equivalent of `-v`/`-vv`, so level 2 writes the same `trace.log`/`trace.jsonl`/`subprocess.log`/`diagnostic.md` files. An explicit `-v`/`-vv` on a command raises the level further but never lowers this baseline. To profile a slow tab-completion, run it the way your shell does — e.g. `WORKTRUNK_VERBOSE=2 COMPLETE=fish wt -- wt switch ''` — then render the result with `wt config state logs profile`.
 
 ## What files does Worktrunk create?
 
@@ -159,15 +159,16 @@ Created by the `wt config plugins <agent>` install commands. Each writes outside
 | File | Created by | Purpose |
 |------|------------|---------|
 | `~/.config/opencode/plugins/worktrunk.ts` | `wt config plugins opencode install` | Activity markers in `wt list`; OpenCode 2 worktrees through `wt` |
+| `~/.copilot/hooks/worktrunk.json` | `wt config plugins copilot install` | Activity markers in `wt list` |
 | `~/.pi/agent/extensions/worktrunk.ts` | `wt config plugins pi install` | Activity markers in `wt list` |
 | `~/.omp/agent/hooks/pre/worktrunk.ts` | `wt config plugins omp install` | Activity markers in `wt list` |
 | `~/.claude/settings.json` | `wt config plugins claude install-statusline` | Adds a `statusLine` entry running `wt list statusline --format=claude-code` |
 
-The OpenCode path follows `$OPENCODE_CONFIG_DIR` > `$XDG_CONFIG_HOME/opencode` > `~/.config/opencode`; the Pi path follows `$PI_CODING_AGENT_DIR`; the oh-my-pi path follows `$PI_CONFIG_DIR`, `$OMP_PROFILE`/`$PI_PROFILE`, and `$PI_CODING_AGENT_DIR`; Claude Code's follows `$CLAUDE_CONFIG_DIR`. The three plugin files are worktrunk's own, so install writes them whole (and uninstall removes them whole). `settings.json` belongs to Claude Code, so install merges the `statusLine` key into it and leaves the rest untouched.
+The OpenCode path follows `$OPENCODE_CONFIG_DIR` > `$XDG_CONFIG_HOME/opencode` > `~/.config/opencode`; the Copilot CLI path follows `$COPILOT_HOME`; the Pi path follows `$PI_CODING_AGENT_DIR`; the oh-my-pi path follows `$PI_CONFIG_DIR`, `$OMP_PROFILE`/`$PI_PROFILE`, and `$PI_CODING_AGENT_DIR`; Claude Code's follows `$CLAUDE_CONFIG_DIR`. These four agent files are worktrunk's own, so install writes them whole (and uninstall removes them whole). `settings.json` belongs to Claude Code, so install merges the `statusLine` key into it and leaves the rest untouched.
 
 `wt config plugins antigravity install`, `wt config plugins claude install`, and `wt config plugins codex install` write nothing themselves — they run `agy` / `claude` / `codex` to register and install the plugin, and each CLI records that in its own config (`~/.gemini/config/plugins/`, `~/.claude/plugins/`, `~/.codex/config.toml`).
 
-**To remove:** `wt config plugins opencode uninstall`, `wt config plugins pi uninstall`, and `wt config plugins omp uninstall` delete their plugin file. `wt config plugins antigravity uninstall` / `claude uninstall` / `codex uninstall` remove the plugin (and marketplace, where applicable) through that CLI. The statusline entry is removed by editing `settings.json`.
+**To remove:** `wt config plugins copilot uninstall`, `wt config plugins opencode uninstall`, `wt config plugins pi uninstall`, and `wt config plugins omp uninstall` delete their plugin or hooks file. `wt config plugins antigravity uninstall` / `claude uninstall` / `codex uninstall` remove the plugin (and marketplace, where applicable) through that CLI. The statusline entry is removed by editing `settings.json`.
 
 ### 6. Temporary files (automatic)
 
@@ -220,7 +221,7 @@ Deleting a branch also clears its [marker](https://worktrunk.dev/config/#wt-conf
 - `wt config state clear` — clears config keys, caches, markers, hints, variables, logs, and stale trash
 - `wt config shell install` — replaces an existing fish or Nushell wrapper file whole, and removes one an older version installed at a previous location (fish `conf.d/wt.fish`, Nushell `<config-dir>/vendor/autoload/wt.nu`), printing each removal; [Files created](https://worktrunk.dev/shell-integration/#files-created) names the file each shell gets
 - `wt config shell uninstall` — removes recognized initialization lines from bash/zsh/PowerShell rc files, and deletes wrapper and completion files carrying worktrunk's content markers (fish `functions/`, `conf.d/`, and `completions/`; nushell `vendor/autoload`). Customized initialization lines must be removed manually. Every removed line is printed
-- `wt config plugins opencode uninstall` / `wt config plugins pi uninstall` / `wt config plugins omp uninstall` — deletes that agent's `worktrunk.ts` plugin file. Only worktrunk's own file is touched; the rest of the agent's plugin directory is left alone
+- `wt config plugins copilot uninstall` / `wt config plugins opencode uninstall` / `wt config plugins pi uninstall` / `wt config plugins omp uninstall` — deletes the `worktrunk.json` or `worktrunk.ts` file its install wrote, leaving the rest of the agent's config directory alone
 
 See [What files does Worktrunk create?](#what-files-does-worktrunk-create) for details.
 
@@ -267,6 +268,25 @@ $ jq 'select(.exit != 0 and .exit != null)' .git/wt/logs/commands.jsonl
 ```
 
 Clear with `wt config state logs clear`.
+
+## What exit statuses does Worktrunk use?
+
+A script can tell why `wt` failed from its exit status:
+
+| Status | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Any other failure |
+| 2 | Invalid input: an argument or the repository's state doesn't allow the request, such as an unknown flag, a branch that already exists, uncommitted changes, or a rebase that stops on conflicts |
+| 3 | Approval required: project commands need approval and there's no terminal to ask at |
+| 4 | A hook, a `wt step for-each` command, or the commit-message LLM command failed or couldn't start |
+| 5 | Git or another tool Worktrunk runs, such as `gh`, failed |
+| 6 | The path `wt switch` would create a worktree at holds another worktree |
+| 128 + N | Cancelled by signal N: 130 for Ctrl-C, 143 for SIGTERM |
+
+For an alias, a custom subcommand, an `--execute` program, the program `wt step tether` runs, and the `git diff` that `wt step diff` runs, `wt` exits with that program's own status. A failed hook's own status appears in the error message. When several targets of `wt remove` or `wt step for-each` fail, `wt` exits with the status they share, or 1 if they differ.
+
+A failure that exits 1 may get one of the specific statuses in a later release; the others keep their meaning.
 
 ## Does Worktrunk work on Windows?
 

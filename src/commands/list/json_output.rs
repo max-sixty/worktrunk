@@ -302,7 +302,7 @@ impl JsonItem {
         // `core.abbrev` and disambiguates without an extra subprocess. Lives on
         // `ListItem` directly so prunable worktrees still carry it even though
         // their `commit` (timestamp + message) is intentionally left empty.
-        let sha = if item.head() == worktrunk::git::NULL_OID {
+        let sha = if worktrunk::git::is_null_oid(item.head()) {
             String::new()
         } else {
             item.head().to_string()

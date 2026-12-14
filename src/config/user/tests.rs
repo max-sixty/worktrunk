@@ -1582,6 +1582,53 @@ reflink-only = false
 }
 
 #[test]
+fn test_copy_ignored_include_most_specific_wins() {
+    let config = UserConfig::load_from_str(
+        r#"
+[step.copy-ignored]
+include = ["target/", ".env"]
+
+[projects."github.com/user/repo".step.copy-ignored]
+include = []
+
+[projects."github.com/user/other".step.copy-ignored]
+exclude = [".cache/"]
+"#,
+    )
+    .unwrap();
+
+    let include = |project: Option<&str>| {
+        config
+            .copy_ignored(project.map(ProjectId::from).as_ref())
+            .include
+    };
+    let global = Some(vec!["target/".to_string(), ".env".to_string()]);
+    assert_eq!(include(None), global);
+    // A project entry replaces the global list rather than adding to it, and an
+    // empty list survives as "select nothing" instead of falling back.
+    assert_eq!(include(Some("github.com/user/repo")), Some(Vec::new()));
+    // An entry without `include` inherits the global one.
+    assert_eq!(include(Some("github.com/user/other")), global);
+    assert_eq!(UserConfig::default().copy_ignored(None).include, None);
+
+    // User config replaces project config's list in the resolved config.
+    let project = CopyIgnoredConfig {
+        include: Some(vec!["node_modules/".to_string()]),
+        ..Default::default()
+    };
+    assert_eq!(
+        project.merged_with(&config.copy_ignored(None)).include,
+        global
+    );
+    assert_eq!(
+        project
+            .merged_with(&UserConfig::default().copy_ignored(None))
+            .include,
+        Some(vec!["node_modules/".to_string()])
+    );
+}
+
+#[test]
 fn test_deprecated_commit_generation_migrated_on_load() {
     // [commit-generation] is migrated to [commit.generation] at the TOML level
     // before serde parsing, so it lands in configs.commit.generation

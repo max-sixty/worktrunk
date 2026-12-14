@@ -15,7 +15,7 @@ pub fn shell_binary(shell: &str) -> &str {
 /// Uses a PTY so that stdout appears as a terminal to the shell. This simulates
 /// real terminal behavior for shell wrapper tests (combined stdout/stderr, ANSI codes).
 ///
-/// Works on both Unix (bash/zsh/fish) and Windows (PowerShell, Git Bash).
+/// Supports bash, zsh and fish; callers are the unix-only `e2e_shell*` tests.
 pub fn execute_shell_script(repo: &TestRepo, shell: &str, script: &str) -> String {
     use portable_pty::CommandBuilder;
 
@@ -33,13 +33,6 @@ pub fn execute_shell_script(repo: &TestRepo, shell: &str, script: &str) -> Strin
     for (key, value) in repo.test_env_vars() {
         cmd.env(key, value);
     }
-    // Windows: Also set USERPROFILE for PowerShell and Git Bash
-    #[cfg(windows)]
-    cmd.env(
-        "USERPROFILE",
-        repo.home_path().to_string_lossy().to_string(),
-    );
-
     // Add shell-specific no-config flags
     match shell {
         "bash" => {
@@ -53,33 +46,14 @@ pub fn execute_shell_script(repo: &TestRepo, shell: &str, script: &str) -> Strin
         "fish" => {
             cmd.arg("--no-config");
         }
-        "powershell" | "pwsh" => {
-            cmd.arg("-NoProfile");
-        }
-        "xonsh" => {
-            cmd.arg("--no-rc");
-        }
-        "nushell" | "nu" => {
-            cmd.arg("--no-config-file");
-        }
-        _ => {}
+        _ => panic!("execute_shell_script supports bash, zsh and fish, not {shell}"),
     };
 
     // PTY combines stdout/stderr at the terminal device level, so we don't need
     // explicit redirection. Redirecting would break the shell wrapper protocol:
     // wt_exec() captures stdout for directives, and stderr must stay separate.
-    //
-    // PowerShell uses -Command, all other shells use -c
-    match shell {
-        "powershell" | "pwsh" => {
-            cmd.arg("-Command");
-            cmd.arg(script);
-        }
-        _ => {
-            cmd.arg("-c");
-            cmd.arg(script);
-        }
-    }
+    cmd.arg("-c");
+    cmd.arg(script);
     cmd.cwd(repo.root_path());
 
     let mut child = pair.slave.spawn_command(cmd).unwrap();
@@ -129,33 +103,24 @@ pub fn generate_init_code(repo: &TestRepo, shell: &str) -> String {
         .unwrap();
 
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    if !output.status.success() && stdout.trim().is_empty() {
-        panic!("Failed to generate init code:\nstderr: {}", stderr);
-    }
-
-    // Check for shell errors in the generated init code when it's evaluated
-    // This catches issues like missing compdef guards
-    if stderr.contains("command not found") || stderr.contains("not defined") {
-        panic!(
-            "Init code contains errors:\nstderr: {}\nGenerated code:\n{}",
-            stderr, stdout
-        );
-    }
+    // Errors from evaluating the init code surface in `execute_shell_script`,
+    // which runs it.
+    assert!(
+        output.status.success(),
+        "wt config shell init {shell} failed ({}):\nstderr: {}\nstdout: {stdout}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
 
     stdout
 }
 
-/// Format PATH mutation per shell.
+/// Format PATH mutation for the shells `execute_shell_script` runs.
 pub fn path_export_syntax(shell: &str, bin_path: &str) -> String {
     match shell {
         "fish" => format!(r#"set -x PATH {} $PATH"#, bin_path),
-        "nushell" => format!(r#"$env.PATH = ($env.PATH | prepend "{}")"#, bin_path),
-        "powershell" => format!(r#"$env:PATH = "{};$env:PATH""#, bin_path),
-        "elvish" => format!(r#"set E:PATH = {}:$E:PATH"#, bin_path),
-        "xonsh" => format!(r#"$PATH.insert(0, "{}")"#, bin_path),
-        _ => format!(r#"export PATH="{}:$PATH""#, bin_path),
+        "bash" | "zsh" => format!(r#"export PATH="{}:$PATH""#, bin_path),
+        _ => panic!("path_export_syntax supports bash, zsh and fish, not {shell}"),
     }
 }
 

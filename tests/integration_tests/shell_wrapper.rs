@@ -819,6 +819,35 @@ mod unix_tests {
         assert_eq!(fs::read_dir(temporary).unwrap().count(), 0);
     }
 
+    /// A failed `mktemp` stops the wrapper before it runs wt with no cd file.
+    #[rstest]
+    #[case("bash", "mktemp() { return 1; }")]
+    #[case("zsh", "mktemp() { return 1; }")]
+    #[case("fish", "function mktemp; return 1; end")]
+    fn wrapper_stops_when_mktemp_fails(
+        repo: TestRepo,
+        #[case] shell: &str,
+        #[case] failing_mktemp: &str,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let marker = repo.root_path().join("child-ran");
+        let child = repo.root_path().join("child");
+        fs::write(&child, "#!/bin/sh\n: > \"$WORKTRUNK_TEST_MARKER\"\n").unwrap();
+        fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).unwrap();
+        let script = format!("{}\n{failing_mktemp}\nwt\n", generate_wrapper(&repo, shell));
+        let mut command = Command::new(shell);
+        repo.configure_wt_cmd(&mut command);
+        let output = command
+            .args(["-c", &script])
+            .env("WORKTRUNK_BIN", &child)
+            .env("WORKTRUNK_TEST_MARKER", &marker)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(!marker.exists(), "wt ran without a cd file: {output:?}");
+    }
+
     // ========================================================================
     // Cross-Shell Error Handling Tests
     // ========================================================================
@@ -855,9 +884,10 @@ mod unix_tests {
         let output = exec_through_wrapper(shell, &repo, "switch", &["--create", "existing"]);
 
         // Shell-agnostic assertions: these must be true for ALL shells
+        // An existing branch is invalid input, which exits 2.
         assert_eq!(
-            output.exit_code, 1,
-            "{}: Command should fail with exit code 1",
+            output.exit_code, 2,
+            "{}: Command should fail with exit code 2",
             shell
         );
         output.assert_no_directive_leaks();
@@ -920,8 +950,8 @@ mod unix_tests {
         );
 
         assert_eq!(
-            output.exit_code, 1,
-            "failure should propagate as exit 1.\nOutput:\n{}",
+            output.exit_code, 2,
+            "failure should propagate as exit 2.\nOutput:\n{}",
             output.combined
         );
         assert!(

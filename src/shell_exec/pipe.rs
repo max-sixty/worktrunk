@@ -6,8 +6,6 @@
 
 use std::io::{self, Read};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::net::UnixStream;
-use std::sync::Arc;
 use std::time::Instant;
 
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
@@ -50,22 +48,16 @@ pub fn poll_until_ready(fds: &mut [PollFd<'_>], deadline: Option<Instant>) -> io
 pub struct PipeReader {
     stream: OwnedFd,
     deadline: Option<Instant>,
-    cancel: Option<Arc<UnixStream>>,
     remaining: Option<u64>,
 }
 
 impl PipeReader {
-    pub fn new(
-        stream: impl Into<OwnedFd>,
-        deadline: Option<Instant>,
-        cancel: Option<Arc<UnixStream>>,
-    ) -> io::Result<Self> {
+    pub fn new(stream: impl Into<OwnedFd>, deadline: Option<Instant>) -> io::Result<Self> {
         let stream = stream.into();
         set_nonblocking(&stream)?;
         Ok(Self {
             stream,
             deadline,
-            cancel,
             remaining: None,
         })
     }
@@ -73,7 +65,6 @@ impl PipeReader {
     /// Finish only the bytes already queued; future descendant output is excluded.
     pub fn cancel(&mut self) -> io::Result<()> {
         self.remaining = Some(rustix::io::ioctl_fionread(&self.stream)?);
-        self.cancel.take();
         Ok(())
     }
 
@@ -115,17 +106,8 @@ impl Read for PipeReader {
             if self.remaining == Some(0) {
                 return Ok(0);
             }
-            let mut fds = vec![PollFd::new(self.stream.as_fd(), PollFlags::POLLIN)];
-            if let Some(cancel) = &self.cancel {
-                fds.push(PollFd::new(cancel.as_fd(), PollFlags::POLLIN));
-            }
+            let mut fds = [PollFd::new(self.stream.as_fd(), PollFlags::POLLIN)];
             poll_until_ready(&mut fds, self.deadline)?;
-            if fds
-                .get(1)
-                .is_some_and(|fd| !fd.revents().unwrap_or(PollFlags::empty()).is_empty())
-            {
-                self.cancel()?;
-            }
             match self.read_ready(bytes) {
                 Ok(count) => return Ok(count),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,

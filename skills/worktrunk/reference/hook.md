@@ -54,7 +54,7 @@ Project commands require approval on first run:
 - If a command changes, new approval is required
 - Declining skips every hook for that operation — user hooks and already-approved project commands included — and continues without them; saved approvals are unaffected
 - Use `--yes` to bypass prompts — useful for CI and automation
-- Use `--no-hooks` to skip hooks — accepted by the commands that run them (`wt switch`, `wt merge`, `wt remove`, `wt step commit`, `wt step squash`), not by `wt hook`
+- Use `--no-hooks` to skip hooks — accepted by the commands that run them (`wt switch`, `wt merge`, `wt remove`, `wt step commit`, `wt step squash`, `wt step prune`), not by `wt hook`
 
 Manage approvals with `wt config approvals add` and `wt config approvals clear`.
 
@@ -287,7 +287,7 @@ wt switch "$(wt step eval "{{ expected_worktree_path_of_branch('feature') }}")"
 
 ## Interactive hooks
 
-A hook command inherits wt's stdin, so it can prompt, when it runs in the foreground with no other command alongside it. Commands that run concurrently, such as the keys of a multi-key table, get empty stdin, as do `post-*` hooks running in the background and the hooks `wt step prune` runs for several worktrees at once. This `pre-start` hook asks before trusting the worktree:
+A hook command inherits wt's stdin, so it can prompt, when it runs in the foreground on its own. These get empty stdin instead: the keys of a multi-key table, every command of a `wt hook <type> --foreground` run that selects both the user's and the project's `post-*` hooks, `post-*` hooks running in the background, and the hooks `wt step prune` runs for several worktrees at once. This `pre-start` hook asks before trusting the worktree:
 
 ```toml
 # .config/wt.toml

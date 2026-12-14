@@ -2937,8 +2937,17 @@ fn test_switch_picker_preview_split_follows_terminal_resize(repo: TestRepo) {
         NonZeroU16::new(TERM_ROWS).unwrap(),
         NonZeroU16::new(WIDE_COLS).unwrap(),
     );
-    wait_for_stable(&rx, &mut parser);
-    let after = separator_col(parser.screen()).expect("split after resize");
+    // A quiet screen can still be the pre-resize frame when the resize reaches
+    // the picker late (ConPTY), so keep waiting while the split sits at the
+    // startup column. A split that never moves still fails the assertion below.
+    let deadline = Instant::now() + STABILIZE_TIMEOUT;
+    let after = loop {
+        wait_for_stable(&rx, &mut parser);
+        let col = separator_col(parser.screen()).expect("split after resize");
+        if col != before || Instant::now() >= deadline {
+            break col;
+        }
+    };
     let exit_code = abort_and_exit_code(child, writer, rx);
     assert_valid_abort_exit_code(exit_code);
 

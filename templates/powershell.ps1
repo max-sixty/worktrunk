@@ -32,7 +32,15 @@ if ((Get-Command {{ cmd }} -ErrorAction SilentlyContinue) -or $env:WORKTRUNK_BIN
             return
         }
 
-        $cdFile = [System.IO.Path]::GetTempFileName()
+        # A .NET exception doesn't end the function. Stop here rather than run
+        # wt with no cd file, as the POSIX wrappers' `|| return` does.
+        try {
+            $cdFile = [System.IO.Path]::GetTempFileName()
+        } catch {
+            Write-Error -ErrorRecord $_
+            $global:LASTEXITCODE = 1
+            return
+        }
 
         try {
             # Run wt with the parent-shell cd directive

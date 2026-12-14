@@ -28,11 +28,11 @@ info:
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -40,6 +40,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
 ---
@@ -54,6 +55,7 @@ Usage: [1m[36mwt config plugins[0m [36m[OPTIONS][0m [36m<COMMAND>[0m
   [1m[36mantigravity[0m  Antigravity plugin
   [1m[36mclaude[0m       Claude Code plugin
   [1m[36mcodex[0m        Codex plugin
+  [1m[36mcopilot[0m      GitHub Copilot CLI activity hooks
   [1m[36momp[0m          oh-my-pi activity hook
   [1m[36mopencode[0m     OpenCode plugin
   [1m[36mpi[0m           Pi activity extension
@@ -85,6 +87,7 @@ Install and manage Worktrunk plugins for AI coding tools.
 - [1mantigravity[0m — Antigravity plugin (activity tracking + Worktrunk configuration skill)
 - [1mclaude[0m — Claude Code plugin (activity tracking + statusline)
 - [1mcodex[0m — Codex plugin (activity tracking + Worktrunk configuration skill)
+- [1mcopilot[0m — GitHub Copilot CLI hooks (activity tracking)
 - [1momp[0m — oh-my-pi hook (activity tracking)
 - [1mopencode[0m — OpenCode plugin (activity tracking)
 - [1mpi[0m — Pi extension (activity tracking)
@@ -94,6 +97,7 @@ Install and manage Worktrunk plugins for AI coding tools.
 [107m [0m [2m[0m[2m[34mwt[0m[2m config plugins antigravity install[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m config plugins claude install[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m config plugins codex install[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m config plugins copilot install[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m config plugins omp install[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m config plugins opencode install[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m config plugins pi install[0m

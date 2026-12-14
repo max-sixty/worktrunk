@@ -6,7 +6,7 @@ Run cargo run -- hook pre-merge --yes for the project test and lint gate. Claude
 
 ## Project Status
 
-Worktrunk is a CLI with a growing user base. New commands, flags, and config keys are product decisions. Config formats and CLI arguments are protected interfaces; internal APIs and output formatting are flexible. MSRV is latest stable minus one.
+Worktrunk is a CLI with a growing user base. New commands, flags, and config keys are product decisions. Config formats, CLI arguments and exit statuses are protected interfaces; internal APIs and output formatting are flexible. MSRV is latest stable minus one.
 
 ## Terminology
 
@@ -86,7 +86,13 @@ Worktrunk touches the network only when the user asks for it. The first Reposito
 
 ### Signal Handling: Ctrl-C Cancels the Current Command
 
-Foreground commands share the caller's native job group. A child terminated by SIGINT or SIGTERM stops every foreground loop before its next step, including Warn hook pipelines and worktree loops. A terminal Ctrl-C that wt itself receives while a child runs cancels the command, as in make or cargo: the child handles the key its own way, then wt starts nothing more and exits interrupted, whatever status the child chose. wt's receipt is the evidence; never infer cancellation from numeric exit codes such as 130. A final interactive child (a pager, an --execute program, a custom subcommand, an alias's last serial step) owns the key as input instead, and its exit status stands. SIGTERM addressed to wt cancels its owned work even if the child catches it. Use err.interrupt_signal() from ErrorExt and propagate WorktrunkError::Interrupted through loops. Capture mode also classifies native SIGINT/SIGTERM exits; other child signals remain visible failures. See src/shell_exec.rs and src/signal_forwarder.rs for the contracts.
+Foreground commands share the caller's native job group, so a terminal Ctrl-C reaches wt as well as its children. A command is cancelled when wt itself receives SIGINT or SIGTERM. A child that a signal ended while wt received none has failed, like a child that exited nonzero, because that signal was addressed to the child.
+
+- While no foreground child runs anywhere in wt, the signal ends wt natively at once, captured children included. A parallel command such as wt step prune can run a hook on one thread while another captures Git output; a Ctrl-C then kills the captured Git while wt keeps running. Code that falls back on a captured child's failure, rather than propagating it, calls check_cancelled() from src/signal_forwarder.rs first.
+- While a foreground child runs, such as a hook, an alias step or a for-each visit, wt waits for the child, which handles the key its own way. Then wt starts nothing more and exits interrupted, whatever status the child chose. wt forwards a SIGTERM addressed to it. A loop that continues past a failed foreground child calls err.interrupt_signal() from ErrorExt first and propagates WorktrunkError::Interrupted.
+- A final interactive child (a pager, an --execute program, a custom subcommand, an alias's last serial step) owns the key as input instead. wt takes on its exit, including the signal that ended it.
+
+See src/signal_forwarder.rs and src/shell_exec.rs for the contracts.
 
 ### Project Commands Run Only After Approval
 

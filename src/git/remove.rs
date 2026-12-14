@@ -109,7 +109,9 @@ use std::time::Duration;
 use anyhow::Context as _;
 
 use crate::git::repository::WorkingTree;
-use crate::git::{ErrorExt, GitError, IntegrationReason, Repository, WorktreeInfo, path_dir_name};
+use crate::git::{
+    CommandError, ErrorExt, GitError, IntegrationReason, Repository, WorktreeInfo, path_dir_name,
+};
 use crate::path::format_path_for_display;
 use crate::progress::Progress;
 use crate::remove_dir::remove_dir_with_progress;
@@ -508,8 +510,9 @@ pub fn stage_worktree_removal(
     }
 
     if force_worktree {
-        // Disclosure does not veto the force removal, but an interrupted
-        // status command still cancels before any directory is removed.
+        // A worktree Git can't read is still removed, with the failure
+        // disclosed. A status that a signal killed says nothing about the
+        // worktree, whose changes would go without their backup.
         match worktree.dirty_files() {
             Ok(dirty_files) if !dirty_files.is_empty() => {
                 // `--force` waives the dirty gate, not recoverability. A
@@ -529,7 +532,7 @@ pub fn stage_worktree_removal(
             }
             Ok(_) => {}
             Err(error) => {
-                if error.interrupt_signal().is_some() {
+                if CommandError::find_in(&error).is_some_and(|error| error.signal.is_some()) {
                     return Err(error);
                 }
                 eprintln!(
@@ -1375,6 +1378,36 @@ mod tests {
             test.git_output(&["rev-parse", "feature"]),
             test.git_output(&["rev-parse", "main"])
         );
+    }
+
+    /// A local branch whose name spells another ref's full name keeps its own
+    /// unmerged commit, although the ref it spells is merged.
+    #[test]
+    fn retains_unmerged_branch_named_like_a_merged_ref() {
+        let test = TestRepo::with_initial_commit();
+        let merged = test.git_output(&["rev-parse", "main"]);
+        test.run_git(&["branch", "foo"]);
+        test.run_git(&["update-ref", "refs/remotes/origin/foo", &merged]);
+        test.run_git(&["checkout", "--detach"]);
+        std::fs::write(test.root_path().join("unmerged.txt"), "x\n").unwrap();
+        test.run_git(&["add", "unmerged.txt"]);
+        test.run_git(&["commit", "-m", "unmerged"]);
+        let unmerged = test.git_output(&["rev-parse", "HEAD"]);
+        let repo = Repository::at(test.root_path()).unwrap();
+
+        for name in ["refs/heads/foo", "refs/remotes/origin/foo"] {
+            let full_name = format!("refs/heads/{name}");
+            test.run_git(&["update-ref", &full_name, &unmerged]);
+            let snapshot = repo.capture_refs().unwrap();
+
+            let result = delete_branch_if_safe(&repo, &snapshot, name, "main", false).unwrap();
+
+            assert!(
+                matches!(result.outcome, BranchDeletionOutcome::NotDeleted),
+                "{name} was judged integrated"
+            );
+            assert_eq!(test.git_output(&["rev-parse", &full_name]), unmerged);
+        }
     }
 
     #[test]

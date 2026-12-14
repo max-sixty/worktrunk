@@ -272,54 +272,6 @@ fn test_process_tree_unsupported_shell_overrides_shell_env(repo: TestRepo) {
     );
 }
 
-/// A PowerShell profile query that INT/TERM cancels while `wt switch` computes
-/// its shell warning stops the command there: no further shell probes (the
-/// all-shell scan asks `nu` for its autoload dirs) and no later hints.
-#[cfg(unix)]
-#[rstest]
-#[case::sigint("INT", 130)]
-#[case::sigterm("TERM", 143)]
-fn test_switch_stops_after_cancelled_powershell_query(
-    mut repo: TestRepo,
-    #[case] signal: &str,
-    #[case] exit_code: i32,
-) {
-    use crate::common::mock_commands::{MockConfig, MockResponse, mock_calls};
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::CommandExt;
-
-    repo.setup_mock_ci_tools_unauthenticated();
-    let mock_bin = repo.mock_bin_path().unwrap();
-    let pwsh = mock_bin.join("pwsh");
-    fs::write(&pwsh, format!("#!/bin/sh\nkill -{signal} $$\n")).unwrap();
-    fs::set_permissions(&pwsh, fs::Permissions::from_mode(0o755)).unwrap();
-    MockConfig::new("nu")
-        .command("_default", MockResponse::output("[]\n"))
-        .write(mock_bin);
-
-    let call_log = worktrunk::testing::tempdir().unwrap();
-    let mut cmd = repo.wt_command();
-    cmd.env("WORKTRUNK_TEST_PARENT_SHELL", "pwsh")
-        .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
-        .arg0("wt")
-        .args(["switch", "--create", "feature"])
-        .stdin(std::process::Stdio::null());
-    let output = cmd.output().unwrap();
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        crate::common::shell_exit_code(&output.status),
-        Some(exit_code),
-        "{stderr}"
-    );
-    assert_eq!(mock_calls(call_log.path(), "nu"), Vec::<String>::new());
-    assert!(
-        !stderr.contains("To customize worktree locations"),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("Cannot change directory"), "{stderr}");
-}
-
 /// A switch that can't prompt — here stdin isn't a terminal — prints the
 /// install hint without scanning every shell's config, so it spawns neither
 /// the `pwsh` nor the `nu` probe that scan runs.
@@ -521,19 +473,9 @@ mod pty_tests {
     }
 
     /// On a terminal, the install offer scans every shell's config, which asks
-    /// `pwsh` for its profile. Cancelling that query stops the switch, failing
-    /// and with no offer; a query that merely fails (a plain exit 130) falls
-    /// back, and the offer appears. The PTY harness reports a signal death as
-    /// exit 1, so the cases differ by success rather than by exit code.
+    /// `pwsh` for its profile. A query that fails leaves the offer in place.
     #[rstest]
-    #[case::sigint("kill -INT $$", false)]
-    #[case::sigterm("kill -TERM $$", false)]
-    #[case::ordinary_failure("exit 130", true)]
-    fn test_offer_stops_on_cancelled_powershell_query(
-        repo: TestRepo,
-        #[case] pwsh_body: &str,
-        #[case] offered: bool,
-    ) {
+    fn test_offer_survives_failed_powershell_query(repo: TestRepo) {
         use std::os::unix::fs::PermissionsExt;
 
         let temp_home = worktrunk::testing::tempdir().unwrap();
@@ -541,7 +483,7 @@ mod pty_tests {
         let bin_dir = temp_home.path().join("bin");
         fs::create_dir_all(&bin_dir).unwrap();
         let pwsh = bin_dir.join("pwsh");
-        fs::write(&pwsh, format!("#!/bin/sh\n{pwsh_body}\n")).unwrap();
+        fs::write(&pwsh, "#!/bin/sh\nkill -TERM $$\n").unwrap();
         fs::set_permissions(&pwsh, fs::Permissions::from_mode(0o755)).unwrap();
 
         let mut env_vars = repo.test_env_vars();
@@ -558,18 +500,10 @@ mod pty_tests {
             &env_vars,
             Some(temp_home.path()),
         );
-        let (output, exit_code) = if offered {
-            exec_cmd_in_pty_prompted(cmd, &["n\n"], "[y/N")
-        } else {
-            exec_cmd_in_pty(cmd, "")
-        };
+        let (output, exit_code) = exec_cmd_in_pty_prompted(cmd, &["n\n"], "[y/N");
 
-        assert_eq!(exit_code == 0, offered, "exit {exit_code}: {output}");
-        assert_eq!(
-            output.contains("Install shell integration"),
-            offered,
-            "{output}"
-        );
+        assert_eq!(exit_code, 0, "{output}");
+        assert!(output.contains("Install shell integration"), "{output}");
     }
 
     /// Test: Not installed, user accepts → install and show success

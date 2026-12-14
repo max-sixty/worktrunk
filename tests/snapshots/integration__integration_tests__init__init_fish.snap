@@ -83,7 +83,7 @@ function wt
         echo "wt: command not found" >&2
         return 127
     end
-    set -l cd_file (mktemp)
+    set -l cd_file (mktemp); or return
 
     # Older fish unwinds only the function that directly launched an interrupted
     # child. This boundary lets ordinary cleanup run before its caller continues.

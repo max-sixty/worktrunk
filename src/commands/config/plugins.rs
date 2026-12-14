@@ -7,7 +7,7 @@ use anyhow::{Context, bail};
 use color_print::cformat;
 use worktrunk::git::{CommandError, Repository, WorktrunkError};
 use worktrunk::path::paths_match;
-use worktrunk::shell_exec::Cmd;
+use worktrunk::shell_exec::{Cmd, program_installed};
 use worktrunk::styling::{eprintln, info_message, println, progress_message, success_message};
 
 use crate::commands::is_worktree_at_expected_path;
@@ -20,15 +20,6 @@ const PLUGIN_NAME: &str = "worktrunk";
 /// `PLUGIN@MARKETPLACE` selector `claude plugin uninstall` takes, and the
 /// `id` Claude Code lists the plugin under.
 const PLUGIN_SELECTOR: &str = "worktrunk@worktrunk";
-
-/// Check if Claude Code CLI is available
-pub(super) fn is_claude_available() -> bool {
-    // Allow tests to override detection
-    if let Ok(val) = std::env::var("WORKTRUNK_TEST_CLAUDE_INSTALLED") {
-        return val == "1";
-    }
-    which::which("claude").is_ok()
-}
 
 /// Get the Claude Code config directory.
 ///
@@ -344,7 +335,7 @@ pub fn handle_claude_approve_enter_worktree() -> anyhow::Result<()> {
     if approves_enter_worktree(&request)? {
         return print_allow_decision();
     }
-    Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into())
+    Err(WorktrunkError::AlreadyDisplayed.into())
 }
 
 /// Prints the `PermissionRequest` decision that allows the call.
@@ -399,8 +390,8 @@ pub(super) fn set_marker(dir: &Path, marker: Option<&str>) -> bool {
 /// older Gits Git's own default and adds no wait on top of a newer Git's.
 ///
 /// Every agent integration's marker write goes through this: Claude Code's and
-/// Antigravity's via [`set_marker`], and the Codex, OpenCode, Pi and oh-my-pi
-/// hooks via `wt config state marker set` / `clear`.
+/// Antigravity's via [`set_marker`], and the Codex, Copilot CLI, OpenCode, Pi
+/// and oh-my-pi hooks via `wt config state marker set` / `clear`.
 pub(super) fn retry_on_config_lock(
     mut write: impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
@@ -437,10 +428,8 @@ fn run_wt(cmd: Cmd) -> anyhow::Result<Vec<u8>> {
         .write_all(&output.stderr)
         .context("Failed to write wt's stderr")?;
     if !output.status.success() {
-        return Err(WorktrunkError::AlreadyDisplayed {
-            exit_code: output.status.code().unwrap_or(1),
-        }
-        .into());
+        let exit = WorktrunkError::from_child_status(&output.status, None);
+        return Err(anyhow::Error::from(exit).context(WorktrunkError::AlreadyDisplayed));
     }
     Ok(output.stdout)
 }
@@ -569,7 +558,7 @@ fn require_settings_path() -> anyhow::Result<PathBuf> {
 
 /// Bail if `claude` CLI is not available
 fn require_claude_cli() -> anyhow::Result<()> {
-    if is_claude_available() {
+    if program_installed("claude") {
         return Ok(());
     }
     bail!("claude CLI not found. Install Claude Code first: https://code.claude.com/docs/en/setup");

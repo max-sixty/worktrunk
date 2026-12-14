@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.85.1
+
+v0.85.0 was tagged but never published; this release includes its changes.
+
+### Improved
+
+- **Exit statuses**: `wt` exits with a documented status for each kind of failure: 2 for invalid input, 3 when approval is needed, 4 for a failed hook, 5 for a failed Git or forge command, 6 when another worktree holds the path. Most of these exited 1. (Breaking for scripts that test for exactly 1; a failed hook exits 4 rather than with its own status) [Docs](https://worktrunk.dev/faq/#what-exit-statuses-does-worktrunk-use) ([#5079](https://github.com/max-sixty/worktrunk/pull/5079), thanks @NathanaelRea and @BenJurewicz for [#3697](https://github.com/max-sixty/worktrunk/issues/3697))
+
+- **Signed Windows binaries**: `wt.exe` and `git-wt.exe`, from GitHub Releases and winget, are signed with SignPath Foundation's certificate and carry their product name and version. Earlier releases were unsigned or signed with a test certificate Windows doesn't trust. [Docs](https://worktrunk.dev/code-signing/) ([#5081](https://github.com/max-sixty/worktrunk/pull/5081), [#5073](https://github.com/max-sixty/worktrunk/pull/5073), thanks @bemnlam for [#3355](https://github.com/max-sixty/worktrunk/issues/3355))
+
+- **`wt step prune` follows `[remove] delete-branch`**: with the key set to `false`, prune keeps the branches of the worktrees it removes and leaves integrated branches without a worktree alone; it used to delete both. Prune also takes `wt remove`'s `--no-delete-branch`, `--delete-branch`, `--reap` and `--no-hooks`. [Docs](https://worktrunk.dev/step/#wt-step-prune) ([#5061](https://github.com/max-sixty/worktrunk/pull/5061), thanks @lenzai for [#5058](https://github.com/max-sixty/worktrunk/issues/5058))
+
+- **Interrupted Claude Code turns**: interrupting a turn moves the activity marker to 💬 rather than leaving 🤖 until the next prompt. Needs Claude Code 2.1.335. (Breaking: on Claude Code 2.1.252 and older, none of the plugin's hooks load) ([#5036](https://github.com/max-sixty/worktrunk/pull/5036))
+
+- **GitHub Copilot CLI activity tracking**: `wt config plugins copilot install` adds hooks that show Copilot CLI sessions as 🤖 and 💬 in `wt list`, as for the other agent plugins. [Docs](https://worktrunk.dev/claude-code/#copilot-cli) ([#5094](https://github.com/max-sixty/worktrunk/pull/5094), thanks @wasabihu, and @AsafMah for [#3847](https://github.com/max-sixty/worktrunk/issues/3847))
+
+- **`wt hook post-* --foreground`**: runs the user's and the project's hooks side by side, as the background run does. A failing step stops the rest of its source's steps and fails the command with status 4; it used to run every later step and exit 0. (Breaking for CI jobs whose post-hook steps fail) ([#5101](https://github.com/max-sixty/worktrunk/pull/5101), [#5104](https://github.com/max-sixty/worktrunk/pull/5104))
+
+- **`step.copy-ignored.include`**: a list of patterns that selects what `wt step copy-ignored` copies, in place of `.worktreeinclude`. Claude Code reads `.worktreeinclude` too and copies its matches in full, so large caches can go in `include` to be reflinked by Worktrunk alone. [Docs](https://worktrunk.dev/step/#wt-step-copy-ignored) ([#4918](https://github.com/max-sixty/worktrunk/pull/4918), thanks @oddur)
+
+### Fixed
+
+- **`yes` at the approval prompt**: typing `yes` rather than `y` when asked to approve project commands declined them. Both now approve. ([#5076](https://github.com/max-sixty/worktrunk/pull/5076))
+
+- **Hook and alias commands**: shell variables are highlighted where commands are shown, and concurrent output lines up when a hook's name has double-width characters, such as CJK. ([#5074](https://github.com/max-sixty/worktrunk/pull/5074), [#5067](https://github.com/max-sixty/worktrunk/pull/5067))
+
+- **`--reap` beside tmux or Zellij**: `wt remove --reap` could end a tmux or Zellij server started in the worktree, with every session in it, or an agent or script running there that called `wt` without a terminal. It now spares both. ([#5086](https://github.com/max-sixty/worktrunk/pull/5086))
+
+- **Local branches named like another ref**: `wt remove` and `wt step prune` judged an unmerged local branch named `origin/feat` by the remote branch of that name, and one named `refs/heads/feat` by the branch `feat`, and could delete it. Each is now judged by its own commits. ([#5063](https://github.com/max-sixty/worktrunk/pull/5063), [#5086](https://github.com/max-sixty/worktrunk/pull/5086))
+
+- **Commands ended by a signal `wt` didn't receive**: a hook or Git command that something like `pkill` ends with SIGINT or SIGTERM fails rather than cancelling `wt`, so `for-each` and multi-target `remove` carry on. When any signal ends `wt remove --force`'s `git status` or `git rev-parse HEAD`, it refuses rather than remove the worktree without a complete backup. ([#5085](https://github.com/max-sixty/worktrunk/pull/5085), [#5102](https://github.com/max-sixty/worktrunk/pull/5102))
+
+- **Messages in unusual setups**: without shell integration, `wt remove` and `wt merge` warn that the shell can't follow, even with the primary worktree's HEAD detached; switch hints give detached worktrees' paths; `wt config update` keeps `hostname` in a misplaced `[forge]` section; `wt config shell uninstall` counts fish when only its completion file remains; `wt remove` and `wt step prune` say when the cached default branch no longer exists, and how to reset it, rather than show Git's `Needed a single revision` or call the branch unmerged. ([#5055](https://github.com/max-sixty/worktrunk/pull/5055), [#5071](https://github.com/max-sixty/worktrunk/pull/5071), [#5038](https://github.com/max-sixty/worktrunk/pull/5038), [#5043](https://github.com/max-sixty/worktrunk/pull/5043), [#5075](https://github.com/max-sixty/worktrunk/pull/5075), [#5121](https://github.com/max-sixty/worktrunk/pull/5121))
+
+- **Fixes for unusual setups**: `wt step promote` stops rather than overwrite ignored files that `.worktreeinclude` leaves out; `wt remove` spares live fsmonitor daemons with over-long socket paths; SSH push URLs for forks omit web ports; `--help-page` and similar after `--` reach the command being run; background hooks don't overwrite their parent's `WORKTRUNK_VERBOSE=2` trace; the zsh, fish and PowerShell wrappers stop rather than run `wt` without shell integration when they can't create a temporary file; `wt step prune` no longer aborts, and `wt list` no longer reports failed tasks, on unborn worktrees in SHA-256 repositories. ([#5086](https://github.com/max-sixty/worktrunk/pull/5086), [#5042](https://github.com/max-sixty/worktrunk/pull/5042), [#5049](https://github.com/max-sixty/worktrunk/pull/5049), [#5054](https://github.com/max-sixty/worktrunk/pull/5054), [#5057](https://github.com/max-sixty/worktrunk/pull/5057), [#5109](https://github.com/max-sixty/worktrunk/pull/5109), [#5117](https://github.com/max-sixty/worktrunk/pull/5117), [#5114](https://github.com/max-sixty/worktrunk/pull/5114))
+
 ## 0.84.0
 
 ### Improved

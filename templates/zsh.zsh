@@ -24,7 +24,7 @@ if command -v {{ cmd }} >/dev/null 2>&1 || [[ -n "${WORKTRUNK_BIN:-}" ]]; then
         fi
 
         local cd_file exit_code=0
-        cd_file="$(mktemp)"
+        cd_file="$(mktemp)" || return
 
         local -a execution=("${WORKTRUNK_BIN:-{{ cmd }}}" "$@")
         if [[ "$use_source" == true ]]; then

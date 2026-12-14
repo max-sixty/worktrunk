@@ -367,7 +367,12 @@ mod tests {
         let cause = error.root_cause().downcast_ref::<std::io::Error>().unwrap();
         assert_eq!(cause.kind(), std::io::ErrorKind::NotFound);
         assert_eq!(cause.raw_os_error(), Some(2));
-        assert_eq!(error.exit_code(), None);
+        // A spawn failure has no child status.
+        assert!(
+            error
+                .downcast_ref::<worktrunk::git::WorktrunkError>()
+                .is_none()
+        );
         let detail = error.display_message();
         assert!(detail.contains(&worktrunk::path::format_path_for_display(&missing)));
         assert_eq!(detail.matches(&cause.to_string()).count(), 1, "{detail}");
@@ -391,11 +396,6 @@ mod tests {
             assert_eq!(signal, Some(sig), "signal field for {sig}");
             assert_eq!(code, expected_code, "exit code for {sig}");
             assert_eq!(message, expected_msg, "message for {sig}");
-            assert_eq!(
-                err.interrupt_signal(),
-                matches!(sig, 2 | 15).then_some(sig),
-                "interrupt_signal for {sig}"
-            );
         }
     }
 
@@ -408,7 +408,5 @@ mod tests {
         assert_eq!(signal, None);
         assert_eq!(code, 2);
         assert_eq!(message, "pre-merge user:my-step failed: exit code 2");
-        // Non-signal errors must NOT trip the interrupt abort path.
-        assert_eq!(err.interrupt_signal(), None);
     }
 }

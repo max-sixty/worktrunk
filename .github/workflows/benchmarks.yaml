@@ -51,6 +51,7 @@ jobs:
     - name: Install shells and jq
       # Bounded like .github/actions/tend-setup's copy.
       run: |
+        sudo find /etc/apt/sources.list.d -type f ! -name ubuntu.sources -delete
         sudo timeout -k 30 300 apt-get update
         sudo timeout -k 30 300 apt-get install -y zsh fish jq
 

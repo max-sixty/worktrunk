@@ -59,8 +59,8 @@ use worktrunk::trace::Span;
 
 use crate::commands::command_approval::approve_alias_commands;
 use crate::commands::command_executor::{
-    CommandContext, FailureStrategy, PipelineKind, PreparedCommand, build_hook_context,
-    execute_pipeline_foreground, map_config_steps,
+    CommandContext, PipelineKind, PreparedCommand, build_hook_context, execute_pipeline_foreground,
+    map_config_steps,
 };
 use crate::commands::hook_announcement::{
     SourcedStep, format_pipeline_summary_from_names, step_names_from_config,
@@ -639,7 +639,9 @@ fn alias_needs_repo_error(name: &str, err: anyhow::Error) -> anyhow::Result<Opti
             "Run wt inside a repository, or to target one, run <underline>{targeted}</>"
         ))
     );
-    Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into())
+    // Exit 128 doesn't say whether the repository is missing or unreadable, so
+    // the failure stays unclassified.
+    Err(WorktrunkError::AlreadyDisplayed.into())
 }
 
 /// Execute the alias body for `opts.name`. Caller must have already verified
@@ -747,7 +749,7 @@ fn run_alias(
         )
     };
 
-    execute_pipeline_foreground(&foreground_steps, repo, &wt_path, FailureStrategy::FailFast)
+    execute_pipeline_foreground(&foreground_steps, repo, &wt_path)
 }
 
 /// Which help page is being augmented. Controls the "shadowed by built-in"

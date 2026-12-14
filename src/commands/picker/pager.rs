@@ -132,7 +132,7 @@ fn pager_output(child: &SharedChild, deadline: Instant) -> std::io::Result<Vec<u
     let stdout = child
         .take_stdout()
         .ok_or_else(|| std::io::Error::other("Pager stdout was not captured"))?;
-    let mut reader = worktrunk::shell_exec::pipe::PipeReader::new(stdout, Some(deadline), None)?;
+    let mut reader = worktrunk::shell_exec::pipe::PipeReader::new(stdout, Some(deadline))?;
     let mut output = Vec::new();
     reader.read_to_end(&mut output)?;
     let status = worktrunk::shell_exec::wait_shared_child(child, Some(deadline))?;

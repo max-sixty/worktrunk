@@ -626,14 +626,26 @@ impl<'a> WorkingTree<'a> {
     /// surface stale in template variables (`{{ commit }}`) for hooks that
     /// fire after the move. The fork is cheap (~5 ms) and only fires on the
     /// few paths that need a HEAD SHA. A detached HEAD resolves to its
-    /// SHA; any `rev-parse` failure, an unborn branch included, maps to `None`,
-    /// so this never returns `Err`.
+    /// SHA. `--quiet` exits 1 only when HEAD names no commit; any other
+    /// failure, such as a killed `git`, is an error rather than evidence of
+    /// an unborn branch, since a caller like [`Self::create_removal_backup`]
+    /// would otherwise drop the branch tip.
     pub fn head_sha(&self) -> anyhow::Result<Option<String>> {
-        Ok(self
-            .run_command(&["rev-parse", "--verify", "--end-of-options", "HEAD"])
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty()))
+        const ARGS: [&str; 5] = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            "HEAD",
+        ];
+        let output = self.run_command_output(&ARGS)?;
+        match output.status.code() {
+            Some(0) => Ok(Some(
+                String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            )),
+            Some(1) => Ok(None),
+            _ => Err(CommandError::from_failed_output("git", &ARGS, &output).into()),
+        }
     }
 
     /// The tree-ish the index is compared against for staged changes: HEAD,

@@ -20,13 +20,13 @@ use worktrunk::git::{ErrorExt, Repository, WorktrunkError};
 use worktrunk::path::{format_path_for_display, to_posix_path};
 use worktrunk::shell_exec::ShellEscapeMode;
 use worktrunk::styling::{
-    eprintln, error_message, format_bash_with_gutter, format_with_gutter, info_message,
-    progress_message, verbosity,
+    eprintln, format_bash_with_gutter, format_with_gutter, info_message, progress_message,
+    verbosity,
 };
 use worktrunk::trace::Span;
 
 use super::format_command_label;
-use crate::output::concurrent::{ConcurrentCommand, run_concurrent_commands};
+use crate::output::concurrent::{ConcurrentCommand, render_prefixes, run_concurrent_commands};
 use crate::output::{DirectivePassthrough, execute_shell_command};
 use worktrunk::config::HookSource;
 
@@ -76,17 +76,16 @@ impl PreparedStep {
     }
 }
 
-/// Wraps a command failure (FailFast path) into the final error.
+/// Wraps a command failure into the final error.
 ///
 /// Receives the failing command and its original error, retaining typed status
 /// and the source of spawn failures. Signal-derived errors bypass this
 /// wrapper and short-circuit to `Interrupted` — see
-/// [`handle_command_error`] for the rationale.
+/// [`command_error`] for the rationale.
 ///
-/// The wrapper is invoked on the calling thread after concurrent children
-/// have joined (`run_concurrent_group` folds outcomes serially), so no
-/// `Send + Sync` bounds are required.
-pub type ErrorWrapper = Box<dyn Fn(&PreparedCommand, anyhow::Error) -> anyhow::Error>;
+/// `Send + Sync` so a pipeline can run on its own thread while another runs
+/// alongside it (`run_post_hooks_foreground`).
+pub type ErrorWrapper = Box<dyn Fn(&PreparedCommand, anyhow::Error) -> anyhow::Error + Send + Sync>;
 
 /// What kind of pipeline a sourced step belongs to.
 ///
@@ -165,19 +164,13 @@ pub struct ForegroundStep {
     /// passthrough this field used to select is gone (#3977); the shape stays
     /// per-step because that is where the pipeline builds it.
     pub directives: DirectivePassthrough,
-}
-
-/// Controls how foreground execution responds to command failures.
-///
-/// Only [`execute_pipeline_foreground`] reads this. `post-*` hooks default to
-/// the background pipeline in [`mod@super::run_pipeline`], which takes no
-/// failure strategy. A step that exits non-zero there stops the steps after it.
-#[derive(Clone, Copy)]
-pub enum FailureStrategy {
-    /// Stop on first failure and surface the error to the caller.
-    FailFast,
-    /// Log warnings and continue executing remaining commands.
-    Warn,
+    /// Line prefixes for the step's commands, one per command, when the
+    /// pipeline's output shares the terminal with another pipeline running at
+    /// the same time. Every command, a single one included, then runs through
+    /// the prefixed-line executor: each line of its output starts with its
+    /// prefix, and it reads empty stdin. `None` gives a single command the
+    /// terminal.
+    pub prefixes: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -466,9 +459,16 @@ pub fn expand_shell_template(
 /// Resolve the shell string to execute for a prepared command.
 ///
 /// Templates render at execution time against the frozen `context`, so they
-/// see fresh git-config state (`vars.*` set by earlier steps).
-fn resolve_command_str(cmd: &PreparedCommand, repo: &Repository) -> Result<String> {
+/// see fresh git-config state (`vars.*` set by earlier steps). A template that
+/// fails to render fails the command, through `error_wrapper`.
+fn resolve_command_str(
+    cmd: &PreparedCommand,
+    repo: &Repository,
+    error_wrapper: &ErrorWrapper,
+) -> Result<String> {
+    let _span = Span::new(format!("template_render:{}", cmd.label));
     expand_shell_template(&cmd.template, &cmd.context, repo, &cmd.template_name)
+        .map_err(|err| command_error(err, cmd, error_wrapper))
 }
 
 /// Render a template for dry-run / preview display.
@@ -497,10 +497,12 @@ pub fn render_template_preview(
 ///
 /// This is the canonical foreground execution path for both hooks and aliases.
 /// Handles serial/concurrent step execution, per-command announcement,
-/// execution-time template rendering, and policy-driven error handling.
+/// execution-time template rendering, and error wrapping. The first failure
+/// stops the pipeline.
 ///
 /// `Single` steps run one at a time; `Concurrent` steps run all their
-/// commands in parallel via the prefixed-line executor.
+/// commands in parallel via the prefixed-line executor, which a `Single` step
+/// with [`ForegroundStep::prefixes`] also runs through.
 ///
 /// A terminal Ctrl-C wt receives during a step stops the pipeline. An alias is
 /// the whole command, so its last `Single` step with inherited input is the
@@ -509,11 +511,10 @@ pub fn execute_pipeline_foreground(
     steps: &[ForegroundStep],
     repo: &Repository,
     wt_path: &Path,
-    failure_strategy: FailureStrategy,
 ) -> anyhow::Result<()> {
     for (index, fg_step) in steps.iter().enumerate() {
         match &fg_step.step {
-            PreparedStep::Single(cmd) => {
+            PreparedStep::Single(cmd) if fg_step.prefixes.is_none() => {
                 let stdin = match fg_step.stdin {
                     ForegroundStdin::Inherit
                         if index + 1 == steps.len() && !fg_step.announce.is_hook() =>
@@ -522,63 +523,56 @@ pub fn execute_pipeline_foreground(
                     }
                     stdin => stdin,
                 };
-                run_one_command(cmd, fg_step, stdin, repo, wt_path, failure_strategy)?;
+                run_one_command(cmd, fg_step, stdin, repo, wt_path)?;
             }
-            PreparedStep::Concurrent(cmds) => {
-                run_concurrent_group(cmds, fg_step, repo, wt_path, failure_strategy)?;
-            }
+            step => run_concurrent_group(step.commands(), fg_step, repo, wt_path)?,
         }
     }
     Ok(())
 }
 
-/// Run every command in a concurrent group via the prefixed-line executor.
+/// Run every command in a step via the prefixed-line executor.
 ///
 /// Expands all templates sequentially before spawning any thread (template
 /// expansion reads git config; racing on reads would produce inconsistent
 /// state), announces each command (per the step's `PipelineKind` — hooks
 /// render per-command announcements, aliases only announce the outer group),
-/// skips failed expansions under `Warn` (or aborts before spawning under
-/// `FailFast`), then dispatches to `run_concurrent_commands` which streams each
-/// child's output prefixed by its label and waits for all to complete before
-/// folding outcomes.
+/// aborts before spawning if one fails to expand, then dispatches to
+/// `run_concurrent_commands` which streams each child's output prefixed by its
+/// label and waits for all to complete before folding outcomes. The prefixes
+/// are the step's own ([`ForegroundStep::prefixes`]), or else the commands'
+/// names, aligned within the group.
 fn run_concurrent_group(
     cmds: &[PreparedCommand],
     fg_step: &ForegroundStep,
     repo: &Repository,
     wt_path: &Path,
-    failure_strategy: FailureStrategy,
 ) -> anyhow::Result<()> {
     let directives = &fg_step.directives;
 
     let mut admitted = Vec::new();
     for cmd in cmds {
-        let expanded = {
-            let _span = Span::new(format!("template_render:{}", cmd.label));
-            resolve_command_str(cmd, repo)
-        };
-        match expanded {
-            Ok(command_str) => admitted.push((cmd, command_str)),
-            Err(err) => {
-                handle_command_error(err, cmd, &fg_step.error_wrapper, failure_strategy)?;
-            }
-        }
+        admitted.push((cmd, resolve_command_str(cmd, repo, &fg_step.error_wrapper)?));
     }
 
     for (cmd, command_str) in &admitted {
         announce_command(cmd, &fg_step.announce, fg_step.source, command_str);
     }
 
-    // Both alias tables and hook tables produce named commands (TOML keys
-    // become `name`), so `cmd.name` is always `Some` here.
-    let labels: Vec<&str> = admitted
-        .iter()
-        .map(|(cmd, _)| {
-            cmd.name
-                .as_deref()
-                .expect("concurrent group commands are always named")
-        })
-        .collect();
+    // Both alias tables and hook tables name each command of a group (TOML
+    // keys become `name`).
+    let rendered;
+    let prefixes = match &fg_step.prefixes {
+        Some(prefixes) => prefixes,
+        None => {
+            rendered = render_prefixes(
+                admitted
+                    .iter()
+                    .map(|(cmd, _)| cmd.name.as_deref().unwrap_or(&cmd.label)),
+            );
+            &rendered
+        }
+    };
 
     let log_labels: Vec<Option<String>> = admitted
         .iter()
@@ -588,7 +582,7 @@ fn run_concurrent_group(
     let scrub_git_discovery = fg_step.announce.is_hook();
     let specs: Vec<ConcurrentCommand<'_>> = (0..admitted.len())
         .map(|i| ConcurrentCommand {
-            label: labels[i],
+            prefix: &prefixes[i],
             expanded: &admitted[i].1,
             working_dir: wt_path,
             log_label: log_labels[i].as_deref(),
@@ -599,22 +593,24 @@ fn run_concurrent_group(
 
     let outcomes = run_concurrent_commands(&specs)?;
 
-    let mut first_failure: Option<anyhow::Error> = None;
-    for (outcome, (cmd, _)) in outcomes.into_iter().zip(&admitted) {
-        let Err(err) = outcome else { continue };
-        match handle_command_error(err, cmd, &fg_step.error_wrapper, failure_strategy) {
-            Ok(()) => {}
-            Err(e) => {
-                if first_failure.is_none() {
-                    first_failure = Some(e);
-                }
-            }
-        }
+    // `run_concurrent_commands` returns a signal wt received as its own error,
+    // so each failure here is a child's own. The commands ran concurrently, so
+    // their failures have no order. Report all but the first here; the first
+    // is the group's error, whose status the command exits with and which
+    // carries any hint.
+    let mut errors = outcomes
+        .into_iter()
+        .zip(&admitted)
+        .filter_map(|(outcome, (cmd, _))| {
+            outcome.err().map(|err| (fg_step.error_wrapper)(cmd, err))
+        });
+    let Some(first) = errors.next() else {
+        return Ok(());
+    };
+    for error in errors {
+        crate::print_command_error(&error);
     }
-    match first_failure {
-        Some(err) => Err(err),
-        None => Ok(()),
-    }
+    Err(first)
 }
 
 /// Execute a single prepared command: expand, announce, run, handle errors.
@@ -624,20 +620,10 @@ fn run_one_command(
     stdin: ForegroundStdin,
     repo: &Repository,
     wt_path: &Path,
-    failure_strategy: FailureStrategy,
 ) -> anyhow::Result<()> {
     let directives = &fg_step.directives;
 
-    let command_str = {
-        let _span = Span::new(format!("template_render:{}", cmd.label));
-        resolve_command_str(cmd, repo)
-    };
-    let command_str = match command_str {
-        Ok(command_str) => command_str,
-        Err(err) => {
-            return handle_command_error(err, cmd, &fg_step.error_wrapper, failure_strategy);
-        }
-    };
+    let command_str = resolve_command_str(cmd, repo, &fg_step.error_wrapper)?;
     announce_command(cmd, &fg_step.announce, fg_step.source, &command_str);
 
     let log_label = fg_step.announce.log_label(cmd);
@@ -651,10 +637,7 @@ fn run_one_command(
         fg_step.announce.is_hook(),
     );
 
-    match result {
-        Ok(()) => Ok(()),
-        Err(err) => handle_command_error(err, cmd, &fg_step.error_wrapper, failure_strategy),
-    }
+    result.map_err(|err| command_error(err, cmd, &fg_step.error_wrapper))
 }
 
 /// Announce a command before execution, formatted per the step's pipeline kind.
@@ -688,23 +671,29 @@ fn announce_command(
         }
         None => full_label,
     };
-    if verbosity() >= 1 {
-        let vars = format_hook_variables(*hook_type, &cmd.context);
-        eprintln!(
-            "{}",
-            info_message(cformat!("<bold>{hook_type}</> template variables:"))
-        );
-        eprintln!("{}", format_with_gutter(&vars, None));
-    }
-    eprintln!("{}", progress_message(message));
-    eprintln!("{}", format_bash_with_gutter(command_str));
+    let vars = if verbosity() >= 1 {
+        format!(
+            "{}\n{}\n",
+            info_message(cformat!("<bold>{hook_type}</> template variables:")),
+            format_with_gutter(&format_hook_variables(*hook_type, &cmd.context), None)
+        )
+    } else {
+        String::new()
+    };
+    // One write keeps the announcement whole while another pipeline prints
+    // alongside this one: anstream holds the stderr lock for the whole line.
+    eprintln!(
+        "{vars}{}\n{}",
+        progress_message(message),
+        format_bash_with_gutter(command_str)
+    );
 }
 
 /// Build the standard `ErrorWrapper` for hook steps.
 ///
 /// Retains expansion diagnostics; wraps execution failures in
 /// `WorktrunkError::HookCommandFailed`. Signal errors short-circuit upstream
-/// (see [`handle_command_error`]).
+/// (see [`command_error`]).
 pub fn hook_error_wrapper(
     hook_type: HookType,
     source: HookSource,
@@ -728,32 +717,27 @@ pub fn hook_error_wrapper(
 
 /// Build the standard `ErrorWrapper` for alias steps.
 ///
-/// Children that exit with a code surface as `AlreadyDisplayed` so `wt`
+/// Children that exit with a code surface under `AlreadyDisplayed` so `wt`
 /// propagates the alias's exit status; the child reported its own failure.
-/// A child killed by any other signal than INT/TERM (those short-circuit in
-/// [`handle_command_error`]) surfaces as `Interrupted`, which renders
-/// `Killed by signal N` as a custom subcommand does: `wt` exits with
-/// `128 + N` rather than dying by the signal, so no shell reports it.
+/// A child that a signal ended surfaces as `Interrupted`, as a custom
+/// subcommand does, so `wt` exits `128 + signal` and, for SIGINT or SIGTERM,
+/// dies by that signal.
 /// Anything else (template errors, spawn failures) is wrapped with the alias
 /// and configured member names.
 pub fn alias_error_wrapper(alias_name: String) -> ErrorWrapper {
     Box::new(move |cmd, error| {
-        if let Some(WorktrunkError::ChildProcessExited {
-            physical_signal: Some(signal),
-            ..
-        }) = error
+        match error
             .chain()
             .find_map(|cause| cause.downcast_ref::<WorktrunkError>())
         {
-            return WorktrunkError::Interrupted {
-                signal: *signal,
-                hint: None,
-            }
-            .into();
-        }
-        match error.exit_code() {
-            Some(code) => WorktrunkError::AlreadyDisplayed { exit_code: code }.into(),
-            None => error.context(match &cmd.name {
+            Some(WorktrunkError::ChildProcessExited {
+                physical_signal: Some(signal),
+                ..
+            }) => WorktrunkError::Interrupted { signal: *signal }.into(),
+            Some(
+                WorktrunkError::ChildProcessExited { .. } | WorktrunkError::Interrupted { .. },
+            ) => error.context(WorktrunkError::AlreadyDisplayed),
+            _ => error.context(match &cmd.name {
                 Some(name) => format!("Failed to run alias '{alias_name}' command '{name}'"),
                 None => format!("Failed to run alias '{alias_name}'"),
             }),
@@ -761,33 +745,20 @@ pub fn alias_error_wrapper(alias_name: String) -> ErrorWrapper {
     })
 }
 
-/// Handle a command execution error via the step's `ErrorWrapper`.
+/// The error a failed command ends its pipeline with, via the step's
+/// `ErrorWrapper`.
 ///
-/// Signal-derived child exits bypass the wrapper and `failure_strategy`:
-/// the error is returned as `Interrupted` (exiting `128 + signal`) so the
-/// enclosing loop aborts. This enforces the project-wide Ctrl-C cancellation
-/// policy — see the "Signal Handling" section of the root `AGENTS.md` for
-/// the rationale.
-fn handle_command_error(
+/// A signal wt received while the command ran bypasses the wrapper: the error
+/// is returned as `Interrupted` (exiting `128 + signal`) so every enclosing
+/// loop aborts. See "Signal Handling" in the root `AGENTS.md`.
+fn command_error(
     err: anyhow::Error,
     cmd: &PreparedCommand,
     error_wrapper: &ErrorWrapper,
-    failure_strategy: FailureStrategy,
-) -> anyhow::Result<()> {
-    if let Some(signal) = err.interrupt_signal() {
-        return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
-    }
-
-    match failure_strategy {
-        FailureStrategy::FailFast => Err(error_wrapper(cmd, err)),
-        FailureStrategy::Warn => {
-            let error = error_wrapper(cmd, err);
-            let rendered = error
-                .render_diagnostic()
-                .unwrap_or_else(|| error_message(error.to_string()).to_string());
-            eprintln!("{rendered}");
-            Ok(())
-        }
+) -> anyhow::Error {
+    match err.interrupt_signal() {
+        Some(signal) => WorktrunkError::Interrupted { signal }.into(),
+        None => error_wrapper(cmd, err),
     }
 }
 
@@ -933,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn test_handle_command_error_hook_failfast_child_process_exited() {
+    fn test_command_error_hook_child_process_exited() {
         let err: anyhow::Error = WorktrunkError::ChildProcessExited {
             cancellation: None,
             code: 42,
@@ -942,28 +913,15 @@ mod tests {
         .into();
         let cmd = make_cmd(Some("lint"));
         let wrapper = hook_error_wrapper(HookType::PreMerge, HookSource::User, false);
-        let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::FailFast);
-        let err = result.unwrap_err();
+        let err = command_error(err, &cmd, &wrapper);
         let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
         assert!(matches!(wt_err, WorktrunkError::HookCommandFailed { .. }));
-        assert_eq!(err.exit_code(), Some(42));
+        // A failed hook exits 4 whatever status the hook exited with.
+        assert_eq!(err.exit_status(), 4);
     }
 
     #[test]
-    fn test_handle_command_error_hook_failfast_non_child_worktrunk_error() {
-        // WorktrunkError that isn't ChildProcessExited
-        let err: anyhow::Error = WorktrunkError::CommandNotApproved.into();
-        let cmd = make_cmd(Some("build"));
-        let wrapper = hook_error_wrapper(HookType::PreMerge, HookSource::User, false);
-        let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::FailFast);
-        let err = result.unwrap_err();
-        let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
-        assert!(matches!(wt_err, WorktrunkError::HookCommandFailed { .. }));
-        assert_eq!(err.exit_code(), None);
-    }
-
-    #[test]
-    fn test_hook_spawn_failure_retains_io_error_and_has_no_child_exit_code() {
+    fn test_hook_spawn_failure_retains_io_error_and_exits_as_a_hook_failure() {
         let missing = worktrunk::testing::tempdir()
             .unwrap()
             .path()
@@ -974,14 +932,12 @@ mod tests {
             .run()
             .unwrap_err();
         let cmd = make_cmd(Some("check"));
-        let error = handle_command_error(
+        let error = command_error(
             error.into(),
             &cmd,
             &hook_error_wrapper(HookType::PreMerge, HookSource::User, false),
-            FailureStrategy::FailFast,
-        )
-        .unwrap_err();
-        assert_eq!(error.exit_code(), None);
+        );
+        assert_eq!(error.exit_status(), 4);
         assert_eq!(error.to_string(), "pre-merge user:check failed");
         let detail = format!("{error:#}");
         assert!(detail.contains("Failed to execute"));
@@ -1001,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn test_handle_command_error_alias_failfast_child_process_exited() {
+    fn test_command_error_alias_child_process_exited() {
         let err: anyhow::Error = WorktrunkError::ChildProcessExited {
             cancellation: None,
             code: 1,
@@ -1010,69 +966,36 @@ mod tests {
         .into();
         let cmd = make_cmd(None);
         let wrapper = alias_error_wrapper("deploy".into());
-        let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::FailFast);
-        let err = result.unwrap_err();
+        let err = command_error(err, &cmd, &wrapper);
         let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
-        assert!(matches!(
-            wt_err,
-            WorktrunkError::AlreadyDisplayed { exit_code: 1 }
-        ));
+        assert!(matches!(wt_err, WorktrunkError::AlreadyDisplayed));
     }
 
     #[test]
-    fn test_handle_command_error_alias_failfast_other_error() {
+    fn test_command_error_alias_other_error() {
         let err = anyhow::anyhow!("template error");
         let cmd = make_cmd(None);
         let wrapper = alias_error_wrapper("deploy".into());
-        let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::FailFast);
-        let error = result.unwrap_err();
+        let error = command_error(err, &cmd, &wrapper);
         assert_eq!(error.to_string(), "Failed to run alias 'deploy'");
         assert_eq!(error.root_cause().to_string(), "template error");
     }
 
     #[test]
-    fn test_handle_command_error_warn_continues() {
+    fn test_command_error_signal_wt_received_interrupts() {
         let err: anyhow::Error = WorktrunkError::ChildProcessExited {
-            cancellation: None,
-            code: 1,
+            cancellation: Some(15),
+            code: 0,
             physical_signal: None,
-        }
-        .into();
-        let cmd = make_cmd(Some("lint"));
-        let wrapper = hook_error_wrapper(HookType::PostCreate, HookSource::User, false);
-        let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::Warn);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_handle_command_error_warn_signal_aborts() {
-        let err: anyhow::Error = WorktrunkError::ChildProcessExited {
-            cancellation: None,
-            code: 143,
-            physical_signal: Some(15),
         }
         .into();
         let cmd = make_cmd(Some("cleanup"));
         let wrapper = hook_error_wrapper(HookType::PostCreate, HookSource::User, false);
-        let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::Warn);
-        let err = result.unwrap_err();
-        let wt_err = err.downcast_ref::<WorktrunkError>().unwrap();
+        let err = command_error(err, &cmd, &wrapper);
+        let wt_err = err.downcast_ref::<WorktrunkError>();
         assert!(matches!(
             wt_err,
-            WorktrunkError::Interrupted {
-                signal: 15,
-                hint: None
-            }
+            Some(WorktrunkError::Interrupted { signal: 15 })
         ));
-    }
-
-    #[test]
-    fn test_handle_command_error_warn_unnamed() {
-        // Covers the `cmd.name = None` branch of the Warn arm.
-        let err = anyhow::anyhow!("unexpected failure");
-        let cmd = make_cmd(None);
-        let wrapper = hook_error_wrapper(HookType::PostCreate, HookSource::User, false);
-        let result = handle_command_error(err, &cmd, &wrapper, FailureStrategy::Warn);
-        assert!(result.is_ok());
     }
 }

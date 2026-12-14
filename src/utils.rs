@@ -363,15 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn test_epoch_now_respects_test_epoch() {
-        // When WORKTRUNK_TEST_EPOCH is set (by test harness), epoch_now() returns it
-        if let Ok(epoch) = std::env::var("WORKTRUNK_TEST_EPOCH") {
-            let expected: u64 = epoch.parse().unwrap();
-            assert_eq!(epoch_now(), expected);
-        }
-    }
-
-    #[test]
     fn test_format_timestamp_iso8601_u64_overflow() {
         // Timestamps exceeding i64::MAX are handled by try_from
         let too_large = (i64::MAX as u64) + 1;

@@ -21,6 +21,7 @@ pub mod config_show_theme;
 pub mod config_state;
 pub mod config_update_pty;
 pub mod configure_shell;
+pub mod copilot_hook;
 pub mod custom;
 pub mod default_branch;
 pub mod diagnostic;

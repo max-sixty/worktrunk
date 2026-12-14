@@ -6,6 +6,7 @@ mod alias;
 mod antigravity;
 mod approvals;
 mod codex;
+mod copilot;
 mod create;
 mod hints;
 mod omp;
@@ -23,6 +24,7 @@ pub use antigravity::{
 };
 pub use approvals::{add_approvals, clear_approvals, list_approvals};
 pub use codex::{handle_codex_install, handle_codex_uninstall};
+pub use copilot::{handle_copilot_install, handle_copilot_uninstall};
 pub use create::handle_config_create;
 pub use hints::{handle_hints_clear, handle_hints_get};
 pub use omp::{handle_omp_install, handle_omp_uninstall};

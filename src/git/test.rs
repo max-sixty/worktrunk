@@ -64,11 +64,17 @@ fn test_parse_worktree_list_error_cases(#[case] input: &str, #[case] expected_me
 #[case::empty_output("", Err(Some("symbolic ref")))]
 #[case::missing_prefix("refs/heads/main\tHEAD\n", Err(None))]
 #[case::missing_tab("ref: refs/heads/main", Err(None))]
+#[case::space_not_tab("ref: refs/heads/main HEAD\n", Err(None))]
 #[case::multiple_matches(
     "ref: refs/heads/main\tHEAD\nref: refs/heads/develop\tHEAD\n",
     Ok("main")
 )]
 #[case::missing_refs_heads_prefix("ref: main\tHEAD\n", Err(None))]
+#[case::with_sha_line(
+    "ref: refs/heads/main\tHEAD\n85a1ce7c7182540f9c02453441cb3e8bf0ced214\tHEAD\n",
+    Ok("main")
+)]
+#[case::sha_only("85a1ce7c7182540f9c02453441cb3e8bf0ced214\tHEAD\n", Err(None))]
 fn test_parse_remote_default_branch(
     #[case] input: &str,
     #[case] expected: Result<&str, Option<&str>>,
@@ -101,6 +107,14 @@ fn test_parse_local_default_branch_normal() {
         DefaultBranchName::from_local("origin", "origin/main").map(DefaultBranchName::into_string);
 
     assert!(result.is_ok());
+    assert_eq!(result.unwrap(), "main");
+}
+
+#[test]
+fn test_parse_local_default_branch_custom_remote() {
+    let result = DefaultBranchName::from_local("upstream", "upstream/main\n")
+        .map(DefaultBranchName::into_string);
+
     assert_eq!(result.unwrap(), "main");
 }
 

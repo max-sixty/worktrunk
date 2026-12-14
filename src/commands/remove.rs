@@ -14,7 +14,8 @@ use anyhow::Context;
 use worktrunk::HookType;
 use worktrunk::config::UserConfig;
 use worktrunk::git::{
-    BranchDeletionMode, ErrorExt, GitError, Repository, ResolvedWorktree, WorktrunkError,
+    BranchDeletionMode, ErrorCategory, ErrorExt, GitError, Repository, ResolvedWorktree,
+    WorktrunkError,
 };
 use worktrunk::styling::{eprintln, info_message};
 
@@ -133,6 +134,7 @@ fn detached_worktree_for<'a>(
 /// Errors are collected (not fatal) to support partial success.
 fn validate_remove_targets(
     repo: &Repository,
+    current_worktree: &Path,
     config: &UserConfig,
     branches: Vec<String>,
     keep_branch: bool,
@@ -144,14 +146,6 @@ fn validate_remove_targets(
         branch_only: Vec::new(),
         current: None,
         errors: Vec::new(),
-    };
-
-    let current_worktree = match repo.current_worktree().root() {
-        Ok(path) => dunce::canonicalize(&path).unwrap_or(path),
-        Err(e) => {
-            plans.record_error(e);
-            return plans;
-        }
     };
 
     // Dedupe inputs to avoid redundant planning/execution
@@ -224,7 +218,7 @@ fn validate_remove_targets(
             target,
             deletion_mode,
             force,
-            &current_worktree,
+            current_worktree,
             worktrees,
             snapshot.as_ref(),
         ) {
@@ -360,7 +354,9 @@ pub(crate) fn maybe_reap_result(result: &RemovalPlan, reap_enabled: bool) {
 pub(crate) fn reject_reap_off_unix(reap: bool) -> anyhow::Result<()> {
     #[cfg(not(unix))]
     if reap {
-        return Err(anyhow::anyhow!("--reap is not supported on Windows"));
+        return Err(ErrorCategory::InvalidInput
+            .error("--reap is not supported on Windows")
+            .into());
     }
     #[cfg(unix)]
     let _ = reap;
@@ -406,10 +402,7 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         } else {
             "Cannot use --force-delete with [remove] delete-branch = false; use --delete-branch to override it"
         };
-        return Err(worktrunk::git::GitError::Other {
-            message: message.into(),
-        }
-        .into());
+        return Err(ErrorCategory::InvalidInput.error(message).into());
     }
 
     reject_reap_off_unix(args.removal.reap)?;
@@ -466,8 +459,10 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
     };
 
     // Validate ALL first, then approve, then execute
-    let plans = validate_remove_targets(
+    let current_worktree = repo.current_worktree().root()?;
+    let mut plans = validate_remove_targets(
         &repo,
+        &dunce::canonicalize(&current_worktree).unwrap_or(current_worktree),
         &config,
         branches,
         !delete_branch,
@@ -475,9 +470,8 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         args.force,
     );
 
-    let mut failed = !plans.errors.is_empty();
     if !plans.has_valid_plans() {
-        return Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into());
+        return Err(WorktrunkError::already_displayed(plans.errors));
     }
 
     // Early exit for benchmarking time-to-first-output
@@ -539,7 +533,7 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
                 break;
             }
             crate::print_command_error(&error);
-            failed = true;
+            plans.errors.push(error);
         }
     }
 
@@ -555,8 +549,8 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
     // it never delays the user-visible progress/success messages.
     super::process::run_internal_sweep(&repo);
 
-    if failed {
-        return Err(WorktrunkError::AlreadyDisplayed { exit_code: 1 }.into());
+    if !plans.errors.is_empty() {
+        return Err(WorktrunkError::already_displayed(plans.errors));
     }
 
     Ok(())
@@ -575,6 +569,7 @@ mod tests {
 
         let plans = validate_remove_targets(
             &repo,
+            test.root_path(),
             &UserConfig::default(),
             vec![
                 "feature".to_string(),
@@ -605,6 +600,7 @@ mod tests {
 
         let plans = validate_remove_targets(
             &repo,
+            test.root_path(),
             &UserConfig::default(),
             vec!["missing-worktree".to_string(), "branch-only".to_string()],
             false,

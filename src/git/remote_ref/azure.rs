@@ -1,14 +1,15 @@
 //! Azure DevOps PR backend using the `az` CLI. Requires the `azure-devops`
 //! extension (`az extension add --name azure-devops`).
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use serde::Deserialize;
 
 use super::{CliApiRequest, PlatformData, RemoteRefInfo, cli_api_error};
 use crate::git::canonical_url_path_segment;
 use crate::git::ci_platform::host_is_within;
 use crate::git::url::GitRemoteUrl;
-use crate::git::{ForgeKind, Repository};
+
+use crate::git::{ErrorCategory, ForgeKind, Repository};
 use crate::shell_exec::Cmd;
 
 /// Whether `az` is logged in.
@@ -257,7 +258,9 @@ pub(super) fn fetch_pr_info(pr_number: u32, repo: &Repository) -> anyhow::Result
         // answers it in JSON. Asking it here, on the failure path only, keeps
         // the install command out of the happy path's cost.
         if !azure_devops_extension_installed(repo_root) {
-            bail!("azure-devops extension not installed; run az extension add --name azure-devops");
+            return Err(ErrorCategory::ExternalFailed.error(
+                "azure-devops extension not installed; run az extension add --name azure-devops",
+            ).into());
         }
         // Everything else `az` reports is prose on stderr — no exit code, no
         // JSON error channel. Rather than guess at the cause from English
@@ -273,11 +276,11 @@ pub(super) fn fetch_pr_info(pr_number: u32, repo: &Repository) -> anyhow::Result
     }
 
     let response: AzPrResponse = serde_json::from_slice(&output.stdout).with_context(|| {
-        format!(
+        ErrorCategory::ExternalFailed.error(format!(
             "Failed to parse Azure DevOps API response for PR #{}. \
-             This may indicate an az CLI version issue.",
+                 This may indicate an az CLI version issue.",
             pr_number
-        )
+        ))
     })?;
 
     // Strip refs/heads/ prefix from branch names
@@ -291,10 +294,12 @@ pub(super) fn fetch_pr_info(pr_number: u32, repo: &Repository) -> anyhow::Result
     // backends — so an empty or `refs/heads/`-only sourceRefName produces a
     // clear diagnostic rather than confusing downstream git/path errors.
     if source_branch.is_empty() {
-        bail!(
-            "Azure DevOps PR #{} has empty branch name; the PR may be in an invalid state",
-            pr_number
-        );
+        return Err(ErrorCategory::InvalidInput
+            .error(format!(
+                "Azure DevOps PR #{} has empty branch name; the PR may be in an invalid state",
+                pr_number
+            ))
+            .into());
     }
 
     let is_cross_repo = response.fork_source.is_some();
@@ -315,12 +320,12 @@ pub(super) fn fetch_pr_info(pr_number: u32, repo: &Repository) -> anyhow::Result
     // in a hard-to-debug way.
     let (host, organization) = parse_web_url(response.repository.web_url.as_deref())
         .or_else(|| target.clone())
-        .with_context(|| {
-            format!(
+        .ok_or_else(|| {
+            ErrorCategory::ExternalFailed.error(format!(
                 "Could not determine Azure DevOps org/host for PR #{}: \
                  response had no web_url and no local Azure remote is configured.",
                 pr_number
-            )
+            ))
         })?;
 
     let pr_url = pr_web_url(&host, &organization, &project, &repo_name, pr_number);

@@ -4,7 +4,7 @@ use color_print::cformat;
 use std::process;
 use worktrunk::config::{set_config_overrides, set_config_path};
 use worktrunk::git::{
-    ErrorExt, Repository, WorktrunkError, current_or_recover, cwd_removed_hint,
+    ErrorCategory, ErrorExt, Repository, WorktrunkError, current_or_recover, cwd_removed_hint,
     require_minimum_git, set_base_path,
 };
 use worktrunk::styling::{
@@ -48,12 +48,12 @@ use commands::{
     handle_claude_approve_enter_worktree, handle_claude_hook, handle_claude_install,
     handle_claude_install_statusline, handle_claude_uninstall, handle_codex_install,
     handle_codex_uninstall, handle_completions, handle_config_create, handle_config_show,
-    handle_config_update, handle_configure_shell, handle_custom_command, handle_hints_clear,
-    handle_hints_get, handle_hook_show, handle_init, handle_list, handle_logs_list,
-    handle_logs_profile, handle_merge, handle_omp_install, handle_omp_uninstall,
-    handle_opencode_install, handle_opencode_uninstall, handle_pi_install, handle_pi_uninstall,
-    handle_promote, handle_rebase, handle_remove_command, handle_show_theme, handle_squash,
-    handle_state_clear, handle_state_clear_all, handle_state_get, handle_state_set,
+    handle_config_update, handle_configure_shell, handle_copilot_install, handle_copilot_uninstall,
+    handle_custom_command, handle_hints_clear, handle_hints_get, handle_hook_show, handle_init,
+    handle_list, handle_logs_list, handle_logs_profile, handle_merge, handle_omp_install,
+    handle_omp_uninstall, handle_opencode_install, handle_opencode_uninstall, handle_pi_install,
+    handle_pi_uninstall, handle_promote, handle_rebase, handle_remove_command, handle_show_theme,
+    handle_squash, handle_state_clear, handle_state_clear_all, handle_state_get, handle_state_set,
     handle_state_show, handle_switch_command, handle_unconfigure_shell, handle_vars_clear,
     handle_vars_get, handle_vars_list, handle_vars_set, list_approvals, run_hook, step_commit,
     step_copy_ignored, step_diff, step_eval, step_for_each, step_prune, step_relocate, step_tether,
@@ -62,11 +62,11 @@ use commands::{
 use cli::{
     ApprovalsCommand, CacheAction, CiStatusAction, Cli, Commands, ConfigAliasCommand,
     ConfigCommand, ConfigPluginsAntigravityCommand, ConfigPluginsClaudeCommand,
-    ConfigPluginsCodexCommand, ConfigPluginsCommand, ConfigPluginsOmpCommand,
-    ConfigPluginsOpencodeCommand, ConfigPluginsPiCommand, ConfigShellCommand, DefaultBranchAction,
-    GlobalFormatFlag, HintsAction, HookCommand, HookOptions, ListArgs, ListSubcommand, LogsAction,
-    MarkerAction, MergeArgs, PreviousBranchAction, StateCommand, StateWrite, StepCommand,
-    SwitchFormat, VarsAction,
+    ConfigPluginsCodexCommand, ConfigPluginsCommand, ConfigPluginsCopilotCommand,
+    ConfigPluginsOmpCommand, ConfigPluginsOpencodeCommand, ConfigPluginsPiCommand,
+    ConfigShellCommand, DefaultBranchAction, GlobalFormatFlag, HintsAction, HookCommand,
+    HookOptions, ListArgs, ListSubcommand, LogsAction, MarkerAction, MergeArgs,
+    PreviousBranchAction, StateCommand, StateWrite, StepCommand, SwitchFormat, VarsAction,
 };
 
 /// Render a clap error to stderr, appending a wt-specific nested-subcommand
@@ -112,9 +112,8 @@ pub(crate) fn enhance_and_exit_error(err: clap::Error) -> ! {
 /// can propagate it through normal error handling, letting `finish_command`
 /// run (diagnostic writes, ANSI reset for shell integration).
 pub(crate) fn enhance_clap_error(err: clap::Error) -> anyhow::Error {
-    let exit_code = err.exit_code();
     print_enhanced_clap_error(&err);
-    WorktrunkError::AlreadyDisplayed { exit_code }.into()
+    anyhow::Error::from(err).context(WorktrunkError::AlreadyDisplayed)
 }
 
 fn warn_select_deprecated() {
@@ -208,7 +207,9 @@ fn handle_step_command(
             // preview), which would corrupt a JSON consumer's stdout. Refuse the
             // combination rather than silently emit non-JSON.
             if format == SwitchFormat::Json && (args.show_prompt || args.dry_run) {
-                anyhow::bail!("--show-prompt / --dry-run cannot be combined with --format=json");
+                return Err(ErrorCategory::InvalidInput
+                    .error("--show-prompt / --dry-run cannot be combined with --format=json")
+                    .into());
             }
             step_commit(
                 args.branch,
@@ -225,7 +226,9 @@ fn handle_step_command(
             // `--show-prompt` and `--dry-run` emit raw text (rendered prompt or LLM
             // preview), which would corrupt a JSON consumer's stdout.
             if args.format == SwitchFormat::Json && (args.show_prompt || args.dry_run) {
-                anyhow::bail!("--show-prompt / --dry-run cannot be combined with --format=json");
+                return Err(ErrorCategory::InvalidInput
+                    .error("--show-prompt / --dry-run cannot be combined with --format=json")
+                    .into());
             }
             // --show-prompt and --dry-run skip the squash and exit after preview output.
             if args.show_prompt {
@@ -551,7 +554,7 @@ fn handle_config_shell_command(action: ConfigShellCommand, yes: bool) -> anyhow:
             // Auto-write to shell config files and completions
             let cmd = cmd.unwrap_or_else(binary_name);
             handle_configure_shell(shell, yes, dry_run, cmd.clone())
-                .map_err(anyhow::Error::from)
+                .map_err(|e| anyhow::anyhow!("{e}"))
                 .and_then(|scan_result| {
                     // Exit with error if no shells configured
                     // Show skipped shells first so user knows what was tried
@@ -582,7 +585,7 @@ fn handle_config_shell_command(action: ConfigShellCommand, yes: bool) -> anyhow:
         ConfigShellCommand::Uninstall { shell, dry_run } => {
             let explicit_shell = shell.is_some();
             handle_unconfigure_shell(shell, yes, dry_run)
-                .map_err(anyhow::Error::from)
+                .map_err(|e| anyhow::anyhow!("{e}"))
                 .map(|result| {
                     if !dry_run {
                         crate::output::print_shell_uninstall_result(&result, explicit_shell);
@@ -636,6 +639,10 @@ fn handle_plugins_command(action: ConfigPluginsCommand, yes: bool) -> anyhow::Re
         ConfigPluginsCommand::Codex { action } => match action {
             ConfigPluginsCodexCommand::Install => handle_codex_install(yes),
             ConfigPluginsCodexCommand::Uninstall => handle_codex_uninstall(yes),
+        },
+        ConfigPluginsCommand::Copilot { action } => match action {
+            ConfigPluginsCopilotCommand::Install => handle_copilot_install(yes),
+            ConfigPluginsCopilotCommand::Uninstall => handle_copilot_uninstall(yes),
         },
         ConfigPluginsCommand::Omp { action } => match action {
             ConfigPluginsOmpCommand::Install => handle_omp_install(yes),
@@ -981,9 +988,14 @@ fn dispatch_command(
             expected_tip.as_deref(),
             force_delete,
         ),
-        Commands::InternalDrainTrash => {
-            worktrunk::git::drain_trash(&Repository::current()?.wt_trash_dir())
-        }
+        Commands::InternalDrainTrash => match Repository::current() {
+            Ok(repo) => worktrunk::git::drain_trash(&repo.wt_trash_dir()),
+            // The repository was deleted after the removal that started this
+            // drain, along with its trash. Reporting that as a failure would
+            // search every sibling directory for one to recover into.
+            Err(_) if !worktrunk::git::base_path().exists() => Ok(()),
+            Err(error) => Err(error),
+        },
         // `working_dir` is the top-level `-C <path>` flag, applied as the
         // child's current directory so global `-C` works for custom
         // subcommands the same way it does for built-ins.
@@ -1012,7 +1024,7 @@ fn format_command_error(error: &anyhow::Error) -> String {
     // AlreadyDisplayed retains the source error without printing its diagnostic again.
     if matches!(
         error.downcast_ref::<WorktrunkError>(),
-        Some(WorktrunkError::AlreadyDisplayed { .. })
+        Some(WorktrunkError::AlreadyDisplayed)
     ) {
         return out;
     }
@@ -1035,8 +1047,8 @@ fn format_command_error(error: &anyhow::Error) -> String {
     match diagnostic_hit {
         Some((_, rendered, _)) if !wrapped_command_error => {
             // The type's `render()` produces a complete styled block —
-            // emit it directly. Empty rendering (AlreadyDisplayed,
-            // CommandNotApproved) is a signal to skip output entirely.
+            // emit it directly. Empty rendering (AlreadyDisplayed) is a
+            // signal to skip output entirely.
             if !rendered.is_empty() {
                 let _ = writeln!(out, "{rendered}");
             }
@@ -1140,18 +1152,14 @@ fn handle_command_failure(error: anyhow::Error, verbose_level: u8, command_line:
 
     // Cancellation governs exit independently of the error's diagnostic and
     // recovery hints. A parallel sibling may have failed before cancellation.
-    let signal = error.interrupt_signal();
-    #[cfg(unix)]
-    let signal = worktrunk::signal_forwarder::operation_interrupt_signal().or(signal);
-    let code = signal
-        .map(|signal| 128 + signal)
-        .or_else(|| error.exit_code())
-        .unwrap_or(1);
+    let code = error.exit_status();
     finish_command(verbose_level, command_line, Some(&error));
-    // Preserve the canonical OS signal through nested wt invocations. Converting
-    // it to an ordinary 128+signal exit makes Warn pipelines continue afterward.
+    // Die by the signal itself: a shell running wt in a loop or script stops
+    // for a command that SIGINT killed, and continues past an ordinary
+    // 128+signal exit. Read after the status, so a signal arriving in between
+    // still re-raises.
     #[cfg(unix)]
-    if let Some(signal) = signal {
+    if let Some(signal) = error.cancellation_signal() {
         match worktrunk::signal_forwarder::should_reraise(signal) {
             Ok(true) => {
                 // Native signal death skips LLVM's atexit writer. Dump once
@@ -1315,20 +1323,17 @@ fn main() {
         return;
     };
 
-    // Cancellation belongs to this command, including work admitted by a
-    // parallel worker after another child's interruption was already observed.
+    // Cancellation belongs to this command, including work a parallel worker
+    // would admit after wt has received the signal.
     // The guard leaves idle terminal defaults enabled between foreground waits.
     #[cfg(unix)]
-    let operation = match worktrunk::signal_forwarder::CommandOperation::start() {
+    let _operation = match worktrunk::signal_forwarder::CommandOperation::start() {
         Ok(operation) => operation,
         Err(error) => handle_command_failure(error.into(), verbose, &command_line),
     };
     let result = dispatch_command(command, directory, yes);
     #[cfg(unix)]
-    let result = result.and_then(|()| match operation.interrupt_signal() {
-        Some(signal) => Err(WorktrunkError::Interrupted { signal, hint: None }.into()),
-        None => Ok(()),
-    });
+    let result = result.and_then(|()| Ok(worktrunk::signal_forwarder::check_cancelled()?));
 
     match result {
         Ok(()) => finish_command(verbose, &command_line, None),

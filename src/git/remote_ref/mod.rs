@@ -89,12 +89,12 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Output;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 
 use crate::git::ci_platform::normalized_hostname;
 use crate::git::error::GitError;
 use crate::git::url::{GitRemoteUrl, authority_host};
-use crate::git::{ForgeKind, GitRepoInfo, GitRepoProvider, RefType, Repository};
+use crate::git::{ErrorCategory, ForgeKind, GitRepoInfo, GitRepoProvider, RefType, Repository};
 use crate::shell_exec::Cmd;
 
 /// Fetch PR/MR metadata through the forge's CLI.
@@ -136,13 +136,13 @@ pub fn github_pull_url_repo(input: &str) -> Option<(String, String, String)> {
 /// Each CLI answers from its own local state, so the answer needs no network
 /// and a lost connection never reads as logged out. Azure CLI logins aren't
 /// per host, so `host` doesn't apply to Azure DevOps.
-pub fn is_authed_for(forge: ForgeKind, host: &str) -> anyhow::Result<bool> {
-    Ok(match forge {
+pub fn is_authed_for(forge: ForgeKind, host: &str) -> bool {
+    match forge {
         ForgeKind::GitHub => github::is_authed_for(host),
         ForgeKind::GitLab => gitlab::is_authed_for(host),
-        ForgeKind::Gitea => gitea::is_authed_for(host)?,
+        ForgeKind::Gitea => gitea::is_authed_for(host),
         ForgeKind::AzureDevOps => azure::is_logged_in(),
-    })
+    }
 }
 
 /// Get the fetch ref path for a forge PR/MR.
@@ -179,9 +179,12 @@ pub(super) fn run_cli_api(request: CliApiRequest<'_>) -> anyhow::Result<Output> 
         Ok(output) => Ok(output),
         Err(error) => {
             if error.kind() == ErrorKind::NotFound {
-                bail!("{}", request.install_hint);
+                return Err(ErrorCategory::ExternalFailed
+                    .error(request.install_hint)
+                    .into());
             }
-            Err(anyhow::Error::from(error).context(request.run_context.to_string()))
+            Err(anyhow::Error::from(error)
+                .context(ErrorCategory::ExternalFailed.error(request.run_context)))
         }
     }
 }

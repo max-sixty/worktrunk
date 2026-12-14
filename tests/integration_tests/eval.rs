@@ -256,7 +256,7 @@ fn test_eval_expected_worktree_path_of_branch_in_worktree_path_template(repo: Te
         ])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(
             "expected_worktree_path_of_branch cannot be used in the worktree-path template"

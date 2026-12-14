@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use color_print::cformat;
+use worktrunk::shell_exec::program_installed;
 use worktrunk::styling::{eprintln, hint_message, warning_message};
 
 /// The extension source, embedded at compile time.
@@ -54,7 +55,7 @@ pub fn handle_pi_install(yes: bool) -> Result<()> {
     // and no Pi has most likely reached the wrong one. Say so here because
     // nothing downstream will: `wt config show` gates its PI section on
     // `which pi`, so the extension this writes stays invisible to them.
-    if super::omp::is_omp_available() && !is_pi_available() {
+    if program_installed("omp") && !program_installed("pi") {
         eprintln!(
             "{}",
             warning_message(cformat!(
@@ -87,12 +88,4 @@ pub fn handle_pi_uninstall(yes: bool) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// Check if the Pi coding agent CLI is available.
-pub(super) fn is_pi_available() -> bool {
-    if let Ok(val) = std::env::var("WORKTRUNK_TEST_PI_INSTALLED") {
-        return val == "1";
-    }
-    which::which("pi").is_ok()
 }

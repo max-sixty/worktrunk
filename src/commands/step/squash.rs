@@ -12,7 +12,6 @@ use worktrunk::styling::{
 use super::super::command_approval::{
     approve_commit_template_append, approve_or_skip, resolve_template_for_preview,
 };
-use super::super::command_executor::FailureStrategy;
 use super::super::commit::{
     CommitGenerator, CommitOutcome, HookGate, PreApprovedGuidance, StageMode,
 };
@@ -170,14 +169,7 @@ pub fn handle_squash_in(
     // Stage on both sides of the pre-commit hooks (user first, then project);
     // `auto_stage` says why.
     auto_stage(&wt, stage_mode)?;
-    if hooks.run()
-        && execute_hook(
-            &ctx,
-            HookType::PreCommit,
-            &template_vars.as_extra_vars(),
-            FailureStrategy::FailFast,
-        )?
-    {
+    if hooks.run() && execute_hook(&ctx, HookType::PreCommit, &template_vars.as_extra_vars())? {
         auto_stage(&wt, stage_mode)?;
     }
 

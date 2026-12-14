@@ -58,7 +58,7 @@ info:
     XDG_CONFIG_HOME: "[TEST_CONFIG_HOME]"
 ---
 success: false
-exit_code: 1
+exit_code: 4
 ----- stdout -----
 
 ----- stderr -----

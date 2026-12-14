@@ -59,7 +59,7 @@ use crate::output::DirectivePassthrough;
 /// for project-config aliases.
 ///
 /// On success (child exit code 0), returns `Ok(())`. On non-zero exit, returns
-/// `WorktrunkError::AlreadyDisplayed` with the child's exit code (or
+/// the child's exit under `WorktrunkError::AlreadyDisplayed` (or
 /// `Interrupted` for a signal kill) so `main`
 /// can propagate it without printing an extra error line. When the command
 /// isn't found on PATH, returns `AlreadyDisplayed` via `enhance_clap_error`
@@ -179,7 +179,7 @@ fn run_custom(path: &Path, args: &[OsString], working_dir: Option<&Path>) -> Res
     };
     trace.complete(status.success());
     if let Some(signal) = cancellation {
-        return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
+        return Err(WorktrunkError::Interrupted { signal }.into());
     }
 
     if status.success() {
@@ -189,21 +189,17 @@ fn run_custom(path: &Path, args: &[OsString], working_dir: Option<&Path>) -> Res
     // Propagate the exact exit status so `wt foo` behaves like running
     // `wt-foo` directly. A signal kill surfaces as `Interrupted` (exit
     // `128 + sig`, with native INT/TERM passed on to the parent shell).
-    // A plain non-zero exit surfaces as
-    // `AlreadyDisplayed` (not `ChildProcessExited`): the custom command
-    // already reported its own failure, so `wt` just forwards the code
-    // without adding a second error line.
+    // A plain non-zero exit surfaces under
+    // `AlreadyDisplayed`: the custom command already reported its own
+    // failure, so `wt` just forwards the code without adding a second
+    // error line.
     #[cfg(unix)]
     if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
-        return Err(WorktrunkError::Interrupted {
-            signal: sig,
-            hint: None,
-        }
-        .into());
+        return Err(WorktrunkError::Interrupted { signal: sig }.into());
     }
 
-    let code = status.code().unwrap_or(1);
-    Err(WorktrunkError::AlreadyDisplayed { exit_code: code }.into())
+    let exit = WorktrunkError::from_child_status(&status, None);
+    Err(anyhow::Error::from(exit).context(WorktrunkError::AlreadyDisplayed))
 }
 
 #[cfg(test)]
@@ -298,31 +294,6 @@ mod tests {
         // ETXTBSY, surfacing as a spawn error instead of the signal error we
         // assert on. `/bin/sh` is never written by the test, so it can't race.
         // The production code path (spawn, wait, signal handling) is identical.
-        const CHILD_ENV: &str = "WORKTRUNK_RUN_CUSTOM_SIGNAL_TEST_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            // A SIGTERM child exit cancels every live foreground scope in the
-            // process, so a concurrent test's spawn would see it as an
-            // interruption. Run this test alone in its own process.
-            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-            command
-                .args([
-                    "--exact",
-                    "commands::custom::tests::run_custom_propagates_signal_exit_code",
-                ])
-                .env(CHILD_ENV, "1")
-                .stdout(std::process::Stdio::piped());
-            let output = worktrunk::shell_exec::spawn(&mut command)
-                .unwrap()
-                .wait_with_output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(output.status.success(), "{stdout}");
-            // `--exact` matching nothing also exits 0; require that the child
-            // actually ran this test.
-            assert!(stdout.contains(" 1 passed;"), "{stdout}");
-            return;
-        }
-
         let sh = Path::new("/bin/sh");
         let args = [OsString::from("-c"), OsString::from("kill -TERM $$")];
 
@@ -333,10 +304,10 @@ mod tests {
             .downcast_ref::<WorktrunkError>()
             .expect("signal should surface as WorktrunkError::Interrupted");
         match wt_err {
-            WorktrunkError::Interrupted { signal, hint: None } => {
+            WorktrunkError::Interrupted { signal } => {
                 assert_eq!(*signal, 15);
                 // The shell-style convention is 128 + signal.
-                assert_eq!(err.exit_code(), Some(143));
+                assert_eq!(err.exit_status(), 143);
             }
             other => panic!("unexpected WorktrunkError variant: {other:?}"),
         }

@@ -1,13 +1,13 @@
 //! GitHub PR backend using the `gh` CLI.
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use serde::Deserialize;
 
 use super::{
     CliApiRequest, PlatformData, RemoteRefInfo, cli_api_error, cli_config_value,
     github_pull_url_repo, host_remote_url, run_cli_api,
 };
-use crate::git::{ForgeKind, Repository};
+use crate::git::{ErrorCategory, ForgeKind, Repository};
 use crate::shell_exec::Cmd;
 
 /// The `gh pr view --json` fields [`fetch_pr_info`] reads.
@@ -73,22 +73,28 @@ pub(super) fn fetch_pr_info(
     }
 
     let pr: GhPrView = serde_json::from_slice(&output.stdout).with_context(|| {
-        format!(
+        ErrorCategory::ExternalFailed.error(format!(
             "Failed to parse gh pr view output for PR #{pr_number}. \
-             This may indicate a GitHub CLI change."
-        )
+                 This may indicate a GitHub CLI change."
+        ))
     })?;
 
     if pr.head_ref_name.is_empty() {
-        bail!("PR #{pr_number} has empty branch name; the PR may be in an invalid state");
+        return Err(ErrorCategory::InvalidInput
+            .error(format!(
+                "PR #{pr_number} has empty branch name; the PR may be in an invalid state"
+            ))
+            .into());
     }
 
     let (Some(head_repo), Some(head_owner)) = (pr.head_repository, pr.head_repository_owner) else {
-        bail!(
-            "PR #{pr_number} source repository was deleted. \
+        return Err(ErrorCategory::InvalidInput
+            .error(format!(
+                "PR #{pr_number} source repository was deleted. \
              The fork that this PR was opened from no longer exists, \
              so the branch cannot be checked out."
-        );
+            ))
+            .into());
     };
 
     // The PR URL names the base repository: `https://<host>/<owner>/<repo>/pull/<N>`.

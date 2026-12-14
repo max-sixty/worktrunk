@@ -2588,3 +2588,146 @@ fn test_copy_ignored_reflink_only_real_probe_invariant(mut repo: TestRepo) {
         assert!(feature_path.join(".env").exists());
     }
 }
+
+/// Fixture for `step.copy-ignored.include`: `.env` and `target/` are both
+/// ignored, `tracked.txt` is not, and `.worktreeinclude` selects only `.env`.
+fn setup_copy_ignored_include_fixture(repo: &mut TestRepo) -> PathBuf {
+    let feature_path = repo.add_worktree("feature");
+    let root = repo.root_path();
+    fs::create_dir_all(root.join("target/debug")).unwrap();
+    fs::write(root.join("target/debug/app"), "binary").unwrap();
+    fs::write(root.join(".env"), "SECRET=value").unwrap();
+    fs::write(root.join("notes.txt"), "not ignored").unwrap();
+    fs::write(root.join(".gitignore"), ".env\ntarget/\n").unwrap();
+    fs::write(root.join(".worktreeinclude"), ".env\n").unwrap();
+    feature_path
+}
+
+/// A configured `include` is used in place of `.worktreeinclude`, not beside
+/// it, and still copies only gitignored paths.
+#[rstest]
+fn test_copy_ignored_include_replaces_worktreeinclude(mut repo: TestRepo) {
+    let feature_path = setup_copy_ignored_include_fixture(&mut repo);
+    let config = "[step.copy-ignored]\ninclude = [\"target/\", \"notes.txt\"]\n";
+    repo.write_project_config(config);
+    write_worktree_project_config(&feature_path, config);
+
+    run_copy_ignored(&repo, &feature_path);
+
+    assert!(feature_path.join("target/debug/app").exists());
+    assert!(
+        !feature_path.join(".env").exists(),
+        ".worktreeinclude is not read when include is set"
+    );
+    assert!(
+        !feature_path.join("notes.txt").exists(),
+        "a path include names must still be gitignored"
+    );
+}
+
+/// The most specific `include` wins: user config replaces project config, and
+/// `--config-set` replaces both, so a single run can narrow the selection.
+#[rstest]
+fn test_copy_ignored_include_most_specific_wins(mut repo: TestRepo) {
+    let feature_path = setup_copy_ignored_include_fixture(&mut repo);
+    let project = "[step.copy-ignored]\ninclude = [\".env\", \"target/\"]\n";
+    repo.write_project_config(project);
+    write_worktree_project_config(&feature_path, project);
+    repo.write_test_config("[step.copy-ignored]\ninclude = [\"target/\"]\n");
+
+    run_copy_ignored(&repo, &feature_path);
+    assert!(feature_path.join("target/debug/app").exists());
+    assert!(
+        !feature_path.join(".env").exists(),
+        "user include replaces the project's list"
+    );
+
+    fs::remove_dir_all(feature_path.join("target")).unwrap();
+    let output = repo
+        .wt_command()
+        .args([
+            "--config-set",
+            r#"step.copy-ignored.include=[".env"]"#,
+            "step",
+            "copy-ignored",
+        ])
+        .current_dir(&feature_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(feature_path.join(".env").exists());
+    assert!(
+        !feature_path.join("target").exists(),
+        "--config-set replaces the configured include"
+    );
+}
+
+/// `include = []` selects nothing rather than falling back to
+/// `.worktreeinclude` or to everything, and the empty result points at the
+/// configured selection.
+#[rstest]
+fn test_copy_ignored_include_empty_selects_nothing(mut repo: TestRepo) {
+    let feature_path = setup_copy_ignored_include_fixture(&mut repo);
+    repo.write_test_config("[step.copy-ignored]\ninclude = []\n");
+
+    assert_cmd_snapshot!(snapshot_cmd(
+        &repo,
+        "step",
+        &["copy-ignored"],
+        Some(&feature_path),
+    ));
+    assert!(!feature_path.join(".env").exists());
+    assert!(!feature_path.join("target").exists());
+}
+
+/// A configured `include` satisfies `--require-include` without a
+/// `.worktreeinclude`, and a path-naming pattern reaches inside a wholly
+/// ignored directory as it does from the file.
+#[rstest]
+fn test_copy_ignored_include_satisfies_require_include(mut repo: TestRepo) {
+    let feature_path = setup_copy_ignored_include_fixture(&mut repo);
+    fs::remove_file(repo.root_path().join(".worktreeinclude")).unwrap();
+    repo.write_test_config("[step.copy-ignored]\ninclude = [\"target/debug/\"]\n");
+
+    let output = repo
+        .wt_command()
+        .args(["step", "copy-ignored", "--require-include"])
+        .current_dir(&feature_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(feature_path.join("target/debug/app").exists());
+    assert!(!feature_path.join(".env").exists());
+}
+
+/// A pattern containing a line break would turn into two patterns in the file
+/// git reads, so it is rejected and nothing copies.
+#[rstest]
+fn test_copy_ignored_include_rejects_line_break(mut repo: TestRepo) {
+    let feature_path = setup_copy_ignored_include_fixture(&mut repo);
+    repo.write_test_config("[step.copy-ignored]\ninclude = [\".env\\ntarget/\"]\n");
+
+    let output = repo
+        .wt_command()
+        .args(["step", "copy-ignored"])
+        .current_dir(&feature_path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains(r#"Invalid [step.copy-ignored].include pattern ".env\ntarget/""#),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!feature_path.join(".env").exists());
+    assert!(!feature_path.join("target").exists());
+}

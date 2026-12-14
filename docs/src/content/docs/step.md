@@ -487,7 +487,21 @@ node_modules/
 target/
 ```
 
-After `.worktreeinclude` selects entries, you can add more gitignore-style excludes in user config, per-project user overrides, or project config:
+To select files without `.worktreeinclude`, set `include` in user config, per-project user overrides, or project config. It takes the same patterns and is used in place of `.worktreeinclude`; files must still be gitignored. Claude Code also reads `.worktreeinclude` and copies matches in full, so large caches that worktrunk should reflink can go in `include` without Claude Code copying them too:
+
+```toml
+# .config/wt.toml
+[step.copy-ignored]
+include = [".env", "node_modules/", "target/"]
+```
+
+The most specific `include` wins (`--config-set` over per-project user overrides, over user config, over project config), and `include = []` selects nothing. To narrow it for a single run:
+
+```console
+$ wt step copy-ignored --config-set 'step.copy-ignored.include=["target/"]'
+```
+
+After `include` or `.worktreeinclude` selects entries, you can add more gitignore-style excludes in user config, per-project user overrides, or project config:
 
 ```toml
 # ~/.config/worktrunk/config.toml
@@ -495,13 +509,13 @@ After `.worktreeinclude` selects entries, you can add more gitignore-style exclu
 exclude = [".cache/", ".turbo/"]
 ```
 
-To copy nothing unless `.worktreeinclude` exists — matching Claude Code desktop, where the file is required — pass `--require-include`:
+To copy nothing unless `include` is set or `.worktreeinclude` exists — matching Claude Code desktop, where the file is required — pass `--require-include`:
 
 ```console
 $ wt step copy-ignored --require-include
 ```
 
-Without `.worktreeinclude`, the command is a no-op (it reports that nothing was copied and why). With the file present, only matching files copy as above. To apply this across every repository, put the flag in a user-config hook: `post-start = "wt step copy-ignored --require-include"`.
+Without either, the command is a no-op (it reports that nothing was copied and why). With one present, only matching files copy as above. To apply this across every repository, put the flag in a user-config hook: `post-start = "wt step copy-ignored --require-include"`.
 
 ### Common patterns
 
@@ -565,7 +579,7 @@ Virtual environments contain absolute paths and can't be copied. Use `uv sync` i
 
 The `.worktreeinclude` pattern is shared with [Claude Code on desktop](https://code.claude.com/docs/en/desktop), which copies matching files when creating worktrees. Differences:
 
-- worktrunk copies all gitignored files by default; Claude Code requires `.worktreeinclude`. Pass `--require-include` to match Claude Code (copy nothing without `.worktreeinclude`)
+- worktrunk copies all gitignored files by default; Claude Code requires `.worktreeinclude`. Pass `--require-include` to match Claude Code (copy nothing without `include` or `.worktreeinclude`)
 - worktrunk runs as a configurable hook in the worktree lifecycle
 
 ### Command reference
@@ -595,7 +609,7 @@ Options:
           Overwrite existing files in destination
 
       --require-include
-          Require .worktreeinclude to copy anything
+          Require .worktreeinclude or step.copy-ignored.include to copy anything
 
   -h, --help
           Print help (see a summary with '-h')
@@ -839,7 +853,7 @@ Locked worktrees, worktrees with uncommitted changes, worktrees containing anoth
 
 Prune removes worktrees concurrently, so hooks that write shared resources must coordinate those writes.
 
-As with `wt remove`, `--no-delete-branch` or `[remove] delete-branch = false` keeps each removed worktree's branch, so integrated branches without a worktree are left alone; `--delete-branch` overrides the config for one run.
+As with `wt remove`, `--no-delete-branch` or `[remove] delete-branch = false` keeps branches: prune removes only worktrees, and skips integrated branches that have no worktree. `--delete-branch` overrides the config for one run.
 
 ### Min-age guard
 

@@ -157,8 +157,9 @@ const MAX_SQUASH_COMMITS: usize = 200;
 /// Lock file patterns that are filtered out when diff is too large
 const LOCK_FILE_PATTERNS: &[&str] = &[".lock", "-lock.json", "-lock.yaml", ".lock.hcl"];
 
-/// Prepared diff output with optional filtering applied
-pub(crate) struct PreparedDiff {
+/// A diff and its stat cut down to fit an LLM prompt, from [`prompt_diff`].
+/// Distinct from [`worktrunk::git::PreparedDiff`], which captures a diff.
+pub(crate) struct PromptDiff {
     /// The diff content (possibly filtered/truncated)
     pub(crate) diff: String,
     /// The diffstat output
@@ -174,7 +175,7 @@ fn is_lock_file(filename: &str) -> bool {
 
 /// Extract the destination path from a `diff --git` header line.
 ///
-/// Every diff fed to [`prepare_diff`] comes from plumbing (`diff-index`,
+/// Every diff fed to [`prompt_diff`] comes from plumbing (`diff-index`,
 /// `diff-tree`), which ignores the prefix settings and always writes `a/` and
 /// `b/`, so the destination begins at the last ` b/` — or, when git quotes the pair,
 /// at the last ` "b/`. Quoting is not optional: `core.quotePath` escapes a
@@ -299,7 +300,7 @@ fn truncate_stat(stat: String) -> String {
     out
 }
 
-/// Prepare diff for LLM consumption, applying filtering if needed.
+/// Fit a diff and its stat to an LLM prompt, filtering if needed.
 ///
 /// The stat is always capped at [`STAT_MAX_LINES`]. A diff at or under
 /// [`DIFF_BUDGET`] passes through unchanged. Over budget, lock-file sections
@@ -307,11 +308,11 @@ fn truncate_stat(stat: String) -> String {
 /// and line length) and sections accumulate in diff order until the budget
 /// is spent — the accumulation is the output bound, the per-section caps
 /// only keep one file from eating the whole budget.
-pub(crate) fn prepare_diff(diff: String, stat: String) -> PreparedDiff {
+pub(crate) fn prompt_diff(diff: String, stat: String) -> PromptDiff {
     let stat = truncate_stat(stat);
 
     if diff.len() <= DIFF_BUDGET {
-        return PreparedDiff { diff, stat };
+        return PromptDiff { diff, stat };
     }
 
     tracing::debug!(
@@ -345,7 +346,7 @@ pub(crate) fn prepare_diff(diff: String, stat: String) -> PreparedDiff {
 
     // If filtering lock files brought us under budget, we're done
     if filtered_len <= DIFF_BUDGET {
-        return PreparedDiff {
+        return PromptDiff {
             diff: filtered_sections
                 .iter()
                 .map(|(_, content)| *content)
@@ -382,7 +383,7 @@ pub(crate) fn prepare_diff(diff: String, stat: String) -> PreparedDiff {
         ));
     }
 
-    PreparedDiff {
+    PromptDiff {
         diff: truncated,
         stat,
     }
@@ -807,7 +808,7 @@ pub(crate) fn build_commit_prompt(
     let diff_stat = staged.capture(["--stat"])?;
 
     // Prepare diff (may filter if too large)
-    let prepared = prepare_diff(diff_output, diff_stat);
+    let prepared = prompt_diff(diff_output, diff_stat);
 
     let current_branch = wt.branch()?.unwrap_or_else(|| "HEAD".to_string());
     let repo_name = prompt_repo_name(wt.repo())?;
@@ -899,7 +900,7 @@ impl SquashInputs<'_> {
         let diff_stat = squashed.capture(["--stat"])?;
 
         // Prepare diff (may filter if too large)
-        let prepared = prepare_diff(diff_output, diff_stat);
+        let prepared = prompt_diff(diff_output, diff_stat);
 
         let recent_commits = wt.recent_commit_subjects(Some(self.merge_base), 5);
         let context = PromptContext {
@@ -1963,7 +1964,7 @@ diff --git a/plain.rs b/plain.rs
     }
 
     #[test]
-    fn test_prepare_diff_keeps_quoted_path_sections() {
+    fn test_prompt_diff_keeps_quoted_path_sections() {
         // Over budget, the truncating path is what the section list feeds.
         // A quoted-path section used to vanish from it entirely.
         let big = "x".repeat(DIFF_BUDGET);
@@ -1975,7 +1976,7 @@ diff --git a/plain.rs b/plain.rs
 "#
         );
 
-        let prepared = prepare_diff(diff, "stat".to_string());
+        let prepared = prompt_diff(diff, "stat".to_string());
         assert!(
             prepared.diff.contains("\\303\\251.rs"),
             "quoted-path section must survive truncation:\n{}",
@@ -2043,17 +2044,17 @@ index abc..def 100644
     }
 
     #[test]
-    fn test_prepare_diff_small_diff_passes_through() {
+    fn test_prompt_diff_small_diff_passes_through() {
         let diff = "small diff".to_string();
         let stat = "1 file changed".to_string();
 
-        let prepared = prepare_diff(diff.clone(), stat.clone());
+        let prepared = prompt_diff(diff.clone(), stat.clone());
         assert_eq!(prepared.diff, diff);
         assert_eq!(prepared.stat, stat);
     }
 
     #[test]
-    fn test_prepare_diff_filters_lock_files() {
+    fn test_prompt_diff_filters_lock_files() {
         // Over budget only because of the lock file: filtering it restores
         // the regular content untouched (multi-line, so line caps would show)
         let regular_content = "line of code\n".repeat(3_000);
@@ -2065,7 +2066,7 @@ index abc..def 100644
         );
         let stat = "2 files changed".to_string();
 
-        let prepared = prepare_diff(diff, stat);
+        let prepared = prompt_diff(diff, stat);
 
         assert!(!prepared.diff.contains("Cargo.lock"));
         assert!(prepared.diff.contains("src/main.rs"));
@@ -2074,7 +2075,7 @@ index abc..def 100644
     }
 
     #[test]
-    fn test_prepare_diff_accumulates_sections_up_to_budget() {
+    fn test_prompt_diff_accumulates_sections_up_to_budget() {
         // Many multi-line files that exceed the budget even after per-file
         // truncation: sections accumulate in diff order until the budget is
         // spent, and the rest are reported against the diffstat
@@ -2090,7 +2091,7 @@ index abc..def 100644
         assert!(diff.len() > DIFF_BUDGET);
 
         let stat = "100 files changed".to_string();
-        let prepared = prepare_diff(diff, stat);
+        let prepared = prompt_diff(diff, stat);
 
         assert!(prepared.diff.contains("file0.rs"));
         assert!(prepared.diff.contains("lines omitted"));
@@ -2100,7 +2101,7 @@ index abc..def 100644
     }
 
     #[test]
-    fn test_prepare_diff_caps_single_line_files() {
+    fn test_prompt_diff_caps_single_line_files() {
         // A minified single-line file slips through a line-count cap; the
         // line-length cap must bound it. Multi-byte content exercises the
         // char-boundary cut.
@@ -2111,7 +2112,7 @@ index abc..def 100644
         );
         let stat = "2 files changed".to_string();
 
-        let prepared = prepare_diff(diff, stat);
+        let prepared = prompt_diff(diff, stat);
 
         assert!(prepared.diff.contains("real_change"));
         assert!(prepared.diff.contains("line truncated"));

@@ -117,7 +117,7 @@ with no result emits nothing; a legitimate JSON null remains a result.
 | Function | Purpose |
 |----------|---------|
 | `change_directory(path)` | Shell cd after wt exits (writes to directive file if set) |
-| `execute(argv)` | Run an external program in the selected worktree |
+| `execute(argv, dir, redirect_stdout_to_stderr)` | Run an external program in `dir`; JSON callers redirect its stdout to stderr |
 | `terminate_output()` | Reset ANSI state on stderr |
 | `is_shell_integration_active()` | Check if directive file set (rarely needed) |
 | `pre_hook_display_path(path)` | Compute display path for pre-hooks |
@@ -277,7 +277,7 @@ Use the appropriate helper function:
 ```rust
 // Pre-hooks: user is at cwd, no cd happens
 execute_planned_hook(&plan, anchor, &ctx, HookType::PreMerge, &extra_vars,
-    FailureStrategy::FailFast, crate::output::pre_hook_display_path(ctx.worktree_path))?;
+    crate::output::pre_hook_display_path(ctx.worktree_path))?;
 
 // Post-hooks: user will cd to destination if shell integration active
 register_planned(&mut announcer, &plan, anchor, &ctx, HookType::PostSwitch, &extra_vars,

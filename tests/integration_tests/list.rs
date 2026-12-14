@@ -660,6 +660,41 @@ fn test_list_minimal_table(mut repo: TestRepo) {
     });
 }
 
+#[rstest]
+fn test_list_batches_shared_comparisons_once(repo: TestRepo) {
+    use worktrunk::trace::{TraceEntryKind, parse_lines};
+
+    let main = repo.git_output(&["rev-parse", "main"]);
+    for n in 0..9 {
+        let name = format!("topic{n}");
+        let tip = repo.git_output(&["commit-tree", "main^{tree}", "-p", "main", "-m", &name]);
+        repo.run_git(&["update-ref", &format!("refs/heads/{name}"), &tip]);
+        repo.run_git(&["branch", "--set-upstream-to=main", &name]);
+    }
+    let output = repo
+        .wt_command()
+        .args(["-vv", "list", "--branches", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let trace = std::fs::read_to_string(repo.root_path().join(".git/wt/logs/trace.jsonl")).unwrap();
+    let walks: Vec<_> = parse_lines(&trace)
+        .into_iter()
+        .filter_map(|entry| match entry.kind {
+            TraceEntryKind::Command { command, .. } if command.contains("%(ahead-behind:") => {
+                Some(command)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(walks.len(), 1, "{walks:?}");
+    assert!(walks[0].contains(&main));
+}
+
 /// `--minimal` runs none of the per-worktree probes, nor the post-skeleton
 /// ref snapshot and priming that only those probes consume.
 #[rstest]
@@ -4591,6 +4626,54 @@ fn test_list_unborn_worktree_no_task_failures(repo: TestRepo) {
     assert!(
         output.status.success(),
         "wt list should succeed; stderr:\n{stderr}"
+    );
+}
+
+/// The unborn-worktree handling above, in a SHA-256 repository, where git
+/// reports the unborn HEAD as 64 zeros rather than the SHA-1 null OID.
+#[test]
+fn test_list_unborn_worktree_in_sha256_repo() {
+    let repo = TestRepo::init_repo(&[
+        "init",
+        "--quiet",
+        "--initial-branch=main",
+        "--object-format=sha256",
+    ]);
+    repo.commit("initial");
+    let orphan_path = repo.root_path().parent().unwrap().join("repo.orphan");
+    repo.run_git(&[
+        "worktree",
+        "add",
+        "--orphan",
+        "-b",
+        "orphan",
+        orphan_path.to_str().unwrap(),
+    ]);
+    std::fs::write(orphan_path.join("untracked.txt"), "content\n").unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["list", "--format=json"])
+        .current_dir(repo.root_path())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "wt list failed; stderr:\n{stderr}");
+    assert!(
+        stderr.is_empty(),
+        "wt list should not run commands against the null OID; stderr:\n{stderr}"
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let orphan = json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["branch"] == "orphan")
+        .expect("orphan row");
+    assert!(
+        orphan["head"].is_null(),
+        "unborn HEAD has no commit: {orphan}"
     );
 }
 

@@ -56,7 +56,7 @@
 //!
 //! For each worktree, we execute:
 //! - `git status --porcelain` - Working tree state (uses index cache)
-//! - `git rev-list --count <base>..<head>` - Ahead/behind counts (uses commit graph)
+//! - `git rev-list --count --left-right <head>...<base>` - Ahead/behind counts on a cache miss
 //! - Working tree line diffs:
 //!   - Without untracked files: `git diff-index --shortstat --find-renames HEAD`
 //!   - With untracked files: `git ls-files --others`, a temporary index copy plus

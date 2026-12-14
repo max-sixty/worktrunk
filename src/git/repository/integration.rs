@@ -662,7 +662,7 @@ impl Repository {
     fn resolve_comparison_base(&self) -> Option<ComparisonBase> {
         // No default branch → no comparison base; skip the ref scan entirely.
         self.default_branch()?;
-        let snapshot = self.inventory_snapshot(None).ok()?;
+        let snapshot = self.inventory_snapshot().ok()?;
         self.comparison_base_from(&snapshot)
     }
 
@@ -920,7 +920,9 @@ impl Repository {
         // captured snapshot post-`update-ref` observes the new local target
         // SHA correctly. (PR #2507's `ref_is_ancestor` workaround dissolves
         // here.)
-        let target_sha = self.resolve_through(Some(snapshot), target)?;
+        let target_sha = self
+            .resolve_through(Some(snapshot), target)
+            .map_err(|err| self.missing_default_branch_error(target).unwrap_or(err))?;
 
         let (check_local, fallback_upstream) = match upstream {
             None => (true, None),

@@ -189,12 +189,7 @@ fn format_routing_summary(opts: &AliasOptions) -> Option<String> {
         lines.push_str(&format!("# bound: {bound}\n"));
     }
     if !opts.positional_args.is_empty() {
-        let args = opts
-            .positional_args
-            .iter()
-            .map(|a| shell_escape::unix::escape(a.into()).into_owned())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let args = worktrunk::shell_exec::shell_join(&opts.positional_args);
         lines.push_str(&format!("# args: {args}\n"));
     }
     Some(lines)
@@ -241,9 +236,10 @@ fn entries_for_name(
 /// the error. Plural `subcommands` is rewritten before singular `subcommand`
 /// because `"similar subcommand"` is a prefix of `"similar subcommands"`.
 ///
-/// Returns `AlreadyDisplayed { exit_code: 2 }` rather than calling
-/// `process::exit`, so `main`'s `finish_command` still runs `terminate_output`
-/// (ANSI reset for shell integration) and `diagnostic::write_if_verbose`.
+/// Returns clap's error under `AlreadyDisplayed` rather than
+/// calling `process::exit`, so `main`'s `finish_command` still runs
+/// `terminate_output` (ANSI reset for shell integration) and
+/// `diagnostic::write_if_verbose`.
 fn unknown_alias_error(name: &str, sub: &str, aliases: BTreeSet<String>) -> anyhow::Error {
     let suggestions = did_you_mean(name, aliases);
 
@@ -270,7 +266,7 @@ fn unknown_alias_error(name: &str, sub: &str, aliases: BTreeSet<String>) -> anyh
         .replace("similar subcommand", "similar alias");
 
     eprint!("{rewritten}");
-    WorktrunkError::AlreadyDisplayed { exit_code: 2 }.into()
+    anyhow::Error::from(err).context(WorktrunkError::AlreadyDisplayed)
 }
 
 /// Format one alias entry: `○ Alias <name> (<source>)[ <verb>]:` header

@@ -10,7 +10,6 @@ use worktrunk::git::Repository;
 use worktrunk::path::to_posix_path;
 
 use crate::commands::command_executor::CommandContext;
-use crate::commands::command_executor::FailureStrategy;
 use crate::commands::hook_plan::{ApprovedHookPlan, execute_planned_hook};
 
 impl<'a> CommandContext<'a> {
@@ -33,7 +32,6 @@ impl<'a> CommandContext<'a> {
             self,
             HookType::PreCreate,
             extra_vars,
-            FailureStrategy::FailFast,
             crate::output::post_hook_display_path(self.worktree_path),
         )
     }

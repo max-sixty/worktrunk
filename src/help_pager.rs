@@ -24,8 +24,8 @@
 
 use std::io::IsTerminal;
 
-use anyhow::{Context, Result};
-use worktrunk::git::{ErrorExt, WorktrunkError};
+use anyhow::Result;
+use worktrunk::git::WorktrunkError;
 use worktrunk::shell_exec::Cmd;
 use worktrunk::styling::print;
 
@@ -48,8 +48,8 @@ use crate::pager::git_pager;
 /// A running pager owns its exit status and may close stdin early when the user
 /// quits. Neither causes the help text to be printed a second time.
 ///
-/// Native child interruption or controller cancellation propagates to the
-/// command's normal cleanup and signal handling instead of printing fallback help.
+/// A signal that ends the pager, or that cancels wt while it runs, ends wt too
+/// instead of printing fallback help.
 ///
 /// Help text goes to stdout — POSIX convention (`wt --help | less` should work
 /// without redirection), matching `cargo`, `curl`, `python`, `git <cmd> -h`,
@@ -96,26 +96,20 @@ fn pipe_through_pager(pager_cmd: &str, help_text: &str) -> Result<bool> {
         .stream()
     {
         Ok(()) => Ok(true),
-        Err(error) => {
-            if let Some(signal) = error.interrupt_signal() {
-                return Err(WorktrunkError::Interrupted { signal, hint: None }.into());
+        Err(error) => match error.downcast_ref::<WorktrunkError>() {
+            Some(pager) if let Some(signal) = pager.ending_signal() => {
+                Err(WorktrunkError::Interrupted { signal }.into())
             }
-            match error.downcast_ref::<WorktrunkError>() {
-                Some(WorktrunkError::ChildProcessExited {
-                    physical_signal: Some(_),
-                    ..
-                }) => Err(error).with_context(|| format!("Help pager `{pager_cmd}` failed")),
-                Some(WorktrunkError::ChildProcessExited { code, .. })
-                    if !matches!(*code, 126 | 127) =>
-                {
-                    Ok(true)
-                }
-                _ => {
-                    tracing::debug!(error = %error, "Pager failed, falling back to stdout: {}", error);
-                    Ok(false)
-                }
+            Some(WorktrunkError::ChildProcessExited { code, .. })
+                if !matches!(*code, 126 | 127) =>
+            {
+                Ok(true)
             }
-        }
+            _ => {
+                tracing::debug!(error = %error, "Pager failed, falling back to stdout: {}", error);
+                Ok(false)
+            }
+        },
     }
 }
 
@@ -183,13 +177,7 @@ mod tests {
     #[test]
     fn pager_signal_remains_a_visible_failure() {
         let error = super::pipe_through_pager("kill -KILL $$", "help text").unwrap_err();
-        assert!(matches!(
-            error.downcast_ref::<worktrunk::git::WorktrunkError>(),
-            Some(worktrunk::git::WorktrunkError::ChildProcessExited {
-                physical_signal: Some(9),
-                ..
-            })
-        ));
+        assert_eq!(error.to_string(), "Killed by signal 9");
     }
 
     #[cfg(unix)]

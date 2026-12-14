@@ -1,20 +1,20 @@
 ---
 title: "Agent Integration"
-description: "Worktrunk plugins for Claude Code, Codex, OpenCode, Pi, oh-my-pi, and Antigravity: a configuration skill, wt list activity tracking, and worktree isolation for Claude Code and OpenCode."
+description: "Worktrunk plugins for Claude Code, Codex, Copilot CLI, OpenCode, Pi, oh-my-pi, and Antigravity: a configuration skill, wt list activity tracking, and worktree isolation for Claude Code and OpenCode."
 sidebar:
   order: 21
 ---
 Worktrunk ships a plugin for each supported agent CLI. What a plugin provides depends on the hooks that CLI exposes:
 
-| Capability | Claude Code | Codex | OpenCode | Pi | oh-my-pi | Antigravity |
-|---|:-:|:-:|:-:|:-:|:-:|:-:|
-| Configuration skill | ✓ | ✓ |  |  |  | ✓ |
-| Activity tracking (🤖/💬 in `wt list`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Worktree isolation | ✓ |  | ✓ |  |  |  |
-| `/wt-switch-create` skill | ✓ |  |  |  |  |  |
-| `/wt-diff` pane | ✓ |  |  |  |  |  |
+| Capability | Claude Code | Codex | Copilot CLI | OpenCode | Pi | oh-my-pi | Antigravity |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Configuration skill | ✓ | ✓ |  |  |  |  | ✓ |
+| Activity tracking (🤖/💬 in `wt list`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Worktree isolation | ✓ |  |  | ✓ |  |  |  |
+| `/wt-switch-create` skill | ✓ |  |  |  |  |  |  |
+| `/wt-diff` pane | ✓ |  |  |  |  |  |  |
 
-The configuration skill is documentation the agent reads to help set up LLM commits, hooks, and troubleshooting. Activity tracking shows which worktrees have running sessions. Worktree isolation needs worktree-lifecycle hooks, which only Claude Code and OpenCode 2 expose, so Codex, Pi, oh-my-pi, and Antigravity users invoke `wt switch --create` and `wt remove` directly.
+The configuration skill is documentation the agent reads to help set up LLM commits, hooks, and troubleshooting. Activity tracking shows which worktrees have running sessions. Worktree isolation needs worktree-lifecycle hooks, which only Claude Code and OpenCode 2 expose, so Codex, Copilot CLI, Pi, oh-my-pi, and Antigravity users invoke `wt switch --create` and `wt remove` directly.
 
 ## Installation
 
@@ -49,6 +49,14 @@ codex plugin add worktrunk-markers@worktrunk
 `worktrunk` carries the skills; `worktrunk-markers` carries only the activity-marker hooks, so skill updates don't make Codex ask to approve the hooks again. An install that predates the split has only `worktrunk`, whose markers stop once it updates; add the markers with `codex plugin add worktrunk-markers@worktrunk`.
 
 `wt config plugins codex uninstall` removes both plugins and their marketplace entry.
+
+### Copilot CLI
+
+```bash
+wt config plugins copilot install
+```
+
+This writes the activity-tracking hooks file to `~/.copilot/hooks/worktrunk.json` (honoring `$COPILOT_HOME`). `wt config plugins copilot uninstall` removes it.
 
 ### OpenCode
 
@@ -121,7 +129,7 @@ $ wt list
 - 🤖 — agent is working
 - 💬 — agent is waiting or idle
 
-Claude Code, Codex, OpenCode, Pi, and oh-my-pi clear the marker when a session ends. Antigravity has no session-end hook, so its marker stays at 💬 after a session closes until another session runs in that worktree. A stale marker can also remain if an agent process is killed before its session-end hook runs. In every case, `wt config state marker clear` removes a marker manually.
+Claude Code, Codex, Copilot CLI, OpenCode, Pi, and oh-my-pi clear the marker when a session ends. Antigravity has no session-end hook, so its marker stays at 💬 after a session closes until another session runs in that worktree. A stale marker can also remain if an agent process is killed before its session-end hook runs. In every case, `wt config state marker clear` removes a marker manually.
 
 ### Manual status markers
 

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::super::{DefaultBranchName, WorktreeInfo, finalize_worktrees};
+use super::super::{WorktreeInfo, finalize_worktrees};
 use crate::git::Repository;
 use crate::testing::TestRepo;
 
@@ -168,149 +168,6 @@ fn test_finalize_worktree_stale_reads_its_own_rebase() {
     assert_eq!(rebasing.branch.as_deref(), Some("feature"));
 }
 
-#[test]
-fn test_parse_local_default_branch_with_prefix() {
-    let output = "origin/main\n";
-    let branch = DefaultBranchName::from_local("origin", output)
-        .map(DefaultBranchName::into_string)
-        .unwrap();
-    assert_eq!(branch, "main");
-}
-
-#[test]
-fn test_parse_local_default_branch_without_prefix() {
-    let output = "main\n";
-    let branch = DefaultBranchName::from_local("origin", output)
-        .map(DefaultBranchName::into_string)
-        .unwrap();
-    assert_eq!(branch, "main");
-}
-
-#[test]
-fn test_parse_local_default_branch_master() {
-    let output = "origin/master\n";
-    let branch = DefaultBranchName::from_local("origin", output)
-        .map(DefaultBranchName::into_string)
-        .unwrap();
-    assert_eq!(branch, "master");
-}
-
-#[test]
-fn test_parse_local_default_branch_custom_name() {
-    let output = "origin/develop\n";
-    let branch = DefaultBranchName::from_local("origin", output)
-        .map(DefaultBranchName::into_string)
-        .unwrap();
-    assert_eq!(branch, "develop");
-}
-
-#[test]
-fn test_parse_local_default_branch_custom_remote() {
-    let output = "upstream/main\n";
-    let branch = DefaultBranchName::from_local("upstream", output)
-        .map(DefaultBranchName::into_string)
-        .unwrap();
-    assert_eq!(branch, "main");
-}
-
-#[test]
-fn test_parse_local_default_branch_empty() {
-    let output = "";
-    let result =
-        DefaultBranchName::from_local("origin", output).map(DefaultBranchName::into_string);
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_parse_local_default_branch_whitespace_only() {
-    let output = "  \n  ";
-    let result =
-        DefaultBranchName::from_local("origin", output).map(DefaultBranchName::into_string);
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_parse_remote_default_branch_main() {
-    let output = "ref: refs/heads/main\tHEAD
-85a1ce7c7182540f9c02453441cb3e8bf0ced214\tHEAD
-";
-    let branch = DefaultBranchName::from_remote(output)
-        .map(DefaultBranchName::into_string)
-        .unwrap();
-    assert_eq!(branch, "main");
-}
-
-#[test]
-fn test_parse_remote_default_branch_master() {
-    let output = "ref: refs/heads/master\tHEAD
-abcd1234567890abcd1234567890abcd12345678\tHEAD
-";
-    let branch = DefaultBranchName::from_remote(output)
-        .map(DefaultBranchName::into_string)
-        .unwrap();
-    assert_eq!(branch, "master");
-}
-
-#[test]
-fn test_parse_remote_default_branch_custom() {
-    let output = "ref: refs/heads/develop\tHEAD
-1234567890abcdef1234567890abcdef12345678\tHEAD
-";
-    let branch = DefaultBranchName::from_remote(output)
-        .map(DefaultBranchName::into_string)
-        .unwrap();
-    assert_eq!(branch, "develop");
-}
-
-#[test]
-fn test_parse_remote_default_branch_only_symref_line() {
-    let output = "ref: refs/heads/main\tHEAD\n";
-    let branch = DefaultBranchName::from_remote(output)
-        .map(DefaultBranchName::into_string)
-        .unwrap();
-    assert_eq!(branch, "main");
-}
-
-#[test]
-fn test_parse_remote_default_branch_missing_symref() {
-    let output = "85a1ce7c7182540f9c02453441cb3e8bf0ced214\tHEAD\n";
-    let result = DefaultBranchName::from_remote(output).map(DefaultBranchName::into_string);
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_parse_remote_default_branch_empty() {
-    let output = "";
-    let result = DefaultBranchName::from_remote(output).map(DefaultBranchName::into_string);
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_parse_remote_default_branch_malformed_ref() {
-    // Missing refs/heads/ prefix
-    let output = "ref: main\tHEAD\n";
-    let result = DefaultBranchName::from_remote(output).map(DefaultBranchName::into_string);
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_parse_remote_default_branch_with_spaces() {
-    // Space instead of tab - should be rejected as malformed input
-    let output = "ref: refs/heads/main HEAD\n";
-    let result = DefaultBranchName::from_remote(output).map(DefaultBranchName::into_string);
-    // Using split_once correctly rejects malformed input with spaces instead of tabs
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_parse_remote_default_branch_branch_with_slash() {
-    let output = "ref: refs/heads/feature/new-ui\tHEAD\n";
-    let branch = DefaultBranchName::from_remote(output)
-        .map(DefaultBranchName::into_string)
-        .unwrap();
-    assert_eq!(branch, "feature/new-ui");
-}
-
 use super::ResolvedWorktree;
 
 #[test]
@@ -369,24 +226,6 @@ detached
     assert_eq!(feature_b.branch, Some("feature-b".to_string()));
     assert!(detached_wt.detached);
     assert_eq!(detached_wt.branch, None);
-}
-
-#[test]
-fn test_default_branch_name_display() {
-    // Test that DefaultBranchName properly extracts branch names
-    let cases = [
-        ("origin/main\n", "main"),
-        ("upstream/develop\n", "develop"),
-        ("origin/master\n", "master"),
-    ];
-
-    for (input, expected) in cases {
-        let remote = input.split('/').next().unwrap();
-        let branch = DefaultBranchName::from_local(remote, input)
-            .map(DefaultBranchName::into_string)
-            .unwrap();
-        assert_eq!(branch, expected);
-    }
 }
 
 #[test]

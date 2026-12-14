@@ -41,11 +41,12 @@ pub(crate) use config::{
     handle_cache_clear, handle_cache_get, handle_claude_approve_enter_worktree, handle_claude_hook,
     handle_claude_install, handle_claude_install_statusline, handle_claude_uninstall,
     handle_codex_install, handle_codex_uninstall, handle_config_create, handle_config_show,
-    handle_config_update, handle_hints_clear, handle_hints_get, handle_logs_list,
-    handle_logs_profile, handle_omp_install, handle_omp_uninstall, handle_opencode_install,
-    handle_opencode_uninstall, handle_pi_install, handle_pi_uninstall, handle_state_clear,
-    handle_state_clear_all, handle_state_get, handle_state_set, handle_state_show,
-    handle_vars_clear, handle_vars_get, handle_vars_list, handle_vars_set, list_approvals,
+    handle_config_update, handle_copilot_install, handle_copilot_uninstall, handle_hints_clear,
+    handle_hints_get, handle_logs_list, handle_logs_profile, handle_omp_install,
+    handle_omp_uninstall, handle_opencode_install, handle_opencode_uninstall, handle_pi_install,
+    handle_pi_uninstall, handle_state_clear, handle_state_clear_all, handle_state_get,
+    handle_state_set, handle_state_show, handle_vars_clear, handle_vars_get, handle_vars_list,
+    handle_vars_set, list_approvals,
 };
 pub(crate) use configure_shell::{
     handle_configure_shell, handle_show_theme, handle_unconfigure_shell,
@@ -160,9 +161,9 @@ pub(crate) fn build_invalid_subcommand_error(
 /// `WORKTRUNK_TEST_SERIAL_CONCURRENT=1` to make output ordering deterministic
 /// for snapshot tests, mirroring how `RAYON_NUM_THREADS=1` is used elsewhere.
 ///
-/// The background pipeline runner reads it through this helper; the
-/// foreground concurrent executor (`output::concurrent`, shared by hook and
-/// alias `HookStep::Concurrent` groups) reads the env var directly.
+/// Read by the background pipeline runner, the foreground concurrent executor
+/// (`output::concurrent`, shared by hook and alias `HookStep::Concurrent`
+/// groups), and the foreground `post-*` run of both sources.
 pub(crate) fn force_serial_concurrent() -> bool {
     std::env::var_os("WORKTRUNK_TEST_SERIAL_CONCURRENT").is_some()
 }

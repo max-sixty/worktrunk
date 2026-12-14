@@ -9,6 +9,11 @@ expression: render_cases(cases)
 [107m [0m  ! [remote rejected] HEAD -> main (Up-to-date check failed)
 [107m [0m error: failed to push some refs to '/Users/user/workspace/repo/.git'
 
+## rebase failed
+
+[31m✗[39m [31mFailed to rebase onto [1mmain[22m[39m
+[107m [0m fatal: invalid upstream 'main'
+
 ## conflicting changes
 
 [31m✗[39m [31mCan't push to local [1mmain[22m branch: conflicting uncommitted changes[39m

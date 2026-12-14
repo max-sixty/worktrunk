@@ -1155,16 +1155,19 @@ test = "echo HELLO_TEST"
     }
 }
 
-/// A failing concurrent step causes the alias to fail. Covers the error
-/// propagation path in the `HookStep::Concurrent` join loop, complementing
-/// the happy-path `test_alias_concurrent_steps` above.
+/// A failing concurrent step causes the alias to fail, with the status of the
+/// first failing command in the table. A later command that a signal ended
+/// has failed too, and doesn't cancel the alias, since wt received no signal.
+/// Covers the error propagation path in the `HookStep::Concurrent` join loop,
+/// complementing the happy-path `test_alias_concurrent_steps` above.
 #[rstest]
 fn test_alias_concurrent_step_failure(repo: TestRepo) {
     repo.write_test_config(
         r#"
 [aliases.check]
 ok = "true"
-fail = "exit 1"
+fail = "exit 7"
+also_fail = "kill -TERM $$"
 "#,
     );
     repo.commit("initial");
@@ -1172,9 +1175,11 @@ fail = "exit 1"
     let mut cmd = repo.wt_command();
     cmd.args(["step", "check"]);
     let output = cmd.output().expect("wt step check failed to spawn");
-    assert!(
-        !output.status.success(),
-        "wt step check should fail when a concurrent step exits non-zero"
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -1231,8 +1236,10 @@ fn ready_alias_children(repo: &TestRepo, labels: &[&str], group: nix::unistd::Pi
         .collect()
 }
 
-/// A child that crashes in its TERM handler must not let a Warn hook pipeline
-/// continue after controller cancellation. The same crash alone stays ordinary.
+/// A child that crashes in its TERM handler must not let a foreground
+/// post-hook run start a later step after controller cancellation, in the
+/// source running alongside it either. The same crash alone is an ordinary
+/// failure, and the other source goes on to its next step.
 #[rstest]
 #[case::ordinary_child_death(false)]
 #[case::controller_cancellation(true)]
@@ -1241,7 +1248,10 @@ fn test_controller_cancellation_survives_child_term_handler_crash(
     repo: TestRepo,
     #[case] controller_cancel: bool,
 ) {
-    repo.write_project_config(r#"post-start = ["exec python3 worker.py", "printf NEXT > next"]"#);
+    repo.write_test_config(r#"post-start = "exec python3 worker.py""#);
+    repo.write_project_config(
+        r#"post-start = ["while [ ! -f release ]; do sleep 0.01; done", "printf NEXT > next"]"#,
+    );
     std::fs::write(
         repo.root_path().join("worker.py"),
         r#"import os, signal, time
@@ -1275,7 +1285,7 @@ os.kill(os.getpid(), signal.SIGKILL)
     let stderr = std::fs::read_to_string(stderr_path).unwrap();
     assert_eq!(
         crate::common::shell_exit_code(&status),
-        Some(if controller_cancel { 143 } else { 0 }),
+        Some(if controller_cancel { 143 } else { 4 }),
         "{status:?}\n{stderr}",
     );
     assert_eq!(
@@ -1346,8 +1356,8 @@ fn test_alias_pid_signal_policy(repo: TestRepo, #[case] concurrent: bool, #[case
     }
 }
 
-/// Kernel group delivery reaches both children; actual interrupted status
-/// stops the following alias step.
+/// Kernel group delivery reaches both children and wt, so the following alias
+/// step never starts.
 #[rstest]
 #[cfg(unix)]
 fn test_alias_concurrent_receives_sigint(repo: TestRepo) {
@@ -2799,10 +2809,17 @@ move-away = ["mv {{ worktree_path }} {{ worktree_path }}.moved", "true"]
     assert!(!repo.root_path().exists());
     assert!(repo.root_path().with_file_name("repo.moved").exists());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("Failed to execute").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("os error 2").count(), 1, "{stderr}");
+    // Each command that failed to spawn reports its own cause, once.
+    let failed = if concurrent { 2 } else { 1 };
+    assert_eq!(
+        stderr.matches("Failed to execute").count(),
+        failed,
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("os error 2").count(), failed, "{stderr}");
     if concurrent {
         assert!(stderr.contains("command 'check'"), "{stderr}");
+        assert!(stderr.contains("command 'sibling'"), "{stderr}");
     }
     setup_snapshot_settings(&repo).bind(|| {
         insta::assert_snapshot!(

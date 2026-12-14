@@ -11,6 +11,8 @@ use crate::common::{
     repo, repo_with_remote, resolve_git_common_dir, setup_snapshot_settings, wait_for_file,
     wait_for_file_content, wait_for_file_count,
 };
+#[cfg(unix)]
+use ansi_str::AnsiStr;
 use insta::assert_snapshot;
 use insta_cmd::assert_cmd_snapshot;
 use path_slash::PathExt as _;
@@ -53,45 +55,6 @@ second = 'true'
     assert_eq!(
         labels,
         ["pre-start project:first", "pre-start project:second"]
-    );
-}
-
-/// A Git checkout hook interrupts its owned Git parent during worktree creation.
-/// The creation error's presentation must retain the command's native status.
-#[rstest]
-#[case::interrupt("INT", 130)]
-#[case::terminate("TERM", 143)]
-#[cfg(unix)]
-fn test_worktree_creation_preserves_git_hook_interrupt(
-    repo: TestRepo,
-    #[case] signal: &str,
-    #[case] expected: i32,
-) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let hook = resolve_git_common_dir(repo.root_path()).join("hooks/post-checkout");
-    let marker = repo.root_path().join("git-hook-ran");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(
-        &hook,
-        format!(
-            "#!/bin/sh\nprintf called > {}\nkill -{signal} \"$PPID\"\n",
-            shell_escape::escape(marker.to_string_lossy()),
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let output = repo
-        .wt_command()
-        .args(["switch", "--create", "interrupted", "--yes"])
-        .output()
-        .unwrap();
-    assert_eq!(fs::read_to_string(marker).unwrap(), "called");
-    assert_eq!(
-        crate::common::shell_exit_code(&output.status),
-        Some(expected),
-        "{output:?}",
     );
 }
 
@@ -608,53 +571,46 @@ long = "sh -c 'echo start >> hook.log; sleep 30; echo done >> hook.log'"
     );
 }
 
-/// A signal-derived exit in one hook step must abort the rest of the pipeline
-/// rather than treating the signal like an ordinary per-step failure. Drives
-/// the `handle_command_error` interrupt branch end-to-end through the hook
-/// path (the for-each test in `for_each.rs` covers the worktree-loop branch).
-///
-/// Implementation mirrors `test_for_each_aborts_on_signal_exit`: the first
-/// hook step self-signals via SIGTERM after touching a marker. SIGINT against
-/// the parent wt would kill the test harness, so we drive the same
-/// `ChildProcessExited { physical_signal: Some(_), .. }` path with an in-child signal.
+/// A signal wt receives stops a pipeline silently, as the parent shell reports
+/// it. One that ends the hook is that hook's failure, so wt names the hook.
 #[rstest]
+#[case::wt("$PPID", 143, "")]
+#[case::hook("$$", 4, "pre-merge project:first failed (killed by signal 15)")]
 #[cfg(unix)]
-fn test_pre_merge_pipeline_aborts_on_signal_exit(repo: TestRepo) {
-    repo.commit("Initial commit");
-
-    // Two pre-merge pipeline steps: the first writes a marker then
-    // self-signals with SIGTERM; the second (which must NOT run) would write
-    // its own marker.
-    repo.write_project_config(
+fn test_pre_merge_pipeline_signal(
+    repo: TestRepo,
+    #[case] target: &str,
+    #[case] exit_code: i32,
+    #[case] failure: &str,
+) {
+    repo.write_project_config(&format!(
         r#"pre-merge = [
-    { abort = "sh -c 'echo first >> hook.log; kill -TERM $$'" },
-    { after = "sh -c 'echo second >> hook.log'" },
+    {{ first = "echo first >> hook.log; kill -TERM {target}" }},
+    {{ second = "echo second >> hook.log" }},
 ]
-"#,
-    );
+"#
+    ));
     repo.commit("Add pre-merge hooks");
 
-    let output = crate::common::wt_command()
-        .current_dir(repo.root_path())
+    let output = repo
+        .wt_command()
         .args(["hook", "pre-merge", "--yes"])
         .output()
-        .expect("run wt hook pre-merge");
+        .unwrap();
 
-    // 128 + SIGTERM (15) = 143
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
     assert_eq!(
         crate::common::shell_exit_code(&output.status),
-        Some(143),
-        "expected exit 143 (SIGTERM); got {:?}\nstderr: {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr),
+        Some(exit_code),
+        "{stderr}"
     );
-
-    let hook_log = repo.root_path().join("hook.log");
-    let contents = std::fs::read_to_string(&hook_log).unwrap_or_default();
+    assert!(stderr.contains(failure), "{stderr}");
+    assert_eq!(stderr.contains("failed"), !failure.is_empty(), "{stderr}");
     assert_eq!(
-        contents.trim(),
-        "first",
-        "second hook step ran after the first was killed by signal; got: {contents:?}",
+        fs::read_to_string(repo.root_path().join("hook.log")).unwrap(),
+        "first\n"
     );
 }
 
@@ -1626,7 +1582,7 @@ fn test_background_concurrent_template_failure_reaps_admitted_child(repo: TestRe
     assert_eq!(outcomes, [false], "{trace}");
     let status = runner.child.wait().unwrap();
     runner.waited = true;
-    assert_eq!(status.code(), Some(1));
+    assert_eq!(status.code(), Some(2));
 }
 
 /// Filtered background hooks keep each source's execution and logs independent.
@@ -1771,29 +1727,24 @@ fn test_foreground_pipeline_undefined_var_runs_earlier_steps(repo: TestRepo) {
 }
 
 /// Runtime expansion obeys the same foreground policy as child failures:
-/// Warn admits healthy concurrent siblings and later commands from either
-/// source; FailFast rejects the group before spawning any command in it. The
-/// broken templates depend on `vars.ready`, which an earlier step could set,
-/// so their failure is decided when the step runs rather than at prep.
+/// A template that fails to expand fails its step: the group is rejected
+/// before any command in it spawns, and the rest of its source's pipeline is
+/// skipped. A foreground `post-*` hook still runs the other source, as the
+/// background run does; a `pre-*` hook stops there. The broken templates depend
+/// on `vars.ready`, which an earlier step could set, so their failure is
+/// decided when the step runs rather than at prep.
 #[rstest]
-#[case::warn_serial(true, false, true)]
-#[case::warn_concurrent(true, true, true)]
-#[case::warn_all_broken(true, true, false)]
-#[case::failfast_serial(false, false, true)]
-#[case::failfast_concurrent(false, true, true)]
+#[case::post_serial("post-start", false)]
+#[case::post_concurrent("post-start", true)]
+#[case::pre_serial("pre-merge", false)]
+#[case::pre_concurrent("pre-merge", true)]
 fn test_foreground_template_failure_policy(
     repo: TestRepo,
-    #[case] warn: bool,
+    #[case] hook_type: &str,
     #[case] concurrent: bool,
-    #[case] healthy_sibling: bool,
 ) {
-    let hook_type = if warn { "post-start" } else { "pre-merge" };
     let broken = r#"broken = "{% if not vars.ready %}echo {{ does_not_exist }}{% endif %}""#;
-    let sibling = if healthy_sibling {
-        r#"sibling = "echo ran > sibling.txt", "#
-    } else {
-        r#"also_broken = "{% if not vars.ready %}echo {{ missing_too }}{% endif %}", "#
-    };
+    let sibling = r#"sibling = "echo ran > sibling.txt", "#;
     let failing_step = if concurrent {
         format!("{{ {sibling}{broken} }}")
     } else {
@@ -1812,43 +1763,40 @@ fn test_foreground_template_failure_policy(
 project = "echo ran > project.txt"
 "#,
     ));
+    // Pins the order of the two `post-*` sources, which otherwise run at once.
     let output = repo
         .wt_command()
         .args(["hook", hook_type, "--foreground", "--yes"])
+        .env("WORKTRUNK_TEST_SERIAL_CONCURRENT", "1")
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.success(), warn, "{stderr}");
+    // A template error is invalid input, whichever hook it is in.
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert!(repo.root_path().join("first.txt").exists(), "{stderr}");
-    for name in ["later.txt", "project.txt"] {
-        assert_eq!(
-            repo.root_path().join(name).exists(),
-            warn,
-            "{name}: {stderr}"
-        );
-    }
+    assert!(!repo.root_path().join("later.txt").exists(), "{stderr}");
+    assert!(!repo.root_path().join("sibling.txt").exists(), "{stderr}");
     assert_eq!(
-        repo.root_path().join("sibling.txt").exists(),
-        warn && concurrent && healthy_sibling,
-        "{stderr}",
+        repo.root_path().join("project.txt").exists(),
+        hook_type == "post-start",
+        "{stderr}"
     );
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        assert_snapshot!(
-            format!("foreground_template_policy_{warn}_{concurrent}_{healthy_sibling}"),
-            stderr,
-        );
+        assert_snapshot!(format!("foreground_template_policy_{hook_type}"), stderr,);
     });
 }
 
-/// An ordinary shell status 130 remains a failure under Warn, so healthy
-/// concurrent siblings and subsequent source/serial commands still run.
+/// An ordinary shell status 130 is a failure, not a cancellation: a concurrent
+/// sibling finishes and the other source still runs, while the failing
+/// source's later steps are skipped. Each failure in the group is reported,
+/// and the failing project step after them.
 #[rstest]
 #[case::serial(false)]
 #[case::concurrent(true)]
-fn test_foreground_warn_status_130_continues(repo: TestRepo, #[case] concurrent: bool) {
+fn test_foreground_status_130_is_a_failure(repo: TestRepo, #[case] concurrent: bool) {
     let first = if concurrent {
-        r#"{ fail = "exit 130", sibling = "echo ran > sibling.txt" }"#
+        r#"{ fail = "exit 130", sibling = "echo ran > sibling.txt; exit 9" }"#
     } else {
         r#"{ fail = "exit 130" }"#
     };
@@ -1858,7 +1806,7 @@ fn test_foreground_warn_status_130_continues(repo: TestRepo, #[case] concurrent:
     ));
     repo.write_project_config(
         r#"[post-start]
-project = "echo ran > project.txt"
+project = "echo ran > project.txt; exit 7"
 "#,
     );
     let output = repo
@@ -1867,11 +1815,65 @@ project = "echo ran > project.txt"
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
     assert!(stderr.contains("failed (exit code 130)"), "{stderr}");
-    assert!(repo.root_path().join("later.txt").exists(), "{stderr}");
+    assert_eq!(
+        stderr.contains("failed (exit code 9)"),
+        concurrent,
+        "{stderr}"
+    );
+    assert!(stderr.contains("failed (exit code 7)"), "{stderr}");
+    assert!(!repo.root_path().join("later.txt").exists(), "{stderr}");
     assert!(repo.root_path().join("project.txt").exists(), "{stderr}");
     assert_eq!(repo.root_path().join("sibling.txt").exists(), concurrent);
+}
+
+/// The two sources of a foreground `post-*` run start together, as in the
+/// background, so a user hook that waits on a project hook finishes. Neither
+/// can take wt's stdin while the other runs.
+#[rstest]
+fn test_foreground_post_hook_sources_run_concurrently(repo: TestRepo) {
+    // Bounded, so running the sources one after the other fails instead of
+    // hanging.
+    repo.write_test_config(
+        r#"post-start = "cat > user-stdin.txt; i=0; while [ ! -f project-ran ] && [ $i -lt 3000 ]; do sleep 0.01; i=$((i+1)); done; [ -f project-ran ]"
+"#,
+    );
+    repo.write_project_config(r#"post-start = "touch project-ran""#);
+    let stdin = repo.root_path().join("stdin.txt");
+    fs::write(&stdin, "sentinel-from-parent-stdin\n").unwrap();
+    let output = repo
+        .wt_command()
+        .args(["hook", "post-start", "--foreground", "--yes"])
+        .stdin(fs::File::open(&stdin).unwrap())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(repo.root_path().join("user-stdin.txt")).unwrap(),
+        "",
+        "{stderr}"
+    );
+}
+
+/// While both sources run, each line of output names the command that wrote
+/// it, with the prefixes aligned across the sources.
+#[rstest]
+fn test_foreground_post_hook_sources_label_their_output(repo: TestRepo) {
+    repo.write_test_config("post-start = \"echo from-user\"\n");
+    repo.write_project_config(
+        r#"[post-start]
+server = "echo from-server"
+"#,
+    );
+    let settings = setup_snapshot_settings(&repo);
+    settings.bind(|| {
+        let mut cmd = repo.wt_command();
+        cmd.args(["hook", "post-start", "--foreground", "--yes"])
+            .env("WORKTRUNK_TEST_SERIAL_CONCURRENT", "1");
+        assert_cmd_snapshot!(cmd);
+    });
 }
 
 #[rstest]
@@ -2535,8 +2537,7 @@ fn test_standalone_hook_create_alias_runs_silently(repo: TestRepo) {
 
 #[rstest]
 fn test_standalone_hook_pre_start_fails_on_failure(repo: TestRepo) {
-    // pre-start hooks use FailFast like all other pre-* hooks — consistent with
-    // the symmetric pre (blocking, fail-fast) / post (background, warn) pattern.
+    // pre-start hooks stop at the first failure, like all other pre-* hooks.
     repo.write_project_config(r#"pre-start = "exit 1""#);
 
     let output = repo
@@ -2694,8 +2695,7 @@ fn test_foreground_pipeline_steps_share_one_stdin(repo: TestRepo) {
     // Foreground steps run in order against wt's own stdin, so the first one
     // to drain it to EOF leaves nothing behind — which is a property of the
     // pipe this test constructs, not of a terminal, where each step could
-    // still prompt in turn. Steps accumulate across config files, so a user
-    // and a project hook of the same type reach this shape without an array.
+    // still prompt in turn.
     repo.write_project_config(r#"post-start = ["cat > a.txt", "cat > b.txt"]"#);
 
     let mut cmd = crate::common::wt_command();
@@ -3445,7 +3445,7 @@ copy = "echo copy > project-hook-ran.txt"
     }
 
     let output = command.output().unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(
         anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
@@ -3478,7 +3478,7 @@ setup = "echo SETUP"
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(
         anstream::adapter::strip_str(&String::from_utf8_lossy(&output.stderr)).to_string(),
         format!("✗ No command named {filter} (hook has no named commands)\n")
@@ -5540,7 +5540,8 @@ fn test_concurrent_hook_does_not_inherit_git_discovery_vars(repo: TestRepo) {
     assert_git_env_scrubbed(&marker);
 }
 
-/// A serial project hook and a concurrent user hook share status and source grammar.
+/// A serial project hook and a concurrent user hook share status and source
+/// grammar. wt exits 4 for a failed hook, and the message keeps its own status.
 #[rstest]
 #[case(false, "project")]
 #[case(true, "user")]
@@ -5565,27 +5566,23 @@ fn test_hook_failure_status_and_source(
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(7), "{stderr}");
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
     setup_snapshot_settings(&repo).bind(|| {
         assert_snapshot!(format!("hook_failure_status_{source}"), stderr);
     });
 }
 
 /// A hook moves its worktree, so the next spawn fails. Serial and concurrent
-/// paths retain the failing command and OS cause under Warn and FailFast.
+/// paths retain each failing command and its OS cause.
 #[rstest]
 #[cfg(unix)]
-#[case::warn_serial(true, false)]
-#[case::warn_concurrent(true, true)]
-#[case::failfast_serial(false, false)]
-#[case::failfast_concurrent(false, true)]
+#[case::serial(false)]
+#[case::concurrent(true)]
 fn test_foreground_hook_spawn_failure_has_one_io_detail(
     mut repo: TestRepo,
-    #[case] warn: bool,
     #[case] concurrent: bool,
 ) {
     let worktree = repo.add_worktree("move-away");
-    let hook = if warn { "post-start" } else { "pre-merge" };
     let config = if concurrent {
         r#"[
     { move = "mv {{ worktree_path }} {{ worktree_path }}.moved" },
@@ -5599,16 +5596,16 @@ fn test_foreground_hook_spawn_failure_has_one_io_detail(
 ]
 "#
     };
-    repo.write_test_config(&format!("{hook} = {config}"));
+    repo.write_test_config(&format!("pre-merge = {config}"));
     let output = repo
         .wt_command()
-        .args(["hook", hook, "--foreground", "--yes"])
+        .args(["hook", "pre-merge", "--yes"])
         .current_dir(&worktree)
         .output()
         .unwrap();
     assert_eq!(
         output.status.code(),
-        Some(if warn { 0 } else { 1 }),
+        Some(4),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -5620,24 +5617,20 @@ fn test_foreground_hook_spawn_failure_has_one_io_detail(
     assert!(worktree.with_file_name("repo.move-away.moved").exists());
     assert!(repo.root_path().exists());
     let stderr = String::from_utf8_lossy(&output.stderr);
+    // Each command that failed to spawn reports its own cause, once.
+    let failed = if concurrent { 2 } else { 1 };
     assert_eq!(
         stderr.matches("Failed to execute").count(),
-        if warn && concurrent { 2 } else { 1 },
+        failed,
         "{stderr}"
     );
-    assert_eq!(
-        stderr.matches("os error 2").count(),
-        if warn && concurrent { 2 } else { 1 },
-        "{stderr}"
-    );
+    assert_eq!(stderr.matches("os error 2").count(), failed, "{stderr}");
     setup_snapshot_settings(&repo).bind(|| {
         assert_snapshot!(
-            match (warn, concurrent) {
-                (true, false) => "foreground_hook_spawn_failure_has_one_io_detail",
-                (true, true) => "foreground_concurrent_hook_spawn_failure_has_one_io_detail",
-                (false, false) => "foreground_hook_failfast_spawn_failure_has_one_io_detail",
-                (false, true) =>
-                    "foreground_concurrent_hook_failfast_spawn_failure_has_one_io_detail",
+            if concurrent {
+                "foreground_concurrent_hook_spawn_failure_has_one_io_detail"
+            } else {
+                "foreground_hook_spawn_failure_has_one_io_detail"
             },
             stderr
         );

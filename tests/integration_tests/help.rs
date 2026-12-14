@@ -146,6 +146,15 @@ fn test_remove_help_shows_delete_branch_override() {
     "help_config_plugins_codex_uninstall",
     "config plugins codex uninstall --help"
 )]
+#[case("help_config_plugins_copilot", "config plugins copilot --help")]
+#[case(
+    "help_config_plugins_copilot_install",
+    "config plugins copilot install --help"
+)]
+#[case(
+    "help_config_plugins_copilot_uninstall",
+    "config plugins copilot uninstall --help"
+)]
 #[case("help_config_plugins_pi", "config plugins pi --help")]
 #[case("help_config_plugins_pi_install", "config plugins pi install --help")]
 #[case(

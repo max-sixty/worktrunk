@@ -40,15 +40,15 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
     WORKTRUNK_TEST_MOCK_CONFIG_DIR: "[TEST_MOCK_CONFIG]"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -56,6 +56,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
     XDG_CONFIG_HOME: "[TEST_CONFIG_HOME]"
@@ -75,17 +76,17 @@ exit_code: 0
 [107m [0m [2m    # may invoke the bare `wt` command with COMPLETE set; without this guard[0m
 [107m [0m [2m    # that lands back on this stub and recurses. Mirrors the bash/zsh guard.[0m
 [107m [0m [2m    [0m[2m[35mif[0m[2m [0m[2m[34mset[0m[2m [0m[2m[36m-q[0m[2m COMPLETE[0m
-[107m [0m [2m        [0m[2m[34mcommand[0m[2m wt [0m[2m[36m$[0m[2margv[0m
+[107m [0m [2m        [0m[2m[34mcommand[0m[2m wt [0m[2m[36m$[0m[2m[0m[2m[33margv[0m
 [107m [0m [2m        [0m[2m[34mreturn[0m
 [107m [0m [2m    [0m[2m[34mend[0m
 [107m [0m [2m    [0m[2m[34mcommand[0m[2m wt config shell init fish [0m[2m[36m|[0m[2m [0m[2m[34msource[0m
 [107m [0m [2m    # Check both command exit code ($pipestatus[1]) and source exit code ($pipestatus[2])[0m
 [107m [0m [2m    # If source fails, the function isn't replaced and we'd infinite-loop calling ourselves[0m
-[107m [0m [2m    [0m[2m[34mset[0m[2m [0m[2m[36m-l[0m[2m wt_status [0m[2m[36m$[0m[2mpipestatus[1][0m
-[107m [0m [2m    [0m[2m[34mset[0m[2m [0m[2m[36m-l[0m[2m source_status [0m[2m[36m$[0m[2mpipestatus[2][0m
-[107m [0m [2m    [0m[2m[34mtest[0m[2m [0m[2m[36m$[0m[2mwt_status [0m[2m[36m-eq[0m[2m 0; [0m[2m[34mor[0m[2m return [0m[2m[36m$[0m[2mwt_status[0m
-[107m [0m [2m    [0m[2m[34mtest[0m[2m [0m[2m[36m$[0m[2msource_status [0m[2m[36m-eq[0m[2m 0; [0m[2m[34mor[0m[2m return [0m[2m[36m$[0m[2msource_status[0m
-[107m [0m [2m    [0m[2m[34mwt[0m[2m [0m[2m[36m$[0m[2margv[0m
+[107m [0m [2m    [0m[2m[34mset[0m[2m [0m[2m[36m-l[0m[2m wt_status [0m[2m[36m$[0m[2m[0m[2m[33mpipestatus[0m[2m[1][0m
+[107m [0m [2m    [0m[2m[34mset[0m[2m [0m[2m[36m-l[0m[2m source_status [0m[2m[36m$[0m[2m[0m[2m[33mpipestatus[0m[2m[2][0m
+[107m [0m [2m    [0m[2m[34mtest[0m[2m [0m[2m[36m$[0m[2m[0m[2m[33mwt_status[0m[2m [0m[2m[36m-eq[0m[2m 0; [0m[2m[34mor[0m[2m return [0m[2m[36m$[0m[2m[0m[2m[33mwt_status[0m
+[107m [0m [2m    [0m[2m[34mtest[0m[2m [0m[2m[36m$[0m[2m[0m[2m[33msource_status[0m[2m [0m[2m[36m-eq[0m[2m 0; [0m[2m[34mor[0m[2m return [0m[2m[36m$[0m[2m[0m[2m[33msource_status[0m
+[107m [0m [2m    [0m[2m[34mwt[0m[2m [0m[2m[36m$[0m[2m[0m[2m[33margv[0m
 [107m [0m [2mend[0m
 
 [2m○[22m Will create completions for [1mfish[0m @ [1m~/.config/fish/completions/wt.fish[0m

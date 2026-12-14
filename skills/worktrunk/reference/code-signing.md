@@ -1,6 +1,6 @@
 # Code Signing Policy
 
-Worktrunk's SignPath Foundation application is under review. The Windows signing pipeline currently uses a self-signed test certificate and allows unsigned releases if signing fails.
+Worktrunk's Windows binaries released after v0.84.0 are signed with SignPath Foundation's certificate, through its open-source program.
 
 ## Why signing matters
 
@@ -14,11 +14,11 @@ SignPath holds the private key in a hardware security module; maintainers do not
 
 ## What is signed
 
-The signing pipeline covers `wt.exe` and `git-wt.exe` in the `x86_64-pc-windows-msvc` archive on [GitHub Releases](https://github.com/max-sixty/worktrunk/releases), also distributed through winget.
+The signing pipeline covers `wt.exe` and `git-wt.exe` in the `x86_64-pc-windows-msvc` archive on [GitHub Releases](https://github.com/max-sixty/worktrunk/releases), also distributed through winget. Both executables carry the product name Worktrunk and the release's version in their file properties, and SignPath signs them only when both match.
 
 ## Build and signing pipeline
 
-The [`release` workflow](https://github.com/max-sixty/worktrunk/blob/main/.github/workflows/release.yaml) builds tagged commits with [cargo-dist](https://axodotdev.github.io/cargo-dist/) on GitHub-hosted runners. It submits the Windows archive to SignPath and publishes the signed archive when signing succeeds.
+The [`release` workflow](https://github.com/max-sixty/worktrunk/blob/main/.github/workflows/release.yaml) builds tagged commits with [cargo-dist](https://axodotdev.github.io/cargo-dist/) on GitHub-hosted runners. It submits the Windows archive to SignPath and publishes the release only once SignPath has signed it.
 
 ## Project roles
 
@@ -36,7 +36,9 @@ Under this policy, each signing request requires manual approval after confirmin
 
 ## Privacy
 
-Worktrunk collects no telemetry or analytics. It transfers information to other systems only for operations requested or configured by the user.
+Worktrunk collects no telemetry or analytics. This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+Worktrunk reaches the network through the tools it runs for the user, such as Git, forge CLIs (`gh`, `glab`), the configured LLM command and hooks. The privacy policies of the services those tools contact apply. `wt config show --full` also asks GitHub's API for the latest release, under [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 ## Reporting a problem
 

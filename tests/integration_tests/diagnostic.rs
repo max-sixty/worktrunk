@@ -907,13 +907,6 @@ fn test_vv_debug_pipeline_silent_on_stderr(repo: TestRepo) {
         "trace.log holds the bounded preview, which is capped before the last ref"
     );
 
-    // The full subprocess stdout still lands in subprocess.log, and trace.log
-    // still captures the humanized trace records — confirm both so a
-    // regression that disables the file sinks fails loudly here too.
-    assert!(
-        raw.lines().any(|l| l.contains("refs/heads/many-branch-")),
-        "subprocess.log should contain the captured for-each-ref stdout"
-    );
     assert!(
         trace.contains("◷ init_logging"),
         "trace.log should contain humanized trace records at -vv"

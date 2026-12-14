@@ -21,6 +21,7 @@
 //!   chain looking for the first type that implements `Diagnostic` and
 //!   emits its rendered output.
 
+use super::error_class::{ErrorCategory, ErrorClass};
 use crate::config::HookSource;
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -105,7 +106,7 @@ pub trait Diagnostic {
 /// method syntax on anyhow errors:
 ///
 /// ```text
-/// if let Some(code) = err.exit_code() { ... }
+/// let status = err.exit_status();
 /// let detail = err.display_message();
 /// let rendered = err.render_diagnostic().unwrap_or_else(|| err.to_string());
 /// ```
@@ -129,23 +130,35 @@ pub trait ErrorExt {
     /// real reason rather than the [`CommandError`] single-line summary.
     fn display_message(&self) -> String;
 
-    /// Extract a propagatable exit code from the error.
+    /// The SIGINT or SIGTERM wt received while the foreground child this error
+    /// reports ran, if any.
     ///
-    /// Looks through [`HookErrorWithHint`] wrappers and matches on
-    /// [`WorktrunkError`] variants that carry an exit code.
-    fn exit_code(&self) -> Option<i32>;
-
-    /// Return SIGINT or SIGTERM for cancellation; other child signals remain failures.
-    ///
-    /// Implements the Ctrl-C cancellation policy: command loops call this
-    /// on every per-iteration failure and, when it returns `Some(signal)`,
-    /// propagate [`WorktrunkError::Interrupted`] — which exits `128 + signal`
-    /// per the shell convention (130 SIGINT, 143 SIGTERM) — rather than
-    /// continuing.
-    ///
-    /// See the "Signal Handling" section of the project `AGENTS.md` for
-    /// the rationale and the full list of loops that apply this policy.
+    /// A loop that continues past a failed foreground child asks this first
+    /// and, on `Some(signal)`, propagates [`WorktrunkError::Interrupted`], so
+    /// wt exits `128 + signal` rather than starting the next step. A child
+    /// that a signal ended is an ordinary failure: see "Signal Handling" in
+    /// the project `AGENTS.md`.
     fn interrupt_signal(&self) -> Option<i32>;
+
+    /// The signal that cancelled the command this error ends, if one did:
+    /// the error's own [`Self::interrupt_signal`], or one wt received while the
+    /// operation ran, which a sibling's earlier failure may have reached first.
+    fn cancellation_signal(&self) -> Option<i32>;
+
+    /// The category of the failure of a command this error ends, and its code
+    /// if it has one.
+    ///
+    /// A command [`Self::cancellation_signal`] cancelled is
+    /// [`ErrorCategory::Cancelled`]; otherwise the outermost error in the
+    /// chain that carries a class decides.
+    fn class(&self) -> ErrorClass;
+
+    /// The status wt exits with for the failure of a command this error ends.
+    ///
+    /// A cancelled command exits 128 + the signal. When the deciding error is
+    /// a program wt ran as the command itself, its status passes through;
+    /// otherwise the class decides ([`ErrorClass::exit_status`]).
+    fn exit_status(&self) -> i32;
 }
 
 /// Information about a failed command, for display in error messages.
@@ -195,19 +208,14 @@ pub struct CommandError {
     /// Process exit code; `None` if the child was killed by a signal.
     pub exit_code: Option<i32>,
     /// Terminating signal (Unix), e.g. `Some(2)` for SIGINT — `None` when the
-    /// child exited normally or on non-Unix. Capture mode (`Cmd::run`) reads
-    /// the raw `ExitStatus`, so a Ctrl-C/SIGTERM delivered to the child (which
-    /// shares the foreground process group) surfaces here; `interrupt_signal`
-    /// recovers SIGINT/SIGTERM before higher-level classification runs, while
-    /// other signals (a crash, an external kill) stay on the visible error
-    /// path.
+    /// child exited normally or on non-Unix.
     pub signal: Option<i32>,
 }
 
 /// POSIX signal numbers, defined locally so the interrupt classification
-/// compiles on Windows too (where [`CommandError::signal`] is always `None`);
-/// the `nix`/`signal-hook` crates that export these are unix-gated.
-const SIGINT: i32 = 2;
+/// compiles on Windows too; the `nix`/`signal-hook` crates that export these
+/// are unix-gated.
+pub(super) const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
 impl CommandError {
@@ -615,6 +623,13 @@ pub enum GitError {
     NotRebased {
         target_branch: String,
     },
+    /// `git rebase` itself failed, rather than stopping for the user.
+    RebaseFailed {
+        target_branch: String,
+        error: String,
+        /// Git left the rebase in progress.
+        in_progress: bool,
+    },
     PushFailed {
         target_branch: String,
         error: String,
@@ -979,6 +994,10 @@ impl GitError {
                 cformat!("Branch not rebased onto <bold>{target_branch}</>")
             }
 
+            GitError::RebaseFailed { target_branch, .. } => {
+                cformat!("Failed to rebase onto <bold>{target_branch}</>")
+            }
+
             GitError::PushFailed { target_branch, .. } => {
                 cformat!("Can't push to local <bold>{target_branch}</> branch")
             }
@@ -1211,9 +1230,7 @@ impl GitError {
                     f,
                     "{}\n{}",
                     error_message(&title),
-                    hint_message(cformat!(
-                        "Reset the cached value with <underline>wt config state default-branch clear</>, or set it explicitly with <underline>wt config state default-branch set BRANCH</>"
-                    ))
+                    hint_message(stale_default_branch_hint())
                 )
             }
 
@@ -1399,11 +1416,22 @@ impl GitError {
 
             GitError::BranchDeletionFailed { error, .. } => {
                 let title = self.title();
-                write!(
-                    f,
-                    "{}",
-                    format_error_block(error_message(&title), &error.display_message())
-                )
+                let mut message =
+                    format_error_block(error_message(&title), &error.display_message());
+                // The gutter carries only the cause's title, so a stale cached
+                // default branch — the integration target the deletion was
+                // checked against — would lose its cache-reset hint.
+                let stale_cache = error.chain().any(|cause| {
+                    matches!(
+                        cause.downcast_ref::<GitError>(),
+                        Some(GitError::StaleDefaultBranch { .. })
+                    )
+                });
+                if stale_cache {
+                    message.push('\n');
+                    message.push_str(&hint_message(stale_default_branch_hint()).to_string());
+                }
+                write!(f, "{message}")
             }
 
             GitError::WorktreeRemovalFailed {
@@ -1554,9 +1582,19 @@ impl GitError {
                 )
             }
 
-            GitError::PushFailed { error, .. } => {
+            GitError::RebaseFailed { error, .. } | GitError::PushFailed { error, .. } => {
                 let title = self.title();
-                write!(f, "{}", format_error_block(error_message(&title), error))
+                write!(f, "{}", format_error_block(error_message(&title), error))?;
+                if let GitError::RebaseFailed {
+                    in_progress: true, ..
+                } = self
+                {
+                    let hint = cformat!(
+                        "Rebase left in progress; to abort, run <underline>git rebase --abort</>"
+                    );
+                    write!(f, "\n{}", hint_message(hint))?;
+                }
+                Ok(())
             }
 
             GitError::MergeTargetDivergedFromUpstream {
@@ -1821,16 +1859,17 @@ pub enum WorktrunkError {
         template: Option<String>,
         error: anyhow::Error,
     },
-    /// Command was not approved by user (silent error)
-    CommandNotApproved,
-    /// Error already displayed, just exit with given code (silent error)
-    AlreadyDisplayed { exit_code: i32 },
-    /// The operation was cancelled, possibly before any child was admitted.
+    /// The failure is already on stderr, so wt prints nothing more. The error
+    /// beneath it, if any, still decides its class and exit status.
+    AlreadyDisplayed,
+    /// wt ends by `signal`: one it received cancelled the command, possibly
+    /// before any child was admitted, or one ended the program wt ran as the
+    /// command itself (a custom subcommand, an alias step, an `--execute`
+    /// program, a pager), whose exit wt takes on.
     ///
-    /// Exits `128 + signal`; Unix INT/TERM are passed to the parent shell.
-    /// Native job messages belong to that shell, while recovery hints belong
-    /// to wt. Custom commands and aliases also report other signal deaths here.
-    Interrupted { signal: i32, hint: Option<String> },
+    /// Exits `128 + signal`. Unix INT/TERM are passed to the parent shell,
+    /// which prints the native job message.
+    Interrupted { signal: i32 },
 }
 
 impl std::fmt::Display for WorktrunkError {
@@ -1853,10 +1892,9 @@ impl std::fmt::Display for WorktrunkError {
                     source.hook_label(*hook_type, command_name.as_deref())
                 )
             }
-            // on_skip callback handles the printing for CommandNotApproved;
             // AlreadyDisplayed has already shown its error via output functions.
-            WorktrunkError::CommandNotApproved | WorktrunkError::AlreadyDisplayed { .. } => Ok(()),
-            WorktrunkError::Interrupted { signal, .. } => match *signal {
+            WorktrunkError::AlreadyDisplayed => Ok(()),
+            WorktrunkError::Interrupted { signal } => match *signal {
                 SIGINT => Ok(()),
                 SIGTERM => f.write_str("Terminated"),
                 sig => write!(f, "Killed by signal {sig}"),
@@ -1883,14 +1921,43 @@ impl WorktrunkError {
         }
     }
 
-    /// Exit code carried by this variant, if any.
+    /// The signal wt ends by when the child this error reports was the program
+    /// wt ran as the command itself: the one that cancelled the command or,
+    /// failing that, the one that ended the child.
+    pub fn ending_signal(&self) -> Option<i32> {
+        match self {
+            WorktrunkError::ChildProcessExited {
+                physical_signal,
+                cancellation,
+                ..
+            } => cancellation.or(*physical_signal),
+            WorktrunkError::Interrupted { signal } => Some(*signal),
+            WorktrunkError::HookCommandFailed { .. } | WorktrunkError::AlreadyDisplayed => None,
+        }
+    }
+
+    /// The failure of a command that already printed `errors`.
+    ///
+    /// When every error has one class, the first stays beneath the marker as
+    /// its cause, so the failure keeps that class and its exit status. Errors
+    /// of mixed classes leave the marker alone, exiting 1.
+    pub fn already_displayed(errors: Vec<anyhow::Error>) -> anyhow::Error {
+        let marker = WorktrunkError::AlreadyDisplayed;
+        let mut errors = errors.into_iter();
+        match errors.next() {
+            Some(first) if errors.all(|error| error.class() == first.class()) => {
+                first.context(marker)
+            }
+            _ => marker.into(),
+        }
+    }
+
+    /// The status of the child process this variant reports, if any.
     pub fn exit_code(&self) -> Option<i32> {
         match self {
             WorktrunkError::ChildProcessExited { code, .. } => Some(*code),
-            WorktrunkError::HookCommandFailed { error, .. } => error.exit_code(),
-            WorktrunkError::AlreadyDisplayed { exit_code } => Some(*exit_code),
+            WorktrunkError::HookCommandFailed { .. } | WorktrunkError::AlreadyDisplayed => None,
             WorktrunkError::Interrupted { signal, .. } => Some(128 + signal),
-            WorktrunkError::CommandNotApproved => None,
         }
     }
 }
@@ -1943,27 +2010,12 @@ impl Diagnostic for WorktrunkError {
                 rendered
             }
             // Silent — caller already handled display; render is empty.
-            WorktrunkError::CommandNotApproved | WorktrunkError::AlreadyDisplayed { .. } => {
-                String::new()
-            }
-            WorktrunkError::Interrupted { signal, hint } => {
-                // Unix passes INT/TERM to the shell; printing its termination
-                // notice here would duplicate the native job message.
-                let message = match *signal {
-                    SIGINT => None,
-                    SIGTERM if cfg!(unix) => None,
-                    SIGTERM => Some("Terminated".to_string()),
-                    sig => Some(format!("Killed by signal {sig}")),
-                };
-                let mut parts = Vec::new();
-                if let Some(message) = message {
-                    parts.push(error_message(message).to_string());
-                }
-                if let Some(hint) = hint {
-                    parts.push(hint_message(hint).to_string());
-                }
-                parts.join("\n")
-            }
+            WorktrunkError::AlreadyDisplayed => String::new(),
+            // Unix passes INT/TERM to the shell; printing its termination
+            // notice here would duplicate the native job message.
+            WorktrunkError::Interrupted { signal: SIGINT } => String::new(),
+            WorktrunkError::Interrupted { signal: SIGTERM } if cfg!(unix) => String::new(),
+            WorktrunkError::Interrupted { .. } => error_message(self.to_string()).to_string(),
         }
     }
 }
@@ -2003,53 +2055,35 @@ impl ErrorExt for anyhow::Error {
         }
     }
 
-    fn exit_code(&self) -> Option<i32> {
-        // Walks past `HookErrorWithHint` (whose `Error::source` exposes
-        // the inner `WorktrunkError`) without a special case here.
+    fn interrupt_signal(&self) -> Option<i32> {
         self.chain()
-            .find_map(|e| e.downcast_ref::<WorktrunkError>())
-            .and_then(WorktrunkError::exit_code)
+            .find_map(|cause| match cause.downcast_ref::<WorktrunkError>()? {
+                WorktrunkError::ChildProcessExited { cancellation, .. } => *cancellation,
+                WorktrunkError::Interrupted { signal } => Some(*signal),
+                _ => None,
+            })
+            .filter(|signal| matches!(*signal, SIGINT | SIGTERM))
     }
 
-    fn interrupt_signal(&self) -> Option<i32> {
-        // Stream mode (`Cmd::stream`) reports a signal kill as a typed
-        // `ChildProcessExited` with a physical signal or observed cancellation.
-        // An error already classified as `Interrupted` stays one, so loops
-        // re-checking errors bubbling through them cannot demote it.
-        if let Some(signal) = self.chain().find_map(|cause| {
-            match cause.downcast_ref::<WorktrunkError>() {
-                Some(WorktrunkError::ChildProcessExited {
-                    physical_signal,
-                    cancellation,
-                    ..
-                }) => cancellation.or(*physical_signal),
-                Some(WorktrunkError::Interrupted { signal, .. }) => Some(*signal),
-                _ => None,
-            }
-            .filter(|signal| matches!(*signal, SIGINT | SIGTERM))
-        }) {
-            return Some(signal);
-        }
+    fn cancellation_signal(&self) -> Option<i32> {
+        let signal = self.interrupt_signal();
         #[cfg(unix)]
-        if let Some(error) = self
-            .chain()
-            .find_map(|cause| cause.downcast_ref::<crate::shell_exec::StreamCommandError>())
-            && let Some(signal @ (SIGINT | SIGTERM)) =
-                std::os::unix::process::ExitStatusExt::signal(&error.status)
-        {
-            return Some(signal);
+        let signal = crate::signal_forwarder::operation_interrupt_signal().or(signal);
+        signal
+    }
+
+    fn class(&self) -> ErrorClass {
+        if self.cancellation_signal().is_some() {
+            return ErrorCategory::Cancelled.into();
         }
-        // Capture mode carries the same raw status behind context layers.
-        // INT/TERM cancel the operation; crashes and other signals stay on
-        // the visible error path in every execution mode.
-        if let Some(CommandError {
-            signal: Some(sig @ (SIGINT | SIGTERM)),
-            ..
-        }) = CommandError::find_in(self)
-        {
-            return Some(*sig);
+        super::error_class::class_and_status(self).0
+    }
+
+    fn exit_status(&self) -> i32 {
+        if let Some(signal) = self.cancellation_signal() {
+            return 128 + signal;
         }
-        None
+        super::error_class::class_and_status(self).1
     }
 }
 
@@ -2152,7 +2186,7 @@ impl Diagnostic for HookErrorWithHint {
 
 impl std::error::Error for HookErrorWithHint {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        // Expose the typed leaf so chain walks (e.g., `ErrorExt::exit_code`)
+        // Expose the typed leaf so chain walks (e.g., `ErrorExt::class`)
         // can find the underlying `WorktrunkError` without knowing about
         // this wrapper.
         Some(&self.inner)
@@ -2196,6 +2230,13 @@ fn pr_mr_switch_hint(
             )
         }
     }
+}
+
+/// How to recover from [`GitError::StaleDefaultBranch`].
+fn stale_default_branch_hint() -> String {
+    cformat!(
+        "Reset the cached value with <underline>wt config state default-branch clear</>, or set it explicitly with <underline>wt config state default-branch set BRANCH</>"
+    )
 }
 
 /// Format an error with header and gutter content
@@ -2293,186 +2334,57 @@ mod tests {
                 .args(["-c", script])
                 .run()
                 .unwrap();
-            let error: anyhow::Error =
-                WorktrunkError::from_child_status(&output.status, Some(2)).into();
+            let child = WorktrunkError::from_child_status(&output.status, Some(2));
+            assert_eq!(child.exit_code(), Some(code));
+            let error: anyhow::Error = child.into();
             assert_eq!(error.to_string(), description);
-            assert_eq!(error.exit_code(), Some(code));
             assert_eq!(error.interrupt_signal(), Some(2));
         }
     }
 
-    #[test]
-    fn test_exit_code() {
-        // ChildProcessExited
-        let err: anyhow::Error = WorktrunkError::ChildProcessExited {
-            cancellation: None,
-            code: 42,
-            physical_signal: None,
-        }
-        .into();
-        assert_eq!(err.exit_code(), Some(42));
-
-        // HookCommandFailed with code
-        let err: anyhow::Error = WorktrunkError::HookCommandFailed {
-            hook_type: HookType::PreMerge,
-            source: HookSource::User,
-            template: Some("echo test".into()),
-            command_name: Some("test".into()),
-            error: WorktrunkError::ChildProcessExited {
-                cancellation: None,
-                code: 1,
-                physical_signal: None,
-            }
-            .into(),
-        }
-        .into();
-        assert_eq!(err.exit_code(), Some(1));
-
-        // HookCommandFailed without code
-        let err: anyhow::Error = WorktrunkError::HookCommandFailed {
-            hook_type: HookType::PreMerge,
-            source: HookSource::User,
-            template: Some("echo test".into()),
-            command_name: None,
-            error: anyhow::anyhow!("failed"),
-        }
-        .into();
-        assert_eq!(err.exit_code(), None);
-
-        // CommandNotApproved, AlreadyDisplayed, GitError
-        assert_eq!(
-            anyhow::Error::from(WorktrunkError::CommandNotApproved).exit_code(),
-            None
-        );
-        assert_eq!(
-            anyhow::Error::from(WorktrunkError::AlreadyDisplayed { exit_code: 5 }).exit_code(),
-            Some(5)
-        );
-        assert_eq!(
-            anyhow::Error::from(GitError::DetachedHead {
-                action: None,
-                worktree: None
-            })
-            .exit_code(),
-            None
-        );
-
-        // Wrapped hook error
-        let inner: anyhow::Error = WorktrunkError::HookCommandFailed {
-            hook_type: HookType::PreCommit,
-            source: HookSource::User,
-            template: Some("echo test".into()),
-            command_name: Some("lint".into()),
-            error: WorktrunkError::ChildProcessExited {
-                cancellation: None,
-                code: 7,
-                physical_signal: None,
-            }
-            .into(),
-        }
-        .into();
-        assert_eq!(add_hook_skip_hint(inner).exit_code(), Some(7));
-    }
-
+    /// Only a signal wt received cancels. A child that a signal ended is a
+    /// failure, in every mode that reports one.
     #[test]
     fn test_interrupt_signal() {
-        // Signal-derived child exit → the signal
-        let err: anyhow::Error = WorktrunkError::ChildProcessExited {
-            cancellation: None,
-            code: 130,
-            physical_signal: Some(2),
-        }
-        .into();
-        assert_eq!(err.interrupt_signal(), Some(2));
+        let child = |physical_signal, cancellation| {
+            anyhow::Error::from(WorktrunkError::ChildProcessExited {
+                code: 1,
+                physical_signal,
+                cancellation,
+            })
+        };
+        assert_eq!(child(None, Some(2)).interrupt_signal(), Some(2));
+        let shown = child(None, Some(15)).context(WorktrunkError::AlreadyDisplayed);
+        assert_eq!(shown.interrupt_signal(), Some(15));
+        assert_eq!(shown.exit_status(), 143);
+        let interrupted = |signal| anyhow::Error::from(WorktrunkError::Interrupted { signal });
+        assert_eq!(interrupted(15).interrupt_signal(), Some(15));
 
-        let err: anyhow::Error = WorktrunkError::ChildProcessExited {
-            cancellation: None,
-            code: 143,
-            physical_signal: Some(15),
-        }
-        .into();
-        assert_eq!(err.interrupt_signal(), Some(15));
-        let err = err.context(WorktrunkError::AlreadyDisplayed { exit_code: 143 });
-        assert_eq!(err.interrupt_signal(), Some(15));
-        assert_eq!(err.exit_code(), Some(143));
+        assert_eq!(child(None, None).interrupt_signal(), None);
+        assert_eq!(child(Some(15), None).interrupt_signal(), None);
+        assert_eq!(interrupted(9).interrupt_signal(), None);
 
-        // An already-classified interrupt stays one (idempotence for loops
-        // that re-check errors bubbling through them).
-        let err: anyhow::Error = WorktrunkError::Interrupted {
-            signal: 15,
-            hint: None,
-        }
-        .into();
-        assert_eq!(err.interrupt_signal(), Some(15));
+        // A program wt ran as the command itself ends wt by either signal.
+        let ending = |error: anyhow::Error| {
+            error
+                .downcast_ref::<WorktrunkError>()
+                .and_then(WorktrunkError::ending_signal)
+        };
+        assert_eq!(ending(child(Some(9), None)), Some(9));
+        assert_eq!(ending(child(Some(9), Some(15))), Some(15));
+        assert_eq!(ending(interrupted(15)), Some(15));
+        assert_eq!(ending(WorktrunkError::AlreadyDisplayed.into()), None);
 
-        // Ordinary non-zero exit → not an interrupt
-        let err: anyhow::Error = WorktrunkError::ChildProcessExited {
-            cancellation: None,
-            code: 1,
-            physical_signal: None,
-        }
-        .into();
-        assert_eq!(err.interrupt_signal(), None);
-
-        // Other WorktrunkError variants → not an interrupt
-        assert_eq!(
-            anyhow::Error::from(WorktrunkError::AlreadyDisplayed { exit_code: 130 })
-                .interrupt_signal(),
-            None,
-        );
-        assert_eq!(
-            anyhow::Error::from(WorktrunkError::CommandNotApproved).interrupt_signal(),
-            None,
-        );
-
-        // Plain anyhow error → not an interrupt
-        assert_eq!(
-            anyhow::anyhow!("some unrelated failure").interrupt_signal(),
-            None,
-        );
-    }
-
-    #[test]
-    fn interrupt_signal_modes_agree_on_cancellation() {
-        // Capture mode has no signal forwarding or escalation, so SIGINT and
-        // SIGTERM are the only signals a user interrupt can deliver; anything
-        // else (a crash, an OOM kill) must stay on the visible error path
-        // rather than exiting silently and discarding the captured output.
-        let cases = [(2, Some(2)), (15, Some(15)), (9, None), (11, None)];
-        for (sig, expected) in cases {
-            let err: anyhow::Error = CommandError {
-                program: "git".into(),
-                args: vec!["rebase".into()],
-                stderr: String::new(),
-                stdout: String::new(),
-                exit_code: None,
-                signal: Some(sig),
-            }
-            .into();
-            assert_eq!(err.interrupt_signal(), expected, "capture signal {sig}");
-            let streamed: anyhow::Error = WorktrunkError::ChildProcessExited {
-                cancellation: None,
-                code: 128 + sig,
-                physical_signal: Some(sig),
-            }
-            .into();
-            assert_eq!(streamed.interrupt_signal(), expected, "stream signal {sig}");
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::ExitStatusExt;
-                let error: anyhow::Error = crate::shell_exec::StreamCommandError {
-                    command: "git rebase".into(),
-                    status: std::process::ExitStatus::from_raw(sig),
-                    output: String::new(),
-                }
-                .into();
-                assert_eq!(
-                    error.context("rebasing worktree").interrupt_signal(),
-                    expected,
-                    "contextual stream signal {sig}"
-                );
-            }
-        }
+        let captured = CommandError {
+            program: "git".into(),
+            args: vec!["status".into()],
+            stderr: String::new(),
+            stdout: String::new(),
+            exit_code: None,
+            signal: Some(15),
+        };
+        assert_eq!(anyhow::Error::from(captured).interrupt_signal(), None);
+        assert_eq!(anyhow::anyhow!("unrelated").interrupt_signal(), None);
     }
 
     #[test]
@@ -2645,11 +2557,7 @@ mod tests {
             @"exit code 1"
         );
         // Silent variants
-        assert_eq!(WorktrunkError::CommandNotApproved.to_string(), "");
-        assert_eq!(
-            WorktrunkError::AlreadyDisplayed { exit_code: 1 }.to_string(),
-            ""
-        );
+        assert_eq!(WorktrunkError::AlreadyDisplayed.to_string(), "");
     }
 
     #[test]
@@ -2657,11 +2565,7 @@ mod tests {
         let error: anyhow::Error = GitError::BranchDeletionFailed {
             branch: "feature".into(),
             removed_worktree: None,
-            error: WorktrunkError::Interrupted {
-                signal: 15,
-                hint: None,
-            }
-            .into(),
+            error: WorktrunkError::Interrupted { signal: 15 }.into(),
         }
         .into();
         assert_eq!(error.interrupt_signal(), Some(15));
@@ -2704,11 +2608,8 @@ mod tests {
         assert_snapshot!(err.render(), @"[31m✗[39m [31m[1mpre-merge user:lint[22m failed (exit code 1)[39m");
 
         // Silent errors produce empty output
-        assert_eq!(format!("{}", WorktrunkError::CommandNotApproved), "");
-        assert_eq!(
-            format!("{}", WorktrunkError::AlreadyDisplayed { exit_code: 1 }),
-            ""
-        );
+        assert_eq!(format!("{}", WorktrunkError::AlreadyDisplayed), "");
+        assert_eq!(WorktrunkError::AlreadyDisplayed.render(), "");
     }
 
     // An unnamed hook failure renders its template through `format_bash_with_gutter`,
@@ -3311,49 +3212,33 @@ mod tests {
         assert!(CommandError::find_in(&err).is_none());
     }
 
+    /// A child killed by a signal has no exit code, so the error names the
+    /// signal.
     #[cfg(unix)]
     #[test]
-    fn from_failed_output_preserves_signal_and_interrupt_signal_recovers_it() {
+    fn from_failed_output_preserves_signal() {
         use std::os::unix::process::ExitStatusExt;
 
-        // Capture mode (`Cmd::run`) returns the raw `Output`; a child killed by
-        // SIGINT has wait status == signal number, so `.code()` is None and
-        // `.signal()` is Some(2). Before this the signal was dropped, so
-        // `interrupt_signal()` returned None even for a signal-killed child —
-        // the classification bug that surfaced a rebase interrupt as a conflict.
         let output = std::process::Output {
             status: std::process::ExitStatus::from_raw(2),
             stdout: Vec::new(),
             stderr: Vec::new(),
         };
         let err = CommandError::from_failed_output("git", &["rebase"], &output);
-        assert_eq!(err.signal, Some(2));
         assert_eq!(err.exit_code, None);
-
-        // The signal must survive `.context(...)` wrapping (run_command adds a
-        // "Failed to execute: git …" layer).
-        let wrapped: anyhow::Error = Err::<(), _>(err)
-            .context("Failed to execute: git rebase")
-            .unwrap_err();
-        assert_eq!(wrapped.interrupt_signal(), Some(2));
+        assert_snapshot!(err, @"git rebase failed (killed by signal 2)");
     }
 
     #[test]
     fn interrupted_renders_by_signal_and_exits_128_plus_signal() {
         // SIGINT: silent — the terminal already echoed ^C.
-        let sigint = WorktrunkError::Interrupted {
-            signal: 2,
-            hint: None,
-        };
+        let sigint = WorktrunkError::Interrupted { signal: 2 };
         assert_eq!(sigint.render(), "");
         assert_eq!(sigint.to_string(), "");
         assert_eq!(sigint.exit_code(), Some(130));
 
         // Unix delegates the SIGTERM notice to the parent shell.
-        let sigterm = WorktrunkError::Interrupted {
-            signal: 15,
-            hint: None,
-        };
+        let sigterm = WorktrunkError::Interrupted { signal: 15 };
         #[cfg(unix)]
         assert_eq!(sigterm.render(), "");
         #[cfg(not(unix))]
@@ -3362,31 +3247,9 @@ mod tests {
         assert_eq!(sigterm.exit_code(), Some(143));
 
         // Other custom-command signals remain visible failures.
-        let sigkill = WorktrunkError::Interrupted {
-            signal: 9,
-            hint: None,
-        };
+        let sigkill = WorktrunkError::Interrupted { signal: 9 };
         assert_snapshot!(sigkill.render(), @"[31m✗[39m [31mKilled by signal 9[39m");
         assert_eq!(sigkill.to_string(), "Killed by signal 9");
         assert_eq!(sigkill.exit_code(), Some(137));
-
-        // A hint renders under the message; with a silent SIGINT it stands
-        // alone under the user's own ^C.
-        let sigterm_hint = WorktrunkError::Interrupted {
-            signal: 15,
-            hint: Some("Rebase left in progress".to_string()),
-        };
-        #[cfg(unix)]
-        assert_snapshot!(sigterm_hint.render(), @"[2m↳[22m [2mRebase left in progress[22m");
-        #[cfg(not(unix))]
-        assert_snapshot!(sigterm_hint.render(), @"
-        [31m✗[39m [31mTerminated[39m
-        [2m↳[22m [2mRebase left in progress[22m
-        ");
-        let sigint_hint = WorktrunkError::Interrupted {
-            signal: 2,
-            hint: Some("Rebase left in progress".to_string()),
-        };
-        assert_snapshot!(sigint_hint.render(), @"[2m↳[22m [2mRebase left in progress[22m");
     }
 }

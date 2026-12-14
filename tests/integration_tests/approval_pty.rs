@@ -102,6 +102,30 @@ fn test_approval_prompt_accept(repo: TestRepo) {
     });
 }
 
+/// `yes` accepts the approval prompt, as it does every other `[y/N]` prompt.
+#[rstest]
+fn test_approval_prompt_accepts_yes(repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    let marker = repo.root_path().parent().unwrap().join("approved-marker");
+    repo.write_project_config(&format!(
+        r#"pre-start = "echo ran > '{}'""#,
+        marker.display()
+    ));
+    repo.commit("Add config");
+
+    repo.configure_shell_integration();
+    let env_vars = test_env_vars_with_shell(&repo);
+    let (output, exit_code) = exec_wt_in_pty(
+        &repo,
+        &["switch", "--create", "test-approve-yes"],
+        &env_vars,
+        "yes\n",
+    );
+
+    assert_eq!(exit_code, 0, "{output}");
+    assert!(marker.exists(), "approved hook should run: {output}");
+}
+
 #[rstest]
 fn test_approval_prompt_decline(repo: TestRepo) {
     // Remove origin so worktrunk uses directory name as project identifier

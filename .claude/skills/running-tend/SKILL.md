@@ -419,6 +419,7 @@ one's notes with `gh release view`.
 | OpenCode | `anomalyco/opencode` | plugins API in `~/.config/opencode/plugins/` |
 | Pi | `earendil-works/pi` | the extension events `dev/pi-extension.ts` uses, loaded from `~/.pi/agent/extensions/` |
 | oh-my-pi | `can1357/oh-my-pi` | the hook events `dev/omp-hook.ts` uses, loaded from `~/.omp/agent/hooks/pre/` by its extension runner |
+| Copilot CLI | `github/copilot-cli` | the hook events `dev/copilot-hooks.json` uses, installed as `hooks/worktrunk.json` under `$COPILOT_HOME` (default `~/.copilot`) |
 
 What to flag:
 
@@ -435,6 +436,7 @@ What to flag:
 | home-manager | `modules/programs/worktrunk.nix` in `nix-community/home-manager` | the shell init lines, its own Claude Code hook for each event in `plugins/worktrunk/hooks/hooks.json`, the skills path inside the package |
 | nixpkgs | `pkgs/by-name/wo/worktrunk/package.nix` in `NixOS/nixpkgs` | the `skills/` directories it installs by name, the shell completions command |
 | aqua registry | `pkgs/max-sixty/worktrunk/registry.yaml` in `aquaproj/aqua-registry`, which `mise`'s `aqua:` backend also reads | the release asset names, and the cosign certificate identity each release's `packslip.sigstore.json` is verified against |
+| mise registry | `registry/worktrunk.toml` in `jdx/mise` | the backend order (`packslip:` first, then `aqua:` and `cargo:`), the `min_version` for `packslip:`, and the workflow file (`release.yaml`) that `packslip:` requires to have signed each release on a tag |
 
 Repology reports each distribution's version and whether it is outdated:
 

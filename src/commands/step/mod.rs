@@ -8,7 +8,8 @@
 //! - `diff::step_diff` - Show all changes since branching
 //!
 //! Standalone:
-//! - `copy_ignored::step_copy_ignored` - Copy gitignored files matching .worktreeinclude
+//! - `copy_ignored::step_copy_ignored` - Copy gitignored files, filtered by
+//!   `[step.copy-ignored].include` or .worktreeinclude
 //! - `promote::handle_promote` - Swap a branch into the main worktree
 //! - `prune::step_prune` - Remove worktrees merged into the default branch
 //! - `relocate::step_relocate` - Move worktrees to expected paths

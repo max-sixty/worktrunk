@@ -2289,6 +2289,41 @@ fn test_switch_detached_worktree_by_path(mut repo: TestRepo) {
     );
 }
 
+/// When the shell can't follow a switch to a detached worktree, the
+/// explicit-path hint addresses the worktree by path, not by its label.
+#[rstest]
+fn test_switch_detached_worktree_hint_uses_path(mut repo: TestRepo) {
+    let worktree_path = repo.add_worktree("feature-detached");
+    repo.detach_head_in_worktree("feature-detached");
+    // Installed integration plus the test binary's path-qualified argv[0]
+    // selects the explicit-path hint.
+    repo.configure_shell_integration();
+
+    let worktree_str = worktree_path.to_string_lossy().to_string();
+    let output = make_snapshot_cmd(&repo, "switch", &[&worktree_str], None)
+        .env("SHELL", "/bin/zsh")
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Worktree for detached worktree @")
+            && stderr.contains("but cannot change directory"),
+        "{stderr}"
+    );
+    // Windows invokes `wt.exe`, which gets its own, more targeted hint.
+    if cfg!(not(windows)) {
+        assert!(
+            stderr.contains("To change directory, run wt switch ")
+                && !stderr.contains("switch detached worktree"),
+            "{stderr}"
+        );
+    }
+}
+
 /// Switch to a detached worktree by relative path (#1661).
 /// Relative paths with directory separators (e.g., "../repo.feature") resolve
 /// against the directory wt was pointed at, which here is the process cwd.
@@ -6446,21 +6481,9 @@ fn test_switch_pr_tea_login_matches_distinct_ssh_host(repo: TestRepo) {
     );
 }
 
-/// Native child cancellation stops forge selection; an ordinary exit 130 still
-/// means an unavailable login and permits the GitHub fallback.
-#[cfg(unix)]
+/// A `tea` that fails has no known login, which permits the GitHub fallback.
 #[rstest]
-#[case::sigint("kill -INT $$", Some(2))]
-#[case::sigterm("kill -TERM $$", Some(15))]
-#[case::exit_130("exit 130", None)]
-fn test_switch_pr_tea_login_native_interruption(
-    repo: TestRepo,
-    #[case] tea_command: &str,
-    #[case] signal: Option<i32>,
-) {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::ExitStatusExt;
-
+fn test_switch_pr_failed_tea_login_falls_back_to_github(repo: TestRepo) {
     repo.run_git(&[
         "remote",
         "set-url",
@@ -6469,30 +6492,20 @@ fn test_switch_pr_tea_login_native_interruption(
     ]);
     let mock_bin = repo.home_path().join("mock-bin");
     fs::create_dir_all(&mock_bin).unwrap();
-    let tea = mock_bin.join("tea");
-    fs::write(
-        &tea,
-        format!(
-            "#!/bin/sh
-{tea_command}
-"
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&tea, fs::Permissions::from_mode(0o755)).unwrap();
+    MockConfig::new("tea")
+        .command("_default", MockResponse::exit(1))
+        .write(&mock_bin);
     MockConfig::new("gh")
         .command("_default", MockResponse::exit(1))
         .write(&mock_bin);
     let call_log = worktrunk::testing::tempdir().unwrap();
     let mut cmd = repo.wt_command();
     configure_mock_cli_env(&mut cmd, &mock_bin);
-    let output = cmd
-        .args(["switch", "pr:101"])
+    cmd.args(["switch", "pr:101"])
         .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
         .output()
         .unwrap();
-    assert_eq!(output.status.signal(), signal, "{output:?}");
-    assert_eq!(call_log.path().join("gh.calls").exists(), signal.is_none());
+    assert!(call_log.path().join("gh.calls").exists());
 }
 
 /// Gitea API returns malformed JSON — covers the JSON parse error path
@@ -6625,6 +6638,37 @@ fn test_switch_pr_gitea_deleted_fork(#[from(repo_with_remote)] repo: TestRepo) {
         let mut cmd = make_snapshot_cmd(&repo, "switch", &["pr:101"], None);
         configure_mock_cli_env(&mut cmd, &mock_bin);
         assert_cmd_snapshot!("switch_pr_gitea_deleted_fork", cmd);
+    });
+}
+
+/// A PR whose base repository is null is a Gitea API fault, reported before the
+/// head repository is read.
+#[rstest]
+fn test_switch_pr_gitea_null_base_repo(#[from(repo_with_remote)] repo: TestRepo) {
+    repo.run_git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://gitea.example.com/owner/test-repo.git",
+    ]);
+
+    let tea_response = r#"{
+        "title": "Null base PR",
+        "user": {"login": "alice"},
+        "state": "open",
+        "draft": false,
+        "head": {"label": "feature", "ref": "feature", "repo": null},
+        "base": {"label": "main", "ref": "main", "repo": null},
+        "html_url": "https://gitea.example.com/owner/test-repo/pulls/101"
+    }"#;
+
+    let mock_bin = setup_mock_tea(&repo, "200 OK", tea_response);
+
+    let settings = setup_snapshot_settings(&repo);
+    settings.bind(|| {
+        let mut cmd = make_snapshot_cmd(&repo, "switch", &["pr:101"], None);
+        configure_mock_cli_env(&mut cmd, &mock_bin);
+        assert_cmd_snapshot!("switch_pr_gitea_null_base_repo", cmd);
     });
 }
 
@@ -8164,6 +8208,64 @@ fn test_switch_mr_fork_target_project_fetch_error(#[from(repo_with_remote)] repo
     });
 }
 
+/// A fork MR whose project lookups lack a URL wt needs to set up the branch
+/// says which one is missing.
+#[rstest]
+#[case::source_url("source_url", "{}", GITLAB_UPSTREAM_PROJECT)]
+#[case::target_url("target_url", GITLAB_FORK_PROJECT, "{}")]
+#[case::target_remote(
+    "target_remote",
+    GITLAB_FORK_PROJECT,
+    r#"{"http_url_to_repo": "https://gitlab.com/elsewhere/test-repo.git"}"#
+)]
+fn test_switch_mr_fork_project_url_missing(
+    #[from(repo_with_remote)] repo: TestRepo,
+    #[case] name: &str,
+    #[case] source_project: &str,
+    #[case] target_project: &str,
+) {
+    repo.run_git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://gitlab.com/owner/test-repo.git",
+    ]);
+
+    let mr_response = r#"{
+        "title": "Add feature fix for edge case",
+        "author": {"username": "contributor"},
+        "state": "opened",
+        "draft": false,
+        "source_branch": "feature-fix",
+        "source_project_id": 456,
+        "target_project_id": 123,
+        "web_url": "https://gitlab.com/owner/test-repo/-/merge_requests/42"
+    }"#;
+
+    let mock_bin = repo.root_path().join("mock-bin");
+    fs::create_dir_all(&mock_bin).unwrap();
+    MockConfig::new("glab")
+        .version("glab version 1.40.0 (mock)")
+        .command(
+            "api projects/:id/merge_requests/42",
+            MockResponse::output(mr_response),
+        )
+        .command("api projects/456", MockResponse::output(source_project))
+        .command("api projects/123", MockResponse::output(target_project))
+        .command("_default", MockResponse::exit(1))
+        .write(&mock_bin);
+
+    let settings = setup_snapshot_settings(&repo);
+    settings.bind(|| {
+        let mut cmd = make_snapshot_cmd(&repo, "switch", &["mr:42"], None);
+        configure_mock_cli_env(&mut cmd, &mock_bin);
+        assert_cmd_snapshot!(format!("switch_mr_fork_missing_{name}"), cmd);
+    });
+}
+
+const GITLAB_FORK_PROJECT: &str = r#"{"ssh_url_to_repo": "git@gitlab.com:contributor/test-repo.git", "http_url_to_repo": "https://gitlab.com/contributor/test-repo.git"}"#;
+const GITLAB_UPSTREAM_PROJECT: &str = r#"{"ssh_url_to_repo": "git@gitlab.com:owner/test-repo.git", "http_url_to_repo": "https://gitlab.com/owner/test-repo.git"}"#;
+
 /// A `glab api projects/<id>` response that isn't the expected shape names the
 /// project it came from, the same as the MR parse arm above it.
 #[rstest]
@@ -9177,9 +9279,9 @@ fn test_switch_format_json_execute_signal(repo: TestRepo) {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["action"], "already_at");
 
-    // Hook interruption has its own typed signal error whose terminal display
-    // is deliberately silent. The exit status still reports the actual signal.
-    repo.write_test_config("pre-switch = \"kill -INT $$\"\n");
+    // A signal wt receives while a hook runs cancels the switch. Its terminal
+    // display is deliberately silent; the exit status reports the signal.
+    repo.write_test_config("pre-switch = \"kill -INT $PPID\"\n");
     let interrupted = repo
         .wt_command()
         .args([
@@ -9670,63 +9772,6 @@ fn switch_creation_preserves_literal_branch_name(repo: TestRepo, #[case] name: &
             &format!("refs/heads/{name}")
         ]),
         repo.git_output(&["rev-parse", "main"])
-    );
-}
-
-/// A validator subprocess cancellation is an interrupted operation, not an
-/// invalid branch name. Other Git commands still use real Git.
-#[cfg(unix)]
-#[rstest]
-fn switch_creation_preserves_validation_interrupt(repo: TestRepo) {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::ExitStatusExt;
-
-    let bin_dir = repo.home_path().join("validation-interrupt");
-    fs::create_dir_all(&bin_dir).unwrap();
-    let git = bin_dir.join("git");
-    let marker = bin_dir.join("interrupted");
-    let real_git = which::which("git").unwrap();
-    let real_git = shell_escape::unix::escape(real_git.to_string_lossy());
-    fs::write(
-        &git,
-        format!(
-            r#"#!/bin/sh
-if [ "$1" = check-ref-format ]; then
-  printf called > "$WORKTRUNK_TEST_VALIDATION_MARKER"
-  kill -TERM "$$"
-fi
-exec {real_git} "$@"
-"#
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
-    paths.insert(0, bin_dir);
-    let worktrees_before = repo.git_output(&["worktree", "list", "--porcelain"]);
-    assert!(!marker.exists());
-
-    let output = repo
-        .wt_command()
-        .args(["switch", "--create", "interrupted", "--no-hooks"])
-        .env("PATH", std::env::join_paths(paths).unwrap())
-        .env("WORKTRUNK_TEST_VALIDATION_MARKER", &marker)
-        .output()
-        .unwrap();
-    assert_eq!(fs::read_to_string(marker).unwrap(), "called");
-    assert_eq!(
-        output.status.signal(),
-        Some(nix::sys::signal::Signal::SIGTERM as i32),
-        "{output:?}"
-    );
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        repo.git_output(&["worktree", "list", "--porcelain"]),
-        worktrees_before
-    );
-    assert!(
-        repo.git_output(&["branch", "--list", "interrupted"])
-            .is_empty()
     );
 }
 

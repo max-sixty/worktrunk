@@ -85,7 +85,7 @@ user's instructions, as they would without the command.
 
 ## wt CLI and git behavior (all live-tested)
 
-- `wt switch --create <branch>` exits 1 with `✗ Branch <branch> already
+- `wt switch --create <branch>` exits 2 with `✗ Branch <branch> already
   exists` whenever the branch exists, with or without a worktree. Its own
   hint names the fix: rerun without `--create`.
 - `wt switch <branch>` (no `--create`) exits 0 for an existing branch: it
@@ -95,7 +95,7 @@ user's instructions, as they would without the command.
 - Every `--format=json` variant carries `path` (absolute). Only the JSON goes
   to stdout; all human-readable status, including hook output, goes to stderr —
   which is what makes `.path` extraction safe.
-- `wt remove`: dirty worktree → refuses (exit 1, hints `--force`); clean but
+- `wt remove`: dirty worktree → refuses (exit 2, hints `--force`); clean but
   unmerged commits → removes the worktree, keeps the branch, hints
   `wt remove -D`; clean and merged → removes worktree and branch.
 - The git stash is per-repo, shared across worktrees: `git stash push -u` in

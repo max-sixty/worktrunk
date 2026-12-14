@@ -249,17 +249,7 @@ fn compute_ahead_behind(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
         });
     }
 
-    // Snapshot's ahead/behind batch is keyed by ref names — try the
-    // batched answer first, fall back to a per-pair query keyed by SHA.
-    let head_ref = ctx
-        .branch_ref
-        .full_ref()
-        .unwrap_or(&ctx.branch_ref.commit_sha);
-    let counts = ctx
-        .snapshot()
-        .and_then(|s| s.ahead_behind(base, head_ref))
-        .map(Ok)
-        .unwrap_or_else(|| repo.ahead_behind_by_sha(&base_sha, &head_sha))?;
+    let counts = repo.ahead_behind_by_sha(&base_sha, &head_sha)?;
 
     Ok(TaskResult::AheadBehind {
         item_idx: ctx.item_idx,
@@ -706,21 +696,6 @@ fn compute_upstream(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
     };
 
     let remote = repo.branch(branch).upstream_remote()?;
-    // Resolve upstream ref to a SHA via the snapshot, then compute
-    // ahead/behind by SHA. Branch SHA is taken from `branch_ref.commit_sha`
-    // — for the upstream comparison we want the branch's actual tip,
-    // which `branch_ref.commit_sha` carries (snapshot tracks the same
-    // value for branch items via the for-each-ref scan).
-    //
-    // `ahead_behind_by_sha` is persistently cached (`ahead-behind/`
-    // SHA-keyed), so warm runs are pure reads. Cold runs are also
-    // primed up front: `Repository::prime_upstream_ahead_behind_cache`
-    // runs in the same post-skeleton `rayon::scope` as the snapshot
-    // capture and pre-fills the cache via one `for-each-ref
-    // %(ahead-behind:UPSTREAM_SHA)` walk per unique upstream — same
-    // shared-graph-traversal win that `capture_ahead_behind` uses for
-    // the `^↕` column. This per-row call then falls through to a
-    // cache read.
     let upstream_sha = ctx.resolve_sha(&upstream_branch)?;
     let (ahead, behind) = repo.ahead_behind_by_sha(&upstream_sha, &ctx.branch_ref.commit_sha)?;
 

@@ -613,7 +613,7 @@ impl JsonItemV2 {
 
         // HEAD — null for unborn branches (no sentinel strings).
         let head =
-            (!item.head().is_empty() && item.head() != worktrunk::git::NULL_OID).then(|| {
+            (!item.head().is_empty() && !worktrunk::git::is_null_oid(item.head())).then(|| {
                 JsonHead {
                     sha: item.head().to_string(),
                     short_sha: (!item.short_sha.is_empty()).then(|| item.short_sha.clone()),

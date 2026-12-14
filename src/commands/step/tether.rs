@@ -104,17 +104,10 @@ pub(crate) fn step_tether(command: &[String], working_dir: Option<&Path>) -> Res
     }
 
     // Block until the child exits — killed by the reaper, or on its own.
-    // Not `ForegroundSignals::wait`: it reads a child's SIGTERM death as the
-    // command being cancelled, and here that SIGTERM is the reaper's own
-    // teardown. Cancellation comes only from signals this process received.
     #[cfg(unix)]
-    let wait_result = {
-        let forwarder = signals.forward_to_children(vec![Arc::clone(&child)], || {});
-        let waited = worktrunk::shell_exec::wait_shared_child(&child, None);
-        let admission = forwarder.admission_interrupt_signal();
-        let stopped = forwarder.stop();
-        waited.and_then(|status| Ok((status, stopped?.or(admission))))
-    };
+    let wait_result = signals
+        .wait(&child)
+        .map(|outcome| (outcome.status, outcome.cancellation));
     #[cfg(windows)]
     let wait_result = child.wait().map(|status| (status, None));
     match &wait_result {
@@ -131,7 +124,7 @@ pub(crate) fn step_tether(command: &[String], working_dir: Option<&Path>) -> Res
     // with this process when it returns.
     let (status, cancellation) = wait_result.context("Failed to wait for tethered command")?;
     if let Some(signal) = cancellation {
-        return Err(worktrunk::git::WorktrunkError::Interrupted { signal, hint: None }.into());
+        return Err(worktrunk::git::WorktrunkError::Interrupted { signal }.into());
     }
     // Teardown on worktree removal is tether's normal job; only a command
     // that exits on its own reports its status.

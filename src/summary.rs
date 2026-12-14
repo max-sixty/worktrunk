@@ -15,7 +15,7 @@
 //! check — see [`worktrunk::cache`] for the shared torn-write semantics.
 //!
 //! The hash covers the diff, not the prompt built from it: [`SUMMARY_TEMPLATE`]
-//! and [`prepare_diff`]'s filtering both sit downstream of it. Rewording the
+//! and [`prompt_diff`]'s filtering both sit downstream of it. Rewording the
 //! prompt therefore leaves every finished branch holding the summary the old
 //! one produced. Closing that means hashing the rendered prompt rather than the
 //! diff; it stays open because the value is display-only and rebuilding it
@@ -62,7 +62,7 @@ use worktrunk::styling::INFO_SYMBOL;
 use worktrunk::sync::Semaphore;
 use worktrunk::utils::epoch_now;
 
-use crate::llm::{execute_llm_command, prepare_diff};
+use crate::llm::{execute_llm_command, prompt_diff};
 
 /// Limits concurrent LLM calls to avoid overwhelming the network / LLM
 /// provider. 8 permits balances parallelism with resource usage — LLM calls
@@ -366,7 +366,7 @@ pub(crate) fn generate_summary_core(
     }
 
     // Prepare diff (filter large diffs)
-    let prepared = prepare_diff(combined.diff, combined.stat);
+    let prepared = prompt_diff(combined.diff, combined.stat);
     let prompt = render_prompt(&prepared.diff, &prepared.stat)?;
 
     // Acquire the LLM permit only around the actual LLM call. The no-changes
