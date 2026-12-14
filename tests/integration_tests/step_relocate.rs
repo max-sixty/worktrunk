@@ -1082,24 +1082,21 @@ fn test_relocate_blocked_occupant_skips_dependent(repo: TestRepo) {
 /// `beta`.
 ///
 /// The re-drive is only load-bearing when a dependent is *iterated before* its
-/// occupant within a pass. Worktrees are processed in `git worktree list` order
-/// (git sorts linked worktrees by registration id ≈ path basename), independent
-/// of the argument order — so `alpha` is parked at `aaa-alpha`, whose basename
-/// sorts before `beta`'s `repo.alpha`. That makes pass 1 visit `alpha` while
+/// occupant within a pass. Named worktrees are processed in argument order, so
+/// naming `alpha` before `beta` makes pass 1 visit `alpha` while
 /// `beta` is still pending (no block yet → `alpha` stays pending), then block
 /// `beta` (occupant `gamma` already blocked). Only the `made_progress` re-drive
 /// runs a pass 2 that sees `beta` blocked and blocks `alpha` in turn. Drop the
 /// re-drive and pass 1 falls straight into `break_cycle`, which temp-moves the
 /// still-pending `alpha` and `finalize` then misplaces it into the occupied
-/// `repo.alpha` — the exact bug this guards. (Parking `alpha` at a path that
-/// sorts *after* `repo.alpha` collapses the chain into a single pass and no
-/// longer tests the re-drive; see the 2-level test.)
+/// `repo.alpha` — the exact bug this guards. (Naming `alpha` after `beta`
+/// collapses the chain into a single pass and no longer tests the re-drive;
+/// see the 2-level test.)
 #[rstest]
 fn test_relocate_blocked_occupant_skips_chain(repo: TestRepo) {
     let parent = worktree_parent(&repo);
 
-    // alpha lives at aaa-alpha (basename sorts before repo.alpha, so alpha is
-    // iterated before its occupant beta) and wants repo.alpha.
+    // alpha lives at a non-standard location and wants repo.alpha.
     let wrong_alpha = parent.join("aaa-alpha");
     repo.run_git(&[
         "worktree",
@@ -1888,4 +1885,111 @@ fn test_relocate_main_leaves_shell_in_nested_worktree(repo: TestRepo) {
         "",
         "the shell in `other` should stay put, not follow `feature`"
     );
+}
+
+/// Relocate never moves a worktree whose directory holds another worktree.
+///
+/// `b` sits at `wt/a`, a path its branch doesn't name. `a/y` is named first,
+/// so it moves first, to its target `wt/a/y` inside `b`. Moving `b` on to
+/// `wt/b` would carry `a/y` along and leave git listing it as prunable, so `b`
+/// is skipped.
+#[rstest]
+fn test_relocate_skips_worktree_holding_another(mut repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    let b_path = repo.add_worktree_at_path("b", &parent.join("wt/a"));
+    let elsewhere = repo.add_worktree_at_path("a/y", &parent.join("elsewhere"));
+    fs::write(elsewhere.join("untracked.txt"), "untracked").unwrap();
+    repo.write_test_config("worktree-path = \"../wt/{{ branch }}\"\n");
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "a/y", "b"],
+        None
+    ));
+
+    let nested = b_path.join("y");
+    assert_branch_at(&repo, &nested, "a/y");
+    assert!(nested.join("untracked.txt").exists());
+    assert_branch_at(&repo, &b_path, "b");
+    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
+    assert!(!list.contains("prunable"), "{list}");
+}
+
+/// A worktree holding another waits for the inner one to move out, then
+/// moves: `d` moves from inside `b` to `wt/d`, then `b` moves to `wt/b`.
+#[rstest]
+fn test_relocate_moves_worktree_once_inner_moves_out(mut repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    repo.add_worktree_at_path("b", &parent.join("wt/x"));
+    repo.add_worktree_at_path("d", &parent.join("wt/x/d-old"));
+    repo.write_test_config("worktree-path = \"../wt/{{ branch }}\"\n");
+
+    let output = make_snapshot_cmd(&repo, "step", &["relocate", "b", "d"], None)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert_branch_at(&repo, &parent.join("wt/b"), "b");
+    assert_branch_at(&repo, &parent.join("wt/d"), "d");
+    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
+    assert!(!list.contains("prunable"), "{list}");
+}
+
+/// A worktree holding another is skipped before relocate breaks a cycle.
+///
+/// `b` and `c` sit at each other's targets, and a detached worktree sits
+/// inside `b`. `c` is named first, so parking it in staging before finding
+/// that `b` can't move would leave `c`'s target occupied; `b` is skipped
+/// first, and `c` with it.
+#[rstest]
+fn test_relocate_skips_worktree_holding_another_in_cycle(mut repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    let c_path = repo.add_worktree_at_path("c", &parent.join("wt/b"));
+    let b_path = repo.add_worktree_at_path("b", &parent.join("wt/c"));
+    repo.run_git(&[
+        "worktree",
+        "add",
+        "--detach",
+        b_path.join("inner").to_str().unwrap(),
+    ]);
+    repo.write_test_config("worktree-path = \"../wt/{{ branch }}\"\n");
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "c", "b"],
+        None
+    ));
+
+    assert_branch_at(&repo, &b_path, "b");
+    assert_branch_at(&repo, &c_path, "c");
+    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
+    assert!(!list.contains("prunable"), "{list}");
+    assert_staging_empty(&repo);
+}
+
+/// A target directory that contains a worktree is skipped, even with
+/// `--clobber`: backing it up would carry that worktree along. Here the
+/// worktree inside is the one being relocated, `feat` at `wt/feat/repo`.
+#[rstest]
+fn test_relocate_skips_target_containing_worktree(mut repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    let feat_path = repo.add_worktree_at_path("feat", &parent.join("wt/feat/repo"));
+    repo.write_test_config("worktree-path = \"../wt/{{ branch }}\"\n");
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "--clobber", "feat"],
+        None
+    ));
+
+    assert_branch_at(&repo, &feat_path, "feat");
+    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
+    assert!(!list.contains("prunable"), "{list}");
 }
