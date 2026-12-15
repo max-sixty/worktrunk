@@ -870,7 +870,6 @@ fn validate_worktree_creation(
         // leaving git listing it as prunable.
         if let Some(nested) = repo.worktree_nested_in(path)? {
             return Err(GitError::WorktreeContainsWorktree {
-                action: "back up",
                 name: worktrunk::path::format_path_for_display(path),
                 nested,
             }

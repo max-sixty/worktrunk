@@ -7,11 +7,9 @@
 //! 1. Capture the feature worktree's path + commit BEFORE removal — afterward
 //!    the worktree directory is gone, but post-merge hooks still need to
 //!    reference it via Active template overrides.
-//! 2. Decide whether to remove the feature worktree. Six conditions preserve
-//!    it: `--no-remove`, on-target, primary-worktree, locked, nested
-//!    worktrees, and default-branch. Otherwise `ensure_clean` gates removal and
-//!    `handle_merge_remove_output` performs it (sharing the staging path with
-//!    `wt remove`).
+//! 2. Decide whether to remove the feature worktree. Unless a condition
+//!    preserves it, `ensure_clean` gates removal and `handle_remove_output`
+//!    performs it (sharing the staging path with `wt remove`).
 //! 3. Register the post-merge hook with the announcer. The caller owns
 //!    `flush()` because it's a command-level lifecycle operation, not part of
 //!    the finish sequence.
@@ -26,11 +24,10 @@ use std::path::Path;
 use worktrunk::HookType;
 use worktrunk::config::UserConfig;
 use worktrunk::git::{BranchDeletionMode, Repository};
-use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{eprintln, info_message};
 
 use super::types::{RemovalPlan, SharedBranchCheckout};
-use crate::commands::command_executor::CommandContext;
+use crate::commands::command_executor::{CommandContext, ForegroundStdin};
 use crate::commands::context::CommandEnv;
 use crate::commands::hook_plan::{ApprovedHookPlan, register_planned};
 use crate::commands::hooks::HookAnnouncer;
@@ -39,8 +36,8 @@ use crate::commands::repository_ext::{
 };
 use crate::commands::template_vars::TemplateVars;
 use crate::output::{
-    CommandFailure, CommandResult, handle_merge_remove_output, post_hook_display_path,
-    pre_hook_display_path,
+    BackgroundFallbackMode, CommandFailure, CommandResult, RemovalExecution, handle_remove_output,
+    post_hook_display_path, pre_hook_display_path,
 };
 
 /// Inputs to [`finish_after_merge`]. Owned by the caller; this struct just
@@ -137,16 +134,6 @@ pub fn finish_after_merge(
         };
         eprintln!("{}", info_message(msg));
         false
-    } else if let Some(nested) = worktrunk::git::remove::nested_worktree(repo, &env.worktree_path)?
-    {
-        eprintln!(
-            "{}",
-            info_message(format!(
-                "Worktree preserved (contains worktree @ {})",
-                format_path_for_display(&nested)
-            ))
-        );
-        false
     } else if repo.default_branch().as_deref() == Some(current_branch) {
         // `wt remove` refuses the default branch without `-D`, and merge always
         // uses SafeDelete. The merge already landed, so preserve the worktree
@@ -208,8 +195,15 @@ pub fn finish_after_merge(
         // The fate is dropped: merge's own reporting (`removed` in the JSON
         // blob, the removal messages) doesn't itemize the branch, and the
         // handler has already narrated any retention.
-        handle_merge_remove_output(&remove_result, plan, announcer)
-            .map_err(|failure| failure.map_result(|_| true))?;
+        handle_remove_output(
+            &remove_result,
+            RemovalExecution::Background(BackgroundFallbackMode::Detached),
+            ForegroundStdin::Inherit,
+            plan,
+            false,
+            announcer,
+        )
+        .map_err(|failure| failure.map_result(|_| true))?;
         true
     };
 
