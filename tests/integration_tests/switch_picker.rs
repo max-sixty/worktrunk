@@ -2960,3 +2960,105 @@ fn test_switch_picker_preview_split_follows_terminal_resize(repo: TestRepo) {
         "the split must stay in the middle after a resize, got column {after}"
     );
 }
+
+/// Whether `refs/heads/<branch>` exists in `repo`.
+fn branch_exists(repo: &TestRepo, branch: &str) -> bool {
+    repo.git_command()
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .run()
+        .unwrap()
+        .status
+        .success()
+}
+
+/// Commit a new file in the worktree at `wt_path`, so its branch is unmerged.
+fn commit_unmerged_work(repo: &TestRepo, wt_path: &Path) {
+    std::fs::write(wt_path.join("new.txt"), "unmerged work").unwrap();
+    for args in [&["add", "new.txt"][..], &["commit", "-m", "unmerged work"]] {
+        repo.git_command()
+            .arg("-C")
+            .arg(wt_path.to_str().unwrap())
+            .args(args)
+            .run()
+            .unwrap();
+    }
+}
+
+/// `wt remove -i`: Enter on an unmerged worktree's row asks about
+/// `--force-delete` once the picker closes; answering yes removes the worktree
+/// and deletes the branch.
+#[rstest]
+fn test_remove_interactive_prompts_force_delete_for_unmerged(mut repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    let wt_path = repo.add_worktree("unmerged");
+    commit_unmerged_work(&repo, &wt_path);
+
+    let result = exec_in_pty_with_input_expectations(
+        wt_bin().to_str().unwrap(),
+        &["remove", "-i", "--foreground"],
+        repo.root_path(),
+        &repo.test_env_vars(),
+        &[
+            ("\x1b[B", Some("unmerged")),
+            ("\r", Some("(--force-delete)?")),
+            ("y\r", None),
+        ],
+    );
+
+    assert_eq!(result.exit_code, 0, "Screen:\n{}", result.screen());
+    assert!(!wt_path.exists(), "worktree should be removed");
+    assert!(
+        !branch_exists(&repo, "unmerged"),
+        "unmerged branch should be force-deleted after yes.\nScreen:\n{}",
+        result.screen()
+    );
+}
+
+/// `wt remove -i` on a dirty worktree asks about `--force`; declining cancels
+/// the removal, leaving the worktree and its changes in place.
+#[rstest]
+fn test_remove_interactive_declined_force_keeps_dirty_worktree(mut repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    let wt_path = repo.add_worktree("dirty");
+    std::fs::write(wt_path.join("scratch.txt"), "uncommitted").unwrap();
+
+    let result = exec_in_pty_with_input_expectations(
+        wt_bin().to_str().unwrap(),
+        &["remove", "-i", "--foreground"],
+        repo.root_path(),
+        &repo.test_env_vars(),
+        &[
+            ("\x1b[B", Some("dirty")),
+            ("\r", Some("(--force)?")),
+            ("n\r", Some("Removal cancelled")),
+        ],
+    );
+
+    assert_eq!(result.exit_code, 0, "Screen:\n{}", result.screen());
+    assert!(
+        wt_path.join("scratch.txt").exists(),
+        "declining --force must keep the dirty worktree"
+    );
+    assert!(branch_exists(&repo, "dirty"));
+}
+
+/// `-i` picks the target, so it can't be combined with named targets.
+#[rstest]
+fn test_remove_interactive_conflicts_with_branches(repo: TestRepo) {
+    let output = repo
+        .wt_command()
+        .args(["remove", "-i", "feature"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cannot be used with"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

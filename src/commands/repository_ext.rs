@@ -12,7 +12,7 @@ use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{eprintln, format_with_gutter, hint_message, warning_message};
 
 /// Target for worktree removal.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum RemoveTarget {
     /// Delete a branch that has no worktree.
     ///

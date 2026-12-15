@@ -28,7 +28,13 @@ $ wt remove feature-branch
 $ wt remove old-feature another-branch
 ```
 
-To choose interactively, open the [`wt switch` picker](/switch/#interactive-picker) and press `Alt-x` on a row.
+Choose a worktree in the picker; prompts before `--force` or `--force-delete` when the worktree is dirty or its branch unmerged:
+
+```console
+$ wt remove -i
+```
+
+The [`wt switch` picker](/switch/#interactive-picker) also removes the selected row with `Alt-x`.
 
 Keep the branch:
 
@@ -155,6 +161,13 @@ Arguments:
           Branch name or worktree path [default: current]
 
 Options:
+  -i, --interactive
+          Choose a worktree in a picker
+
+          Opens the interactive picker; Enter removes the selected worktree. When the worktree has
+          uncommitted changes or its branch is unmerged, asks before applying --force or
+          --force-delete.
+
       --no-delete-branch
           Keep branch after removal
 

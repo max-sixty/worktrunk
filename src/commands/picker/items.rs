@@ -1037,6 +1037,12 @@ fn cap_preview_lines(mut body: String) -> (String, Option<String>) {
 /// empty digits dim, and the active tab's label still bolds and underlines — so
 /// navigation works at any width. `width` is the preview pane width skim
 /// reports.
+/// Set once at picker startup when the picker runs for `wt remove
+/// --interactive`, so the controls line advertises Enter as remove. Process-wide,
+/// like the preview-tab selection in `preview.rs`: one picker runs per process,
+/// and the preview renders off skim's threads, which hold no picker handle.
+pub(super) static REMOVE_PURPOSE: AtomicBool = AtomicBool::new(false);
+
 pub(super) fn render_preview_tabs(
     mode: PreviewMode,
     avail: TabAvailability,
@@ -1083,9 +1089,15 @@ pub(super) fn render_preview_tabs(
     // unlike the preview accelerators they are not duplicated in the (width-
     // managed) tab bar above — so on a narrow pane the only on-screen reminder of
     // them can clip away.
-    let controls = cformat!(
-        "<dim,cyan>Enter: switch | ctrl-u/d: scroll | Tab/alt-1…8: preview | alt-c: create | alt-x: remove | alt-y: copy | alt-o: open | alt-r: refresh | alt-p: toggle | Esc: cancel</>"
-    );
+    let controls = if REMOVE_PURPOSE.load(Ordering::Relaxed) {
+        cformat!(
+            "<dim,cyan>Enter: remove | ctrl-u/d: scroll | Tab/alt-1…8: preview | alt-y: copy | alt-o: open | alt-r: refresh | alt-p: toggle | Esc: cancel</>"
+        )
+    } else {
+        cformat!(
+            "<dim,cyan>Enter: switch | ctrl-u/d: scroll | Tab/alt-1…8: preview | alt-c: create | alt-x: remove | alt-y: copy | alt-o: open | alt-r: refresh | alt-p: toggle | Esc: cancel</>"
+        )
+    };
 
     // Each tab/segment already ends with a full reset (so styling never bleeds
     // into the dividers or preview content); `{reset}` here only closes the

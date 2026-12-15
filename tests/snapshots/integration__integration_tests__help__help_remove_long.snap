@@ -27,6 +27,7 @@ info:
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
@@ -56,6 +57,11 @@ Usage: [1m[36mwt remove[0m [36m[OPTIONS][0m [36m[BRANCHES]...[0m
           Branch name or worktree path [default: current]
 
 [1m[32mOptions:[0m
+  [1m[36m-i[0m, [1m[36m--interactive[0m
+          Choose a worktree in a picker[0m
+          
+          Opens the interactive picker; Enter removes the selected worktree. When the worktree has uncommitted changes or its branch is unmerged, asks before applying [1m--force[0m or [1m--force-delete[0m.[0m
+
       [1m[36m--no-delete-branch[0m
           Keep branch after removal
 
@@ -125,7 +131,11 @@ Remove specific worktrees / branches:
 [107m [0m [2m[0m[2m[34mwt[0m[2m remove feature-branch[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m remove old-feature another-branch[0m
 
-To choose interactively, open the [2mwt switch[0m picker and press [2mAlt-x[0m on a row.
+Choose a worktree in the picker; prompts before [2m--force[0m or [2m--force-delete[0m when the worktree is dirty or its branch unmerged:
+
+[107m [0m [2m[0m[2m[34mwt[0m[2m remove [0m[2m[36m-i[0m
+
+The [2mwt switch[0m picker also removes the selected row with [2mAlt-x[0m.
 
 Keep the branch:
 

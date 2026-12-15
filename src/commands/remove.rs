@@ -11,13 +11,16 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Context;
+use color_print::cformat;
 use worktrunk::HookType;
 use worktrunk::config::UserConfig;
 use worktrunk::git::{
     BranchDeletionMode, ErrorCategory, ErrorExt, GitError, Repository, ResolvedWorktree,
     WorktrunkError,
 };
-use worktrunk::styling::{eprintln, info_message};
+use worktrunk::styling::{eprintln, format_with_gutter, info_message, warning_message};
+
+use crate::output::prompt::prompt_yes_no;
 
 use crate::cli::{RemoveArgs, SwitchFormat};
 use crate::output::{
@@ -363,6 +366,116 @@ pub(crate) fn reject_reap_off_unix(reap: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// For a `wt remove --interactive` selection, ask before applying the
+/// `--force` / `--force-delete` the removal would need, and return the flags
+/// to remove with — or `None` when the user declines to discard uncommitted
+/// changes, which cancels the removal.
+///
+/// A dry plan with the flags as given finds what's in the way: a dirty
+/// worktree fails planning with `UncommittedChanges`; an unmerged branch
+/// plans as a safe delete with no integration reason, which would keep it.
+/// Declining `--force-delete` still removes the worktree and keeps the
+/// branch, as `wt remove` without `-D` does. `--yes` answers neither prompt:
+/// it pre-approves hooks, not discarding work.
+///
+/// The plan here only decides what to ask. `validate_remove_targets` plans
+/// again with the chosen flags and reports any other failure in its usual
+/// form, so such errors pass through untouched.
+fn confirm_interactive_forces(
+    repo: &Repository,
+    selector: &str,
+    delete_branch: bool,
+    mut force: bool,
+    mut force_delete: bool,
+) -> anyhow::Result<Option<(bool, bool)>> {
+    let unchanged = Ok(Some((force, force_delete)));
+    let target = match repo.resolve_worktree(selector) {
+        Ok(ResolvedWorktree::Worktree { path, .. }) => {
+            RemoveTarget::WorktreePath(dunce::canonicalize(&path).unwrap_or(path))
+        }
+        Ok(ResolvedWorktree::BranchOnly { branch, .. }) => RemoveTarget::BranchOnly(branch),
+        _ => return unchanged,
+    };
+    let current = repo.current_worktree().root()?;
+    let current = dunce::canonicalize(&current).unwrap_or(current);
+    let deletion_mode = BranchDeletionMode::from_flags(!delete_branch, force_delete);
+    let prepare = |force: bool| {
+        repo.prepare_worktree_removal(target.clone(), deletion_mode, force, &current, None, None)
+    };
+
+    let plan = match prepare(force) {
+        Ok(plan) => plan,
+        Err(e) => {
+            let Some(GitError::UncommittedChanges {
+                branch,
+                dirty_files,
+                ..
+            }) = e.downcast_ref::<GitError>()
+            else {
+                return unchanged;
+            };
+            let subject = branch.as_deref().unwrap_or(selector);
+            eprintln!(
+                "{}",
+                warning_message(cformat!(
+                    "<bold>{subject}</> worktree has uncommitted changes"
+                ))
+            );
+            if !dirty_files.is_empty() {
+                eprintln!("{}", format_with_gutter(&dirty_files.join("\n"), None));
+            }
+            eprintln!();
+            if !prompt_yes_no("Remove anyway, discarding them (--force)?")? {
+                eprintln!("{}", info_message("Removal cancelled"));
+                return Ok(None);
+            }
+            force = true;
+            match prepare(true) {
+                Ok(plan) => plan,
+                Err(_) => return Ok(Some((force, force_delete))),
+            }
+        }
+    };
+
+    // The same retention test `removal_will_remove_target` and the output
+    // handler apply: a safe delete with no integration reason keeps the
+    // branch. A branch checked out elsewhere is kept whatever the flags.
+    let unmerged = match &plan {
+        RemovalPlan::Worktree {
+            branch_name: Some(branch),
+            deletion_mode,
+            target_branch,
+            integration_reason: None,
+            branch_checked_out_at: None,
+            ..
+        }
+        | RemovalPlan::BranchOnly {
+            branch_name: branch,
+            deletion_mode,
+            target_branch,
+            integration_reason: None,
+            branch_checked_out_at: None,
+            ..
+        } if !deletion_mode.should_keep() && !deletion_mode.is_force() => {
+            Some((branch.clone(), target_branch.clone()))
+        }
+        _ => None,
+    };
+    if let Some((branch, target)) = unmerged {
+        let question = match target {
+            Some(target) => cformat!(
+                "Branch <bold>{branch}</> is not merged into <bold>{target}</>; delete it anyway (--force-delete)?"
+            ),
+            None => {
+                cformat!("Branch <bold>{branch}</> is unmerged; delete it anyway (--force-delete)?")
+            }
+        };
+        force_delete = prompt_yes_no(&question)?;
+    }
+
+    Ok(Some((force, force_delete)))
+}
+
 /// Entry point for the `wt remove` command.
 ///
 /// # Command flow
@@ -451,11 +564,28 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         }
     };
 
-    // No argument means `@`, resolved like any other selector.
-    let branches = if args.branches.is_empty() {
-        vec!["@".to_string()]
+    // `--interactive` picks the one target in the picker, then asks before
+    // applying `--force` / `--force-delete` the selection would need. No
+    // argument means `@`, resolved like any other selector.
+    let (branches, force, force_delete) = if args.interactive {
+        let Some(selector) = super::picker::pick_removal_target(false)? else {
+            return Ok(());
+        };
+        let Some((force, force_delete)) = confirm_interactive_forces(
+            &repo,
+            &selector,
+            delete_branch,
+            args.force,
+            args.force_delete,
+        )?
+        else {
+            return Ok(());
+        };
+        (vec![selector], force, force_delete)
+    } else if args.branches.is_empty() {
+        (vec!["@".to_string()], args.force, args.force_delete)
     } else {
-        args.branches
+        (args.branches, args.force, args.force_delete)
     };
 
     // Validate ALL first, then approve, then execute
@@ -466,8 +596,8 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         &config,
         branches,
         !delete_branch,
-        args.force_delete,
-        args.force,
+        force_delete,
+        force,
     );
 
     if !plans.has_valid_plans() {

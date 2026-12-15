@@ -554,6 +554,14 @@ pub(crate) struct RemoveArgs {
     #[arg(add = crate::completion::local_branches_completer(), value_parser = crate::cli::non_empty_branch)]
     pub(crate) branches: Vec<String>,
 
+    /// Choose a worktree in a picker
+    ///
+    /// Opens the interactive picker; Enter removes the selected worktree.
+    /// When the worktree has uncommitted changes or its branch is unmerged,
+    /// asks before applying `--force` or `--force-delete`.
+    #[arg(short, long, conflicts_with = "branches")]
+    pub(crate) interactive: bool,
+
     #[command(flatten)]
     pub(crate) removal: RemovalFlags,
 
@@ -1346,7 +1354,13 @@ $ wt remove feature-branch
 $ wt remove old-feature another-branch
 ```
 
-To choose interactively, open the [`wt switch` picker](/switch/#interactive-picker) and press `Alt-x` on a row.
+Choose a worktree in the picker; prompts before `--force` or `--force-delete` when the worktree is dirty or its branch unmerged:
+
+```console
+$ wt remove -i
+```
+
+The [`wt switch` picker](/switch/#interactive-picker) also removes the selected row with `Alt-x`.
 
 Keep the branch:
 

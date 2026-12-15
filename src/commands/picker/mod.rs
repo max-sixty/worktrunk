@@ -1762,6 +1762,73 @@ pub fn handle_picker(
     verify: bool,
     yes: bool,
 ) -> anyhow::Result<()> {
+    run_picker(
+        PickerPurpose::Switch,
+        cli_branches,
+        cli_remotes,
+        cli_prs,
+        change_dir_flag,
+        format,
+        execute,
+        execute_args,
+        verify,
+        yes,
+    )
+    .map(|_| ())
+}
+
+/// Open the picker for `wt remove --interactive` and return the chosen row's
+/// removal selector — its worktree path, or the branch name for a branch-only
+/// row — or `None` when the user cancels.
+///
+/// The picker only chooses: planning, the `--force` / `--force-delete` prompts,
+/// hook approval and the removal itself run afterwards in `wt remove`, with the
+/// terminal released. Remote-branch rows are left out (`wt remove` can't remove
+/// them), as are `alt-c` (create) and `alt-x` (in-place remove).
+pub(crate) fn pick_removal_target(cli_branches: bool) -> anyhow::Result<Option<String>> {
+    run_picker(
+        PickerPurpose::Remove,
+        cli_branches,
+        false,
+        false,
+        None,
+        SwitchFormat::Text,
+        None,
+        &[],
+        // Hooks don't run inside a remove-mode picker (`alt-x` isn't
+        // installed), so skip loading approvals.
+        false,
+        false,
+    )
+}
+
+/// What Enter does in the picker.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerPurpose {
+    /// `wt switch`: switch to (or with `alt-c`, create) the selected worktree.
+    Switch,
+    /// `wt remove --interactive`: hand the selected row back for removal.
+    Remove,
+}
+
+/// Run the picker. Returns the selected row's identifier for
+/// [`PickerPurpose::Remove`]; for [`PickerPurpose::Switch`] the switch runs here
+/// and the result is always `None`.
+#[allow(clippy::too_many_arguments)]
+fn run_picker(
+    purpose: PickerPurpose,
+    cli_branches: bool,
+    cli_remotes: bool,
+    cli_prs: bool,
+    change_dir_flag: Option<bool>,
+    format: SwitchFormat,
+    execute: Option<&str>,
+    execute_args: &[String],
+    verify: bool,
+    yes: bool,
+) -> anyhow::Result<Option<String>> {
+    let removing = purpose == PickerPurpose::Remove;
+    items::REMOVE_PURPOSE.store(removing, std::sync::atomic::Ordering::Relaxed);
     // Interactive picker requires a terminal for the TUI. The dry-run and
     // preview-bench paths bypass skim entirely, so no TTY is required —
     // useful for tests, for diagnosing the pre-compute pipeline from scripts,
@@ -1780,7 +1847,9 @@ pub fn handle_picker(
     let config = repo.config();
     let change_dir = change_dir_flag.unwrap_or_else(|| config.switch.cd());
     let show_branches = cli_branches || config.list.branches();
-    let show_remotes = cli_remotes || config.list.remotes();
+    // A remote-tracking branch isn't something `wt remove` can remove, so the
+    // remove picker never lists them, whatever `[list] remotes` says.
+    let show_remotes = !removing && (cli_remotes || config.list.remotes());
     // Flag-only: listing PRs always reaches the forge, so it stays opt-in
     // per invocation rather than defaulting on via config.
     let show_prs = cli_prs;
@@ -2143,8 +2212,13 @@ pub fn handle_picker(
             // Bare digits 1-8 stay unbound so they flow to the query input (a PR
             // number, or digits within a branch name).
             //
-            // Create new worktree with query as branch name (alt-c for "create")
-            "alt-c:accept(create)".to_string(),
+            // Create new worktree with query as branch name (alt-c for "create").
+            // The remove picker has nothing to create.
+            if removing {
+                "alt-c:ignore".to_string()
+            } else {
+                "alt-c:accept(create)".to_string()
+            },
             // alt-x (remove) is installed natively below via
             // `install_remove_keybinding` — a Custom callback that runs the removal
             // synchronously and rebuilds skim's pool in place (no `reload`, so no
@@ -2184,8 +2258,12 @@ pub fn handle_picker(
     install_shortcut_keybindings(&mut options.keymap, Arc::clone(&shortcut_table));
     // alt-x (remove): a Custom callback that runs the removal synchronously and
     // rebuilds skim's pool in place — no `reload`, so the cursor never flashes to
-    // the top. Moves the `AltXRemover` in (the callback must be `Send`).
-    install_remove_keybinding(&mut options.keymap, alt_x_remover);
+    // the top. Moves the `AltXRemover` in (the callback must be `Send`). The
+    // remove picker removes on Enter instead, after the picker closes, so it can
+    // prompt for `--force` / `--force-delete`.
+    if !removing {
+        install_remove_keybinding(&mut options.keymap, alt_x_remover);
+    }
     worktrunk::trace::instant("Picker skim options built");
 
     // Spawn the collect pipeline (and the `--prs` thread when active). Each
@@ -2245,7 +2323,7 @@ pub fn handle_picker(
             });
             print_json(&dump)?;
         }
-        return Ok(());
+        return Ok(None);
     }
 
     // Run skim (single invocation — alt-r reloads and alt-x resyncs in place, not
@@ -2309,6 +2387,13 @@ pub fn handle_picker(
         let selected = out.selected_items.first();
         let selected_name = selected.map(|item| picker_item_identifier(item.item.as_ref()));
         let query = out.query.trim().to_string();
+        if removing {
+            return match selected_name {
+                Some(name) => Ok(Some(name)),
+                None if query.is_empty() => anyhow::bail!("No worktree selected"),
+                None => anyhow::bail!("No worktree matches '{query}'"),
+            };
+        }
         let identifier = resolve_identifier(&action, query, selected_name)?;
 
         let repo = switch_pipeline_repo(&repo)?;
@@ -2347,7 +2432,7 @@ pub fn handle_picker(
         .run()?;
     }
 
-    Ok(())
+    Ok(None)
 }
 
 /// Install the preview-tab switches into skim's keymap: alt-1…alt-8 jump to a
