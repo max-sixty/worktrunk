@@ -97,36 +97,23 @@ pub fn read_pty_output(
 
     #[cfg(windows)]
     {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, mpsc};
+        use std::sync::mpsc;
         use std::thread;
         use std::time::Duration;
 
-        // Flag to signal the reader to stop
-        let should_stop = Arc::new(AtomicBool::new(false));
-        let should_stop_reader = should_stop.clone();
+        // Channel for the reader to send back output chunks
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
 
-        // Channel for the reader to send back the output
-        let (tx, rx) = mpsc::channel();
-
-        // Spawn reader thread that drains output in chunks and responds to cursor queries
+        // Spawn reader thread that drains output in chunks and responds to cursor
+        // queries. It reads until the pipe closes, which happens only after the
+        // master is dropped below, so output still in the pipe when the child
+        // exits is kept.
         let read_thread = thread::spawn(move || {
             let mut reader = reader;
             let mut writer = writer;
-            let mut output = Vec::new();
             let mut temp_buf = [0u8; 4096];
 
             loop {
-                // Check if we should stop
-                if should_stop_reader.load(Ordering::Relaxed) {
-                    // Do one final read attempt with short timeout
-                    // (output might still be in the pipe)
-                    break;
-                }
-
-                // Read with a short timeout by using non-blocking behavior
-                // Unfortunately, portable_pty doesn't expose non-blocking reads,
-                // so we do blocking reads but with a timeout signal from the main thread
                 match reader.read(&mut temp_buf) {
                     Ok(0) => {
                         // EOF - pipe closed
@@ -134,7 +121,9 @@ pub fn read_pty_output(
                     }
                     Ok(n) => {
                         let chunk = &temp_buf[..n];
-                        output.extend_from_slice(chunk);
+                        if tx.send(chunk.to_vec()).is_err() {
+                            break;
+                        }
 
                         // Check for cursor position request (ESC[6n) and respond
                         // This is required when PSEUDOCONSOLE_INHERIT_CURSOR is set
@@ -163,16 +152,11 @@ pub fn read_pty_output(
                     }
                 }
             }
-
-            let _ = tx.send(output);
         });
 
         // Wait for child to exit
         let exit_status = child.wait().unwrap();
         let exit_code = exit_status.exit_code() as i32;
-
-        // Signal the reader to stop
-        should_stop.store(true, Ordering::Relaxed);
 
         // Close the master on a separate thread to avoid deadlock.
         // This triggers ClosePseudoConsole which sends CTRL_CLOSE_EVENT
@@ -186,15 +170,21 @@ pub fn read_pty_output(
             drop(master);
         });
 
-        // Wait for the reader to finish (with timeout).
-        // The close_thread runs in parallel, triggering pipe closure.
-        let output = match rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(data) => data,
-            Err(_) => {
-                eprintln!("ConPTY: Read thread timed out after child exit");
-                Vec::new()
+        // Collect output until the reader finishes (with timeout), keeping what
+        // arrived even if the pipe never closes. The close_thread runs in
+        // parallel, triggering pipe closure.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut output = Vec::new();
+        loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok(chunk) => output.extend_from_slice(&chunk),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    eprintln!("ConPTY: Read thread timed out after child exit");
+                    break;
+                }
             }
-        };
+        }
 
         // Don't join either thread - they may be stuck in blocking operations:
         // - read_thread may be stuck in read() waiting for data

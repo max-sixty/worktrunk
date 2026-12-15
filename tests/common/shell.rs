@@ -33,21 +33,11 @@ pub fn execute_shell_script(repo: &TestRepo, shell: &str, script: &str) -> Strin
     for (key, value) in repo.test_env_vars() {
         cmd.env(key, value);
     }
-    // Add shell-specific no-config flags
-    match shell {
-        "bash" => {
-            cmd.arg("--noprofile");
-            cmd.arg("--norc");
-        }
-        "zsh" => {
-            cmd.arg("--no-globalrcs");
-            cmd.arg("-f");
-        }
-        "fish" => {
-            cmd.arg("--no-config");
-        }
-        _ => panic!("execute_shell_script supports bash, zsh and fish, not {shell}"),
-    };
+    assert!(
+        matches!(shell, "bash" | "zsh" | "fish"),
+        "execute_shell_script supports bash, zsh and fish, not {shell}"
+    );
+    cmd.args(super::shell_no_rc_args(shell));
 
     // PTY combines stdout/stderr at the terminal device level, so we don't need
     // explicit redirection. Redirecting would break the shell wrapper protocol:

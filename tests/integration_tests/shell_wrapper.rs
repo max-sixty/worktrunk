@@ -394,65 +394,30 @@ fn exec_in_pty_shell(
     cmd.env("USER", "testuser");
     cmd.env("SHELL", shell_binary);
 
-    // Interactive shells (`-i`) enable job control, so tests can catch
-    // job-control message leaks like "[1] 12345" and "[1]+ Done". Callers that
-    // don't assert on job control pass `interactive = false` to skip `-i` and
-    // avoid the startup job-control wedge (see `exec_in_pty_shell`).
-    match shell {
-        "zsh" => {
-            // Isolate from user rc files
-            cmd.env("ZDOTDIR", "/dev/null");
-            if interactive {
-                cmd.arg("-i");
-            }
-            cmd.arg("--no-rcs");
-            cmd.arg("-o");
-            cmd.arg("NO_GLOBAL_RCS");
-            cmd.arg("-o");
-            cmd.arg("NO_RCS");
-            cmd.arg("-c");
-            cmd.arg(script);
+    if shell == "zsh" {
+        cmd.env("ZDOTDIR", "/dev/null");
+    }
+    cmd.args(crate::common::shell_no_rc_args(shell));
+    if matches!(shell, "powershell" | "pwsh") {
+        // PowerShell: write script to temp file and execute via -File
+        // Using -Command with long scripts can cause issues with ConPTY
+        let temp_dir = std::env::temp_dir();
+        let script_path = temp_dir.join(format!("wt_test_{}.ps1", std::process::id()));
+        std::fs::write(&script_path, script).expect("Failed to write temp script");
+        cmd.arg("-ExecutionPolicy");
+        cmd.arg("Bypass");
+        cmd.arg("-File");
+        cmd.arg(script_path.to_string_lossy().to_string());
+    } else {
+        // Interactive shells (`-i`) enable job control, so tests can catch
+        // job-control message leaks like "[1] 12345" and "[1]+ Done". Callers
+        // that don't assert on job control pass `interactive = false` to skip
+        // `-i` and avoid the startup job-control wedge (see above).
+        if interactive && matches!(shell, "bash" | "zsh") {
+            cmd.arg("-i");
         }
-        "bash" => {
-            // Isolate from user rc/profile files, mirroring the zsh arm and
-            // `exec_bash_truly_interactive`. A no-op for non-interactive
-            // `bash -c`, but it keeps interactive (`-i`) startup from sourcing
-            // the host's ~/.bashrc and leaking host-specific output.
-            cmd.arg("--norc");
-            cmd.arg("--noprofile");
-            if interactive {
-                cmd.arg("-i");
-            }
-            cmd.arg("-c");
-            cmd.arg(script);
-        }
-        "powershell" | "pwsh" => {
-            // PowerShell: write script to temp file and execute via -File
-            // Using -Command with long scripts can cause issues with ConPTY
-            let temp_dir = std::env::temp_dir();
-            let script_path = temp_dir.join(format!("wt_test_{}.ps1", std::process::id()));
-            std::fs::write(&script_path, script).expect("Failed to write temp script");
-            cmd.arg("-NoProfile");
-            cmd.arg("-ExecutionPolicy");
-            cmd.arg("Bypass");
-            cmd.arg("-File");
-            cmd.arg(script_path.to_string_lossy().to_string());
-        }
-        "nu" => {
-            // Nushell: isolate from user config
-            cmd.arg("--no-config-file");
-            cmd.arg("-c");
-            cmd.arg(script);
-        }
-        "fish" => {
-            cmd.arg("--no-config");
-            cmd.arg("-c");
-            cmd.arg(script);
-        }
-        _ => {
-            cmd.arg("-c");
-            cmd.arg(script);
-        }
+        cmd.arg("-c");
+        cmd.arg(script);
     }
     cmd.cwd(working_dir);
 
@@ -524,8 +489,7 @@ fn exec_bash_truly_interactive(
     // (portable_pty's CommandBuilder can have issues with flag parsing)
     let mut cmd = CommandBuilder::new("env");
     cmd.arg("bash");
-    cmd.arg("--norc");
-    cmd.arg("--noprofile");
+    cmd.args(crate::common::shell_no_rc_args("bash"));
     cmd.arg("-i");
 
     // Isolated environment (env_clear, HOME, PATH, determinism baselines, coverage)
@@ -1966,14 +1930,10 @@ approved-commands = ["echo 'fish background task'"]
     /// `--source` belongs to wt or to a command wt runs, as in
     /// `wt step tether -- preview --source page.html`, and reaches it unchanged.
     #[rstest]
-    #[case("bash", &["--norc", "--noprofile"])]
-    #[case("zsh", &["-f"])]
-    #[case("fish", &["--no-config"])]
-    fn test_source_flag_only_as_first_argument(
-        #[case] shell: &str,
-        #[case] isolation: &[&str],
-        repo: TestRepo,
-    ) {
+    #[case("bash")]
+    #[case("zsh")]
+    #[case("fish")]
+    fn test_source_flag_only_as_first_argument(#[case] shell: &str, repo: TestRepo) {
         use std::os::unix::fs::PermissionsExt;
 
         // Each stub prints its name and the arguments it received.
@@ -2001,7 +1961,7 @@ approved-commands = ["echo 'fish background task'"]
         let mut command = Command::new(shell);
         repo.configure_wt_cmd(&mut command);
         let output = command
-            .args(isolation)
+            .args(crate::common::shell_no_rc_args(shell))
             .args(["-c", &script])
             .env("WORKTRUNK_BIN", &wt_stub)
             .env("PATH", path)
@@ -3449,7 +3409,10 @@ _wt_lazy_complete
         // re-prepends ~/.cargo/bin). `/etc/zshenv` is still read — it can't
         // be bypassed — but doesn't touch PATH in our test environments.
         let mut cmd = std::process::Command::new("zsh");
-        cmd.args(["-f", "-c"]).arg(&script).env("PATH", &clean_path);
+        cmd.args(crate::common::shell_no_rc_args("zsh"))
+            .arg("-c")
+            .arg(&script)
+            .env("PATH", &clean_path);
         set_empty_configs(&mut cmd);
         let output = cmd.output().unwrap();
 
@@ -3482,7 +3445,8 @@ for c in "${{COMPREPLY[@]}}"; do echo "${{c%%	*}}"; done
         // `--noprofile --norc` skips ~/.bash_profile, ~/.bashrc, /etc/profile
         // so our clean PATH isn't polluted with ~/.cargo/bin etc.
         let mut cmd = std::process::Command::new("bash");
-        cmd.args(["--noprofile", "--norc", "-c"])
+        cmd.args(crate::common::shell_no_rc_args("bash"))
+            .arg("-c")
             .arg(&script)
             .env("PATH", &clean_path);
         set_empty_configs(&mut cmd);
@@ -3625,7 +3589,8 @@ for c in "${{COMPREPLY[@]}}"; do echo "${{c%%	*}}"; done
         );
 
         let output = std::process::Command::new("bash")
-            .args(["--noprofile", "--norc", "-c"])
+            .args(crate::common::shell_no_rc_args("bash"))
+            .arg("-c")
             .arg(&script)
             .env("PATH", &clean_path)
             .output()
