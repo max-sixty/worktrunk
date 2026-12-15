@@ -1824,6 +1824,28 @@ fn test_relocate_skips_target_an_earlier_move_filled(mut repo: TestRepo) {
     assert_branch_at(&repo, &bar, "foo/bar");
 }
 
+/// Relocate never moves a worktree into a directory that is already there:
+/// with `a` and `b` at each other's targets, a leftover directory at `a`'s
+/// staging slot fails the run before anything moves.
+#[rstest]
+fn test_relocate_refuses_occupied_staging_slot(mut repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    let at_b = repo.add_worktree_at_path("a", &parent.join("wt/b"));
+    let at_a = repo.add_worktree_at_path("b", &parent.join("wt/a"));
+    fs::create_dir_all(repo.root_path().join(".git/wt/staging/relocate/0-a")).unwrap();
+    repo.write_test_config("worktree-path = \"../wt/{{ branch }}\"\n");
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "a", "b"],
+        None
+    ));
+
+    assert_branch_at(&repo, &at_b, "a");
+    assert_branch_at(&repo, &at_a, "b");
+}
+
 /// A worktree holding another waits for the inner one to move out, then
 /// moves: `d` moves from inside `b` to `wt/d`, then `b` moves to `wt/b`.
 #[rstest]

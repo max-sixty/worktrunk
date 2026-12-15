@@ -621,14 +621,23 @@ impl<'a> RelocationExecutor<'a> {
         // short hash can collide for distinct branch names.
         let safe_branch = worktrunk::path::sanitize_for_filename(branch);
         let staged = self.staging.join(format!("{i}-{safe_branch}"));
-        if staged.exists() {
-            let staged = format_path_for_display(&staged);
-            bail!(cformat!(
-                "Cannot move <bold>{branch}</> to {staged} — path already exists"
-            ));
-        }
+        self.require_free(i, &staged)?;
         self.git_move(i, &staged)?;
         self.current[i] = staged;
+        Ok(())
+    }
+
+    /// Fail the run rather than let git move the candidate into an existing
+    /// `dest`.
+    fn require_free(&self, idx: usize, dest: &Path) -> anyhow::Result<()> {
+        if dest.exists() {
+            let branch = self.pending[idx].branch();
+            let dest = format_path_for_display(dest);
+            let here = format_path_for_display(&self.current[idx]);
+            bail!(cformat!(
+                "Cannot move <bold>{branch}</> to {dest} — path already exists; it stays @ {here}"
+            ));
+        }
         Ok(())
     }
 
@@ -684,15 +693,10 @@ impl<'a> RelocationExecutor<'a> {
         // Something reached the target after planning, such as a branch whose
         // target differs only in case on a case-insensitive filesystem. Skip
         // it, unless that strands it in staging or another move waits on it.
-        if dest_path.exists() {
-            if self.current[idx].starts_with(&self.staging)
-                || self.left.iter().any(|&j| self.blocks(idx, j))
-            {
-                let here = format_path_for_display(&self.current[idx]);
-                bail!(cformat!(
-                    "Cannot move <bold>{branch}</> to {dest_display} — path already exists; it stays @ {here}"
-                ));
-            }
+        if dest_path.exists()
+            && !self.current[idx].starts_with(&self.staging)
+            && !self.left.iter().any(|&j| self.blocks(idx, j))
+        {
             let msg = cformat!("Skipping <bold>{branch}</> (path already exists @ {dest_display})");
             eprintln!("{}", warning_message(msg));
             self.skipped_entries.push(SkippedEntry {
@@ -701,6 +705,7 @@ impl<'a> RelocationExecutor<'a> {
             });
             return Ok(());
         }
+        self.require_free(idx, &dest_path)?;
 
         if self.pending[idx].is_main {
             self.move_main_worktree(idx, default_branch)?;
