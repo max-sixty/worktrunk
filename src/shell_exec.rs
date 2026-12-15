@@ -3349,7 +3349,7 @@ print(*counts)
     /// of a child that already exited does not extend it.
     #[test]
     #[cfg(unix)]
-    fn test_cmd_timeout_bounds_output_held_by_exited_childs_descendant() {
+    fn test_cmd_timeout_bounds_output_held_by_exited_children_descendant() {
         let start = std::time::Instant::now();
         let err = Cmd::new("sh")
             .args(["-c", "sleep 60 & exit 0"])
