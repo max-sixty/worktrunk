@@ -3,7 +3,7 @@
 //! interrupt handling through the actual TTY entrypoint.
 #![cfg(all(unix, feature = "shell-integration-tests"))]
 
-use crate::common::{TestRepo, configure_pty_command, open_pty, repo, wt_bin};
+use crate::common::{TestRepo, configure_pty_command, open_pty, repo, shell_no_rc_args, wt_bin};
 use portable_pty::{Child, CommandBuilder, MasterPty};
 use rstest::rstest;
 use std::io::Write;
@@ -21,7 +21,8 @@ struct Shell {
 impl Shell {
     fn start(repo: &TestRepo) -> Self {
         let mut command = CommandBuilder::new("bash");
-        command.args(["--noprofile", "--norc", "-i"]);
+        command.args(shell_no_rc_args("bash"));
+        command.arg("-i");
         let mut shell = Self::spawn(repo, command);
         shell.wait_for("job-test> ");
         shell
@@ -1000,12 +1001,8 @@ fn wrapper_shell(repo: &TestRepo, name: &str, binary: &std::path::Path) -> Shell
     assert!(wrapper.status.success());
     std::fs::write(repo.root_path().join("wrapper-init"), wrapper.stdout).unwrap();
     let mut command = CommandBuilder::new(crate::common::shell::shell_binary(name));
-    match dialect {
-        "bash" => command.args(["--noprofile", "--norc", "-i"]),
-        "zsh" => command.args(["-f", "-i"]),
-        "fish" => command.args(["--no-config", "-i"]),
-        _ => unreachable!(),
-    }
+    command.args(shell_no_rc_args(dialect));
+    command.arg("-i");
     let mut shell = Shell::spawn(repo, command);
     let temporary = shell_escape::escape(temporary.to_string_lossy().into_owned().into());
     let binary = recording_wrapper_binary(repo, binary);
@@ -1064,7 +1061,7 @@ fn nushell_interrupt_runs_wrapper_cleanup(
         quote(&repo.root_path().join("wrapper-cwd")),
     );
     let mut command = CommandBuilder::new("nu");
-    command.arg("--no-config-file");
+    command.args(shell_no_rc_args("nu"));
     if interactive {
         command.arg("-i");
     } else {
@@ -1517,7 +1514,8 @@ while True:
             quote(&after_path)
         );
         let mut command = CommandBuilder::new(name);
-        command.args(["--noprofile", "--norc", "-c", &script]);
+        command.args(shell_no_rc_args("bash"));
+        command.args(["-c", &script]);
         let mut shell = Shell::spawn(&repo, command);
         let info = native_info(&repo, &format!("script-info-{mode}"));
         shell.remember(info[0]);
@@ -1609,7 +1607,8 @@ fn bash_script_interrupt_during_cleanup_runs_exit_handler(mut repo: TestRepo, #[
         quote(&next_path)
     );
     let output = std::process::Command::new(name)
-        .args(["--noprofile", "--norc", "-c", &script])
+        .args(shell_no_rc_args("bash"))
+        .args(["-c", &script])
         .current_dir(repo.root_path())
         .env("WORKTRUNK_BIN", &binary)
         .env("WT_WRAPPER_TEST_TARGET", repo.root_path())
@@ -1667,7 +1666,8 @@ fn bash_wrapper_preserves_subshell_exit_ownership(repo: TestRepo, #[case] name: 
         let mut command = std::process::Command::new(name);
         repo.configure_wt_cmd(&mut command);
         let output = command
-            .args(["--noprofile", "--norc", "-c", &script])
+            .args(shell_no_rc_args("bash"))
+            .args(["-c", &script])
             .current_dir(repo.root_path())
             .env("WORKTRUNK_BIN", &binary)
             .env("WORKTRUNK_TEST_WRAPPER_TARGET", repo.root_path())

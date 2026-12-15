@@ -651,7 +651,7 @@ pub fn pass_coverage_env_to_pty_cmd(cmd: &mut portable_pty::CommandBuilder) {
 /// shell-specific parts on top:
 /// - `bin_dir` prepended to PATH, for tests that shadow a binary with a mock
 /// - Shell-specific env vars (ZDOTDIR for zsh)
-/// - Shell-specific isolation flags (--norc, --no-rcs, --no-config)
+/// - [`shell_no_rc_args`] so the shell reads no startup files
 ///
 /// Returns a CommandBuilder ready for `.arg("-c")` and `.arg(&script)`.
 #[cfg(unix)]
@@ -673,27 +673,29 @@ pub fn shell_command(
         );
     }
 
-    // Shell-specific setup
-    match shell {
-        "zsh" => {
-            cmd.env("ZDOTDIR", "/dev/null");
-            cmd.arg("--no-rcs");
-            cmd.arg("-o");
-            cmd.arg("NO_GLOBAL_RCS");
-            cmd.arg("-o");
-            cmd.arg("NO_RCS");
-        }
-        "bash" => {
-            cmd.arg("--norc");
-            cmd.arg("--noprofile");
-        }
-        "fish" => {
-            cmd.arg("--no-config");
-        }
-        _ => {}
+    if shell == "zsh" {
+        cmd.env("ZDOTDIR", "/dev/null");
     }
+    cmd.args(shell_no_rc_args(shell));
 
     cmd
+}
+
+/// Flags that start `shell` without reading user or system startup files, so
+/// the host's rc files can't change a test's environment or output.
+///
+/// Callers add mode flags such as `-i` or `-c` after these. zsh's `-f`
+/// (`--no-rcs`) skips every startup file except `/etc/zshenv`, which zsh
+/// always reads.
+pub fn shell_no_rc_args(shell: &str) -> &'static [&'static str] {
+    match shell {
+        "bash" => &["--noprofile", "--norc"],
+        "zsh" => &["-f"],
+        "fish" => &["--no-config"],
+        "nu" => &["--no-config-file"],
+        "powershell" | "pwsh" => &["-NoProfile"],
+        _ => panic!("no startup-file isolation flags known for shell {shell:?}"),
+    }
 }
 
 /// Simulate Git invoking wt while retaining Git's own subcommand helpers.

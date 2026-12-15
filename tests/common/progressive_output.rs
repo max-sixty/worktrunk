@@ -52,11 +52,10 @@
 //! }
 //! ```
 //!
-//! # Byte-Based vs Time-Based Capture
+//! # Byte-Based Capture
 //!
-//! **Use `with_byte_interval(N)` for tests** - Captures at fixed byte counts (e.g., every 500 bytes).
-//! This produces deterministic behavioral tests: stage counts and progressive filling verification
-//! work reliably across runs.
+//! Snapshots are taken at fixed byte counts (e.g., every 500 bytes), so stage counts and
+//! progressive filling verification work reliably across runs.
 //!
 //! **Why not snapshot testing?** Even with byte-based capture, exact content at each threshold
 //! varies due to PTY buffering timing. Behavioral assertions work; exact snapshots don't.
@@ -95,18 +94,14 @@
 //! - `dots_per_stage()` - Count placeholder dots in each stage
 //!
 //! **ProgressiveCaptureOptions:**
-//! - `with_byte_interval(n)` - Capture every n bytes (deterministic)
-//! - `default()` - Time-based capture every 50ms (less deterministic)
+//! - `with_byte_interval(n)` - Capture every n bytes
 
 use crate::common::{ExponentialBackoff, TestRepo, wt_bin};
 use portable_pty::CommandBuilder;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::num::NonZeroU16;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
-
-/// Polling interval when waiting for output or child process exit.
-/// Short interval ensures tests complete quickly when data is available.
-const OUTPUT_POLL_INTERVAL_MS: u64 = 10;
 
 /// Number of consecutive "no data" reads required before considering the stream truly empty.
 /// On Linux, the PTY may return EOF before all data has arrived (kernel scheduling).
@@ -120,50 +115,25 @@ const STABLE_READ_THRESHOLD: u32 = 4;
 /// 1000ms provides enough margin for slow CI runners under load with many worktrees.
 const MIN_DRAIN_WAIT_MS: u64 = 1000;
 
-/// Strategy for capturing progressive output snapshots
-#[derive(Debug, Clone)]
-pub enum CaptureStrategy {
-    /// Capture snapshots at time intervals (less deterministic, captures real-time behavior)
-    TimeInterval(Duration),
-    /// Capture snapshots at byte count milestones (more deterministic than time-based,
-    /// suitable for behavioral testing but not exact snapshot matching)
-    ByteInterval(usize),
-}
-
 /// Options for capturing progressive output
 #[derive(Debug, Clone)]
 pub struct ProgressiveCaptureOptions {
-    /// Strategy for when to capture snapshots
-    pub strategy: CaptureStrategy,
-    /// Maximum time to wait for output (default: 10s)
+    /// Take a snapshot each time at least this many more bytes have arrived
+    pub byte_interval: usize,
+    /// Maximum time to wait for the command to finish and its output to drain
+    /// before the capture kills it and fails the test (default: 60s)
     pub timeout: Duration,
     /// Terminal size in (rows, cols) (default: 48 rows x 150 cols - matches test suite conventions)
     pub terminal_size: (u16, u16),
-    /// Minimum change required between snapshots
-    /// - For TimeInterval: minimum milliseconds between different snapshots (default: 100)
-    /// - For ByteInterval: minimum bytes between snapshots (default: 100)
-    pub min_change_threshold: usize,
-}
-
-impl Default for ProgressiveCaptureOptions {
-    fn default() -> Self {
-        Self {
-            strategy: CaptureStrategy::TimeInterval(Duration::from_millis(50)),
-            timeout: Duration::from_secs(10),
-            terminal_size: (48, 150),
-            min_change_threshold: 100, // 100ms between time-based snapshots
-        }
-    }
 }
 
 impl ProgressiveCaptureOptions {
-    /// Create options with byte-based capture (more deterministic than time-based, for behavioral testing)
+    /// Create options that snapshot every `byte_interval` bytes
     pub fn with_byte_interval(byte_interval: usize) -> Self {
         Self {
-            strategy: CaptureStrategy::ByteInterval(byte_interval),
-            timeout: Duration::from_secs(10),
+            byte_interval,
+            timeout: Duration::from_secs(60),
             terminal_size: (48, 150),
-            min_change_threshold: 100,
         }
     }
 }
@@ -306,6 +276,9 @@ impl ProgressiveOutput {
 /// screen as output is rendered. Uses `vt100` terminal emulator to properly
 /// handle ANSI escape sequences (cursor movements, clear line, colors, etc.).
 ///
+/// Panics, after killing the command, if it hasn't finished and drained its
+/// output within `options.timeout`.
+///
 /// # Arguments
 ///
 /// * `repo` - Test repository
@@ -322,11 +295,6 @@ pub fn capture_progressive_output(
     args: &[&str],
     options: ProgressiveCaptureOptions,
 ) -> ProgressiveOutput {
-    let start_time = Instant::now();
-
-    let pair = super::open_pty_with_size(options.terminal_size.0, options.terminal_size.1);
-
-    // Build command
     let mut cmd = CommandBuilder::new(wt_bin());
     cmd.arg(subcommand);
     for arg in args {
@@ -337,14 +305,25 @@ pub fn capture_progressive_output(
     // Set test environment
     configure_pty_environment(&mut cmd, repo);
 
-    // Spawn command in PTY
-    let mut child = pair.slave.spawn_command(cmd).unwrap_or_else(|_| {
-        panic!(
-            "Failed to spawn 'wt {}' in PTY at {}",
-            subcommand,
-            repo.root_path().display()
-        )
-    });
+    capture_pty_command(cmd, &format!("wt {subcommand}"), options)
+}
+
+/// Run `cmd` in a PTY and capture its progressive output; `label` names it in
+/// panic messages.
+fn capture_pty_command(
+    cmd: CommandBuilder,
+    label: &str,
+    options: ProgressiveCaptureOptions,
+) -> ProgressiveOutput {
+    let start_time = Instant::now();
+    let deadline = start_time + options.timeout;
+
+    let pair = super::open_pty_with_size(options.terminal_size.0, options.terminal_size.1);
+
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .unwrap_or_else(|e| panic!("Failed to spawn '{label}' in PTY: {e}"));
     drop(pair.slave);
 
     // Create terminal emulator
@@ -354,165 +333,77 @@ pub fn capture_progressive_output(
         0, // No scrollback
     );
 
-    // Read output and capture snapshots
-    let mut reader = pair.master.try_clone_reader().unwrap();
+    let (chunks, reader_thread) = spawn_draining_reader(pair.master.try_clone_reader().unwrap());
 
     let mut snapshots = Vec::new();
-    let mut last_snapshot_time = Instant::now();
     let mut last_snapshot_bytes = 0;
     let mut last_snapshot_text = String::new();
     let mut total_bytes = 0;
 
+    let timed_out = |child: &mut Box<dyn portable_pty::Child + Send + Sync>,
+                     snapshots: &[OutputSnapshot],
+                     total_bytes: usize| {
+        let _ = child.kill();
+        format!(
+            "Timeout waiting for '{}' to complete after {:?}. \
+             Captured {} snapshots, last at {:?}, {} total bytes",
+            label,
+            options.timeout,
+            snapshots.len(),
+            snapshots.last().map(|s| s.timestamp),
+            total_bytes
+        )
+    };
+
     loop {
-        let mut temp_buf = [0u8; 4096];
-
-        // Helper closure to run the drain logic - extracted to avoid duplication
-        // between the EOF case and the WouldBlock+child-exited case.
-        let drain_and_capture_final = |parser: &mut vt100::Parser,
-                                       reader: &mut Box<dyn std::io::Read + Send>,
-                                       snapshots: &mut Vec<OutputSnapshot>,
-                                       last_snapshot_text: &str,
-                                       total_bytes: &mut usize,
-                                       start_time: Instant| {
-            let backoff = ExponentialBackoff::default();
-            let mut attempt = 0u32;
-            let mut consecutive_no_data = 0u32;
-            let drain_start = Instant::now();
-
-            loop {
-                if drain_start.elapsed() > backoff.timeout {
-                    break;
-                }
-
-                let mut buf = [0u8; 4096];
-                match reader.read(&mut buf) {
-                    Ok(0) => {
-                        consecutive_no_data += 1;
-                        let min_wait_elapsed =
-                            drain_start.elapsed() >= Duration::from_millis(MIN_DRAIN_WAIT_MS);
-                        if consecutive_no_data >= STABLE_READ_THRESHOLD && min_wait_elapsed {
-                            break;
-                        }
-                        backoff.sleep(attempt);
-                        attempt += 1;
-                    }
-                    Ok(n) => {
-                        consecutive_no_data = 0;
-                        attempt = 0;
-                        *total_bytes += n;
-                        parser.process(&buf[..n]);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        backoff.sleep(attempt);
-                        attempt += 1;
-                    }
-                    Err(_) => break,
-                }
-            }
-
-            // Capture final snapshot
-            let screen = parser.screen();
-            let final_text = screen.contents();
-            if final_text != last_snapshot_text {
-                snapshots.push(OutputSnapshot {
-                    timestamp: start_time.elapsed(),
-                    visible_text: final_text,
-                });
+        let chunk = match chunks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(chunk) => chunk,
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("{}", timed_out(&mut child, &snapshots, total_bytes))
             }
         };
+        total_bytes += chunk.len();
+        parser.process(&chunk);
 
-        match reader.read(&mut temp_buf) {
-            Ok(0) => {
-                // EOF - on Linux PTYs may signal EOF before all buffered data is available.
-                // Run drain logic to capture everything before breaking.
-                drain_and_capture_final(
-                    &mut parser,
-                    &mut reader,
-                    &mut snapshots,
-                    &last_snapshot_text,
-                    &mut total_bytes,
-                    start_time,
-                );
-                break;
+        if total_bytes >= last_snapshot_bytes + options.byte_interval {
+            let current_text = parser.screen().contents();
+            if current_text != last_snapshot_text {
+                snapshots.push(OutputSnapshot {
+                    timestamp: start_time.elapsed(),
+                    visible_text: current_text.clone(),
+                });
+                last_snapshot_text = current_text;
+                last_snapshot_bytes = total_bytes;
             }
-            Ok(n) => {
-                total_bytes += n;
-
-                // Feed bytes to terminal emulator
-                parser.process(&temp_buf[..n]);
-
-                // Check if we should take a snapshot based on strategy
-                let should_snapshot = match options.strategy {
-                    CaptureStrategy::TimeInterval(interval) => {
-                        last_snapshot_time.elapsed() >= interval
-                    }
-                    CaptureStrategy::ByteInterval(byte_interval) => {
-                        total_bytes >= last_snapshot_bytes + byte_interval
-                    }
-                };
-
-                if should_snapshot {
-                    let screen = parser.screen();
-                    let current_text = screen.contents();
-
-                    // Only snapshot if output changed and meets minimum threshold
-                    let meets_threshold = match options.strategy {
-                        CaptureStrategy::TimeInterval(_) => {
-                            last_snapshot_time.elapsed().as_millis()
-                                >= options.min_change_threshold as u128
-                        }
-                        CaptureStrategy::ByteInterval(_) => {
-                            total_bytes >= last_snapshot_bytes + options.min_change_threshold
-                        }
-                    };
-
-                    if current_text != last_snapshot_text && meets_threshold {
-                        snapshots.push(OutputSnapshot {
-                            timestamp: start_time.elapsed(),
-                            visible_text: current_text.clone(),
-                        });
-
-                        last_snapshot_text = current_text;
-                        last_snapshot_time = Instant::now();
-                        last_snapshot_bytes = total_bytes;
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                // Check if child exited
-                if let Ok(Some(_)) = child.try_wait() {
-                    drain_and_capture_final(
-                        &mut parser,
-                        &mut reader,
-                        &mut snapshots,
-                        &last_snapshot_text,
-                        &mut total_bytes,
-                        start_time,
-                    );
-                    break;
-                }
-
-                if start_time.elapsed() > options.timeout {
-                    panic!(
-                        "Timeout waiting for command to complete after {:?}. \
-                         Captured {} snapshots, last at {:?}, {} total bytes",
-                        options.timeout,
-                        snapshots.len(),
-                        snapshots.last().map(|s| s.timestamp),
-                        total_bytes
-                    );
-                }
-
-                std::thread::sleep(Duration::from_millis(OUTPUT_POLL_INTERVAL_MS));
-            }
-            Err(e) => panic!("Failed to read PTY output: {}", e),
         }
     }
 
-    // Wait for exit code
-    let exit_status = child
-        .wait()
-        .unwrap_or_else(|_| panic!("Failed to wait for 'wt {}' to exit", subcommand));
+    // Surface a read failure the reader thread panicked on
+    if let Err(panic) = reader_thread.join() {
+        std::panic::resume_unwind(panic);
+    }
+
+    // Capture final snapshot
+    let final_text = parser.screen().contents();
+    if final_text != last_snapshot_text {
+        snapshots.push(OutputSnapshot {
+            timestamp: start_time.elapsed(),
+            visible_text: final_text,
+        });
+    }
+
+    // Wait for exit code. The output stream has ended, so the command has
+    // normally exited already; keep the deadline in case it closed the
+    // terminal and kept running.
+    let exit_status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => panic!("{}", timed_out(&mut child, &snapshots, total_bytes)),
+            Err(e) => panic!("Failed to wait for '{label}' to exit: {e}"),
+        }
+    };
     let exit_code = exit_status.exit_code() as i32;
     let final_cursor = parser.screen().cursor_position();
 
@@ -521,6 +412,71 @@ pub fn capture_progressive_output(
         exit_code,
         final_cursor,
     }
+}
+
+/// Read a PTY master on a background thread, forwarding each chunk until the
+/// stream has ended and drained; the channel then disconnects and the thread
+/// finishes. A read error panics the thread, which joining it surfaces.
+///
+/// The master's reads block, so reading on the test thread would leave a hung
+/// command hanging the test instead of failing it; the channel lets the caller
+/// bound its wait. On Linux, the PTY may report EOF before the kernel has
+/// handed over everything the child wrote, so after the first EOF the thread
+/// keeps reading until [`STABLE_READ_THRESHOLD`] consecutive empty reads span
+/// at least [`MIN_DRAIN_WAIT_MS`].
+fn spawn_draining_reader(
+    mut reader: Box<dyn Read + Send>,
+) -> (mpsc::Receiver<Vec<u8>>, std::thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        return;
+                    }
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("Failed to read PTY output: {e}"),
+            }
+        }
+
+        let backoff = ExponentialBackoff::default();
+        let mut attempt = 0u32;
+        let mut consecutive_no_data = 0u32;
+        let drain_start = Instant::now();
+        while drain_start.elapsed() <= backoff.timeout {
+            match reader.read(&mut buf) {
+                Ok(0) => {
+                    consecutive_no_data += 1;
+                    let min_wait_elapsed =
+                        drain_start.elapsed() >= Duration::from_millis(MIN_DRAIN_WAIT_MS);
+                    if consecutive_no_data >= STABLE_READ_THRESHOLD && min_wait_elapsed {
+                        break;
+                    }
+                    backoff.sleep(attempt);
+                    attempt += 1;
+                }
+                Ok(n) => {
+                    consecutive_no_data = 0;
+                    attempt = 0;
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        return;
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    backoff.sleep(attempt);
+                    attempt += 1;
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (rx, handle)
 }
 
 /// Configure PTY command with test environment variables
@@ -543,22 +499,17 @@ fn configure_pty_environment(cmd: &mut CommandBuilder, repo: &TestRepo) {
 mod tests {
     use super::*;
 
+    /// A command that never exits fails the capture at the timeout instead of
+    /// blocking it forever on the PTY read.
     #[test]
-    fn test_progressive_capture_options_default() {
-        let opts = ProgressiveCaptureOptions::default();
-        assert!(matches!(opts.strategy, CaptureStrategy::TimeInterval(_)));
-        assert_eq!(opts.timeout, Duration::from_secs(10));
-        assert_eq!(opts.terminal_size, (48, 150));
-        assert_eq!(opts.min_change_threshold, 100);
-    }
-
-    #[test]
-    fn test_progressive_capture_options_byte_interval() {
-        let opts = ProgressiveCaptureOptions::with_byte_interval(500);
-        assert!(matches!(opts.strategy, CaptureStrategy::ByteInterval(500)));
-        assert_eq!(opts.timeout, Duration::from_secs(10));
-        assert_eq!(opts.terminal_size, (48, 150));
-        assert_eq!(opts.min_change_threshold, 100);
+    #[should_panic(expected = "Timeout waiting for 'sleep 600' to complete")]
+    fn test_capture_times_out_on_hung_command() {
+        let mut cmd = CommandBuilder::new("sleep");
+        cmd.arg("600");
+        super::super::configure_pty_command(&mut cmd);
+        let mut options = ProgressiveCaptureOptions::with_byte_interval(500);
+        options.timeout = Duration::from_millis(500);
+        capture_pty_command(cmd, "sleep 600", options);
     }
 
     #[test]
