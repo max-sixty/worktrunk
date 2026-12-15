@@ -499,9 +499,8 @@ fn check_one(
         .and_then(RemovalPlan::removed_worktree_path)
         .map(|path| repo.worktree_nested_in(path));
     let (plan, contains_worktree) = match nested {
-        Some(Ok(Some(nested))) => (None, Some(nested)),
-        Some(Err(_)) => (None, None),
-        _ => (plan, None),
+        None | Some(Ok(None)) => (plan, None),
+        Some(found) => (None, found.ok().flatten()),
     };
     let removable = match stale_detached {
         Some(wt) => matches!(repo.stale_worktree_work(&wt.path), Ok(None)),
