@@ -153,3 +153,24 @@ fn test_private_project_config_hooks_run_after_approval(repo: TestRepo, temp_hom
     assert!(repo.root_path().join("private-marker").exists());
     assert!(!repo.root_path().join("repo-marker").exists());
 }
+
+/// A template that can't expand fails loudly, naming the key, rather than
+/// silently falling back to the repository's config.
+#[rstest]
+fn test_private_project_config_bad_template_fails(repo: TestRepo, temp_home: TempDir) {
+    repo.write_project_config("pre-merge = \"echo repo > repo-marker\"\n");
+    repo.write_test_config("project-config = \"{{ nope }}\"\n");
+
+    let mut cmd = wt_command();
+    repo.configure_wt_cmd(&mut cmd);
+    set_temp_home_env(&mut cmd, temp_home.path());
+    let output = cmd
+        .args(["hook", "pre-merge", "--yes"])
+        .current_dir(repo.root_path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("project-config"), "stderr: {stderr}");
+    assert!(!repo.root_path().join("repo-marker").exists());
+}
