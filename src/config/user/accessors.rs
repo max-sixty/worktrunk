@@ -4,7 +4,7 @@
 //! project by merging global settings with project-specific overrides.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use normalize_path::NormalizePath;
 
@@ -265,6 +265,64 @@ impl UserConfig {
             "worktree-path",
         )
         .map(|p| shellexpand::tilde(&p).into_owned())?)
+    }
+
+    /// Resolve the `project-config` template to the private project config
+    /// path for `repo`.
+    ///
+    /// Returns `None` when the key is unset or blank, and when the template
+    /// names `{{ owner }}` or `{{ remote_repo }}` but the primary remote has
+    /// no parseable URL: a pattern keyed on the remote can't locate a file
+    /// for a repository without one, so that repository keeps its own
+    /// project config rather than failing every command. Relative results
+    /// resolve from `repo_path`, as `worktree-path` does.
+    ///
+    /// Whether the file exists is the caller's question — see
+    /// [`Repository::project_config_path`](crate::git::Repository::project_config_path).
+    pub fn private_project_config_path(
+        &self,
+        repo: &crate::git::Repository,
+    ) -> anyhow::Result<Option<PathBuf>> {
+        let Some(template) = self
+            .project_config
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        let repo_root = repo.repo_path()?;
+        let repo_path = repo_root.to_string_lossy();
+        let repo_name = repo_root
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        let mut vars = HashMap::new();
+        vars.insert("repo", repo_name.as_ref());
+        vars.insert("repo_path", repo_path.as_ref());
+        let parsed_remote = repo.primary_remote_parsed_url();
+        match &parsed_remote {
+            Some(parsed_remote) => {
+                vars.insert("owner", parsed_remote.owner());
+                vars.insert("remote_repo", parsed_remote.repo());
+            }
+            None => {
+                if ["owner", "remote_repo"]
+                    .iter()
+                    .any(|var| crate::config::template_references_var(template, var))
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        let expanded = expand_template(
+            template,
+            &vars,
+            ShellEscapeMode::Literal,
+            repo,
+            "project-config",
+        )?;
+        let expanded = crate::path::expand_tilde(Path::new(&expanded));
+        Ok(Some(repo_root.join(expanded).normalize()))
     }
 
     /// Compute the expected worktree path for a branch name.

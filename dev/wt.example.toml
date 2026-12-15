@@ -1,6 +1,6 @@
 # # Project Configuration
 #
-# Project configuration lets teams share repository-specific settings — hooks, dev server URLs, and other defaults. The file lives in `.config/wt.toml` and is typically checked into version control.
+# Project configuration lets teams share repository-specific settings — hooks, dev server URLs, and other defaults. The file lives in `.config/wt.toml` and is typically checked into version control. A private project config (https://worktrunk.dev/config/#private-project-config) in user config replaces it.
 #
 # To create a starter file with commented-out examples, run `wt config create --project`.
 #

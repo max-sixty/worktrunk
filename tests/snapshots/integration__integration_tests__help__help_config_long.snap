@@ -184,6 +184,20 @@ Bare repository cloned to [2m~/code/myproject/.git[0m ([2m~/code/myproject/fe
 
 [2m~[0m expands to the home directory. Relative paths resolve from [2mrepo_path[0m.
 
+[1m[32mPrivate project config[0m
+
+Keeps a repository's project config outside the repository, so it isn't committed and the user config names only a pattern, not individual repositories. When the file exists, it replaces the repository's [2m.config/wt.toml[0m entirely; when it doesn't, the repository's own project config applies. Not set by default.
+
+The template takes [2m{{ repo_path }}[0m, [2m{{ repo }}[0m, [2m{{ owner }}[0m, and [2m{{ remote_repo }}[0m, as in the worktree path template. [2m~[0m expands to the home directory, and relative paths resolve from [2mrepo_path[0m. In a repository without a parseable remote URL, a template using [2m{{ owner }}[0m or [2m{{ remote_repo }}[0m matches no file.
+
+[107m [0m [2mproject-config = [0m[2m[32m"~/private/wt/{{ owner }}/{{ remote_repo }}.toml"[0m
+
+To keep the file inside each clone, where git doesn't track it:
+
+[107m [0m [2mproject-config = [0m[2m[32m"{{ repo_path }}/.git/wt.toml"[0m
+
+The file uses the project config format. Its hooks and aliases need approval like any project hooks. [2mwt config show[0m names the file in use.
+
 [1m[32mLLM commit messages[0m
 
 Generate commit messages automatically during merge. Requires an external CLI tool.
@@ -537,7 +551,7 @@ See the LLM commits guide for how the fragment renders and its project-config co
 See [2mwt hook[0m for hook types, execution order, template variables, and examples. User hooks apply to all projects; project hooks apply only to that repository.
 [32mPROJECT CONFIGURATION[0m
 
-Project configuration lets teams share repository-specific settings — hooks, dev server URLs, and other defaults. The file lives in [2m.config/wt.toml[0m and is typically checked into version control.
+Project configuration lets teams share repository-specific settings — hooks, dev server URLs, and other defaults. The file lives in [2m.config/wt.toml[0m and is typically checked into version control. A private project config in user config replaces it.
 
 To create a starter file with commented-out examples, run [2mwt config create --project[0m.
 

@@ -946,7 +946,12 @@ impl Repository {
     /// resulting path still resolves to `Ok(None)` via `ProjectConfig::load`,
     /// matching the no-config case.
     ///
-    /// Without the override: uses the current worktree when inside one (both
+    /// Without the override, the user config's `project-config` template
+    /// comes first: when the file it names exists, that file is the project
+    /// config for every worktree of the repository, and `.config/wt.toml` is
+    /// not read.
+    ///
+    /// Otherwise: uses the current worktree when inside one (both
     /// normal and bare repos). For bare repos at the bare root (outside any
     /// worktree), falls back to the primary worktree. When the default branch
     /// is checked out in no worktree (so `primary_worktree()` is `None`),
@@ -992,6 +997,16 @@ impl Repository {
                     path.display()
                 );
             }
+        }
+
+        // The user's `project-config` file, when it exists, replaces the
+        // repository's own project config outright. An override above names
+        // the source on its own, so it is consulted only without one.
+        if override_path.is_none()
+            && let Some(path) = self.user_config().private_project_config_path(self)?
+            && path.exists()
+        {
+            return Ok(Some(path));
         }
 
         // Batched rev-parse: asks `--is-inside-work-tree` and also pre-warms

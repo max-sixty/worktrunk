@@ -66,7 +66,9 @@
 //! A present-but-malformed config aborts the operation rather than silently
 //! running something else. `WORKTRUNK_PROJECT_CONFIG_PATH` overrides the path
 //! (test isolation); user config (`~/.config/worktrunk/config.toml`) is global
-//! and unaffected.
+//! and unaffected. A user `project-config` file, when present, is the project
+//! config for every worktree of the repository, so the per-worktree choices
+//! above resolve to the same file.
 
 use crate::commands::command_executor::ForegroundStdin;
 

@@ -614,6 +614,15 @@ pub struct UserConfig {
     )]
     pub worktree_path: Option<String>,
 
+    /// Project config path template; when the file exists, it replaces the
+    /// repository's `.config/wt.toml`
+    #[serde(
+        rename = "project-config",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub project_config: Option<String>,
+
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub list: sections::ListConfig,
 

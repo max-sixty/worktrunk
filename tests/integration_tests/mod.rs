@@ -47,6 +47,7 @@ pub mod nushell_default_config_dir;
 pub mod output_system_guard;
 pub mod packaged_assets;
 pub mod post_start_commands;
+pub mod private_project_config;
 pub mod push;
 pub mod readme_sync;
 pub mod remove;

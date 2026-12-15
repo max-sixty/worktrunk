@@ -2156,6 +2156,24 @@ worktree-path = "{{ repo_path }}/../{{ branch | sanitize }}"
 
 `~` expands to the home directory. Relative paths resolve from `repo_path`.
 
+## Private project config
+
+Keeps a repository's [project config](/config/#project-configuration) outside the repository, so it isn't committed and the user config names only a pattern, not individual repositories. When the file exists, it replaces the repository's `.config/wt.toml` entirely; when it doesn't, the repository's own project config applies. Not set by default.
+
+The template takes `{{ repo_path }}`, `{{ repo }}`, `{{ owner }}`, and `{{ remote_repo }}`, as in the [worktree path template](/config/#worktree-path-template). `~` expands to the home directory, and relative paths resolve from `repo_path`. In a repository without a parseable remote URL, a template using `{{ owner }}` or `{{ remote_repo }}` matches no file.
+
+```toml
+project-config = "~/private/wt/{{ owner }}/{{ remote_repo }}.toml"
+```
+
+To keep the file inside each clone, where git doesn't track it:
+
+```toml
+project-config = "{{ repo_path }}/.git/wt.toml"
+```
+
+The file uses the project config format. Its hooks and aliases need approval like any project hooks. `wt config show` names the file in use.
+
 ## LLM commit messages
 
 Generate commit messages automatically during merge. Requires an external CLI tool.
@@ -2554,7 +2572,7 @@ See [`wt hook`](/hook/) for hook types, execution order, template variables, and
 <!-- PROJECT_CONFIG_START -->
 # Project Configuration
 
-Project configuration lets teams share repository-specific settings — hooks, dev server URLs, and other defaults. The file lives in `.config/wt.toml` and is typically checked into version control.
+Project configuration lets teams share repository-specific settings — hooks, dev server URLs, and other defaults. The file lives in `.config/wt.toml` and is typically checked into version control. A [private project config](/config/#private-project-config) in user config replaces it.
 
 To create a starter file with commented-out examples, run `wt config create --project`.
 
