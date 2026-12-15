@@ -526,13 +526,28 @@ fn test_project_config_path_render_errors() {
     let errors = [
         config("{{ branch }}.toml").project_config_path(&without_remote.repo),
         config("{{ owner }}/{{ branch }}.toml").project_config_path(&with_remote.repo),
+        // Without a remote, the remote's variables don't excuse another error
+        // in the same template, whichever fails first.
+        config("{{ owner }}/{{ branch }}.toml").project_config_path(&without_remote.repo),
+        config("{{ branch }}/{{ owner }}.toml").project_config_path(&without_remote.repo),
+        config("{{ owner | nosuch }}.toml").project_config_path(&without_remote.repo),
     ]
     .map(|result| result.unwrap_err().to_string());
 
     insta::assert_snapshot!(errors.join("\n"), @"
     Failed to expand project-config: undefined variable branch @ line 1
     Failed to expand project-config: undefined variable branch @ line 1
+    Failed to expand project-config: undefined variable owner @ line 1
+    Failed to expand project-config: undefined variable branch @ line 1
+    Failed to expand project-config: unknown filter: filter nosuch is unknown @ line 1
     ");
+
+    assert_eq!(
+        config("{{ owner }}/{{ remote_repo }}.toml")
+            .project_config_path(&without_remote.repo)
+            .unwrap(),
+        None
+    );
 }
 
 /// A template that supplies a default for the remote's variables names its
