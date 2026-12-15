@@ -1428,30 +1428,32 @@ fn test_config_source_templates_are_in_sync() {
 
     // Helper to replace a template section in markdown format
     let mut replace_template = |pattern: &Regex, name: &str, key: &str| {
-        if let Some(cap) = pattern.captures(&updated_content.clone()) {
-            let full_match = cap.get(0).unwrap();
-            let prefix = cap.get(1).unwrap().as_str();
-            let suffix = cap.get(2).unwrap().as_str();
+        let content = updated_content.clone();
+        let cap = pattern
+            .captures(&content)
+            .unwrap_or_else(|| panic!("{name} markers not found in src/cli/mod.rs"));
+        let full_match = cap.get(0).unwrap();
+        let prefix = cap.get(1).unwrap().as_str();
+        let suffix = cap.get(2).unwrap().as_str();
 
-            let template = templates
-                .get(name)
-                .unwrap_or_else(|| panic!("{name} not found in src/llm.rs"));
+        let template = templates
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} not found in src/llm.rs"));
 
-            // Format as markdown code block
-            let replacement = format!(
-                r#"{prefix}```toml
+        // Format as markdown code block
+        let replacement = format!(
+            r#"{prefix}```toml
 [commit.generation]
 {key} = """
 {template}
 """
 ```
 {suffix}"#
-            );
+        );
 
-            if full_match.as_str() != replacement {
-                updated_content = updated_content.replace(full_match.as_str(), &replacement);
-                updated_count += 1;
-            }
+        if full_match.as_str() != replacement {
+            updated_content = updated_content.replace(full_match.as_str(), &replacement);
+            updated_count += 1;
         }
     };
 

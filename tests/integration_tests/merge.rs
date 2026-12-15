@@ -4113,6 +4113,12 @@ command = "cat >/dev/null && echo 'fallback'"
     .expect("wt step commit --dry-run --stage=none failed");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(
+        output.status.success() && stdout.contains("<diff>"),
+        "--dry-run should print the prompt; got status {:?}, stderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
         !stdout.contains("untracked.txt"),
         "--stage=none should skip untracked files in the dry-run prompt; got stdout:\n{stdout}"
     );
