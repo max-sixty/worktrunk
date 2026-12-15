@@ -142,7 +142,7 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# project-config = "~/private/wt/{{ owner }}/{{ remote_repo }}.toml"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# When the file exists, it replaces the repository's `.config/wt.toml`; the two are not merged. Otherwise `.config/wt.toml` applies. Its hooks need approval like any project hooks.[0m
+[107m [0m [2m# When the file exists, it replaces the repository's `.config/wt.toml`; the two are not merged. Otherwise `.config/wt.toml` applies. A repository without a remote has no `{{ owner }}` or `{{ remote_repo }}`, so a template using them names no file there. Its hooks need approval like any project hooks.[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# To keep the file inside each clone, where git doesn't track it:[0m
 [107m [0m [2m#[0m

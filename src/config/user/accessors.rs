@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use normalize_path::NormalizePath;
 
 use crate::config::commands::CommandConfig;
-use crate::config::expansion::expand_template;
+use crate::config::expansion::{expand_template, template_references_var};
 use crate::config::{HooksConfig, ProjectId};
 use crate::path::format_path_for_display;
 use crate::shell_exec::ShellEscapeMode;
@@ -30,7 +30,7 @@ fn default_worktree_path() -> String {
 /// with the repository variables, plus `{{ branch }}` when given, and expand
 /// a leading `~`. `{{ owner }}` and `{{ remote_repo }}` are absent when the
 /// primary remote has no parseable URL, so a template using them fails to
-/// render there.
+/// render there; `project_config_path` checks for that case before rendering.
 fn render_path_template(
     template: &str,
     repo_name: &str,
@@ -304,19 +304,35 @@ impl UserConfig {
     }
 
     /// The file the `project-config` template names for `repo`, or `None`
-    /// when the key is unset.
+    /// when the key is unset or blank.
     ///
     /// Renders with the repository variables `worktree-path` uses. They all
     /// derive from the repository rather than the worktree, so every worktree
     /// of a repository names the same file. A relative result resolves
     /// against the repository root, as `worktree-path` does.
+    ///
+    /// A template that uses `{{ owner }}` or `{{ remote_repo }}` names no file
+    /// in a repository whose primary remote has no parseable URL. The key
+    /// applies to every repository, so failing to render there would block
+    /// the repository's own project config in each local-only clone.
     pub fn project_config_path(
         &self,
         repo: &crate::git::Repository,
     ) -> anyhow::Result<Option<PathBuf>> {
-        let Some(template) = &self.project_config else {
+        let Some(template) = self
+            .project_config
+            .as_deref()
+            .filter(|template| !template.trim().is_empty())
+        else {
             return Ok(None);
         };
+        if repo.primary_remote_parsed_url().is_none()
+            && ["owner", "remote_repo"]
+                .into_iter()
+                .any(|var| template_references_var(template, var))
+        {
+            return Ok(None);
+        }
         let repo_root = repo.repo_path()?;
         let rendered = render_path_template(
             template,

@@ -8111,8 +8111,8 @@ fn test_project_config_path_env_var_relative(mut repo: TestRepo, temp_home: Temp
 
 /// The user-config `project-config` template names one file for every
 /// worktree of a repository. While that file exists it is the project config;
-/// without it, each worktree reads its own `.config/wt.toml`. A template that
-/// can't render, such as `{{ owner }}` with no remote, is an error.
+/// without it, each worktree reads its own `.config/wt.toml`, as it does when
+/// the template uses `{{ owner }}` and the repository has no remote.
 #[rstest]
 fn test_project_config_user_key(mut repo: TestRepo) {
     repo.write_project_config("pre-start = \"committed\"\n");
@@ -8165,17 +8165,11 @@ fn test_project_config_user_key(mut repo: TestRepo) {
     }
 
     repo.run_git(&["remote", "remove", "origin"]);
-    let output = repo
-        .wt_command()
-        .args(["config", "show", "--format=json"])
-        .current_dir(repo.root_path())
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success() && stderr.contains("undefined variable owner"),
-        "stderr: {stderr}"
-    );
+    for cwd in [repo.root_path(), linked.as_path()] {
+        let (path, hook) = show(cwd);
+        assert_eq!(path, cwd.join(".config").join("wt.toml").to_str().unwrap());
+        assert_eq!(hook, "committed", "without a remote, from {cwd:?}");
+    }
 }
 
 /// A relative `WORKTRUNK_PROJECT_CONFIG_PATH` with no worktree root to anchor

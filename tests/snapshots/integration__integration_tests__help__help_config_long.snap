@@ -190,7 +190,7 @@ Bare repository cloned to [2m~/code/myproject/.git[0m ([2m~/code/myproject/fe
 
 [107m [0m [2mproject-config = [0m[2m[32m"~/private/wt/{{ owner }}/{{ remote_repo }}.toml"[0m
 
-When the file exists, it replaces the repository's [2m.config/wt.toml[0m; the two are not merged. Otherwise [2m.config/wt.toml[0m applies. Its hooks need approval like any project hooks.
+When the file exists, it replaces the repository's [2m.config/wt.toml[0m; the two are not merged. Otherwise [2m.config/wt.toml[0m applies. A repository without a remote has no [2m{{ owner }}[0m or [2m{{ remote_repo }}[0m, so a template using them names no file there. Its hooks need approval like any project hooks.
 
 To keep the file inside each clone, where git doesn't track it:
 
