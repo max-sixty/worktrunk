@@ -1545,6 +1545,75 @@ while True:
     }
 }
 
+/// A signal can reach Bash while the wrapper cleans up after its child, here
+/// from an `rm` that signals Bash and then dies by the same signal. The
+/// caller's EXIT handler must still run once, after cleanup (#5156).
+#[rstest]
+#[case("bash")]
+#[case("/bin/bash")]
+fn bash_script_interrupt_during_cleanup_runs_exit_handler(mut repo: TestRepo, #[case] name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+    let feature = repo.add_worktree("feature");
+    let shims = repo.root_path().join("cleanup-shims");
+    std::fs::create_dir(&shims).unwrap();
+    let rm = shims.join("rm");
+    std::fs::write(
+        &rm,
+        "#!/bin/sh\nif [ ! -e \"$WT_TEST_FIRED\" ]; then : > \"$WT_TEST_FIRED\"; kill -INT \"$PPID\"; /bin/rm \"$@\"; kill -INT $$; fi\nexec /bin/rm \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&rm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let executable = repo.root_path().join("cleanup-wrapper-command");
+    std::fs::write(
+        &executable,
+        "#!/bin/sh\nprintf '%s' \"$WT_WRAPPER_TEST_TARGET\" > \"$WORKTRUNK_DIRECTIVE_CD_FILE\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let init = repo
+        .wt_command()
+        .args(["config", "shell", "init", "bash"])
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    let init_path = repo.root_path().join("wrapper-init");
+    std::fs::write(&init_path, init.stdout).unwrap();
+    let binary = recording_wrapper_binary(&repo, &executable);
+    let quote = |path: &std::path::Path| {
+        shell_escape::escape(path.to_string_lossy().into_owned().into()).into_owned()
+    };
+    let handler_path = repo.root_path().join("cleanup-handler");
+    let next_path = repo.root_path().join("cleanup-next");
+    let script = format!(
+        "source {}; trap 'pwd >> {}' EXIT; cd {}; PATH={}:$PATH; for iteration in only; do wt wrapper; printf next > {}; done",
+        quote(&init_path),
+        quote(&handler_path),
+        quote(&feature),
+        quote(&shims),
+        quote(&next_path)
+    );
+    let output = std::process::Command::new(name)
+        .args(["--noprofile", "--norc", "-c", &script])
+        .current_dir(repo.root_path())
+        .env("WORKTRUNK_BIN", &binary)
+        .env("WT_WRAPPER_TEST_TARGET", repo.root_path())
+        .env("WT_TEST_FIRED", repo.root_path().join("cleanup-fired"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.signal(),
+        Some(nix::sys::signal::Signal::SIGINT as i32),
+        "{output:?}"
+    );
+    assert!(repo.root_path().join("cleanup-fired").exists());
+    let handler = std::fs::read_to_string(&handler_path)
+        .unwrap_or_else(|error| panic!("EXIT handler never ran: {error}; {output:?}"));
+    assert_eq!(handler.trim(), repo.root_path().to_str().unwrap());
+    assert!(!next_path.exists());
+    assert_wrapper_directives_removed(&repo);
+}
+
 /// A subshell can report its parent's inactive EXIT trap. A wrapper must not
 /// activate that handler, or replace a subshell's own handler.
 #[rstest]
