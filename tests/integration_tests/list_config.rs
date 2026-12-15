@@ -1282,7 +1282,7 @@ fn test_list_config_listed_column_overrides_full_gate(repo: TestRepo) {
         stdout
             .lines()
             .find(|line| line.contains("Branch"))
-            .unwrap_or_default()
+            .unwrap_or_else(|| panic!("no header row for config {config:?}:\n{stdout}"))
             .to_string()
     };
 

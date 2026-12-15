@@ -1905,7 +1905,7 @@ fn test_remove_force_with_modified_files(mut repo: TestRepo) {
     // Now modify the tracked file
     std::fs::write(worktree_path.join("tracked.txt"), "modified content").unwrap();
 
-    // --force passes through to git, which allows this
+    // --force skips the clean-worktree check, so the removal proceeds
     assert_cmd_snapshot!(make_snapshot_cmd(
         &repo,
         "remove",
@@ -1928,7 +1928,7 @@ fn test_remove_force_with_staged_files(mut repo: TestRepo) {
         .run()
         .unwrap();
 
-    // --force passes through to git, which allows this
+    // --force skips the clean-worktree check, so the removal proceeds
     assert_cmd_snapshot!(make_snapshot_cmd(
         &repo,
         "remove",
@@ -3739,8 +3739,22 @@ approved-commands = ["echo 'hook ran' > {}"]
         .unwrap();
 
     // Remove the branch (no worktree)
-    let mut cmd = repo.wt_command();
-    cmd.args(["remove", "branch-only"]).output().unwrap();
+    let output = repo
+        .wt_command()
+        .args(["remove", "branch-only"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "branch-only remove failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let branch = repo
+        .git_command()
+        .args(["rev-parse", "--verify", "--quiet", "refs/heads/branch-only"])
+        .run()
+        .unwrap();
+    assert!(!branch.status.success(), "branch-only should be deleted");
 
     // Marker file should NOT exist - pre-remove hooks only run for worktree removal
     assert!(
@@ -4562,7 +4576,7 @@ fn test_remove_background_fallback_on_rename_failure(mut repo: TestRepo) {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // Poll for legacy background removal (includes 1-second sleep before git worktree remove)
+    // Poll for the legacy background `git worktree remove`
     crate::common::wait_for("worktree removed by legacy fallback", || {
         !worktree_path.exists()
     });

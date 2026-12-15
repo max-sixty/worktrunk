@@ -4,6 +4,7 @@
 use crate::common::{
     SLEEP_FOR_ABSENCE_CHECK, TestRepo, repo, wait_for_file_content, wait_for_worktree_removed,
 };
+use ansi_str::AnsiStr;
 use path_slash::PathExt as _;
 use rstest::rstest;
 use std::fs;
@@ -213,6 +214,13 @@ fn test_merge_source_missing_worktree_is_non_mutating(mut repo: TestRepo) {
         .output()
         .unwrap();
     assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(
+        stderr.contains("Branch no-checkout has no worktree"),
+        "{stderr}"
+    );
     assert_eq!(repo.git_output(&["show-ref"]), before);
 }
 
@@ -240,7 +248,6 @@ fn test_merge_source_conflict_stays_in_source(mut repo: TestRepo) {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    use ansi_str::AnsiStr;
     let stderr = String::from_utf8_lossy(&output.stderr);
     let source_line = stderr
         .lines()
@@ -275,6 +282,13 @@ fn test_merge_source_respects_dirty_target(mut repo: TestRepo) {
         .output()
         .unwrap();
     assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(
+        stderr.contains("Can't push to local main branch: conflicting uncommitted changes"),
+        "{stderr}"
+    );
     assert_eq!(repo.git_output(&["rev-parse", "main"]), before);
     assert_eq!(
         fs::read_to_string(repo.root_path().join("feature.txt")).unwrap(),
@@ -385,6 +399,15 @@ fn test_merge_source_refuses_dirty_or_detached_source(mut repo: TestRepo, #[case
         .output()
         .unwrap();
     assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    let expected = if detached {
+        "Cannot merge: not on a branch (detached HEAD)"
+    } else {
+        "Cannot merge with --no-commit: feature has uncommitted changes"
+    };
+    assert!(stderr.contains(expected), "{stderr}");
     assert_eq!(repo.git_output(&["show-ref"]), before);
     assert!(source.exists());
     if !detached {

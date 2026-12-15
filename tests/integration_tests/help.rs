@@ -241,14 +241,26 @@ fn test_help_goes_to_stdout() {
 
 /// When stdout is piped, help must be plain text — no ANSI escapes leaking into
 /// `wt --help > file.txt` or `wt --help | less`. Built from `wt_command()` for
-/// HOME/config isolation, then clears the `CLICOLOR_FORCE` it sets so color
-/// detection sees a non-tty (piped) stdout.
+/// HOME/config isolation (which also strips an inherited `NO_COLOR`), then
+/// clears the `CLICOLOR_FORCE` it sets so color detection sees a non-tty
+/// (piped) stdout.
 #[test]
 fn test_help_strips_ansi_when_piped() {
+    // Control: the same help is styled when color is forced, so an escape-free
+    // piped result below comes from tty detection, not from unstyled help.
+    let forced = wt_command()
+        .arg("--help")
+        .output()
+        .expect("failed to run wt --help");
+    assert!(
+        String::from_utf8_lossy(&forced.stdout).contains('\x1b'),
+        "wt --help with CLICOLOR_FORCE should be styled"
+    );
+
     let output = wt_command()
         .arg("--help")
         .env_remove("CLICOLOR_FORCE")
-        .env("NO_COLOR", "1")
+        .env_remove("CLICOLOR")
         .output()
         .expect("failed to run wt --help");
 

@@ -1,6 +1,6 @@
 //! Foreground CLI children use the shell-established native Unix job group.
-//! The shared shell fixture also exercises help-pager selection and completion
-//! through the actual TTY entrypoint.
+//! The shared shell fixture also exercises help-pager selection and shell-wrapper
+//! interrupt handling through the actual TTY entrypoint.
 #![cfg(all(unix, feature = "shell-integration-tests"))]
 
 use crate::common::{TestRepo, configure_pty_command, open_pty, repo, wt_bin};

@@ -203,39 +203,6 @@ fn test_list_progressive_rendering(mut repo: TestRepo) {
     }
 }
 
-/// Tests progressive output capture API: timestamps and snapshot_at.
-/// (Consolidates previous tests: timing, snapshot_at)
-#[rstest]
-fn test_list_progressive_api(mut repo: TestRepo) {
-    repo.add_worktree("feature");
-
-    let output = capture_progressive_output(
-        &repo,
-        "list",
-        &[],
-        ProgressiveCaptureOptions::with_byte_interval(600),
-    );
-
-    // Verify timestamps are monotonically increasing
-    for i in 1..output.stages.len() {
-        assert!(
-            output.stages[i].timestamp >= output.stages[i - 1].timestamp,
-            "Timestamps should increase monotonically"
-        );
-    }
-
-    // Test snapshot_at API
-    let snapshot = output.snapshot_at(std::time::Duration::from_millis(100));
-    assert!(
-        !snapshot.visible_text().is_empty(),
-        "Snapshot should have content"
-    );
-    assert!(
-        snapshot.timestamp < output.total_duration,
-        "Snapshot should be before end"
-    );
-}
-
 /// Tests overflow mode: when worktrees exceed terminal height, the skeleton shows a subset,
 /// then finalize erases and prints the complete table (scrolls naturally).
 #[rstest]

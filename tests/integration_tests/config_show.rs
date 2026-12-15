@@ -1142,63 +1142,14 @@ if command -v wt >/dev/null 2>&1; then eval "$(command wt config shell init zsh)
 
 /// Smoke-test the actual zsh probe path (no WORKTRUNK_TEST_COMPINIT_* overrides).
 ///
-/// This is behind shell-integration-tests because it requires `zsh` to be installed.
-#[rstest]
-#[cfg(all(unix, feature = "shell-integration-tests"))]
-fn test_config_show_zsh_compinit_real_probe_warns_when_missing(
-    mut repo: TestRepo,
-    temp_home: TempDir,
-) {
-    // Setup mock gh/glab for deterministic BINARIES output
-    repo.setup_mock_ci_tools_unauthenticated();
-
-    // Create global config
-    let global_config_dir = temp_home.path().join(".config").join("worktrunk");
-    fs::create_dir_all(&global_config_dir).unwrap();
-    fs::write(global_config_dir.join("config.toml"), "").unwrap();
-
-    // Create .zshrc with the canonical integration line (exact match required for config show),
-    // plus an explicit removal of compdef so the probe is deterministic.
-    fs::write(
-        temp_home.path().join(".zshrc"),
-        r#"unset -f compdef 2>/dev/null
-if command -v wt >/dev/null 2>&1; then eval "$(command wt config shell init zsh)"; fi
-"#,
-    )
-    .unwrap();
-
-    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
-    settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        // Keep PATH minimal so the probe zsh doesn't find a globally-installed `wt`.
-        let path = crate::common::setup_minimal_path_with_git(&temp_home.path().join("bin"));
-        cmd.env("PATH", path);
-        cmd.env(
-            "ZDOTDIR",
-            crate::common::canonicalize(temp_home.path())
-                .unwrap_or_else(|_| temp_home.path().to_path_buf()),
-        );
-        cmd.arg("config").arg("show").current_dir(repo.root_path());
-        set_temp_home_env(&mut cmd, temp_home.path());
-        set_xdg_config_path(&mut cmd, temp_home.path());
-
-        let output = cmd.output().unwrap();
-        assert!(output.status.success());
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("Completions won't work; add to"),
-            "Expected compinit warning, got:\n{stdout}"
-        );
-    });
-}
-
-/// Smoke-test the actual zsh probe path when compdef exists.
+/// The probe returns `None` when zsh fails or times out, which also shows no
+/// warning, so the compdef-present case is only meaningful next to a control:
+/// the same environment without compdef must warn, proving the probe ran.
 ///
 /// This is behind shell-integration-tests because it requires `zsh` to be installed.
 #[rstest]
 #[cfg(all(unix, feature = "shell-integration-tests"))]
-fn test_config_show_zsh_compinit_no_warning_when_present(mut repo: TestRepo, temp_home: TempDir) {
+fn test_config_show_zsh_compinit_real_probe(mut repo: TestRepo, temp_home: TempDir) {
     // Setup mock gh/glab for deterministic BINARIES output
     repo.setup_mock_ci_tools_unauthenticated();
 
@@ -1207,23 +1158,26 @@ fn test_config_show_zsh_compinit_no_warning_when_present(mut repo: TestRepo, tem
     fs::create_dir_all(&global_config_dir).unwrap();
     fs::write(global_config_dir.join("config.toml"), "").unwrap();
 
-    // Define compdef directly to avoid relying on compinit behavior (which can warn
-    // about insecure directories in CI). The probe checks for compdef presence.
-    fs::write(
-        temp_home.path().join(".zshrc"),
-        r#"compdef() { :; }
-if command -v wt >/dev/null 2>&1; then eval "$(command wt config shell init zsh)"; fi
-"#,
-    )
-    .unwrap();
+    // Keep PATH minimal so the probe zsh doesn't find a globally-installed `wt`.
+    let path = crate::common::setup_minimal_path_with_git(&temp_home.path().join("bin"));
 
-    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
-    settings.bind(|| {
+    // Run `wt config show` with a .zshrc that starts with `compdef_setup`,
+    // followed by the canonical integration line (exact match required for
+    // config show), and return stdout.
+    let config_show_with = |compdef_setup: &str| {
+        fs::write(
+            temp_home.path().join(".zshrc"),
+            format!(
+                r#"{compdef_setup}
+if command -v wt >/dev/null 2>&1; then eval "$(command wt config shell init zsh)"; fi
+"#
+            ),
+        )
+        .unwrap();
+
         let mut cmd = wt_command();
         repo.configure_wt_cmd(&mut cmd);
-        // Keep PATH minimal so the probe zsh doesn't find a globally-installed `wt`.
-        let path = crate::common::setup_minimal_path_with_git(&temp_home.path().join("bin"));
-        cmd.env("PATH", path);
+        cmd.env("PATH", &path);
         cmd.env(
             "ZDOTDIR",
             crate::common::canonicalize(temp_home.path())
@@ -1234,13 +1188,28 @@ if command -v wt >/dev/null 2>&1; then eval "$(command wt config shell init zsh)
         set_xdg_config_path(&mut cmd, temp_home.path());
 
         let output = cmd.output().unwrap();
-        assert!(output.status.success());
-        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            !stdout.contains("Completions won't work; add to"),
-            "Expected no compinit warning, got:\n{stdout}"
+            output.status.success(),
+            "wt config show failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
         );
-    });
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    // Control: with compdef explicitly removed, the probe reports it missing.
+    let stdout = config_show_with("unset -f compdef 2>/dev/null");
+    assert!(
+        stdout.contains("Completions won't work; add to"),
+        "Expected compinit warning when compdef is missing, got:\n{stdout}"
+    );
+
+    // Define compdef directly to avoid relying on compinit behavior (which can warn
+    // about insecure directories in CI). The probe checks for compdef presence.
+    let stdout = config_show_with("compdef() { :; }");
+    assert!(
+        !stdout.contains("Completions won't work; add to"),
+        "Expected no compinit warning when compdef is defined, got:\n{stdout}"
+    );
 }
 
 #[rstest]

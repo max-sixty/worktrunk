@@ -26,7 +26,7 @@ fn snapshot_switch(test_name: &str, repo: &TestRepo, args: &[&str]) {
 }
 
 // ============================================================================
-// Post-Create Command Tests (sequential, blocking)
+// Pre-Start Command Tests (sequential, blocking)
 // ============================================================================
 
 #[rstest]
@@ -882,7 +882,7 @@ approved-commands = [
     let worktree_path = repo.root_path().parent().unwrap().join("repo.feature");
     assert!(
         worktree_path.join("setup.txt").exists(),
-        "Post-create command should have completed before wt exits"
+        "pre-start command should have completed before wt exits"
     );
 
     // Wait for background command
@@ -1501,14 +1501,17 @@ approved-commands = ["echo '{{ target }}' > target_marker.txt"]
 
     // Create the destination worktree first, then switch back to main so the
     // next invocation exercises the existing-worktree switch path (not create).
-    repo.wt_command()
-        .args(["switch", "--create", "feature", "--no-hooks", "--yes"])
-        .output()
-        .expect("failed to pre-start feature worktree");
-    repo.wt_command()
-        .args(["switch", "main", "--no-hooks", "--yes"])
-        .output()
-        .expect("failed to switch back to main");
+    for args in [
+        ["switch", "--create", "feature", "--no-hooks", "--yes"].as_slice(),
+        ["switch", "main", "--no-hooks", "--yes"].as_slice(),
+    ] {
+        let output = repo.wt_command().args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "wt {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     snapshot_switch("post_switch_target_variable_existing", &repo, &["feature"]);
 
@@ -1597,7 +1600,12 @@ approved-commands = [
     let mut cmd = make_snapshot_cmd(&repo, "switch", &["--create", "feature"], None);
     cmd.env("WORKTRUNK_TEST_SERIAL_CONCURRENT", "1");
     set_temp_home_env(&mut cmd, temp_home.path());
-    let _ = cmd.output().unwrap();
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "wt switch --create failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     let worktree_path = repo.root_path().parent().unwrap().join("repo.feature");
     let order_file = worktree_path.join("serial_order.txt");
@@ -1636,7 +1644,12 @@ approved-commands = [
     let mut cmd = make_snapshot_cmd(&repo, "switch", &["--create", "feature"], None);
     cmd.env("WORKTRUNK_TEST_SERIAL_CONCURRENT", "1");
     set_temp_home_env(&mut cmd, temp_home.path());
-    let _ = cmd.output().unwrap();
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "wt switch --create failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     let worktree_path = repo.root_path().parent().unwrap().join("repo.feature");
     wait_for_file_content(&worktree_path.join("first_marker.txt"));
