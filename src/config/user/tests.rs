@@ -503,6 +503,21 @@ fn test_worktrunk_config_format_path_owner_uses_full_namespace() {
     assert_eq!(path, "group/subgroup/myrepo/feature/branch");
 }
 
+/// `project-config` names one file per repository, so `{{ branch }}` isn't
+/// among its variables.
+#[test]
+fn test_project_config_path_has_no_branch() {
+    let test = TestRepo::with_initial_commit();
+    let config = UserConfig {
+        project_config: Some("{{ branch }}.toml".to_string()),
+        ..Default::default()
+    };
+
+    let err = config.project_config_path(&test.repo).unwrap_err();
+
+    insta::assert_snapshot!(err, @"Failed to expand project-config: undefined variable branch @ line 1");
+}
+
 #[test]
 fn test_merge_config_serde() {
     let config = MergeConfig {
