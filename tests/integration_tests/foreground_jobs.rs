@@ -1531,7 +1531,18 @@ while True:
             1,
             "EXIT ran more than once: {status}"
         );
-        let observed = (status, next_path.exists(), after_path.exists());
+        // Native Bash reports either status: 0 when it takes its own SIGINT
+        // while still waiting for the child, 130 when it reaps the child
+        // first. Linux delivers the key so that Bash reports 0, but macOS can
+        // let Bash reap the child before its own signal arrives. Each run
+        // samples that race on its own, so the reference pins only the native
+        // continuation. Any other status would mean the wrapper leaked one of
+        // its own commands' statuses.
+        assert!(
+            ["0\n", "130\n"].contains(&status.as_str()),
+            "{mode}: EXIT saw a non-native status {status:?}"
+        );
+        let observed = (next_path.exists(), after_path.exists());
         if mode == "reference" {
             expectations = Some(observed);
         } else {
