@@ -1521,6 +1521,67 @@ pub fn shell_exit_code(status: &std::process::ExitStatus) -> Option<i32> {
     status.code()
 }
 
+/// Runs `cmd` with `stdin` while `repo`'s `config.lock` is held, releasing the
+/// lock only after `wt` has failed a `git config` write against it.
+///
+/// A lock released on a timer lets a `wt` that reaches its write late never
+/// meet it; holding it until the failed write shows up on stderr
+/// (`RUST_LOG=debug` logs each git command) means the write succeeds only if
+/// `wt` waits and retries. Git's own lock wait (Git 2.56+) is turned off so the
+/// retry exercised is `wt`'s, which older Gits rely on.
+pub fn output_with_config_lock_held(
+    repo: &TestRepo,
+    mut cmd: std::process::Command,
+    stdin: &[u8],
+) -> std::process::Output {
+    use ansi_str::AnsiStr;
+    use std::io::{BufRead, Read, Write};
+    use std::process::Stdio;
+
+    repo.run_git(&["config", "core.configLockTimeout", "0"]);
+    let lock = repo.root_path().join(".git/config.lock");
+    std::fs::write(&lock, "").unwrap();
+
+    let mut child = cmd
+        .env("RUST_LOG", "debug")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let mut stdout_pipe = child.stdout.take().unwrap();
+    let stdout = std::thread::spawn(move || {
+        let mut stdout = Vec::new();
+        stdout_pipe.read_to_end(&mut stdout).unwrap();
+        stdout
+    });
+
+    let mut stderr = Vec::new();
+    let mut released = false;
+    for line in std::io::BufReader::new(child.stderr.take().unwrap()).split(b'\n') {
+        let line = line.unwrap();
+        let text = String::from_utf8_lossy(&line).ansi_strip().into_owned();
+        if !released && text.contains("✗ git config ") && !text.contains(" --get") {
+            std::fs::remove_file(&lock).unwrap();
+            released = true;
+        }
+        stderr.extend_from_slice(&line);
+        stderr.push(b'\n');
+    }
+    let status = child.wait().unwrap();
+    let output = std::process::Output {
+        status,
+        stdout: stdout.join().unwrap(),
+        stderr,
+    };
+    if !released {
+        std::fs::remove_file(&lock).unwrap();
+    }
+    assert!(released, "wt never met the held config.lock: {output:?}");
+    output
+}
+
 // =============================================================================
 // Tests
 // =============================================================================
