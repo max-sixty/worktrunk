@@ -2156,6 +2156,22 @@ worktree-path = "{{ repo_path }}/../{{ branch | sanitize }}"
 
 `~` expands to the home directory. Relative paths resolve from `repo_path`.
 
+## Private project config
+
+`project-config` names a [project config](/config/#project-configuration) file kept outside the repository, for settings you don't commit there. It takes the template variables above except `{{ branch }}`, so one line covers every repository, and all worktrees of a repository read the same file. Unset by default.
+
+```toml
+project-config = "~/private/wt/{{ owner }}/{{ remote_repo }}.toml"
+```
+
+When the file exists, it replaces the repository's `.config/wt.toml`; the two are not merged. Otherwise `.config/wt.toml` applies. Its hooks need approval like any project hooks.
+
+To keep the file inside each clone, where git doesn't track it:
+
+```toml
+project-config = "{{ repo_path }}/.git/wt.toml"
+```
+
 ## LLM commit messages
 
 Generate commit messages automatically during merge. Requires an external CLI tool.
@@ -2557,6 +2573,8 @@ See [`wt hook`](/hook/) for hook types, execution order, template variables, and
 Project configuration lets teams share repository-specific settings — hooks, dev server URLs, and other defaults. The file lives in `.config/wt.toml` and is typically checked into version control.
 
 To create a starter file with commented-out examples, run `wt config create --project`.
+
+To keep a repository's project config out of the repository, point [`project-config`](/config/#private-project-config) in user config at a file of your own.
 
 ## Project hooks
 

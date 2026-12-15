@@ -4,6 +4,8 @@
 #
 # To create a starter file with commented-out examples, run `wt config create --project`.
 #
+# To keep a repository's project config out of the repository, point `project-config` (https://worktrunk.dev/config/#private-project-config) in user config at a file of your own.
+#
 # ## Project hooks
 #
 # Project hooks apply to this repository only. See `wt hook` (https://worktrunk.dev/hook/) for hook types, execution order, and examples.

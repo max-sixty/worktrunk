@@ -184,6 +184,18 @@ Bare repository cloned to [2m~/code/myproject/.git[0m ([2m~/code/myproject/fe
 
 [2m~[0m expands to the home directory. Relative paths resolve from [2mrepo_path[0m.
 
+[1m[32mPrivate project config[0m
+
+[2mproject-config[0m names a project config file kept outside the repository, for settings you don't commit there. It takes the template variables above except [2m{{ branch }}[0m, so one line covers every repository, and all worktrees of a repository read the same file. Unset by default.
+
+[107m [0m [2mproject-config = [0m[2m[32m"~/private/wt/{{ owner }}/{{ remote_repo }}.toml"[0m
+
+When the file exists, it replaces the repository's [2m.config/wt.toml[0m; the two are not merged. Otherwise [2m.config/wt.toml[0m applies. Its hooks need approval like any project hooks.
+
+To keep the file inside each clone, where git doesn't track it:
+
+[107m [0m [2mproject-config = [0m[2m[32m"{{ repo_path }}/.git/wt.toml"[0m
+
 [1m[32mLLM commit messages[0m
 
 Generate commit messages automatically during merge. Requires an external CLI tool.
@@ -540,6 +552,8 @@ See [2mwt hook[0m for hook types, execution order, template variables, and exa
 Project configuration lets teams share repository-specific settings — hooks, dev server URLs, and other defaults. The file lives in [2m.config/wt.toml[0m and is typically checked into version control.
 
 To create a starter file with commented-out examples, run [2mwt config create --project[0m.
+
+To keep a repository's project config out of the repository, point [2mproject-config[0m in user config at a file of your own.
 
 [1m[32mProject hooks[0m
 

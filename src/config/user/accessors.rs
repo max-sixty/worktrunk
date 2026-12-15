@@ -4,7 +4,7 @@
 //! project by merging global settings with project-specific overrides.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use normalize_path::NormalizePath;
 
@@ -24,6 +24,54 @@ use super::sections::{
 /// Default worktree path template
 fn default_worktree_path() -> String {
     "{{ repo_path }}/../{{ repo }}.{{ branch | sanitize }}".to_string()
+}
+
+/// Render a user-config path template (`worktree-path`, `project-config`)
+/// with the repository variables, plus `{{ branch }}` when given, and expand
+/// a leading `~`. `{{ owner }}` and `{{ remote_repo }}` are absent when the
+/// primary remote has no parseable URL, so a template using them fails to
+/// render there.
+fn render_path_template(
+    template: &str,
+    repo_name: &str,
+    branch: Option<&str>,
+    repo: &crate::git::Repository,
+    name: &str,
+) -> anyhow::Result<String> {
+    // Use native path format (not POSIX) since this is used for filesystem operations
+    let repo_path = repo.repo_path()?.to_string_lossy().to_string();
+    let mut vars = HashMap::new();
+    vars.insert("repo", repo_name);
+    if let Some(branch) = branch {
+        vars.insert("branch", branch);
+    }
+    vars.insert("repo_path", repo_path.as_str());
+    let parsed_remote = repo.primary_remote_parsed_url();
+    if let Some(ref parsed_remote) = parsed_remote {
+        vars.insert("owner", parsed_remote.owner());
+        vars.insert("remote_repo", parsed_remote.repo());
+    }
+    let rendered = expand_template(template, &vars, ShellEscapeMode::Literal, repo, name)?;
+    Ok(shellexpand::tilde(&rendered).into_owned())
+}
+
+/// The repository directory's name, which `{{ repo }}` renders as.
+fn repo_dir_name(repo_root: &Path) -> anyhow::Result<&str> {
+    repo_root
+        .file_name()
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Repository path has no filename: {}",
+                format_path_for_display(repo_root)
+            )
+        })?
+        .to_str()
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Repository path contains invalid UTF-8: {}",
+                format_path_for_display(repo_root)
+            )
+        })
 }
 
 impl UserConfig {
@@ -246,25 +294,38 @@ impl UserConfig {
             Some(p) => self.worktree_path_for_project(p),
             None => self.worktree_path(),
         };
-        // Use native path format (not POSIX) since this is used for filesystem operations
-        let repo_path = repo.repo_path()?.to_string_lossy().to_string();
-        let mut vars = HashMap::new();
-        vars.insert("repo", main_worktree);
-        vars.insert("branch", branch);
-        vars.insert("repo_path", repo_path.as_str());
-        let parsed_remote = repo.primary_remote_parsed_url();
-        if let Some(ref parsed_remote) = parsed_remote {
-            vars.insert("owner", parsed_remote.owner());
-            vars.insert("remote_repo", parsed_remote.repo());
-        }
-        Ok(expand_template(
+        render_path_template(
             &template,
-            &vars,
-            ShellEscapeMode::Literal,
+            main_worktree,
+            Some(branch),
             repo,
             "worktree-path",
         )
-        .map(|p| shellexpand::tilde(&p).into_owned())?)
+    }
+
+    /// The file the `project-config` template names for `repo`, or `None`
+    /// when the key is unset.
+    ///
+    /// Renders with the repository variables `worktree-path` uses. They all
+    /// derive from the repository rather than the worktree, so every worktree
+    /// of a repository names the same file. A relative result resolves
+    /// against the repository root, as `worktree-path` does.
+    pub fn project_config_path(
+        &self,
+        repo: &crate::git::Repository,
+    ) -> anyhow::Result<Option<PathBuf>> {
+        let Some(template) = &self.project_config else {
+            return Ok(None);
+        };
+        let repo_root = repo.repo_path()?;
+        let rendered = render_path_template(
+            template,
+            repo_dir_name(repo_root)?,
+            None,
+            repo,
+            "project-config",
+        )?;
+        Ok(Some(repo_root.join(rendered).normalize()))
     }
 
     /// Compute the expected worktree path for a branch name.
@@ -288,24 +349,9 @@ impl UserConfig {
             return Ok(repo_root.to_path_buf());
         }
 
-        let repo_name = repo_root
-            .file_name()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Repository path has no filename: {}",
-                    format_path_for_display(repo_root)
-                )
-            })?
-            .to_str()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Repository path contains invalid UTF-8: {}",
-                    format_path_for_display(repo_root)
-                )
-            })?;
-
         let project = repo.project_identifier().ok();
-        let expanded_path = self.format_path(repo_name, branch, repo, project.as_ref())?;
+        let expanded_path =
+            self.format_path(repo_dir_name(repo_root)?, branch, repo, project.as_ref())?;
 
         Ok(repo_root.join(expanded_path).normalize())
     }
