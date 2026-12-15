@@ -1,6 +1,6 @@
 //! `wt config plugins claude hook`, the command behind every hook in the
 //! Claude Code plugin's `hooks/hooks.json`.
-use crate::common::{TestRepo, activity_marker, repo};
+use crate::common::{TestRepo, activity_marker, output_with_config_lock_held, repo};
 use rstest::rstest;
 use std::io::Write as _;
 use std::path::Path;
@@ -116,23 +116,14 @@ fn test_claude_hook_marker_failure_succeeds(repo: TestRepo) {
 
 /// The marker events run as async hooks, so writes from sessions in other
 /// worktrees can overlap and hold `config.lock`. A write that finds the lock
-/// held waits for it rather than dropping the marker. Git 2.56 waits for the
-/// lock itself; turning that off exercises wt's wait, which older Gits rely on.
+/// held waits for it rather than dropping the marker.
 #[rstest]
 fn test_claude_hook_marker_waits_for_config_lock(repo: TestRepo) {
     let root = repo.root_path();
-    repo.run_git(&["config", "core.configLockTimeout", "0"]);
-    let lock = root.join(".git/config.lock");
-    std::fs::write(&lock, "").unwrap();
-    let release = {
-        let lock = lock.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            std::fs::remove_file(&lock).unwrap();
-        })
-    };
-    let output = run_hook(&repo, root, root, r#"{"hook_event_name":"Stop"}"#);
-    release.join().unwrap();
+    let mut cmd = repo.wt_command();
+    cmd.env("CLAUDE_PROJECT_DIR", root)
+        .args(["config", "plugins", "claude", "hook"]);
+    let output = output_with_config_lock_held(&repo, cmd, br#"{"hook_event_name":"Stop"}"#);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(activity_marker(&repo, root), "💬");
 }

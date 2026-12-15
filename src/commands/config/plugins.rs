@@ -393,11 +393,17 @@ pub(super) fn set_marker(dir: &Path, marker: Option<&str>) -> bool {
 /// Antigravity's via [`set_marker`], and the Codex, Copilot CLI, OpenCode, Pi
 /// and oh-my-pi hooks via `wt config state marker set` / `clear`.
 pub(super) fn retry_on_config_lock(
+    write: impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    retry_on_config_lock_within(std::time::Duration::from_secs(1), write)
+}
+
+fn retry_on_config_lock_within(
+    budget: std::time::Duration,
     mut write: impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    const BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
     const DELAY: std::time::Duration = std::time::Duration::from_millis(25);
-    let deadline = std::time::Instant::now() + BUDGET;
+    let deadline = std::time::Instant::now() + budget;
     loop {
         match write() {
             Err(err)
@@ -562,4 +568,85 @@ fn require_claude_cli() -> anyhow::Result<()> {
         return Ok(());
     }
     bail!("claude CLI not found. Install Claude Code first: https://code.claude.com/docs/en/setup");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn git_failure(exit_code: i32) -> anyhow::Error {
+        anyhow::Error::from(CommandError {
+            program: "git".into(),
+            args: vec!["config".into()],
+            stderr: String::new(),
+            stdout: String::new(),
+            exit_code: Some(exit_code),
+            signal: None,
+        })
+        .context("Failed to set config")
+    }
+
+    #[test]
+    fn retries_a_locked_write_until_it_succeeds() {
+        let mut attempts = 0;
+        let result = retry_on_config_lock_within(Duration::from_secs(10), || {
+            attempts += 1;
+            if attempts < 3 {
+                Err(git_failure(255))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn retries_windows_lock_exit_code() {
+        let mut attempts = 0;
+        let result = retry_on_config_lock_within(Duration::from_secs(10), || {
+            attempts += 1;
+            if attempts < 2 {
+                Err(git_failure(-1))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn returns_other_failures_at_once() {
+        let failures: [fn() -> anyhow::Error; 2] =
+            [|| git_failure(1), || anyhow::anyhow!("not a git failure")];
+        for err in failures {
+            let mut attempts = 0;
+            let result = retry_on_config_lock_within(Duration::from_secs(10), || {
+                attempts += 1;
+                Err(err())
+            });
+            assert!(result.is_err());
+            assert_eq!(attempts, 1);
+        }
+    }
+
+    #[test]
+    fn gives_up_at_the_deadline() {
+        let budget = Duration::from_millis(100);
+        let start = Instant::now();
+        let mut attempts = 0;
+        let result = retry_on_config_lock_within(budget, || {
+            attempts += 1;
+            Err(git_failure(255))
+        });
+        let err = result.unwrap_err();
+        assert_eq!(
+            CommandError::find_in(&err).and_then(|e| e.exit_code),
+            Some(255)
+        );
+        assert!(attempts > 1, "attempts: {attempts}");
+        assert!(start.elapsed() >= budget);
+    }
 }
