@@ -129,7 +129,7 @@ jobs:
         save-if: false
 
     - name: Install cargo-hack
-      uses: taiki-e/install-action@v2.90.19
+      uses: taiki-e/install-action@v2.91.0
       with:
         tool: cargo-hack
 
