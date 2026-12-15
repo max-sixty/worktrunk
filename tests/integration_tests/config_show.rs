@@ -8109,6 +8109,69 @@ fn test_project_config_path_env_var_relative(mut repo: TestRepo, temp_home: Temp
     }
 }
 
+/// The user-config `project-config` template names one file for every
+/// worktree of a repository. While that file exists it is the project config;
+/// without it, each worktree reads its own `.config/wt.toml`, as it does when
+/// the template uses `{{ owner }}` and the repository has no remote.
+#[rstest]
+fn test_project_config_user_key(mut repo: TestRepo) {
+    repo.write_project_config("pre-start = \"committed\"\n");
+    repo.commit("Add project config");
+    repo.run_git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "git@github.com:acme/widget.git",
+    ]);
+    let linked = repo.add_worktree("linked-private");
+    let private_dir = worktrunk::testing::tempdir().unwrap();
+    let private = private_dir.path().join("acme").join("widget.toml");
+    repo.write_test_config(&format!(
+        "project-config = '{}/{{{{ owner }}}}/{{{{ remote_repo }}}}.toml'\n",
+        private_dir.path().display()
+    ));
+
+    let show = |cwd: &Path| {
+        let output = repo
+            .wt_command()
+            .args(["config", "show", "--format=json"])
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (
+            json["project"]["path"].as_str().unwrap().to_string(),
+            json["project"]["config"]["pre-start"].clone(),
+        )
+    };
+
+    for cwd in [repo.root_path(), linked.as_path()] {
+        let (path, hook) = show(cwd);
+        assert_eq!(path, cwd.join(".config").join("wt.toml").to_str().unwrap());
+        assert_eq!(hook, "committed", "from {cwd:?}");
+    }
+
+    fs::create_dir_all(private.parent().unwrap()).unwrap();
+    fs::write(&private, "pre-start = \"private\"\n").unwrap();
+    for cwd in [repo.root_path(), linked.as_path()] {
+        let (path, hook) = show(cwd);
+        assert_eq!(path, private.to_str().unwrap());
+        assert_eq!(hook, "private", "from {cwd:?}");
+    }
+
+    repo.run_git(&["remote", "remove", "origin"]);
+    for cwd in [repo.root_path(), linked.as_path()] {
+        let (path, hook) = show(cwd);
+        assert_eq!(path, cwd.join(".config").join("wt.toml").to_str().unwrap());
+        assert_eq!(hook, "committed", "without a remote, from {cwd:?}");
+    }
+}
+
 /// A relative `WORKTRUNK_PROJECT_CONFIG_PATH` with no worktree root to anchor
 /// it (bare repo, no linked worktrees) errors instead of silently resolving
 /// against the process cwd.

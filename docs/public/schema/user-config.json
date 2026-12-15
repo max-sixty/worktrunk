@@ -679,6 +679,13 @@
       ],
       "description": "Commands to execute before switch begins (blocking, fail-fast)"
     },
+    "project-config": {
+      "description": "Project config path template; when the file it names exists, it replaces `.config/wt.toml`",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "projects": {
       "additionalProperties": {
         "$ref": "#/$defs/UserProjectOverrides"

@@ -10,7 +10,9 @@
 //! That holds regardless of which worktree the hook is *about*: `post-merge`
 //! runs in the merge target and `post-start` in the newly created worktree,
 //! but both select their commands from the invoking worktree's config — the
-//! same file `wt config show` reads.
+//! same file `wt config show` reads. When the file the user-config
+//! `project-config` template names exists, it replaces every worktree's
+//! `.config/wt.toml`, so all of them select from that one file.
 //!
 //! Two execution models split on whether a state mutation separates the
 //! approval gate from execution.

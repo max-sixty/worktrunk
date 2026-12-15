@@ -56,6 +56,18 @@
 #
 # `~` expands to the home directory. Relative paths resolve from `repo_path`.
 #
+# ## Private project config
+#
+# `project-config` names a project config (https://worktrunk.dev/config/#project-configuration) file kept outside the repository, for settings you don't commit there. It takes the template variables above except `{{ branch }}`, so one line covers every repository, and all worktrees of a repository read the same file. Unset by default.
+#
+# project-config = "~/private/wt/{{ owner }}/{{ remote_repo }}.toml"
+#
+# When the file exists, it replaces the repository's `.config/wt.toml`; the two are not merged. Otherwise `.config/wt.toml` applies. A repository without a remote has no `{{ owner }}` or `{{ remote_repo }}`, so a template using them names no file there unless it supplies a default, as in `{{ owner | default('local') }}`. Its hooks need approval like any project hooks.
+#
+# To keep the file inside each clone, where git doesn't track it:
+#
+# project-config = "{{ repo_path }}/.git/wt.toml"
+#
 # ## LLM commit messages
 #
 # Generate commit messages automatically during merge. Requires an external CLI tool.

@@ -503,6 +503,60 @@ fn test_worktrunk_config_format_path_owner_uses_full_namespace() {
     assert_eq!(path, "group/subgroup/myrepo/feature/branch");
 }
 
+/// Only a missing remote's variables make a `project-config` template name no
+/// file. Any other render failure errors, with or without a remote, and
+/// `{{ branch }}` isn't among the variables because the file is per
+/// repository.
+#[test]
+fn test_project_config_path_render_errors() {
+    let config = |template: &str| UserConfig {
+        project_config: Some(template.to_string()),
+        ..Default::default()
+    };
+    let without_remote = TestRepo::with_initial_commit();
+    let mut with_remote = TestRepo::with_initial_commit();
+    with_remote.setup_remote("main");
+    with_remote.run_git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "git@github.com:acme/widget.git",
+    ]);
+
+    let errors = [
+        config("{{ branch }}.toml").project_config_path(&without_remote.repo),
+        config("{{ owner }}/{{ branch }}.toml").project_config_path(&with_remote.repo),
+    ]
+    .map(|result| result.unwrap_err().to_string());
+
+    insta::assert_snapshot!(errors.join("\n"), @"
+    Failed to expand project-config: undefined variable branch @ line 1
+    Failed to expand project-config: undefined variable branch @ line 1
+    ");
+}
+
+/// A template that supplies a default for the remote's variables names its
+/// own fallback file in a repository without a remote.
+#[test]
+fn test_project_config_path_remote_default() {
+    let test = TestRepo::with_initial_commit();
+    let config = UserConfig {
+        project_config: Some("private/{{ owner | default('local') }}.toml".to_string()),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        config.project_config_path(&test.repo).unwrap(),
+        Some(
+            test.repo
+                .repo_path()
+                .unwrap()
+                .join("private")
+                .join("local.toml")
+        )
+    );
+}
+
 #[test]
 fn test_merge_config_serde() {
     let config = MergeConfig {
