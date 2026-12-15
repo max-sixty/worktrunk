@@ -30,7 +30,7 @@ fn default_worktree_path() -> String {
 /// with the repository variables, plus `{{ branch }}` when given, and expand
 /// a leading `~`. `{{ owner }}` and `{{ remote_repo }}` are absent when the
 /// primary remote has no parseable URL, so a template using them fails to
-/// render there; `project_config_path` checks for that case before rendering.
+/// render there unless it supplies a default.
 fn render_path_template(
     template: &str,
     repo_name: &str,
@@ -311,10 +311,12 @@ impl UserConfig {
     /// of a repository names the same file. A relative result resolves
     /// against the repository root, as `worktree-path` does.
     ///
-    /// A template that uses `{{ owner }}` or `{{ remote_repo }}` names no file
-    /// in a repository whose primary remote has no parseable URL. The key
-    /// applies to every repository, so failing to render there would block
-    /// the repository's own project config in each local-only clone.
+    /// In a repository whose primary remote has no parseable URL, a template
+    /// that uses `{{ owner }}` or `{{ remote_repo }}` and fails to render
+    /// names no file. The key applies to every repository, so the error would
+    /// otherwise block the repository's own project config in each local-only
+    /// clone. A template that supplies a default renders its own fallback,
+    /// and every other render error surfaces.
     pub fn project_config_path(
         &self,
         repo: &crate::git::Repository,
@@ -326,21 +328,25 @@ impl UserConfig {
         else {
             return Ok(None);
         };
-        if repo.primary_remote_parsed_url().is_none()
-            && ["owner", "remote_repo"]
-                .into_iter()
-                .any(|var| template_references_var(template, var))
-        {
-            return Ok(None);
-        }
         let repo_root = repo.repo_path()?;
-        let rendered = render_path_template(
+        let rendered = match render_path_template(
             template,
             repo_dir_name(repo_root)?,
             None,
             repo,
             "project-config",
-        )?;
+        ) {
+            Ok(rendered) => rendered,
+            Err(_)
+                if repo.primary_remote_parsed_url().is_none()
+                    && ["owner", "remote_repo"]
+                        .into_iter()
+                        .any(|var| template_references_var(template, var)) =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err),
+        };
         Ok(Some(repo_root.join(rendered).normalize()))
     }
 

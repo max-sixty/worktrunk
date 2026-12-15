@@ -139,7 +139,7 @@ worktree-path = "{{ repo_path }}/../{{ branch | sanitize }}"
 project-config = "~/private/wt/{{ owner }}/{{ remote_repo }}.toml"
 ```
 
-When the file exists, it replaces the repository's `.config/wt.toml`; the two are not merged. Otherwise `.config/wt.toml` applies. A repository without a remote has no `{{ owner }}` or `{{ remote_repo }}`, so a template using them names no file there. Its hooks need approval like any project hooks.
+When the file exists, it replaces the repository's `.config/wt.toml`; the two are not merged. Otherwise `.config/wt.toml` applies. A repository without a remote has no `{{ owner }}` or `{{ remote_repo }}`, so a template using them names no file there unless it supplies a default, as in `{{ owner | default('local') }}`. Its hooks need approval like any project hooks.
 
 To keep the file inside each clone, where git doesn't track it:
 
