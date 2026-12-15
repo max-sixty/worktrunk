@@ -6,6 +6,8 @@
 //! - Simple relocations (target is empty)
 //! - Swap/cycle scenarios (worktrees occupy each other's targets)
 //! - Blocked targets (non-worktree paths, with optional `--clobber`)
+//! - Branches the template maps to one path, such as `fix/ui` and `fix-ui`
+//!   under `{{ branch | sanitize }}` (the first keeps the target)
 //! - Worktrees holding another worktree, and targets containing one (moving
 //!   either would carry that worktree along, see `held_worktrees`)
 //! - Main worktree special handling (can't use `git worktree move`)
@@ -450,9 +452,28 @@ impl<'a> RelocationExecutor<'a> {
         let mut blocked: HashSet<usize> = HashSet::new();
         let mut skipped_entries: Vec<SkippedEntry> = Vec::new();
 
+        // The first candidate for each target keeps it. `git worktree move`
+        // into an existing directory moves inside it, so a later one would end
+        // up nested in the first.
+        let mut claimed: HashMap<&Path, usize> = HashMap::new();
+
         // Classify targets and handle blockers
         for (i, candidate) in validated.iter().enumerate() {
             let expected_path = &candidate.expected_path;
+
+            let first = *claimed.entry(expected_path).or_insert(i);
+            if first != i {
+                let branch = candidate.branch();
+                let first = validated[first].branch();
+                let msg = cformat!("Skipping <bold>{branch}</> (same target as <bold>{first}</>)");
+                eprintln!("{}", warning_message(msg));
+                blocked.insert(i);
+                skipped_entries.push(SkippedEntry {
+                    branch: branch.to_string(),
+                    reason: "target_occupied",
+                });
+                continue;
+            }
 
             if !expected_path.exists() {
                 continue; // Target is empty, no blocker
@@ -593,7 +614,9 @@ impl<'a> RelocationExecutor<'a> {
                         // move (or forms a cycle `break_cycle` resolves).
                     }
                     None => {
-                        // Target unexpectedly blocked (TOCTOU race or same-target conflict)
+                        // Something else holds the target: the main worktree's
+                        // directory, which stays put when main relocates, or a
+                        // path created after planning
                         let branch = self.pending[i].branch();
                         let blocked_path = format_path_for_display(&self.pending[i].expected_path);
                         let msg = cformat!(
@@ -652,9 +675,10 @@ impl<'a> RelocationExecutor<'a> {
     /// Check if target path is empty (not occupied by a pending worktree).
     ///
     /// Returns:
-    /// - `Some(true)` if target doesn't exist or occupant has moved
+    /// - `Some(true)` if target doesn't exist
     /// - `Some(false)` if target is occupied by another pending worktree
-    /// - `None` if target is unexpectedly blocked (not in our tracking)
+    /// - `None` if anything else occupies it, including a path whose tracked
+    ///   occupant has already moved
     fn is_target_empty(&self, idx: usize) -> Option<bool> {
         let expected = &self.pending[idx].expected_path;
 
@@ -667,7 +691,8 @@ impl<'a> RelocationExecutor<'a> {
         // Check if it's a worktree we're tracking
         self.current_locations
             .get(&canonical)
-            .map(|occupant_idx| self.moved.contains(occupant_idx))
+            .filter(|occupant_idx| !self.moved.contains(occupant_idx))
+            .map(|_| false)
     }
 
     /// If `idx`'s target is occupied by a worktree we've already classified as

@@ -1183,59 +1183,33 @@ fn test_relocate_multiple(repo: TestRepo) {
 /// Before the fix, this would panic with "existing target must be a tracked worktree"
 /// because after the first worktree moved, the second would find an occupied target
 /// that wasn't in the tracking map.
+/// The default template maps `fix/ui` and `fix-ui` to one path. The first
+/// branch named keeps it, even after `old` vacates it, and the other is
+/// skipped rather than moved inside the first's directory.
 #[rstest]
-fn test_relocate_same_target_no_panic(repo: TestRepo) {
+fn test_relocate_same_target_skips_later_branch(repo: TestRepo) {
     let parent = worktree_parent(&repo);
+    let target = parent.join("repo.fix-ui");
+    let elsewhere_1 = parent.join("elsewhere-1");
+    let elsewhere_2 = parent.join("elsewhere-2");
+    for (branch, path) in [
+        ("old", &target),
+        ("fix/ui", &elsewhere_1),
+        ("fix-ui", &elsewhere_2),
+    ] {
+        repo.run_git(&["worktree", "add", "-b", branch, path.to_str().unwrap()]);
+    }
 
-    // Create two worktrees at non-standard locations
-    let wrong_path1 = parent.join("wrong-location-1");
-    let wrong_path2 = parent.join("wrong-location-2");
-    repo.run_git(&[
-        "worktree",
-        "add",
-        "-b",
-        "alpha",
-        wrong_path1.to_str().unwrap(),
-    ]);
-    repo.run_git(&[
-        "worktree",
-        "add",
-        "-b",
-        "beta",
-        wrong_path2.to_str().unwrap(),
-    ]);
-
-    // Configure a template that maps BOTH branches to the same path
-    // This creates the "same target" scenario
-    let worktrunk_config = r#"
-worktree-path = "{{ repo }}.shared"
-"#;
-    fs::write(repo.test_config_path(), worktrunk_config).unwrap();
-
-    // Relocate only alpha and beta (exclude any other branches from prior tests)
-    // Previously this would panic
     assert_cmd_snapshot!(make_snapshot_cmd(
         &repo,
         "step",
-        &["relocate", "alpha", "beta"],
+        &["relocate", "old", "fix/ui", "fix-ui"],
         None
     ));
 
-    // Verify first worktree moved to shared location
-    // Note: {{ repo }} in template uses repo NAME, so path is inside repo root
-    let shared_path = repo.root_path().join("repo.shared");
-    assert!(
-        shared_path.exists(),
-        "First worktree should be at shared path: {}",
-        shared_path.display()
-    );
-
-    // Second worktree should still be at its original location (skipped)
-    // It was skipped because the target was occupied after first moved there
-    assert!(
-        wrong_path1.exists() || wrong_path2.exists(),
-        "One worktree should remain at original location (skipped)"
-    );
+    assert_branch_at(&repo, &parent.join("repo.old"), "old");
+    assert_branch_at(&repo, &target, "fix/ui");
+    assert_branch_at(&repo, &elsewhere_2, "fix-ui");
 }
 
 /// Test that template expansion errors are reported gracefully
