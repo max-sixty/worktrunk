@@ -932,22 +932,6 @@ input()
     // the descendant. Completion must not depend on releasing its output pipes.
 }
 
-/// A capture deadline covers output EOF: a descendant that holds the pipes of a
-/// child that already exited does not extend it.
-#[test]
-fn captured_deadline_bounds_descendant_output() {
-    use worktrunk::shell_exec::Cmd;
-
-    let start = Instant::now();
-    let error = Cmd::new("sh")
-        .args(["-c", "sleep 60 & exit 0"])
-        .timeout(Duration::from_millis(200))
-        .run()
-        .unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    assert!(start.elapsed() < Duration::from_secs(30));
-}
-
 fn wrapper_prompt(shell: &mut Shell, marker: &str) {
     shell.wait_for(marker);
     // The setup line itself names the prompt, and a preceding command may
@@ -992,10 +976,9 @@ fn wrapper_shell(repo: &TestRepo, name: &str, binary: &std::path::Path) -> Shell
     let dialect = if name == "/bin/bash" { "bash" } else { name };
     let temporary = repo.root_path().join("wrapper-temporary");
     std::fs::create_dir(&temporary).unwrap();
-    let wrapper = std::process::Command::new(wt_bin())
+    let wrapper = repo
+        .wt_command()
         .args(["config", "shell", "init", dialect])
-        .env("WORKTRUNK_CONFIG_PATH", repo.test_config_path())
-        .current_dir(repo.root_path())
         .output()
         .unwrap();
     assert!(wrapper.status.success());

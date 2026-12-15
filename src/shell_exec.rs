@@ -3345,6 +3345,21 @@ print(*counts)
         );
     }
 
+    /// A capture deadline covers output EOF: a descendant that holds the pipes
+    /// of a child that already exited does not extend it.
+    #[test]
+    #[cfg(unix)]
+    fn test_cmd_timeout_bounds_output_held_by_exited_children_descendant() {
+        let start = std::time::Instant::now();
+        let err = Cmd::new("sh")
+            .args(["-c", "sleep 60 & exit 0"])
+            .timeout(Duration::from_millis(200))
+            .run()
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
     #[test]
     fn test_cmd_without_timeout_completes() {
         let result = Cmd::new("echo").arg("no timeout").run();

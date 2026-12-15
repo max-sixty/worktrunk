@@ -3,7 +3,7 @@ use crate::common::temp_home;
 use crate::common::{
     BareRepoTest, SLEEP_FOR_ABSENCE_CHECK, TestRepo, TestRepoBase, add_force_duplicate,
     configure_directive_file, directive_file, make_snapshot_cmd, repo, repo_with_remote,
-    setup_snapshot_settings, setup_temp_snapshot_settings, wt_command,
+    setup_snapshot_settings, setup_temp_snapshot_settings,
 };
 use ansi_str::AnsiStr;
 use insta::assert_snapshot;
@@ -3970,11 +3970,10 @@ approved-commands = ["echo 'branch={{% if branch %}}{{{{ branch }}}}{{% endif %}
     repo.detach_head_in_worktree("feature-branch-test");
 
     // Run wt remove (not a snapshot test - just verify behavior)
-    let output = wt_command()
+    let output = repo
+        .wt_command()
         .args(["remove", "--foreground"])
         .current_dir(&worktree_path)
-        .env("WORKTRUNK_CONFIG_PATH", repo.test_config_path())
-        .env("WORKTRUNK_APPROVALS_PATH", repo.test_approvals_path())
         .output()
         .expect("Failed to execute wt remove");
 

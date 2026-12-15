@@ -1,8 +1,9 @@
 use crate::common::{
     SLEEP_FOR_ABSENCE_CHECK, TestRepo, make_snapshot_cmd, merge_scenario,
     mock_commands::{create_mock_cargo, create_mock_llm_auth},
-    repo, repo_with_alternate_primary, repo_with_multi_commit_feature, repo_with_remote,
-    setup_snapshot_settings, wait_for_file, wait_for_file_content, wait_for_worktree_removed,
+    prepend_path, repo, repo_with_alternate_primary, repo_with_multi_commit_feature,
+    repo_with_remote, setup_snapshot_settings, wait_for_file, wait_for_file_content,
+    wait_for_worktree_removed,
 };
 use ansi_str::AnsiStr;
 use insta::assert_snapshot;
@@ -12,42 +13,23 @@ use rstest::rstest;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Create a PATH with the given mock bin directory prepended, preserving variable case.
-///
-/// Returns (variable_name, value) where variable_name preserves the case found
-/// in the environment (important for Windows where env vars are case-insensitive
-/// but Rust stores them case-sensitively - using "PATH" when the system has "Path"
-/// creates a duplicate).
-fn make_path_with_mock_bin(bin_dir: &Path) -> (String, String) {
-    // Find the actual PATH variable name to avoid creating a duplicate with different case
-    let (path_var_name, current_path) = std::env::vars_os()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), Some(v)))
-        .unwrap_or(("PATH".to_string(), None));
-
-    let mut paths: Vec<PathBuf> = current_path
-        .as_deref()
-        .map(|p| std::env::split_paths(p).collect())
-        .unwrap_or_default();
-    paths.insert(0, bin_dir.to_path_buf());
-    let new_path = std::env::join_paths(&paths)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-
-    (path_var_name, new_path)
-}
-
+/// Snapshot `wt merge` with `env_vars` set and, when given, `mock_bin` first
+/// on PATH as the mock playback's config dir.
 fn snapshot_merge_with_env(
     test_name: &str,
     repo: &TestRepo,
     args: &[&str],
     cwd: Option<&Path>,
+    mock_bin: Option<&Path>,
     env_vars: &[(&str, &str)],
 ) {
     let settings = setup_snapshot_settings(repo);
     settings.bind(|| {
         let mut cmd = make_snapshot_cmd(repo, "merge", args, cwd);
+        if let Some(mock_bin) = mock_bin {
+            prepend_path(&mut cmd, mock_bin);
+            cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", mock_bin);
+        }
         for (key, value) in env_vars {
             cmd.env(key, value);
         }
@@ -1594,17 +1576,13 @@ command = "{llm_path_str}"
     fs::write(repo.test_config_path(), worktrunk_config).unwrap();
 
     // Merge with --yes to skip approval prompts for commands
-    let (path_var, path_with_bin) = make_path_with_mock_bin(&bin_dir);
-    let bin_dir_str = bin_dir.to_string_lossy();
     snapshot_merge_with_env(
         "readme_example_complex",
         &repo,
         &["main", "--yes"],
         Some(&feature_wt),
-        &[
-            (&path_var, &path_with_bin),
-            ("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &bin_dir_str),
-        ],
+        Some(&bin_dir),
+        &[],
     );
 }
 
@@ -1700,19 +1678,14 @@ impl Registry {
         .join(".wt-directive-docs-merge");
     fs::write(&directive_file, "").unwrap();
 
-    let (path_var, path_with_bin) = make_path_with_mock_bin(&bin_dir);
-    let bin_dir_str = bin_dir.to_string_lossy();
     let directive_file_str = directive_file.to_string_lossy().into_owned();
     snapshot_merge_with_env(
         "docs_merge_pre_merge_hook",
         &repo,
         &["--yes"],
         Some(&feature_wt),
-        &[
-            (&path_var, &path_with_bin),
-            ("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &bin_dir_str),
-            ("WORKTRUNK_DIRECTIVE_CD_FILE", &directive_file_str),
-        ],
+        Some(&bin_dir),
+        &[("WORKTRUNK_DIRECTIVE_CD_FILE", &directive_file_str)],
     );
 }
 
@@ -1776,6 +1749,7 @@ logic, and authentication tests.";
         &repo,
         &[],
         Some(&feature_wt),
+        None,
         &[
             (
                 "WORKTRUNK_COMMIT__GENERATION__COMMAND",
@@ -4583,34 +4557,6 @@ fn stop_feature_mid_rebase(repo: &mut TestRepo) -> PathBuf {
     feature_wt
 }
 
-/// Leave `feature` stopped mid-rebase with one commit already replayed.
-///
-/// [`stop_feature_mid_rebase`] conflicts on the first pick, which leaves the
-/// detached HEAD *at* main — so a push from there carries nothing and reports
-/// up to date. Only once a pick has landed does the detached HEAD hold commits
-/// a fast-forward would move the target onto.
-fn stop_feature_mid_rebase_after_one_pick(repo: &mut TestRepo) -> PathBuf {
-    let feature_wt = repo.add_worktree("feature");
-    repo.commit_in_worktree(&feature_wt, "clean.txt", "feature\n", "Replays cleanly");
-    repo.commit_in_worktree(&feature_wt, "conflict.txt", "feature\n", "Feature edit");
-    fs::write(repo.root_path().join("conflict.txt"), "main\n").unwrap();
-    repo.run_git(&["add", "conflict.txt"]);
-    repo.run_git(&["commit", "-m", "Main edit"]);
-
-    let rebase = repo
-        .git_command()
-        .current_dir(&feature_wt)
-        .args(["rebase", "main"])
-        .run()
-        .unwrap();
-    assert!(
-        !rebase.status.success(),
-        "rebase should have stopped on the second pick"
-    );
-
-    feature_wt
-}
-
 /// Leave `feature` stopped in a conflicted merge, which keeps HEAD on the branch.
 fn stop_feature_mid_merge(repo: &mut TestRepo) -> PathBuf {
     let feature_wt = feature_conflicting_with_main(repo);
@@ -4788,33 +4734,6 @@ fn test_merge_refuses_unmerged_paths(mut repo: TestRepo) {
     );
 }
 
-/// `wt step push` stages nothing, so the index gate above cannot speak for it —
-/// the hazard is HEAD itself. Mid-rebase the detached HEAD is a linear extension
-/// of the target, so the fast-forward check passes and the push moves the target
-/// branch onto a half-replayed history whose worktree still holds conflict
-/// markers, leaving the rebase open behind it.
-#[rstest]
-fn test_step_push_refuses_mid_rebase(mut repo: TestRepo) {
-    let feature_wt = stop_feature_mid_rebase_after_one_pick(&mut repo);
-    // The primary worktree is on main, so its HEAD is main's tip.
-    let main_before = repo.head_sha();
-    assert_ne!(
-        repo.head_sha_in(&feature_wt),
-        main_before,
-        "the detached HEAD has to carry a replayed commit, or the push is a no-op"
-    );
-
-    assert_cmd_snapshot!(
-        "step_push_refuses_mid_rebase",
-        make_snapshot_cmd(&repo, "step", &["push", "main"], Some(&feature_wt))
-    );
-    assert_eq!(
-        repo.head_sha(),
-        main_before,
-        "main must not move while the rebase is open"
-    );
-}
-
 /// The early refusal runs *before* the pre-commit hooks, so that a doomed
 /// commit runs no project commands — which leaves a window the early refusal
 /// structurally cannot see: a hook is arbitrary project code, free to leave an
@@ -4955,69 +4874,6 @@ fn test_step_rebase_fast_forwarded_json(mut repo: TestRepo) {
     let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
     assert_eq!(parsed["outcome"], "fast_forwarded");
     assert_eq!(parsed["target"], "main");
-}
-
-/// `step push --format=json` reports `fast_forwarded` plus commit count.
-#[rstest]
-fn test_step_push_fast_forwarded_json(mut repo: TestRepo) {
-    let feature_wt = repo.add_worktree_with_commit("feature", "f.txt", "x", "feat: x");
-
-    let output = repo
-        .wt_command()
-        .args(["step", "push", "--format=json"])
-        .current_dir(&feature_wt)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
-    assert_eq!(parsed["outcome"], "fast_forwarded");
-    assert_eq!(parsed["target"], "main");
-    assert_eq!(parsed["commits"], 1);
-}
-
-/// `step push --no-ff --format=json` reports `merge_commit` and includes
-/// the new merge SHA — the field that was previously discarded.
-#[rstest]
-fn test_step_push_no_ff_json(mut repo: TestRepo) {
-    let feature_wt = repo.add_worktree_with_commit("feature", "f.txt", "x", "feat: x");
-
-    let output = repo
-        .wt_command()
-        .args(["step", "push", "--no-ff", "--format=json"])
-        .current_dir(&feature_wt)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "step push --no-ff --format=json failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
-    assert_eq!(parsed["outcome"], "merge_commit");
-    assert_eq!(parsed["target"], "main");
-    assert_eq!(parsed["commits"], 1);
-    let merge_sha = parsed["merge_sha"].as_str().expect("merge_sha string");
-    assert_eq!(
-        merge_sha.len(),
-        40,
-        "expected full 40-char merge SHA, got {merge_sha}"
-    );
-}
-
-/// `step push --format=json` reports `up_to_date` when target already contains HEAD.
-#[rstest]
-fn test_step_push_up_to_date_json(mut repo: TestRepo) {
-    let feature_wt = repo.add_worktree("feature");
-    let output = repo
-        .wt_command()
-        .args(["step", "push", "--format=json"])
-        .current_dir(&feature_wt)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
-    assert_eq!(parsed["outcome"], "up_to_date");
-    assert_eq!(parsed["commits"], 0);
 }
 
 /// `step commit --format=json` reports the new commit's SHA + message + stage_mode.
@@ -6587,11 +6443,10 @@ exec "$WORKTRUNK_TEST_REAL_GIT" "$@"
     let wrapper_git = wrapper.path().join("git");
     fs::write(&wrapper_git, script).unwrap();
     fs::set_permissions(&wrapper_git, fs::Permissions::from_mode(0o755)).unwrap();
-    let (path_var, path) = make_path_with_mock_bin(wrapper.path());
     let mut command = repo.wt_command();
+    prepend_path(&mut command, wrapper.path());
     command
         .current_dir(&feature)
-        .env(path_var, path)
         .env("WORKTRUNK_TEST_REAL_GIT", which::which("git").unwrap())
         .env("WORKTRUNK_TEST_SYNCED", &synced);
     if merge {

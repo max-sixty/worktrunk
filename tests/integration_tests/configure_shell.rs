@@ -1877,10 +1877,7 @@ fn mock_pwsh(
         .command("_default", response)
         .write(&mock_bin);
     cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &mock_bin);
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut paths = vec![mock_bin.clone()];
-    paths.extend(std::env::split_paths(&path));
-    cmd.env("PATH", std::env::join_paths(paths).unwrap());
+    crate::common::prepend_path(cmd, &mock_bin);
     mock_bin
 }
 

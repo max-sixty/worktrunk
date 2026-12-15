@@ -7209,7 +7209,6 @@ mod plugin_prompt_pty {
     use crate::common::pty::{build_pty_command, exec_cmd_in_pty_prompted};
     use crate::common::{TestRepo, repo, temp_home, wt_bin};
     use rstest::rstest;
-    use std::path::PathBuf;
     use tempfile::TempDir;
 
     /// Build env vars for plugin PTY tests, including mock binary PATH.
@@ -7227,11 +7226,8 @@ mod plugin_prompt_pty {
             ));
 
             // Prepend mock bin to PATH
-            let current_path =
-                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
-            let mut paths: Vec<PathBuf> = std::env::split_paths(&current_path).collect();
-            paths.insert(0, mock_bin.to_path_buf());
-            let new_path = std::env::join_paths(&paths).unwrap();
+            let new_path =
+                crate::common::path_with_first(mock_bin, std::env::var_os("PATH").as_deref());
             vars.retain(|(k, _)| k != "PATH");
             vars.push(("PATH".to_string(), new_path.to_string_lossy().to_string()));
         }

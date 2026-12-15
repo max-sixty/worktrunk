@@ -2,7 +2,7 @@
 
 use crate::common::{
     mock_commands::{MockConfig, MockResponse},
-    setup_home_snapshot_settings, wt_command,
+    prepend_path, setup_home_snapshot_settings, wt_command,
 };
 // Used only by the `#[cfg(unix)]` non-UTF-8 test below; gate the import to
 // match, or it reads as unused on Windows under `-D warnings`.
@@ -10,25 +10,8 @@ use crate::common::{
 use crate::common::TestRepo;
 use ansi_str::AnsiStr;
 use insta_cmd::assert_cmd_snapshot;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::TempDir;
-
-/// Prepend `dir` to PATH on the given command.
-fn prepend_path(cmd: &mut Command, dir: &Path) {
-    let (path_var, current) = std::env::vars_os()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), Some(v)))
-        .unwrap_or(("PATH".to_string(), None));
-
-    let mut paths: Vec<PathBuf> = current
-        .as_deref()
-        .map(|p| std::env::split_paths(p).collect())
-        .unwrap_or_default();
-    paths.insert(0, dir.to_path_buf());
-    let new_path = std::env::join_paths(&paths).unwrap();
-    cmd.env(path_var, new_path);
-}
 
 /// Create a mock `wt-<name>` binary in a temp dir, and return the dir.
 fn mock_bin_dir(name: &str, response: MockResponse) -> TempDir {
@@ -338,10 +321,7 @@ fn custom_subcommand_alias_outside_repo_wins_over_path_binary() {
     );
 
     let mut cmd = wt_command();
-    // No `set_git_only_path` here: `prepend_path` rebuilds PATH from this
-    // process's environment, so a git-only PATH set above it would be
-    // discarded. The unique alias name is what keeps host `wt-*` binaries
-    // out of the way.
+    // The unique alias name is what keeps host `wt-*` binaries out of the way.
     prepend_path(&mut cmd, bin_dir.path());
     cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", bin_dir.path());
     cmd.env("WORKTRUNK_CONFIG_PATH", &config_path);

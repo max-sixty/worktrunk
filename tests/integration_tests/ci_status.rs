@@ -6,7 +6,7 @@
 use crate::common::{
     TestRepo, make_snapshot_cmd,
     mock_commands::{MockConfig, MockResponse, mock_calls},
-    repo, setup_snapshot_settings, wt_command,
+    repo, setup_push_tracking, setup_snapshot_settings, wt_command,
 };
 use ansi_str::AnsiStr;
 use insta_cmd::assert_cmd_snapshot;
@@ -19,26 +19,11 @@ fn branch_sha(repo: &TestRepo, branch: &str) -> String {
     repo.git_output(&["rev-parse", branch])
 }
 
-/// Set up tracking for all branches so `push_remote_url()` resolves a push
-/// destination.
-///
-/// `%(push:remotename)` reads the `branch.<name>.{remote,merge}` config. The
-/// remote-tracking ref that fetch/push would normally create is set up
-/// alongside it, so the fixture matches a real clone.
+/// Set up push tracking for all branches so `push_remote_url()` resolves a
+/// push destination.
 fn setup_tracking_for_all_branches(repo: &TestRepo, remote: &str) {
     for branch in ["feature", "feature-a", "feature-b", "feature-c", "main"] {
-        repo.run_git(&["config", &format!("branch.{}.remote", branch), remote]);
-        repo.run_git(&[
-            "config",
-            &format!("branch.{}.merge", branch),
-            &format!("refs/heads/{}", branch),
-        ]);
-        // Create the remote-tracking ref
-        repo.run_git(&[
-            "update-ref",
-            &format!("refs/remotes/{}/{}", remote, branch),
-            branch,
-        ]);
+        setup_push_tracking(repo, branch, remote);
     }
 }
 
@@ -86,19 +71,7 @@ fn setup_mock_gh_with_api_data(
 /// Configure command environment for local gh/glab mocks.
 fn configure_mock_ci_env(cmd: &mut Command, mock_bin: &Path) {
     cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", mock_bin);
-
-    let (path_var_name, current_path) = std::env::vars_os()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), Some(v)))
-        .unwrap_or(("PATH".to_string(), None));
-
-    let mut paths: Vec<std::path::PathBuf> = current_path
-        .as_deref()
-        .map(|p| std::env::split_paths(p).collect())
-        .unwrap_or_default();
-    paths.insert(0, mock_bin.to_path_buf());
-    let new_path = std::env::join_paths(&paths).unwrap();
-    cmd.env(path_var_name, new_path);
+    crate::common::prepend_path(cmd, mock_bin);
 }
 
 /// Setup a repo with GitHub remote and feature worktree, returns head SHA

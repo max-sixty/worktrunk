@@ -935,14 +935,10 @@ fn sync_readme_markers(
 /// 4. Trailing empty comment lines → trimmed
 fn transform_config_source_to_toml(source: &str) -> String {
     let mut result = Vec::new();
-    let mut in_code_block = false;
 
     for line in source.lines() {
-        let trimmed = line.trim();
-
         // Strip code fence markers
-        if trimmed.starts_with("```") {
-            in_code_block = !in_code_block;
+        if line.trim().starts_with("```") {
             continue;
         }
 

@@ -1,6 +1,6 @@
 //! Tests for `wt list` command with user config
 
-use crate::common::{TestRepo, repo, setup_snapshot_settings, wt_command};
+use crate::common::{TestRepo, repo, setup_snapshot_settings};
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 use std::fs;
@@ -17,9 +17,8 @@ full = true
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -40,9 +39,8 @@ branches = true
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -63,12 +61,9 @@ branches = false
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         // CLI flag --branches should override config
-        cmd.arg("list")
-            .arg("--branches")
-            .current_dir(repo.root_path());
+        cmd.arg("list").arg("--branches");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -90,9 +85,8 @@ branches = true
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -107,9 +101,8 @@ fn test_list_no_config(repo: TestRepo) {
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -126,9 +119,8 @@ url = "http://localhost:{{ branch | hash_port }}"
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -144,10 +136,8 @@ url = "http://localhost:{{ branch | hash_port }}"
 "#,
     );
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
-    cmd.args(["list", "--format=json"])
-        .current_dir(repo.root_path());
+    let mut cmd = repo.wt_command();
+    cmd.args(["list", "--format=json"]);
 
     let output = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -174,10 +164,8 @@ fn test_list_json_no_url_without_template(repo: TestRepo) {
     repo.write_test_config("[list]\njson-schema = 1\n");
     // No project config means no URL template configured.
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
-    cmd.args(["list", "--format=json"])
-        .current_dir(repo.root_path());
+    let mut cmd = repo.wt_command();
+    cmd.args(["list", "--format=json"]);
 
     let output = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -211,10 +199,8 @@ url = "http://localhost:{{ branch | hash_port }}"
 "#,
     );
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
-    cmd.args(["list", "--branches", "--format=json"])
-        .current_dir(repo.root_path());
+    let mut cmd = repo.wt_command();
+    cmd.args(["list", "--branches", "--format=json"]);
 
     let output = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -255,10 +241,8 @@ url = "http://localhost:8080/{{ branch }}"
 "#,
     );
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
-    cmd.args(["list", "--format=json"])
-        .current_dir(repo.root_path());
+    let mut cmd = repo.wt_command();
+    cmd.args(["list", "--format=json"]);
 
     let output = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -301,13 +285,12 @@ branches = true
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         // Typed env-var override that must coerce a string → u64. The bug was
         // at deserialize time, so any value reproduces it; 0 (disabled) is
         // chosen so the timeout doesn't affect output.
         cmd.env("WORKTRUNK__LIST__TIMEOUT_MS", "0");
-        cmd.arg("list").current_dir(repo.root_path());
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -334,9 +317,8 @@ branches = "not-a-bool"
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -361,9 +343,8 @@ fn test_list_malformed_project_config_warns_and_still_lists(repo: TestRepo) {
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -380,9 +361,8 @@ fn test_list_unreadable_project_config_warns_and_still_lists(repo: TestRepo) {
     // A directory where the file belongs: the path exists, the read fails.
     fs::create_dir_all(repo.root_path().join(".config").join("wt.toml")).unwrap();
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
-    cmd.arg("list").current_dir(repo.root_path());
+    let mut cmd = repo.wt_command();
+    cmd.arg("list");
 
     let output = cmd.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -404,11 +384,10 @@ fn test_list_unreadable_project_config_warns_and_still_lists(repo: TestRepo) {
 fn test_list_config_env_override_bad_value_warns_on_stderr(repo: TestRepo) {
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         // `list.branches` is Option<bool>; "not-a-bool" can't coerce.
         cmd.env("WORKTRUNK__LIST__BRANCHES", "not-a-bool");
-        cmd.arg("list").current_dir(repo.root_path());
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -420,11 +399,9 @@ fn test_list_config_env_override_bad_value_warns_on_stderr(repo: TestRepo) {
 fn test_list_config_env_deprecated_numeric_string_field(repo: TestRepo) {
     fs::write(repo.test_config_path(), "[list]\nbranches = true\n").unwrap();
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
+    let mut cmd = repo.wt_command();
     cmd.env("WORKTRUNK__COMMIT_GENERATION__COMMAND", "42");
-    cmd.args(["config", "show", "--format=json"])
-        .current_dir(repo.root_path());
+    cmd.args(["config", "show", "--format=json"]);
 
     let output = cmd.output().unwrap();
     assert!(output.status.success());
@@ -444,12 +421,10 @@ fn test_list_config_env_override_numeric_string_field(repo: TestRepo) {
     // `config show` reports the user config only when the file exists.
     fs::write(repo.test_config_path(), "[list]\nbranches = true\n").unwrap();
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
+    let mut cmd = repo.wt_command();
     // worktree-path is Option<String>; "42" must round-trip as a string
     cmd.env("WORKTRUNK_WORKTREE_PATH", "42");
-    cmd.args(["config", "show", "--format=json"])
-        .current_dir(repo.root_path());
+    cmd.args(["config", "show", "--format=json"]);
 
     let output = cmd.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -471,14 +446,12 @@ fn test_list_config_env_override_mixed_typed_and_string(repo: TestRepo) {
     // Write a config file so we can verify it's preserved
     fs::write(repo.test_config_path(), "[list]\nbranches = true\n").unwrap();
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
+    let mut cmd = repo.wt_command();
     // timeout-ms needs Integer(100) for u64 field
     cmd.env("WORKTRUNK__LIST__TIMEOUT_MS", "100");
     // worktree-path needs String("42") for Option<String> field
     cmd.env("WORKTRUNK_WORKTREE_PATH", "42");
-    cmd.args(["config", "show", "--format=json"])
-        .current_dir(repo.root_path());
+    cmd.args(["config", "show", "--format=json"]);
 
     let output = cmd.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -507,11 +480,10 @@ fn test_list_config_env_override_bad_value_preserves_file_config(repo: TestRepo)
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         // Bad env var: "not-a-bool" for a bool field
         cmd.env("WORKTRUNK__LIST__BRANCHES", "not-a-bool");
-        cmd.arg("list").current_dir(repo.root_path());
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -523,11 +495,10 @@ fn test_list_config_env_override_bad_value_preserves_file_config(repo: TestRepo)
 fn test_list_config_env_override_validation_failure(repo: TestRepo) {
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         // Empty worktree-path deserializes as Some("") but fails validation
         cmd.env("WORKTRUNK_WORKTREE_PATH", "");
-        cmd.arg("list").current_dir(repo.root_path());
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -541,13 +512,11 @@ fn test_list_config_bad_env_override_keeps_valid_overrides(repo: TestRepo) {
     )
     .unwrap();
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
+    let mut cmd = repo.wt_command();
     cmd.env("WORKTRUNK__LIST__COLUMNS", "oops")
         .env("WORKTRUNK__LIST__FULL", "true")
         .env("WORKTRUNK_WORKTREE_PATH", "/tmp/zzz")
-        .args(["config", "show", "--format=json"])
-        .current_dir(repo.root_path());
+        .args(["config", "show", "--format=json"]);
 
     let output = cmd.output().unwrap();
     assert!(
@@ -572,13 +541,11 @@ fn test_list_config_bad_env_override_keeps_valid_overrides(repo: TestRepo) {
 fn test_list_config_bad_env_override_keeps_repair_overrides(repo: TestRepo) {
     fs::write(repo.test_config_path(), "worktree-path = \"\"\n").unwrap();
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
+    let mut cmd = repo.wt_command();
     cmd.env("WORKTRUNK__LIST__COLUMNS", "oops")
         .env("WORKTRUNK__LIST__FULL", "true")
         .env("WORKTRUNK_WORKTREE_PATH", "/tmp/zzz")
-        .arg("list")
-        .current_dir(repo.root_path());
+        .arg("list");
 
     let output = cmd.output().unwrap();
     assert!(
@@ -608,15 +575,13 @@ fn test_env_validation_preserves_merged_file_layers(repo: TestRepo) {
     )
     .unwrap();
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
+    let mut cmd = repo.wt_command();
     cmd.env("WORKTRUNK_SYSTEM_CONFIG_PATH", &system_config)
         .env("WORKTRUNK__SELECT__OBSOLETE", "old")
         .env("WORKTRUNK__LIST__COLUMNS", "oops")
         .env("WORKTRUNK__LIST__FULL", "true")
         .env("WORKTRUNK_WORKTREE_PATH", "/tmp/zzz")
-        .args(["config", "show", "--format=json"])
-        .current_dir(repo.root_path());
+        .args(["config", "show", "--format=json"]);
 
     let output = cmd.output().unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -651,8 +616,7 @@ fn test_env_project_error_does_not_undo_global_repair(
         "[list]\nbranches = true\n[projects.\"github.com/owner/repo\"]\nworktree-path = \"\"\n",
     )
     .unwrap();
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
+    let mut cmd = repo.wt_command();
     cmd.env("WORKTRUNK_WORKTREE_PATH", "/tmp/zzz");
     if invalid_project_override {
         cmd.env(
@@ -660,8 +624,7 @@ fn test_env_project_error_does_not_undo_global_repair(
             "",
         );
     }
-    cmd.args(["list", "--format=json"])
-        .current_dir(repo.root_path());
+    cmd.args(["list", "--format=json"]);
 
     let output = cmd.output().unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -697,8 +660,7 @@ fn test_project_custom_column_env_fields_are_atomic(repo: TestRepo) {
     ]);
     fs::write(repo.test_config_path(), "").unwrap();
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
+    let mut cmd = repo.wt_command();
     cmd.env(
         "WORKTRUNK__PROJECTS__GITHUB.COM/OWNER/REPO__LIST__CUSTOM_COLUMNS__TICKET__WIDTH",
         "20",
@@ -707,8 +669,7 @@ fn test_project_custom_column_env_fields_are_atomic(repo: TestRepo) {
         "WORKTRUNK__PROJECTS__GITHUB.COM/OWNER/REPO__LIST__CUSTOM_COLUMNS__TICKET__TEMPLATE",
         "{{ branch }}",
     )
-    .args(["config", "show", "--format=json"])
-    .current_dir(repo.root_path());
+    .args(["config", "show", "--format=json"]);
 
     let output = cmd.output().unwrap();
     assert!(
@@ -734,10 +695,8 @@ fn test_list_config_cli_override_beats_file(repo: TestRepo) {
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.args(["--config-set", "list.branches = true", "list"])
-            .current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.args(["--config-set", "list.branches = true", "list"]);
 
         assert_cmd_snapshot!(cmd);
     });
@@ -753,10 +712,8 @@ fn test_list_config_cli_override_malformed_warns_on_stderr(repo: TestRepo) {
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.args(["--config-set", "garbage", "list"])
-            .current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.args(["--config-set", "garbage", "list"]);
 
         assert_cmd_snapshot!(cmd);
     });
@@ -772,10 +729,8 @@ fn test_list_config_cli_override_after_subcommand(repo: TestRepo) {
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.args(["list", "--config-set", "list.branches = true"])
-            .current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.args(["list", "--config-set", "list.branches = true"]);
 
         assert_cmd_snapshot!(cmd);
     });
@@ -797,10 +752,8 @@ fn test_list_config_cli_override_deprecated_key_silently_migrated(repo: TestRepo
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.args(["--config-set", "merge.no-ff = true", "list"])
-            .current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.args(["--config-set", "merge.no-ff = true", "list"]);
 
         assert_cmd_snapshot!(cmd);
     });
@@ -818,9 +771,8 @@ fn test_list_config_malformed_non_section_field_warns_on_stderr(repo: TestRepo) 
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -834,9 +786,8 @@ fn test_list_config_validation_error_warns_on_stderr(repo: TestRepo) {
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -855,10 +806,9 @@ fn test_list_config_malformed_system_config_warns_on_stderr(repo: TestRepo) {
         "[TEST_SYSTEM_CONFIG_FILE]",
     );
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         cmd.env("WORKTRUNK_SYSTEM_CONFIG_PATH", &system_config);
-        cmd.arg("list").current_dir(repo.root_path());
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -881,10 +831,9 @@ fn test_list_config_malformed_system_config_non_section_field(repo: TestRepo) {
         "[TEST_SYSTEM_CONFIG_FILE]",
     );
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         cmd.env("WORKTRUNK_SYSTEM_CONFIG_PATH", &system_config);
-        cmd.arg("list").current_dir(repo.root_path());
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -913,9 +862,8 @@ priority = 12
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -935,9 +883,8 @@ template = "{{ vars.ticket }}"
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -961,10 +908,8 @@ template = "{{ vars.ticket }}"
         "JIRA-1234",
     ]);
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
-    cmd.args(["list", "--format=json"])
-        .current_dir(repo.root_path());
+    let mut cmd = repo.wt_command();
+    cmd.args(["list", "--format=json"]);
 
     let output = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1008,10 +953,8 @@ template = "{{ git.branch.description | lines | first }}"
         "Add telemetry\n\n# Description\nlong body",
     ]);
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
-    cmd.args(["list", "--format=json"])
-        .current_dir(repo.root_path());
+    let mut cmd = repo.wt_command();
+    cmd.args(["list", "--format=json"]);
 
     let output = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1044,9 +987,8 @@ template = "{{ branhc }}"
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         assert_cmd_snapshot!(cmd);
     });
@@ -1070,10 +1012,8 @@ template = "{{ worktree_name }}"
     // A branch with no worktree — only visible with --branches.
     repo.run_git(&["branch", "lonely"]);
 
-    let mut cmd = wt_command();
-    repo.configure_wt_cmd(&mut cmd);
-    cmd.args(["list", "--branches", "--format=json"])
-        .current_dir(repo.root_path());
+    let mut cmd = repo.wt_command();
+    cmd.args(["list", "--branches", "--format=json"]);
 
     let output = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1119,12 +1059,11 @@ columns = ["age", "branch"]
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         // Wide enough that the default set (incl. Commit) would all fit, so an
         // absent Commit proves selection filtered it rather than width dropping.
         cmd.env("COLUMNS", "200");
-        cmd.arg("list").current_dir(repo.root_path());
+        cmd.arg("list");
 
         let output = cmd.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1175,10 +1114,9 @@ template = "{{ branch | codename }}"
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         cmd.env("COLUMNS", "200");
-        cmd.arg("list").current_dir(repo.root_path());
+        cmd.arg("list");
 
         let output = cmd.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1221,12 +1159,11 @@ fn test_list_config_columns_prune_unused_tasks(repo: TestRepo) {
         } else {
             fs::write(repo.test_config_path(), config).unwrap();
         }
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         // The working-tree task's `git … status --porcelain` is logged only
         // under debug; capture it from stderr.
         cmd.env("RUST_LOG", "worktrunk=debug");
-        cmd.arg("list").current_dir(repo.root_path());
+        cmd.arg("list");
         let output = cmd.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -1268,9 +1205,8 @@ fn test_list_config_listed_column_overrides_full_gate(repo: TestRepo) {
         } else {
             fs::write(repo.test_config_path(), config).unwrap();
         }
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
         let output = cmd.output().unwrap();
         assert!(
             output.status.success(),
@@ -1320,10 +1256,8 @@ fn test_list_json_ignores_columns_selection(repo: TestRepo) {
 
     let run_json = |config: &str| -> serde_json::Value {
         fs::write(repo.test_config_path(), config).unwrap();
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.args(["list", "--format=json"])
-            .current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.args(["list", "--format=json"]);
         let output = cmd.output().unwrap();
         assert!(
             output.status.success(),
@@ -1375,13 +1309,11 @@ columns = ["branch", "age"]
 fn test_list_json_columns_selection_does_not_force_ci(repo: TestRepo) {
     let collected = |config: &str, full: bool| -> serde_json::Value {
         fs::write(repo.test_config_path(), config).unwrap();
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         cmd.args(["list", "--format=json"]);
         if full {
             cmd.arg("--full");
         }
-        cmd.current_dir(repo.root_path());
         let output = cmd.output().unwrap();
         assert!(
             output.status.success(),
@@ -1432,11 +1364,10 @@ columns = ["branch", "ci"]
 fn test_list_config_columns_env_override_not_yet_supported(repo: TestRepo) {
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         cmd.env("COLUMNS", "200");
         cmd.env("WORKTRUNK__LIST__COLUMNS", "branch,age");
-        cmd.arg("list").current_dir(repo.root_path());
+        cmd.arg("list");
         assert_cmd_snapshot!(cmd);
     });
 }
@@ -1456,9 +1387,8 @@ columns = ["branch", "bogus"]
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.arg("list");
 
         let output = cmd.output().unwrap();
         assert!(
@@ -1485,15 +1415,13 @@ columns = ["branch", "bogus"]
 fn test_list_config_columns_cli_override(repo: TestRepo) {
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
+        let mut cmd = repo.wt_command();
         cmd.env("COLUMNS", "200");
         cmd.args([
             "--config-set",
             r#"list.columns = ["branch", "age"]"#,
             "list",
-        ])
-        .current_dir(repo.root_path());
+        ]);
 
         let output = cmd.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
