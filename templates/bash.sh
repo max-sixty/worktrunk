@@ -45,7 +45,6 @@ if command -v {{ cmd }} >/dev/null 2>&1 || [[ -n "${WORKTRUNK_BIN:-}" ]]; then
         # function body when it's defined. See #2643.
         cleanup_body+='
             local event=$1 status=$2 cd_status=0
-            if [[ "$owns_exit" == true ]]; then builtin trap - EXIT; fi
             if [[ -s "$cd_file" ]]; then
                 builtin cd -- "$(<"$cd_file")" || cd_status=$?
             fi
@@ -66,7 +65,11 @@ if command -v {{ cmd }} >/dev/null 2>&1 || [[ -n "${WORKTRUNK_BIN:-}" ]]; then
                     if [[ "$prompt_flags" == *x* ]]; then builtin export PROMPT_COMMAND; fi
                 fi
             fi
-            if [[ "$owns_exit" == true && -n "$exit_trap" ]]; then builtin eval "$exit_trap"; fi
+            # The EXIT provider stays installed until this single swap, so a
+            # signal during cleanup still reruns cleanup and the caller handler.
+            if [[ "$owns_exit" == true ]]; then
+                if [[ -n "$exit_trap" ]]; then builtin eval "$exit_trap"; else builtin trap - EXIT; fi
+            fi
             builtin unset -f "$owner"
             if [[ "$event" == normal && $status -eq 0 ]]; then
                 return "$cd_status"
