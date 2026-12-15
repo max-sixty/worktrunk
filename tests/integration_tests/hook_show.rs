@@ -1,7 +1,7 @@
 //! Integration tests for `wt hook show` command
 
 use crate::common::{
-    TestRepo, repo, set_temp_home_env, setup_home_snapshot_settings,
+    TestRepo, repo, set_temp_home_env, set_xdg_config_path, setup_home_snapshot_settings,
     setup_snapshot_settings_with_home, temp_home, wt_command,
 };
 use insta_cmd::assert_cmd_snapshot;
@@ -47,15 +47,12 @@ deps = "npm install"
 
 #[rstest]
 fn test_hook_show_no_hooks(repo: TestRepo, temp_home: TempDir) {
-    // Create user config without hooks
-    let global_config_dir = temp_home.path().join(".config").join("worktrunk");
-    fs::create_dir_all(&global_config_dir).unwrap();
-    fs::write(
-        global_config_dir.join("config.toml"),
+    // Create user config without hooks at the path `configure_wt_cmd`
+    // points WORKTRUNK_CONFIG_PATH at.
+    repo.write_test_config(
         r#"worktree-path = "../{{ repo }}.{{ branch }}"
 "#,
-    )
-    .unwrap();
+    );
 
     let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
     settings.bind(|| {
@@ -69,15 +66,13 @@ fn test_hook_show_no_hooks(repo: TestRepo, temp_home: TempDir) {
 }
 
 /// Helper to set up a repo with all hook types configured for filter tests
-fn setup_all_hook_types(repo: &TestRepo, temp_home: &TempDir) {
-    let global_config_dir = temp_home.path().join(".config").join("worktrunk");
-    fs::create_dir_all(&global_config_dir).unwrap();
-    fs::write(
-        global_config_dir.join("config.toml"),
+fn setup_all_hook_types(repo: &TestRepo) {
+    // Create user config without hooks at the path `configure_wt_cmd`
+    // points WORKTRUNK_CONFIG_PATH at.
+    repo.write_test_config(
         r#"worktree-path = "../{{ repo }}.{{ branch }}"
 "#,
-    )
-    .unwrap();
+    );
 
     repo.write_project_config(
         r#"pre-merge = [
@@ -103,7 +98,7 @@ notify = "echo removed"
 
 #[rstest]
 fn test_hook_show_filter_by_type(repo: TestRepo, temp_home: TempDir) {
-    setup_all_hook_types(&repo, &temp_home);
+    setup_all_hook_types(&repo);
 
     let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
     settings.bind(|| {
@@ -121,7 +116,7 @@ fn test_hook_show_filter_by_type(repo: TestRepo, temp_home: TempDir) {
 
 #[rstest]
 fn test_hook_show_filter_post_merge(repo: TestRepo, temp_home: TempDir) {
-    setup_all_hook_types(&repo, &temp_home);
+    setup_all_hook_types(&repo);
 
     let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
     settings.bind(|| {
@@ -139,7 +134,7 @@ fn test_hook_show_filter_post_merge(repo: TestRepo, temp_home: TempDir) {
 
 #[rstest]
 fn test_hook_show_filter_pre_remove(repo: TestRepo, temp_home: TempDir) {
-    setup_all_hook_types(&repo, &temp_home);
+    setup_all_hook_types(&repo);
 
     let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
     settings.bind(|| {
@@ -157,7 +152,7 @@ fn test_hook_show_filter_pre_remove(repo: TestRepo, temp_home: TempDir) {
 
 #[rstest]
 fn test_hook_show_filter_post_remove(repo: TestRepo, temp_home: TempDir) {
-    setup_all_hook_types(&repo, &temp_home);
+    setup_all_hook_types(&repo);
 
     let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
     settings.bind(|| {
@@ -308,15 +303,12 @@ fn test_hook_show_invalid_project_config(repo: TestRepo, temp_home: TempDir) {
 
 #[rstest]
 fn test_hook_show_project_config_no_hooks(repo: TestRepo, temp_home: TempDir) {
-    // Create user config without hooks
-    let global_config_dir = temp_home.path().join(".config").join("worktrunk");
-    fs::create_dir_all(&global_config_dir).unwrap();
-    fs::write(
-        global_config_dir.join("config.toml"),
+    // Create user config without hooks at the path `configure_wt_cmd`
+    // points WORKTRUNK_CONFIG_PATH at.
+    repo.write_test_config(
         r#"worktree-path = "../{{ repo }}.{{ branch }}"
 "#,
-    )
-    .unwrap();
+    );
 
     // Create project config without any hook sections
     repo.write_project_config(
@@ -364,11 +356,13 @@ fn test_hook_show_empty_command_lists(repo: TestRepo, temp_home: TempDir) {
     });
 }
 
+/// Outside a repository `wt hook show` fails, even with user hooks it could
+/// otherwise list.
 #[rstest]
 fn test_hook_show_outside_git_repo(temp_home: TempDir) {
     let temp_dir = worktrunk::testing::tempdir().unwrap();
 
-    // Create user config
+    // Create user config with a hook
     let global_config_dir = temp_home.path().join(".config").join("worktrunk");
     fs::create_dir_all(&global_config_dir).unwrap();
     fs::write(
@@ -393,6 +387,8 @@ lint = "pre-commit run"
         let mut cmd = wt_command();
         cmd.arg("hook").arg("show").current_dir(temp_dir.path());
         set_temp_home_env(&mut cmd, temp_home.path());
+        // Read the user config written above rather than the isolated default.
+        set_xdg_config_path(&mut cmd, temp_home.path());
 
         assert_cmd_snapshot!(cmd);
     });
@@ -401,15 +397,12 @@ lint = "pre-commit run"
 /// Test that syntax errors in templates are shown (not swallowed) with --expanded.
 #[rstest]
 fn test_hook_show_expanded_syntax_error(repo: TestRepo, temp_home: TempDir) {
-    // Create user config without hooks
-    let global_config_dir = temp_home.path().join(".config").join("worktrunk");
-    fs::create_dir_all(&global_config_dir).unwrap();
-    fs::write(
-        global_config_dir.join("config.toml"),
+    // Create user config without hooks at the path `configure_wt_cmd`
+    // points WORKTRUNK_CONFIG_PATH at.
+    repo.write_test_config(
         r#"worktree-path = "../{{ repo }}.{{ branch }}"
 "#,
-    )
-    .unwrap();
+    );
 
     // Create project config with broken template syntax (unclosed brace)
     repo.write_project_config(
@@ -439,15 +432,12 @@ broken = "echo {{ branch"
 /// will trigger an undefined variable error that shows both the error and raw template.
 #[rstest]
 fn test_hook_show_expanded_undefined_var(repo: TestRepo, temp_home: TempDir) {
-    // Create user config without hooks
-    let global_config_dir = temp_home.path().join(".config").join("worktrunk");
-    fs::create_dir_all(&global_config_dir).unwrap();
-    fs::write(
-        global_config_dir.join("config.toml"),
+    // Create user config without hooks at the path `configure_wt_cmd`
+    // points WORKTRUNK_CONFIG_PATH at.
+    repo.write_test_config(
         r#"worktree-path = "../{{ repo }}.{{ branch }}"
 "#,
-    )
-    .unwrap();
+    );
 
     // Create project config with `base` variable (only defined for pre-start hooks)
     // In pre-commit context, this will be undefined and should show error + template
@@ -685,15 +675,12 @@ varsy = "deploy --branch={{ branch }} --env={{ vars.env }}"
 /// Test that valid templates expand correctly with --expanded.
 #[rstest]
 fn test_hook_show_expanded_valid_template(repo: TestRepo, temp_home: TempDir) {
-    // Create user config without hooks
-    let global_config_dir = temp_home.path().join(".config").join("worktrunk");
-    fs::create_dir_all(&global_config_dir).unwrap();
-    fs::write(
-        global_config_dir.join("config.toml"),
+    // Create user config without hooks at the path `configure_wt_cmd`
+    // points WORKTRUNK_CONFIG_PATH at.
+    repo.write_test_config(
         r#"worktree-path = "../{{ repo }}.{{ branch }}"
 "#,
-    )
-    .unwrap();
+    );
 
     // Create project config with valid template using defined variables
     repo.write_project_config(

@@ -191,8 +191,6 @@ pub struct ProgressiveOutput {
     pub stages: Vec<OutputSnapshot>,
     /// Exit code of the command
     pub exit_code: i32,
-    /// Total execution time
-    pub total_duration: Duration,
     /// Cursor position (row, col) after all output drained — where the shell
     /// prompt would print
     pub final_cursor: (u16, u16),
@@ -212,14 +210,6 @@ impl ProgressiveOutput {
     /// Get the final visible text (convenience for final_snapshot().visible_text())
     pub fn final_output(&self) -> &str {
         self.final_snapshot().visible_text()
-    }
-
-    /// Get a snapshot at approximately the given timestamp
-    pub fn snapshot_at(&self, target: Duration) -> &OutputSnapshot {
-        self.stages
-            .iter()
-            .min_by_key(|s| s.timestamp.abs_diff(target))
-            .unwrap()
     }
 
     /// Get snapshots at regular intervals (useful for showing progression)
@@ -524,13 +514,11 @@ pub fn capture_progressive_output(
         .wait()
         .unwrap_or_else(|_| panic!("Failed to wait for 'wt {}' to exit", subcommand));
     let exit_code = exit_status.exit_code() as i32;
-    let total_duration = start_time.elapsed();
     let final_cursor = parser.screen().cursor_position();
 
     ProgressiveOutput {
         stages: snapshots,
         exit_code,
-        total_duration,
         final_cursor,
     }
 }
@@ -597,7 +585,6 @@ mod tests {
         let output = ProgressiveOutput {
             stages,
             exit_code: 0,
-            total_duration: Duration::from_millis(150),
             final_cursor: (0, 0),
         };
 
@@ -638,7 +625,6 @@ mod tests {
         let output = ProgressiveOutput {
             stages,
             exit_code: 0,
-            total_duration: Duration::from_millis(150),
             final_cursor: (0, 0),
         };
 

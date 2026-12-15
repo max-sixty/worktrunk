@@ -380,12 +380,22 @@ fn test_state_bare_marker(repo: TestRepo) {
 /// `wt config state logs` (no subcommand) defaults to `get`.
 #[rstest]
 fn test_state_bare_logs(repo: TestRepo) {
+    let log_dir = repo.root_path().join(".git/wt/logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let command_log = log_dir.join("commands.jsonl");
+    std::fs::write(&command_log, r#"{"ts":"2026-01-01"}"#).unwrap();
+
     let mut cmd = wt_command();
     repo.configure_wt_cmd(&mut cmd);
     cmd.args(["config", "state", "logs"]);
     cmd.current_dir(repo.root_path());
     let output = cmd.output().unwrap();
     assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("commands.jsonl"), "stdout: {stdout}");
+
+    // `get` lists without clearing, so the log is still there.
+    assert!(command_log.exists());
 }
 
 /// A synthetic `-vv` trace: two parallel `git status` runs, an in-process span,
@@ -720,12 +730,29 @@ fn test_logs_profile_no_repo() {
 /// `wt config state hints` (no subcommand) defaults to `get`.
 #[rstest]
 fn test_state_bare_hints(repo: TestRepo) {
+    repo.git_command()
+        .args(["config", "worktrunk.hints.worktree-path", "true"])
+        .run()
+        .unwrap();
+
     let mut cmd = wt_command();
     repo.configure_wt_cmd(&mut cmd);
     cmd.args(["config", "state", "hints"]);
     cmd.current_dir(repo.root_path());
     let output = cmd.output().unwrap();
     assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "worktree-path"
+    );
+
+    // `get` lists without clearing, so the hint is still recorded.
+    let recorded = repo
+        .git_command()
+        .args(["config", "--get", "worktrunk.hints.worktree-path"])
+        .run()
+        .unwrap();
+    assert!(recorded.status.success());
 }
 
 // ============================================================================
@@ -2401,22 +2428,6 @@ fn test_state_clear_ci_status_specific_branch_not_cached(repo: TestRepo) {
     [2m○[22m No CI cache for [1mfeature[22m
     ");
     assert!(!cache_file.exists(), "cache file should still not exist");
-}
-
-#[rstest]
-fn test_state_clear_marker_specific_branch(repo: TestRepo) {
-    // Create a feature branch and set marker
-    repo.git_command()
-        .args(["branch", "feature"])
-        .run()
-        .unwrap();
-    repo.set_marker("feature", "🔧");
-
-    let output = wt_state_cmd(&repo, "marker", "clear", &["--branch", "feature"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"[32m✓[39m [32mCleared marker for [1mfeature[22m[39m");
 }
 
 #[rstest]

@@ -36,15 +36,16 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
     WORKTRUNK_TEST_MOCK_CONFIG_DIR: "[TEST_MOCK_CONFIG]"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -52,6 +53,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
     XDG_CONFIG_HOME: "[TEST_CONFIG_HOME]"
@@ -252,9 +254,9 @@ exit_code: 0
     {
       "branch": "feature-merged",
       "head": {
-        "sha": "a5d5aefdd9141e87eb33f70dfaddba421d22d0bd",
-        "short_sha": "a5d5aef",
-        "subject": "Merge main into feature",
+        "sha": "9954256ea83e943bfa2e998dc7945c2614ddc00b",
+        "short_sha": "9954256",
+        "subject": "Feature commit",
         "committed_at": "2025-01-01T00:00:00Z"
       },
       "worktree": {
@@ -280,22 +282,22 @@ exit_code: 0
         }
       },
       "default_branch": {
-        "ahead": 2,
-        "behind": 0,
+        "ahead": 1,
+        "behind": 1,
         "diff": {
           "added": 0,
           "deleted": 0
         },
         "orphan": false,
         "integration": {
-          "reason": "no_added_changes"
+          "reason": "trees_match"
         },
         "merge_conflicts": false
       },
       "display": {
         "state": "integrated",
         "symbols": "⊂",
-        "statusline": "feature-merged  \u001b[2m⊂\u001b[22m  \u001b[32m↑2\u001b[0m"
+        "statusline": "feature-merged  \u001b[2m⊂\u001b[22m  \u001b[32m↑1\u001b[0m \u001b[2m\u001b[31m↓1\u001b[0m"
       }
     }
   ]
