@@ -834,13 +834,10 @@ pub fn scrub_git_path_vars(cmd: &mut Command) {
 /// variable's existing spelling, since Windows matches it case-insensitively
 /// (`Path`).
 pub fn prepend_path(cmd: &mut Command, dir: &Path) {
-    let is_path = |key: &std::ffi::OsStr| {
-        if cfg!(windows) {
-            key.eq_ignore_ascii_case("PATH")
-        } else {
-            key == "PATH"
-        }
-    };
+    #[cfg(windows)]
+    let is_path = |key: &std::ffi::OsStr| key.eq_ignore_ascii_case("PATH");
+    #[cfg(not(windows))]
+    let is_path = |key: &std::ffi::OsStr| key == "PATH";
     let (key, base) = match cmd.get_envs().find(|(key, _)| is_path(key)) {
         Some((key, value)) => (key.to_owned(), value.map(|v| v.to_owned())),
         None => std::env::vars_os()
