@@ -10,7 +10,8 @@
 //!   under `{{ branch | sanitize }}` (the first keeps the target)
 //! - Worktrees holding another worktree, and targets containing one (moving
 //!   either would carry that worktree along, see `held_worktrees`)
-//! - Main worktree special handling (can't use `git worktree move`)
+//! - Main worktree special handling (can't use `git worktree move`, and its
+//!   directory stays put, so no other worktree can take it)
 //!
 //! The algorithm uses explicit types to represent each stage of the pipeline:
 //!
@@ -438,9 +439,10 @@ impl<'a> RelocationExecutor<'a> {
     ) -> anyhow::Result<Self> {
         let temp_dir = repo.wt_dir().join("staging/relocate");
 
-        // Build map of current locations for cycle detection
+        // Build map of current locations for cycle detection. Relocating the
+        // main worktree leaves its directory in place, so it never frees up.
         let mut current_locations: HashMap<PathBuf, usize> = HashMap::new();
-        for (i, candidate) in validated.iter().enumerate() {
+        for (i, candidate) in validated.iter().enumerate().filter(|(_, c)| !c.is_main) {
             let canonical = candidate
                 .wt
                 .path
@@ -492,14 +494,19 @@ impl<'a> RelocationExecutor<'a> {
             let branch = candidate.branch();
 
             // SAFETY: Never clobber an existing worktree - that would corrupt git metadata
-            if let Some((_, occupant_branch)) = repo.worktree_at_path(expected_path)? {
-                let occupant_name = occupant_branch.as_deref().unwrap_or("(detached)");
-                let msg = cformat!(
-                    "Skipping <bold>{branch}</> (target is worktree for <bold>{occupant_name}</>)"
-                );
-                eprintln!("{}", warning_message(msg));
-                let hint = cformat!("Relocate or remove <underline>{occupant_name}</> first");
-                eprintln!("{}", hint_message(hint));
+            if let Some((occupant_path, occupant_branch)) = repo.worktree_at_path(expected_path)? {
+                if paths_match(&occupant_path, repo.repo_path()?) {
+                    let msg = cformat!("Skipping <bold>{branch}</> (target is main worktree)");
+                    eprintln!("{}", warning_message(msg));
+                } else {
+                    let occupant_name = occupant_branch.as_deref().unwrap_or("(detached)");
+                    let msg = cformat!(
+                        "Skipping <bold>{branch}</> (target is worktree for <bold>{occupant_name}</>)"
+                    );
+                    eprintln!("{}", warning_message(msg));
+                    let hint = cformat!("Relocate or remove <underline>{occupant_name}</> first");
+                    eprintln!("{}", hint_message(hint));
+                }
                 blocked.insert(i);
                 skipped_entries.push(SkippedEntry {
                     branch: branch.to_string(),
@@ -614,9 +621,7 @@ impl<'a> RelocationExecutor<'a> {
                         // move (or forms a cycle `break_cycle` resolves).
                     }
                     None => {
-                        // Something else holds the target: the main worktree's
-                        // directory, which stays put when main relocates, or a
-                        // path created after planning
+                        // A path created after planning holds the target
                         let branch = self.pending[i].branch();
                         let blocked_path = format_path_for_display(&self.pending[i].expected_path);
                         let msg = cformat!(
@@ -677,8 +682,7 @@ impl<'a> RelocationExecutor<'a> {
     /// Returns:
     /// - `Some(true)` if target doesn't exist
     /// - `Some(false)` if target is occupied by another pending worktree
-    /// - `None` if anything else occupies it, including a path whose tracked
-    ///   occupant has already moved
+    /// - `None` if anything else occupies it
     fn is_target_empty(&self, idx: usize) -> Option<bool> {
         let expected = &self.pending[idx].expected_path;
 
@@ -690,9 +694,8 @@ impl<'a> RelocationExecutor<'a> {
 
         // Check if it's a worktree we're tracking
         self.current_locations
-            .get(&canonical)
-            .filter(|occupant_idx| !self.moved.contains(occupant_idx))
-            .map(|_| false)
+            .contains_key(&canonical)
+            .then_some(false)
     }
 
     /// If `idx`'s target is occupied by a worktree we've already classified as

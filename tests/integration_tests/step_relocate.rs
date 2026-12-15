@@ -874,6 +874,28 @@ fn test_relocate_main_worktree(repo: TestRepo) {
     );
 }
 
+/// The template maps branch `repo` to the main worktree's directory, which
+/// stays put when main relocates, while main's branch `feat` targets the
+/// directory `repo` stands in. Neither can move: `repo` isn't parked in staging
+/// and then moved inside the main worktree.
+#[rstest]
+fn test_relocate_target_is_main_worktree(mut repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    repo.run_git(&["checkout", "-b", "feat"]);
+    let linked = repo.add_worktree_at_path("repo", &parent.join("feat"));
+    repo.write_test_config("worktree-path = \"{{ repo_path }}/../{{ branch }}\"\n");
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "feat", "repo"],
+        None
+    ));
+
+    assert_branch_at(&repo, repo.root_path(), "feat");
+    assert_branch_at(&repo, &linked, "repo");
+}
+
 /// Regression: a branch literally named `-foo` (creatable via `git
 /// update-ref refs/heads/-foo HEAD`) must round-trip through main worktree
 /// relocation without `git worktree add` parsing the ref as a flag.
@@ -1178,11 +1200,6 @@ fn test_relocate_multiple(repo: TestRepo) {
     }
 }
 
-/// Test that two worktrees targeting the same path doesn't panic
-///
-/// Before the fix, this would panic with "existing target must be a tracked worktree"
-/// because after the first worktree moved, the second would find an occupied target
-/// that wasn't in the tracking map.
 /// The default template maps `fix/ui` and `fix-ui` to one path. The first
 /// branch named keeps it, even after `old` vacates it, and the other is
 /// skipped rather than moved inside the first's directory.
