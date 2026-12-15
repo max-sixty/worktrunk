@@ -1,5 +1,5 @@
 ---
-source: tests/integration_tests/merge.rs
+source: tests/integration_tests/push.rs
 info:
   program: wt
   args:

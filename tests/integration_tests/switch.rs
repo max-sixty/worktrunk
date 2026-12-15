@@ -3666,25 +3666,7 @@ fn setup_mock_gh_for_pr(repo: &TestRepo, gh_response: &str) -> std::path::PathBu
 /// CLI).
 fn configure_mock_cli_env(cmd: &mut std::process::Command, mock_bin: &Path) {
     cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", mock_bin);
-
-    // Find the actual PATH var name (case-insensitive on Windows) to avoid
-    // creating a duplicate entry with different case.
-    let (path_var_name, current_path) = std::env::vars_os()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), Some(v)))
-        .unwrap_or(("PATH".to_string(), None));
-
-    let mut paths: Vec<std::path::PathBuf> = current_path
-        .as_deref()
-        .map(|p| std::env::split_paths(p).collect())
-        .unwrap_or_default();
-    paths.insert(0, mock_bin.to_path_buf());
-    let new_path = std::env::join_paths(&paths)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-
-    cmd.env(path_var_name, new_path);
+    crate::common::prepend_path(cmd, mock_bin);
 }
 
 #[rstest]

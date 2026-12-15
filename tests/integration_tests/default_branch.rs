@@ -1,4 +1,6 @@
-use crate::common::{BareRepoTest, TestRepo, TestRepoBase, repo, repo_with_remote};
+use crate::common::{
+    BareRepoTest, TestRepo, TestRepoBase, repo, repo_with_remote, setup_push_tracking,
+};
 use rstest::rstest;
 use std::fs;
 use worktrunk::git::{GitRemoteUrl, Repository};
@@ -457,21 +459,6 @@ fn setup_insteadof(repo: &TestRepo, remote: &str, custom_url: &str, real_prefix:
         "config",
         &format!("url.{real_prefix}.insteadOf"),
         custom_prefix,
-    ]);
-}
-
-/// Set up push tracking so `branch.push_remote_url()` resolves a push destination.
-fn setup_push_tracking(repo: &TestRepo, branch: &str, remote: &str) {
-    repo.run_git(&["config", &format!("branch.{branch}.remote"), remote]);
-    repo.run_git(&[
-        "config",
-        &format!("branch.{branch}.merge"),
-        &format!("refs/heads/{branch}"),
-    ]);
-    repo.run_git(&[
-        "update-ref",
-        &format!("refs/remotes/{remote}/{branch}"),
-        branch,
     ]);
 }
 

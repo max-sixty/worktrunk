@@ -183,10 +183,12 @@ fn test_list_previous_worktree_gutter(mut repo: TestRepo) {
     let feature_path = repo.add_worktree("feature");
 
     let switch = |branch: &str, cwd: &std::path::Path| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.args(["switch", branch]).current_dir(cwd);
-        let output = cmd.output().unwrap();
+        let output = repo
+            .wt_command()
+            .args(["switch", branch])
+            .current_dir(cwd)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "wt switch {branch} failed:\n{}",
@@ -1509,13 +1511,8 @@ fn test_list_with_upstream_tracking(mut repo: TestRepo) {
 
     // Run list --branches --full to show all columns including Remote
     assert_cmd_snapshot!("with_upstream_tracking", {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        repo.configure_mock_commands(&mut cmd);
-        cmd.arg("list")
-            .arg("--branches")
-            .arg("--full")
-            .current_dir(repo.root_path());
+        let mut cmd = repo.wt_command();
+        cmd.args(["list", "--branches", "--full"]);
         cmd
     });
 }

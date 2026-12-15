@@ -577,7 +577,7 @@ fn test_prune_removals_keep_packed_branch_ages(repo: TestRepo, #[case] scan_fail
     let git_wrapper_dir = repo.home_path().join("git-wrapper");
     std::fs::create_dir_all(&git_wrapper_dir).unwrap();
     write_deletion_ordering_git_wrapper(&git_wrapper_dir, &which::which("git").unwrap());
-    prepend_path(&mut cmd, &git_wrapper_dir);
+    crate::common::prepend_path(&mut cmd, &git_wrapper_dir);
     let barrier_dir = repo.home_path().join("barrier");
     std::fs::create_dir_all(&barrier_dir).unwrap();
     cmd.env("WT_TEST_BARRIER_DIR", &barrier_dir);
@@ -1956,7 +1956,7 @@ fn test_prune_fallback_config_race_canary(mut repo: TestRepo) {
         let git_wrapper_dir = repo.home_path().join("git-wrapper");
         std::fs::create_dir_all(&git_wrapper_dir).unwrap();
         write_delaying_git_wrapper(&git_wrapper_dir, &which::which("git").unwrap());
-        prepend_path(&mut cmd, &git_wrapper_dir);
+        crate::common::prepend_path(&mut cmd, &git_wrapper_dir);
         cmd.env("WT_PRUNE_DELAY_BRANCH", &blocked);
         cmd.env("WT_PRUNE_BRANCH_DELETE_STARTED", &branch_delete_marker);
     }
@@ -2078,7 +2078,7 @@ fn test_prune_unregisters_stale_entry_when_branch_delete_races(mut repo: TestRep
     let git_wrapper_dir = repo.home_path().join("git-wrapper");
     std::fs::create_dir_all(&git_wrapper_dir).unwrap();
     write_failing_branch_delete_wrapper(&git_wrapper_dir, &which::which("git").unwrap());
-    prepend_path(&mut cmd, &git_wrapper_dir);
+    crate::common::prepend_path(&mut cmd, &git_wrapper_dir);
     cmd.env("WT_TEST_FAIL_DELETE_BRANCH", "stale-raced");
     let raced_sha = repo.git_output(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "raced"]);
     cmd.env(
@@ -2355,7 +2355,7 @@ fn test_prune_stages_concurrently_without_packed_ref_contention(
     let git_wrapper_dir = repo.home_path().join("git-wrapper");
     std::fs::create_dir_all(&git_wrapper_dir).unwrap();
     write_barrier_git_wrapper(&git_wrapper_dir, &which::which("git").unwrap());
-    prepend_path(&mut cmd, &git_wrapper_dir);
+    crate::common::prepend_path(&mut cmd, &git_wrapper_dir);
     let barrier_dir = repo.home_path().join("barrier");
     std::fs::create_dir_all(&barrier_dir).unwrap();
     cmd.env("WT_TEST_BARRIER_DIR", &barrier_dir);
@@ -2619,7 +2619,7 @@ esac
         ),
     );
     let mut cmd = repo.wt_command();
-    prepend_path(&mut cmd, &wrapper);
+    crate::common::prepend_path(&mut cmd, &wrapper);
     cmd.args(["-vv", "step", "prune", "--yes", "--min-age=0s"])
         .env("RAYON_NUM_THREADS", "2")
         .env("RUST_LOG", "worktrunk::wt_trace=debug");
@@ -2794,7 +2794,7 @@ elif branch == 'a':
         &format!("if has_delete b; then exec python3 {worker} b delete {barriers_arg}; fi"),
     );
     let mut cmd = repo.wt_command();
-    prepend_path(&mut cmd, &wrapper);
+    crate::common::prepend_path(&mut cmd, &wrapper);
     cmd.args(["-vv", "step", "prune", "--yes", "--min-age=0s"])
         .env("RAYON_NUM_THREADS", "2")
         .env(
@@ -2922,7 +2922,7 @@ fi
         SerializedDeleteFailure::ClassificationError => "classification-error",
     };
     let mut cmd = repo.wt_command();
-    prepend_path(&mut cmd, &wrapper);
+    crate::common::prepend_path(&mut cmd, &wrapper);
     let mut child = cmd
         .env("RAYON_NUM_THREADS", "8")
         .env("RUST_LOG", "worktrunk::git::ref_deletion=debug")
@@ -3072,7 +3072,7 @@ fi
 "#,
     );
     let mut cmd = repo.wt_command();
-    prepend_path(&mut cmd, &wrapper);
+    crate::common::prepend_path(&mut cmd, &wrapper);
     let child = cmd
         .current_dir(&original)
         .env("WORKTRUNK_TEST_CURRENT_BARRIERS", &barriers)
@@ -3153,7 +3153,7 @@ fn test_prune_removal_failure_aborts_remaining_queue(repo: TestRepo) {
     let git_wrapper_dir = repo.home_path().join("git-wrapper");
     std::fs::create_dir_all(&git_wrapper_dir).unwrap();
     write_failing_branch_delete_wrapper(&git_wrapper_dir, &which::which("git").unwrap());
-    prepend_path(&mut cmd, &git_wrapper_dir);
+    crate::common::prepend_path(&mut cmd, &git_wrapper_dir);
     cmd.env("WT_TEST_FAIL_DELETE_BRANCH", "abort-a");
 
     let output = cmd
@@ -3331,22 +3331,6 @@ if [ "$1 $2" = "fsmonitor--daemon stop" ]; then
 fi
 "#,
     );
-}
-
-#[cfg(unix)]
-fn prepend_path(cmd: &mut std::process::Command, dir: &std::path::Path) {
-    let (path_var_name, current_path) = std::env::vars_os()
-        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
-        .map(|(key, value)| (key, Some(value)))
-        .unwrap_or_else(|| ("PATH".into(), None));
-    let mut paths: Vec<std::path::PathBuf> = current_path
-        .as_deref()
-        .map(std::env::split_paths)
-        .into_iter()
-        .flatten()
-        .collect();
-    paths.insert(0, dir.to_path_buf());
-    cmd.env(path_var_name, std::env::join_paths(paths).unwrap());
 }
 
 #[cfg(unix)]

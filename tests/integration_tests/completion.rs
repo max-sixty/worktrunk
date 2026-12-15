@@ -1,7 +1,7 @@
 use crate::common::{
     TestRepo,
     mock_commands::{MockConfig, MockResponse},
-    repo, wt_command, wt_completion_command,
+    prepend_path, repo, wt_command, wt_completion_command,
 };
 use insta::Settings;
 use rstest::rstest;
@@ -2316,22 +2316,6 @@ pre = ["npm install", "wt switch {{ args }}"]
     );
 }
 
-/// Prepend a directory to PATH on a Command.
-fn prepend_path(cmd: &mut std::process::Command, dir: &std::path::Path) {
-    let (path_var, current) = std::env::vars_os()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), Some(v)))
-        .unwrap_or(("PATH".to_string(), None));
-
-    let mut paths: Vec<std::path::PathBuf> = current
-        .as_deref()
-        .map(|p| std::env::split_paths(p).collect())
-        .unwrap_or_default();
-    paths.insert(0, dir.to_path_buf());
-    let new_path = std::env::join_paths(&paths).unwrap();
-    cmd.env(path_var, new_path);
-}
-
 /// External `wt-*` binaries on PATH appear as subcommand completion candidates.
 #[rstest]
 fn test_complete_custom_subcommand_listed(repo: TestRepo) {
@@ -2548,7 +2532,7 @@ printf -- '--external-flag\n'
 ///
 /// Driven through a real bash so the whole chain is exercised: init output →
 /// loader function → eval → clap's completer must exist afterwards.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "shell-integration-tests"))]
 #[rstest]
 #[case("wot", "_clap_complete_wot")]
 // A `-` is not valid in a clap-escaped function name, so the documented
@@ -2569,11 +2553,10 @@ declare -F {clap_fn} >/dev/null && echo DEFINED || echo MISSING
 "#
     );
 
-    let output = std::process::Command::new("bash")
-        .arg("-c")
-        .arg(&script)
-        .output()
-        .unwrap();
+    let mut cmd = crate::common::command_with_wt_env("bash");
+    let home = crate::common::test_tempdir();
+    crate::common::set_temp_home_env(&mut cmd, home.path());
+    let output = cmd.arg("-c").arg(&script).output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert!(
@@ -2687,21 +2670,10 @@ fn test_completion_registration_falls_back_when_binary_name_is_invalid() {
     let link = dir.path().join("wt+odd");
     std::os::unix::fs::symlink(crate::common::wt_bin(), &link).unwrap();
 
-    // Borrow the isolated environment `wt_command` sets up — only the program
-    // itself differs, and `Command` can't have its program swapped.
-    let template = wt_command();
-    let mut cmd = std::process::Command::new(&link);
-    for (key, value) in template.get_envs() {
-        match value {
-            Some(value) => cmd.env(key, value),
-            None => cmd.env_remove(key),
-        };
-    }
-    if let Some(cwd) = template.get_current_dir() {
-        cmd.current_dir(cwd);
-    }
-
-    let output = cmd.env("COMPLETE", "bash").output().unwrap();
+    let output = crate::common::command_with_wt_env(&link)
+        .env("COMPLETE", "bash")
+        .output()
+        .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert!(

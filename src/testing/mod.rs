@@ -827,6 +827,41 @@ pub fn scrub_git_path_vars(cmd: &mut Command) {
     }
 }
 
+/// Put `dir` first on `cmd`'s `PATH`.
+///
+/// Prepends to the `PATH` already set on `cmd`, so calls stack and a narrowed
+/// `PATH` stays narrowed; otherwise to this process's `PATH`. Keeps the
+/// variable's existing spelling, since Windows matches it case-insensitively
+/// (`Path`).
+pub fn prepend_path(cmd: &mut Command, dir: &Path) {
+    let is_path = |key: &std::ffi::OsStr| {
+        if cfg!(windows) {
+            key.eq_ignore_ascii_case("PATH")
+        } else {
+            key == "PATH"
+        }
+    };
+    let (key, base) = match cmd.get_envs().find(|(key, _)| is_path(key)) {
+        Some((key, value)) => (key.to_owned(), value.map(|v| v.to_owned())),
+        None => std::env::vars_os()
+            .find(|(key, _)| is_path(key))
+            .map(|(key, value)| (key, Some(value)))
+            .unwrap_or_else(|| ("PATH".into(), None)),
+    };
+    cmd.env(key, path_with_first(dir, base.as_deref()));
+}
+
+/// `base` as a `PATH` value with `dir` first. Empty entries in `base` are
+/// dropped: Unix reads them as the current directory.
+pub fn path_with_first(dir: &Path, base: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    let rest = base
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|entry| !entry.as_os_str().is_empty());
+    std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest))
+        .expect("test PATH entries contain no separator")
+}
+
 /// Root for every temp directory the test fixtures create: one subdirectory of
 /// the system temp dir rather than hundreds of siblings directly inside it.
 ///
@@ -952,7 +987,14 @@ fn isolated_test_cwd() -> &'static Path {
 ///   `cmd.current_dir(...)`; `repo.wt_command()` does so automatically.
 #[must_use]
 pub fn wt_command() -> Command {
-    let mut cmd = Command::new(wt_bin());
+    command_with_wt_env(wt_bin())
+}
+
+/// `program` with the environment and cwd [`wt_command`] gives `wt` — for a
+/// shell that drives `wt`, or `wt` reached under another name.
+#[must_use]
+pub fn command_with_wt_env(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
     configure_cli_command(&mut cmd);
     cmd.current_dir(isolated_test_cwd());
     cmd
@@ -3111,23 +3153,8 @@ impl TestRepo {
             // Tell the mock playback where to find config files directly, avoiding PATH search
             cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", mock_bin);
 
-            // On Windows, env vars are case-insensitive but Rust stores them
-            // case-sensitively. Find the actual PATH variable name to avoid
-            // creating a duplicate with different case.
-            let (path_var_name, current_path) = std::env::vars_os()
-                .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-                .map(|(k, v)| (k.to_string_lossy().into_owned(), Some(v)))
-                .unwrap_or(("PATH".to_string(), None));
-
-            let mut paths: Vec<PathBuf> = current_path
-                .as_deref()
-                .map(|p| std::env::split_paths(p).collect())
-                .unwrap_or_default();
-
             // Prepend mock bin to PATH so our mocks are found first
-            paths.insert(0, mock_bin.clone());
-            let new_path = std::env::join_paths(&paths).unwrap();
-            cmd.env(&path_var_name, new_path);
+            prepend_path(cmd, mock_bin);
         }
 
         // AI CLI detection. `setup_mock_clis_on_path()` drops the
@@ -3593,6 +3620,46 @@ pub fn wait_for(description: &str, mut check: impl FnMut() -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn path_entries(cmd: &Command) -> Vec<PathBuf> {
+        let (_, value) = cmd
+            .get_envs()
+            .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+            .expect("PATH set");
+        std::env::split_paths(value.expect("PATH not removed")).collect()
+    }
+
+    /// A second prepend keeps the first and a PATH already set on the command,
+    /// rather than rebuilding from this process's PATH.
+    #[test]
+    fn test_prepend_path_stacks_on_the_commands_path() {
+        let base = std::env::join_paths([Path::new("/base")]).unwrap();
+        let mut cmd = Command::new("true");
+        cmd.env("PATH", &base);
+        prepend_path(&mut cmd, Path::new("/first"));
+        prepend_path(&mut cmd, Path::new("/second"));
+        assert_eq!(
+            path_entries(&cmd),
+            [
+                PathBuf::from("/second"),
+                PathBuf::from("/first"),
+                PathBuf::from("/base"),
+            ]
+        );
+    }
+
+    /// Empty entries would put the cwd on PATH; an unset PATH yields `dir`.
+    #[test]
+    fn test_path_with_first_drops_empty_entries() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let base = std::ffi::OsString::from(format!("{sep}/base{sep}"));
+        let joined = path_with_first(Path::new("/dir"), Some(&base));
+        assert_eq!(
+            std::env::split_paths(&joined).collect::<Vec<_>>(),
+            [PathBuf::from("/dir"), PathBuf::from("/base")]
+        );
+        assert_eq!(path_with_first(Path::new("/dir"), None), "/dir");
+    }
 
     /// A harness-built `git` reaches local paths and nothing else, so no test
     /// can make an unbounded connect to whatever host a fixture URL names

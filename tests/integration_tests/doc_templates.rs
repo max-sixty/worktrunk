@@ -481,17 +481,9 @@ fn test_doc_example_database_set_vars_step_runs(repo: TestRepo) {
     user_config.insert("aliases".into(), aliases.into());
     repo.write_test_config(&toml::to_string(&user_config).unwrap());
 
-    let path = format!(
-        "{}:{}",
-        crate::common::wt_bin().parent().unwrap().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let output = repo
-        .wt_command()
-        .args(["step", "set-vars"])
-        .env("PATH", path)
-        .output()
-        .unwrap();
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, crate::common::wt_bin().parent().unwrap());
+    let output = cmd.args(["step", "set-vars"]).output().unwrap();
     assert!(
         output.status.success(),
         "set-vars step from the docs failed: {}",

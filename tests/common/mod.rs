@@ -300,6 +300,26 @@ pub fn temp_home() -> TempDir {
     test_tempdir()
 }
 
+/// Set up push tracking so `branch.push_remote_url()` resolves a push
+/// destination.
+///
+/// `%(push:remotename)` reads the `branch.<name>.{remote,merge}` config. The
+/// remote-tracking ref that fetch/push would normally create is set up
+/// alongside it, so the fixture matches a real clone.
+pub fn setup_push_tracking(repo: &TestRepo, branch: &str, remote: &str) {
+    repo.run_git(&["config", &format!("branch.{branch}.remote"), remote]);
+    repo.run_git(&[
+        "config",
+        &format!("branch.{branch}.merge"),
+        &format!("refs/heads/{branch}"),
+    ]);
+    repo.run_git(&[
+        "update-ref",
+        &format!("refs/remotes/{remote}/{branch}"),
+        branch,
+    ]);
+}
+
 /// Canonicalize a `temp_home` for use as a base when building paths that
 /// production code will compare against the exported HOME.
 ///

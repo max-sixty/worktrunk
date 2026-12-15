@@ -542,7 +542,6 @@ approved-commands = [
 
 #[rstest]
 fn test_pre_start_inherits_stdin(repo: TestRepo) {
-    use crate::common::wt_command;
     use std::io::Write;
     use std::process::Stdio;
 
@@ -563,11 +562,8 @@ approved-commands = ["cat > captured.txt"]
     // Create worktree, piping a sentinel to wt's stdin. The pre-start hook
     // inherits that stdin, so `cat` captures the sentinel verbatim.
     let temp_home = worktrunk::testing::tempdir().unwrap();
-    let mut cmd = wt_command();
+    let mut cmd = repo.wt_command();
     cmd.args(["switch", "--create", "feature-stdin"])
-        .current_dir(repo.root_path())
-        .env("WORKTRUNK_CONFIG_PATH", repo.test_config_path())
-        .env("WORKTRUNK_APPROVALS_PATH", repo.test_approvals_path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -610,7 +606,6 @@ approved-commands = ["cat > captured.txt"]
 #[rstest]
 #[cfg(unix)]
 fn test_post_start_script_reads_template_args(repo: TestRepo) {
-    use crate::common::wt_command;
     use std::os::unix::fs::PermissionsExt;
 
     // Create a scripts directory and a Python script that reads its context
@@ -659,11 +654,8 @@ approved-commands = ["{command}"]
 
     // Create worktree
     let temp_home = worktrunk::testing::tempdir().unwrap();
-    let mut cmd = wt_command();
-    cmd.args(["switch", "--create", "feature-script"])
-        .current_dir(repo.root_path())
-        .env("WORKTRUNK_CONFIG_PATH", repo.test_config_path())
-        .env("WORKTRUNK_APPROVALS_PATH", repo.test_approvals_path());
+    let mut cmd = repo.wt_command();
+    cmd.args(["switch", "--create", "feature-script"]);
     set_temp_home_env(&mut cmd, temp_home.path());
     let output = cmd.output().expect("failed to run wt switch");
 
@@ -708,8 +700,6 @@ approved-commands = ["{command}"]
 
 #[rstest]
 fn test_post_start_detached_hook_gets_no_stdin(repo: TestRepo) {
-    use crate::common::wt_command;
-
     // A detached hook has no terminal to inherit and receives no piped payload,
     // so a command that reads stdin sees EOF straight away. The `&& echo` marks
     // completion, since the captured file itself is expected to stay empty.
@@ -727,11 +717,8 @@ approved-commands = ["{command}"]
 
     // Create worktree
     let temp_home = worktrunk::testing::tempdir().unwrap();
-    let mut cmd = wt_command();
-    cmd.args(["switch", "--create", "bg-stdin"])
-        .current_dir(repo.root_path())
-        .env("WORKTRUNK_CONFIG_PATH", repo.test_config_path())
-        .env("WORKTRUNK_APPROVALS_PATH", repo.test_approvals_path());
+    let mut cmd = repo.wt_command();
+    cmd.args(["switch", "--create", "bg-stdin"]);
     set_temp_home_env(&mut cmd, temp_home.path());
     let output = cmd.output().expect("failed to run wt switch");
 
