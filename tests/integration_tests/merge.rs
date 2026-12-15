@@ -5291,13 +5291,14 @@ fn test_step_squash_reports_how_to_reattach_head(repo_with_multi_commit_feature:
     let feature_wt = &repo.worktrees["feature"];
     let feature_dir = feature_wt.to_str().unwrap();
 
-    // The hook seals the worktree's git directory before rejecting the commit,
-    // so the reattach that follows can't write HEAD either.
+    // The hook leaves a stale HEAD.lock in the worktree's git directory before
+    // rejecting the commit, so the reattach that follows can't write HEAD
+    // either, whatever the user's privileges.
     let hook = repo.root_path().join(".git/hooks/pre-commit");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
     fs::write(
         &hook,
-        "#!/bin/sh\nchmod a-w \"$(git rev-parse --absolute-git-dir)\"\nexit 1\n",
+        "#!/bin/sh\ntouch \"$(git rev-parse --absolute-git-dir)/HEAD.lock\"\nexit 1\n",
     )
     .unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
@@ -5315,8 +5316,7 @@ fn test_step_squash_reports_how_to_reattach_head(repo_with_multi_commit_feature:
 
     let git_dir =
         PathBuf::from(repo.git_output(&["-C", feature_dir, "rev-parse", "--absolute-git-dir"]));
-    let sealed = fs::write(git_dir.join("write-probe"), "x").is_err();
-    fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(git_dir.join("HEAD.lock")).unwrap();
     repo.run_git(&[
         "-C",
         feature_dir,
@@ -5324,12 +5324,6 @@ fn test_step_squash_reports_how_to_reattach_head(repo_with_multi_commit_feature:
         "HEAD",
         "refs/heads/feature",
     ]);
-    if !sealed {
-        // Running with privileges that ignore the read-only directory, so the
-        // reattach succeeded and there is no message to assert.
-        return;
-    }
-
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !output.status.success() && stderr.contains("git symbolic-ref HEAD refs/heads/feature"),

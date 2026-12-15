@@ -734,31 +734,16 @@ fn test_uninstall_shell_fish_legacy_conf_d_cleanup(repo: TestRepo, temp_home: Te
 
 /// Test that the legacy cleanup warns (but does not fail) when removal errors.
 ///
-/// Makes the legacy conf.d directory read-only so `fs::remove_file` returns
-/// EACCES. The install still succeeds via the new `functions/` location and
-/// surfaces a warning naming the legacy file.
+/// Puts a directory at the legacy conf.d path so `fs::remove_file` fails. The
+/// install still succeeds via the new `functions/` location and surfaces a
+/// warning naming the legacy file.
 #[rstest]
 #[cfg(unix)]
 fn test_configure_shell_fish_legacy_remove_failure_warns(repo: TestRepo, temp_home: TempDir) {
-    use std::fs::Permissions;
-    use std::os::unix::fs::PermissionsExt;
-
-    let conf_d = temp_home.path().join(".config/fish/conf.d");
-    fs::create_dir_all(&conf_d).unwrap();
-    let legacy_file = conf_d.join("wt.fish");
-    fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
-
-    // Read-only parent dir → remove of contained file fails with EACCES.
-    fs::set_permissions(&conf_d, Permissions::from_mode(0o555)).unwrap();
-
-    // Skip when running as root — permissions don't restrict.
-    let probe = conf_d.join("__probe");
-    if fs::write(&probe, "").is_ok() {
-        let _ = fs::remove_file(&probe);
-        fs::set_permissions(&conf_d, Permissions::from_mode(0o755)).unwrap();
-        eprintln!("Skipping - running with elevated privileges");
-        return;
-    }
+    // A directory at the legacy path still exists, but removing it as a file
+    // fails, without relying on permission bits, which root ignores.
+    let legacy_path = temp_home.path().join(".config/fish/conf.d/wt.fish");
+    fs::create_dir_all(&legacy_path).unwrap();
 
     let mut cmd = wt_command();
     repo.configure_wt_cmd(&mut cmd);
@@ -772,9 +757,6 @@ fn test_configure_shell_fish_legacy_remove_failure_warns(repo: TestRepo, temp_ho
         .current_dir(repo.root_path());
 
     let output = cmd.output().unwrap();
-
-    // Restore permissions so TempDir cleanup succeeds even if assertions fail.
-    fs::set_permissions(&conf_d, Permissions::from_mode(0o755)).unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(

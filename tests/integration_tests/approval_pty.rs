@@ -217,52 +217,25 @@ fn test_approval_prompt_multiple_commands(repo: TestRepo) {
     });
 }
 
-/// TODO: Find a way to test permission errors without skipping when running as root.
-/// See test_permission_error_prevents_save in approval_save.rs for details.
+/// An approval that can't be saved warns and still runs the command.
 #[rstest]
-fn test_approval_prompt_permission_error(repo: TestRepo) {
+fn test_approval_prompt_save_error(repo: TestRepo) {
     // Remove origin so worktrunk uses directory name as project identifier
     repo.run_git(&["remote", "remove", "origin"]);
 
     repo.write_project_config(r#"pre-start = "echo 'test command'""#);
     repo.commit("Add config");
 
-    // Configure shell integration before making the approvals directory read-only
     repo.configure_shell_integration();
 
-    // Create a subdirectory for approvals so we can make it read-only
-    // without affecting the temp dir root (which holds .zshrc, git config, etc.)
-    let approvals_dir = repo.home_path().join("readonly-approvals");
-    let approvals_path = approvals_dir.join("approvals.toml");
-    #[cfg(unix)]
-    {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
-
-        fs::create_dir_all(&approvals_dir).unwrap();
-
-        // Make the directory read-only (prevents creating approvals.toml or lock file)
-        let mut perms = fs::metadata(&approvals_dir).unwrap().permissions();
-        perms.set_mode(0o555); // Read + execute only
-        fs::set_permissions(&approvals_dir, perms).unwrap();
-
-        // Test if permissions actually restrict us (skip if running as root)
-        let test_file = approvals_dir.join("test_write");
-        if fs::write(&test_file, "test").is_ok() {
-            // Running as root - restore permissions and skip test
-            let _ = fs::remove_file(&test_file);
-            let mut perms = fs::metadata(&approvals_dir).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&approvals_dir, perms).unwrap();
-            eprintln!("Skipping permission test - running with elevated privileges");
-            return;
-        }
-    }
+    // A regular file where the approvals directory would go: creating the
+    // directory fails without relying on permission bits, which root ignores.
+    let blocker = repo.home_path().join("approvals-blocker");
+    std::fs::write(&blocker, "").unwrap();
     let mut env_vars = test_env_vars_with_shell(&repo);
-    // Override the approvals path to point to the read-only directory
     env_vars.push((
         "WORKTRUNK_APPROVALS_PATH".to_string(),
-        approvals_path.display().to_string(),
+        blocker.join("approvals.toml").display().to_string(),
     ));
     let (output, exit_code) = exec_wt_in_pty(
         &repo,
@@ -277,7 +250,7 @@ fn test_approval_prompt_permission_error(repo: TestRepo) {
     );
     assert!(
         output.contains("Failed to save command approval"),
-        "Should show permission error warning"
+        "Should show save error warning"
     );
     assert!(
         output.contains("Approval will be requested again next time"),
@@ -288,7 +261,7 @@ fn test_approval_prompt_permission_error(repo: TestRepo) {
         "Command should still execute despite save failure"
     );
     approval_pty_settings(&repo).bind(|| {
-        assert_snapshot!("approval_prompt_permission_error", &output);
+        assert_snapshot!("approval_prompt_save_error", &output);
     });
 }
 
