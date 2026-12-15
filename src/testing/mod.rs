@@ -1249,6 +1249,13 @@ pub fn set_temp_home_env(cmd: &mut Command, home: &Path) {
         // Copilot CLI resolves its config root from COPILOT_HOME, falling back
         // to `$HOME/.copilot` — which the temp home already pins.
         "COPILOT_HOME",
+        // Nushell's `$nu.data-dir` follows XDG_DATA_HOME, falling back to the
+        // platform data dir under `$HOME` (`.local/share` on Linux,
+        // `Library/Application Support` on macOS) — which the temp home
+        // already pins. An ambient
+        // value would send `wt config shell install` to the developer's real
+        // `vendor/autoload/wt.nu`.
+        "XDG_DATA_HOME",
     ] {
         cmd.env_remove(var);
     }

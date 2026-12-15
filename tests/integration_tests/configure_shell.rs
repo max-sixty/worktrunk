@@ -3466,8 +3466,6 @@ fn test_nushell_install_reclaims_only_the_command_name(repo: TestRepo, temp_home
 #[cfg(all(unix, feature = "shell-integration-tests"))]
 #[rstest]
 fn test_nushell_install_target_is_a_vendor_autoload_dir(repo: TestRepo, temp_home: TempDir) {
-    let home = canonical_temp_home(&temp_home);
-
     let mut cmd = wt_command();
     repo.configure_wt_cmd(&mut cmd);
     set_temp_home_env(&mut cmd, temp_home.path());
@@ -3481,16 +3479,16 @@ fn test_nushell_install_target_is_a_vendor_autoload_dir(repo: TestRepo, temp_hom
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // Ask the same `nu` (HOME isolated to temp_home) where it autoloads vendor
-    // files, then confirm worktrunk's wrapper landed in one of those dirs.
-    let listing = std::process::Command::new("nu")
+    // Ask `nu`, in the same isolated environment wt ran in, where it autoloads
+    // vendor files, then confirm worktrunk's wrapper landed in one of those dirs.
+    let mut query = std::process::Command::new("nu");
+    set_temp_home_env(&mut query, temp_home.path());
+    let listing = query
         .args([
             "--no-config-file",
             "-c",
             "$nu.vendor-autoload-dirs | str join (char newline)",
         ])
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
         .output()
         .expect("nu must be on PATH (installed by .github/actions/test-setup)");
     assert!(
