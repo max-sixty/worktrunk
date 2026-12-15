@@ -1,38 +1,27 @@
 //! Worktree relocation logic for `wt step relocate`.
 //!
-//! This module implements the algorithm for moving worktrees to their expected
-//! paths based on the `worktree-path` template. It handles:
-//!
-//! - Simple relocations (target is empty)
-//! - Swap/cycle scenarios (worktrees occupy each other's targets)
-//! - Blocked targets (non-worktree paths, with optional `--clobber`)
-//! - Branches the template maps to one path, such as `fix/ui` and `fix-ui`
-//!   under `{{ branch | sanitize }}` (the first keeps the target)
-//! - Worktrees holding another worktree, and targets containing one (moving
-//!   either would carry that worktree along, see `held_worktrees`)
-//! - Main worktree special handling (can't use `git worktree move`, and its
-//!   directory stays put, so no other worktree can take it)
-//!
-//! The algorithm uses explicit types to represent each stage of the pipeline:
+//! This module moves worktrees to the paths the `worktree-path` template
+//! gives them:
 //!
 //! ```text
 //! gather_candidates() → Vec<RelocationCandidate>
 //!         ↓
 //! validate_candidates() → Vec<ValidatedCandidate>
 //!         ↓
-//! RelocationExecutor::new() → executor with dependency graph
+//! RelocationExecutor::new() → which candidates move; skips the rest
 //!         ↓
-//! executor.execute() → performs moves in topological order
+//! executor.execute() → moves them, breaking cycles through staging
 //! ```
+//!
+//! `RelocationExecutor` describes when a target counts as free.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use color_print::cformat;
 use worktrunk::config::UserConfig;
 use worktrunk::git::{ErrorExt, Repository, WorktreeInfo, format_unresolved_conflicts};
-use worktrunk::path::{format_path_for_display, paths_match};
+use worktrunk::path::{canonicalize_with_parents, format_path_for_display, paths_match};
 use worktrunk::styling::{
     eprintln, format_with_gutter, hint_message, info_message, println, progress_message,
     success_message, warning_message,
@@ -83,13 +72,6 @@ impl ValidatedCandidate {
     }
 }
 
-/// Tracks a worktree temporarily moved to break a cycle.
-struct TempRelocation {
-    index: usize,
-    temp_path: PathBuf,
-    original_path: PathBuf,
-}
-
 /// Where the user's shell stands: its cwd and the pending worktree holding it.
 #[derive(Clone, Copy)]
 struct ShellPosition<'a> {
@@ -114,7 +96,19 @@ pub struct SkippedEntry {
     pub reason: &'static str,
 }
 
-/// Executes relocations in dependency order, handling cycles via temp moves.
+/// Moves validated candidates to their targets.
+///
+/// `new` settles which candidates move before anything does. A candidate
+/// moves only if its target is free once every moving linked worktree has left
+/// its directory; the main worktree's directory never empties, since relocating
+/// main checks its branch out elsewhere. Skipping one candidate keeps its
+/// directory occupied, which can block another, so the check repeats until a
+/// pass skips nothing. `execute` then moves each candidate that no pending
+/// worktree is in the way of, and when every one left waits on another (a swap,
+/// or a longer cycle), parks one in staging to break the cycle.
+///
+/// `git worktree move` into an existing directory moves inside it, so a
+/// destination that exists anyway when its move comes up is never moved into.
 ///
 /// Git commands route through `repo.worktree_at(path).run_command(...)` rather
 /// than raw `Cmd::new("git").run()`. `Cmd::run()` returns `Ok(Output)` on
@@ -124,16 +118,14 @@ pub struct SkippedEntry {
 pub struct RelocationExecutor<'a> {
     repo: &'a Repository,
     pending: Vec<ValidatedCandidate>,
-    /// Maps canonical current path → index in pending (for cycle detection)
-    current_locations: HashMap<PathBuf, usize>,
-    /// Indices blocked by external factors
-    blocked: HashSet<usize>,
-    /// Indices already moved (directly or to temp)
-    moved: HashSet<usize>,
-    /// Worktrees moved to temp location, awaiting final move
-    temp_relocated: Vec<TempRelocation>,
-    /// Temp directory for cycle breaking
-    temp_dir: PathBuf,
+    /// Each candidate's directory now, canonical; a parked one's is in staging
+    current: Vec<PathBuf>,
+    /// Each candidate's target, canonical
+    targets: Vec<PathBuf>,
+    /// Candidates still to move, in candidate order
+    left: Vec<usize>,
+    /// Where `execute` parks a worktree to break a cycle, canonical
+    staging: PathBuf,
     /// Per-branch records (used for JSON output and counting).
     pub relocated_entries: Vec<RelocatedEntry>,
     pub skipped_entries: Vec<SkippedEntry>,
@@ -431,230 +423,230 @@ pub fn validate_candidates(
 // ============================================================================
 
 impl<'a> RelocationExecutor<'a> {
-    /// Create executor and classify targets (handling blockers with optional clobber).
+    /// Decide which candidates move, skipping the rest; with `clobber`, back
+    /// up the plain paths in the way of those that move.
     pub fn new(
         repo: &'a Repository,
         validated: Vec<ValidatedCandidate>,
         clobber: bool,
     ) -> anyhow::Result<Self> {
-        let temp_dir = repo.wt_dir().join("staging/relocate");
+        let current: Vec<PathBuf> = validated
+            .iter()
+            .map(|c| canonicalize_with_parents(&c.wt.path))
+            .collect();
+        let targets: Vec<PathBuf> = validated
+            .iter()
+            .map(|c| canonicalize_with_parents(&c.expected_path))
+            .collect();
+        // Every registered worktree whose directory is there, including one
+        // git lists as prunable because its `.git` file is gone.
+        let registered: Vec<(PathBuf, String)> = repo
+            .list_worktrees()?
+            .iter()
+            .filter(|wt| wt.path.exists())
+            .map(|wt| {
+                let branch = wt.branch.as_deref().unwrap_or("(detached)");
+                (canonicalize_with_parents(&wt.path), branch.to_string())
+            })
+            .collect();
+        let main_path = canonicalize_with_parents(repo.repo_path()?);
 
-        // Build map of current locations for cycle detection. Relocating the
-        // main worktree leaves its directory in place, so it never frees up.
-        let mut current_locations: HashMap<PathBuf, usize> = HashMap::new();
-        for (i, candidate) in validated.iter().enumerate().filter(|(_, c)| !c.is_main) {
-            let canonical = candidate
-                .wt
-                .path
-                .canonicalize()
-                .unwrap_or_else(|_| candidate.wt.path.clone());
-            current_locations.insert(canonical, i);
-        }
-
-        let mut blocked: HashSet<usize> = HashSet::new();
         let mut skipped_entries: Vec<SkippedEntry> = Vec::new();
-
-        // The first candidate for each target keeps it. `git worktree move`
-        // into an existing directory moves inside it, so a later one would end
-        // up nested in the first.
-        let mut claimed: HashMap<&Path, usize> = HashMap::new();
-
-        // Classify targets and handle blockers
-        for (i, candidate) in validated.iter().enumerate() {
-            let expected_path = &candidate.expected_path;
-
-            let first = *claimed.entry(expected_path).or_insert(i);
-            if first != i {
-                let branch = candidate.branch();
-                let first = validated[first].branch();
-                let msg = cformat!("Skipping <bold>{branch}</> (same target as <bold>{first}</>)");
-                eprintln!("{}", warning_message(msg));
-                blocked.insert(i);
-                skipped_entries.push(SkippedEntry {
-                    branch: branch.to_string(),
-                    reason: "target_occupied",
+        let mut moving: Vec<usize> = (0..validated.len()).collect();
+        let leaving = loop {
+            let leaving: Vec<&Path> = moving
+                .iter()
+                .filter(|&&i| !validated[i].is_main)
+                .map(|&i| current[i].as_path())
+                .collect();
+            let mut kept: Vec<usize> = Vec::new();
+            for &i in &moving {
+                let target = &targets[i];
+                // A worktree that stays inside this one would go along with it.
+                let held = registered.iter().find(|(path, _)| {
+                    !validated[i].is_main
+                        && path != &current[i]
+                        && path.starts_with(&current[i])
+                        && !leaving.contains(&path.as_path())
                 });
-                continue;
-            }
-
-            if !expected_path.exists() {
-                continue; // Target is empty, no blocker
-            }
-
-            let canonical_target = expected_path
-                .canonicalize()
-                .unwrap_or_else(|_| expected_path.clone());
-
-            if current_locations.contains_key(&canonical_target) {
-                // Target is another worktree we're moving - handle via dependency graph
-                continue;
-            }
-
-            // Target exists but is NOT a worktree we're moving
-            let branch = candidate.branch();
-
-            // SAFETY: Never clobber an existing worktree - that would corrupt git metadata
-            if let Some((occupant_path, occupant_branch)) = repo.worktree_at_path(expected_path)? {
-                if paths_match(&occupant_path, repo.repo_path()?) {
-                    let msg = cformat!("Skipping <bold>{branch}</> (target is main worktree)");
-                    eprintln!("{}", warning_message(msg));
+                let blocker = if let Some((_, inner)) = held {
+                    let why = cformat!("contains worktree for <bold>{inner}</>");
+                    Some((why, None, "contains_worktree"))
+                } else if leaving.iter().any(|dir| target.starts_with(dir))
+                    || !validated[i].expected_path.exists()
+                {
+                    None
+                } else if let Some((path, occupant)) =
+                    registered.iter().find(|(path, _)| path == target)
+                {
+                    if *path == main_path {
+                        Some(("target is main worktree".into(), None, "target_is_worktree"))
+                    } else if current.contains(path) {
+                        let why =
+                            cformat!("blocked by <bold>{occupant}</>, which can't be relocated");
+                        Some((why, None, "target_blocked"))
+                    } else {
+                        let why = cformat!("target is worktree for <bold>{occupant}</>");
+                        let hint = cformat!("Relocate or remove <underline>{occupant}</> first");
+                        Some((why, Some(hint), "target_is_worktree"))
+                    }
+                } else if let Some((_, inner)) =
+                    registered.iter().find(|(path, _)| path.starts_with(target))
+                {
+                    // `--clobber` would carry it into the backup, unregistered.
+                    let why = cformat!("target contains worktree for <bold>{inner}</>");
+                    Some((why, None, "target_contains_worktree"))
+                } else if clobber {
+                    None
                 } else {
-                    let occupant_name = occupant_branch.as_deref().unwrap_or("(detached)");
-                    let msg = cformat!(
-                        "Skipping <bold>{branch}</> (target is worktree for <bold>{occupant_name}</>)"
+                    let path = format_path_for_display(&validated[i].expected_path);
+                    let hint = cformat!(
+                        "To back up blocking paths before relocating, use <underline>--clobber</>"
                     );
-                    eprintln!("{}", warning_message(msg));
-                    let hint = cformat!("Relocate or remove <underline>{occupant_name}</> first");
+                    Some((
+                        cformat!("path already exists @ {path}"),
+                        Some(hint),
+                        "target_blocked",
+                    ))
+                };
+                // The first candidate free to take a target keeps it, as with
+                // `fix/ui` and `fix-ui` under `{{ branch | sanitize }}`.
+                let blocker = blocker.or_else(|| {
+                    let first = kept.iter().find(|&&j| targets[j] == *target)?;
+                    let first = validated[*first].branch();
+                    let why = cformat!("same target as <bold>{first}</>");
+                    Some((why, None, "target_occupied"))
+                });
+                let Some((why, hint, reason)) = blocker else {
+                    kept.push(i);
+                    continue;
+                };
+                let branch = validated[i].branch();
+                let msg = cformat!("Skipping <bold>{branch}</> ({why})");
+                eprintln!("{}", warning_message(msg));
+                if let Some(hint) = hint {
                     eprintln!("{}", hint_message(hint));
                 }
-                blocked.insert(i);
                 skipped_entries.push(SkippedEntry {
                     branch: branch.to_string(),
-                    reason: "target_is_worktree",
+                    reason,
                 });
-                continue;
             }
-
-            // A worktree inside the target would go along with it to the
-            // `--clobber` backup, unregistered.
-            if let Some(inner) = worktree_inside(repo, expected_path)? {
-                let msg = cformat!(
-                    "Skipping <bold>{branch}</> (target contains worktree for <bold>{inner}</>)"
-                );
-                eprintln!("{}", warning_message(msg));
-                blocked.insert(i);
-                skipped_entries.push(SkippedEntry {
-                    branch: branch.to_string(),
-                    reason: "target_contains_worktree",
-                });
-                continue;
+            // A skipped worktree keeps its directory, which can block another.
+            if kept.len() == moving.len() {
+                break leaving;
             }
+            moving = kept;
+        };
 
-            if clobber {
-                // Atomically move the blocker aside to a timestamped backup.
-                // A backup name already taken is never overwritten — the move
-                // falls back to the next free `-N` name.
-                let src = format_path_for_display(expected_path);
-                let backup_path = backup::back_up_clobbered_path_now(expected_path)?;
+        // What still stands at a moving candidate's target is a plain path,
+        // which only `clobber` lets through. A backup name already taken is
+        // never overwritten: the move falls back to the next free `-N` name.
+        for &i in moving.iter().filter(|_| clobber) {
+            let path = &validated[i].expected_path;
+            if path.exists() && !leaving.iter().any(|dir| targets[i].starts_with(dir)) {
+                let src = format_path_for_display(path);
+                let backup_path = backup::back_up_clobbered_path_now(path)?;
                 let dest = format_path_for_display(&backup_path);
                 eprintln!("{}", progress_message(cformat!("Backed up {src} → {dest}")));
-            } else {
-                let blocked_path = format_path_for_display(expected_path);
-                let msg =
-                    cformat!("Skipping <bold>{branch}</> (path already exists @ {blocked_path})");
-                eprintln!("{}", warning_message(msg));
-                eprintln!(
-                    "{}",
-                    hint_message(cformat!(
-                        "To back up blocking paths before relocating, use <underline>--clobber</>"
-                    ))
-                );
-                blocked.insert(i);
-                skipped_entries.push(SkippedEntry {
-                    branch: branch.to_string(),
-                    reason: "target_blocked",
-                });
             }
         }
 
         Ok(Self {
             repo,
             pending: validated,
-            current_locations,
-            blocked,
-            moved: HashSet::new(),
-            temp_relocated: Vec::new(),
-            temp_dir,
+            current,
+            targets,
+            left: moving,
+            staging: canonicalize_with_parents(&repo.wt_dir().join("staging/relocate")),
             relocated_entries: Vec::new(),
             skipped_entries,
         })
     }
 
-    /// Execute all relocations in dependency order.
+    /// Move every candidate `new` kept.
     pub fn execute(&mut self, default_branch: &str, cwd: Option<&Path>) -> anyhow::Result<()> {
         let shell = cwd
             .map(|cwd| self.shell_position(cwd))
             .transpose()?
             .flatten();
 
-        // Process until all pending are moved or in temp
-        loop {
-            let mut made_progress = false;
-
-            // Find worktrees whose target is now empty
-            for i in 0..self.pending.len() {
-                if self.moved.contains(&i) || self.blocked.contains(&i) {
-                    continue;
+        while !self.left.is_empty() {
+            let ready = |&i: &usize| !self.left.iter().any(|&k| self.blocks(k, i));
+            match self.left.iter().position(ready) {
+                Some(pos) => {
+                    let i = self.left.remove(pos);
+                    self.move_worktree(i, default_branch, shell)?;
                 }
-
-                match self.is_target_empty(i) {
-                    // A worktree holding another waits, since the inner one
-                    // may still move out; `break_cycle` skips it if nothing
-                    // else can move.
-                    Some(true) if self.held_worktrees(&[i])?.is_empty() => {
-                        self.move_worktree(i, default_branch, shell)?;
-                        made_progress = true;
-                    }
-                    Some(true) => {}
-                    Some(false) => {
-                        // Target occupied by another pending worktree. If that
-                        // occupant is itself blocked it will never vacate, so
-                        // this worktree can never reach its target either —
-                        // propagate the block. Leaving it for `break_cycle`
-                        // would temp-move it and then fail to finalize into the
-                        // still-occupied path, stranding it in the staging dir.
-                        if let Some(occupant_idx) = self.blocked_occupant(i) {
-                            let branch = self.pending[i].branch().to_string();
-                            let occupant = self.pending[occupant_idx].branch().to_string();
-                            let msg = cformat!(
-                                "Skipping <bold>{branch}</> (blocked by <bold>{occupant}</>, which can't be relocated)"
-                            );
-                            eprintln!("{}", warning_message(msg));
-                            self.blocked.insert(i);
-                            self.skipped_entries.push(SkippedEntry {
-                                branch,
-                                reason: "target_blocked",
-                            });
-                            made_progress = true;
-                        }
-                        // Otherwise the occupant is still pending and may yet
-                        // move (or forms a cycle `break_cycle` resolves).
-                    }
-                    None => {
-                        // A path created after planning holds the target
-                        let branch = self.pending[i].branch();
-                        let blocked_path = format_path_for_display(&self.pending[i].expected_path);
-                        let msg = cformat!(
-                            "Skipping <bold>{branch}</> (path already exists @ {blocked_path})"
-                        );
-                        eprintln!("{}", warning_message(msg));
-                        self.blocked.insert(i);
-                        self.skipped_entries.push(SkippedEntry {
-                            branch: branch.to_string(),
-                            reason: "target_occupied",
-                        });
-                    }
-                }
-            }
-
-            if made_progress {
-                continue;
-            }
-
-            // No progress - break a cycle by moving one worktree to temp
-            if !self.break_cycle()? {
-                break; // All done
+                None => self.park()?,
             }
         }
 
-        // Move temp-relocated worktrees to final destinations
-        self.finalize_temp_relocations(shell)?;
+        // Clean up the staging directory if empty
+        let _ = std::fs::remove_dir(&self.staging);
+        Ok(())
+    }
 
-        // Clean up temp directory if empty
-        if self.temp_dir.exists() {
-            let _ = std::fs::remove_dir(&self.temp_dir);
+    /// Whether pending worktree `k` is in `i`'s way, so must move first.
+    fn blocks(&self, k: usize, i: usize) -> bool {
+        let linked = !self.pending[k].is_main;
+        let target = &self.targets[i];
+        // Its directory is the target or holds it
+        (linked && target.starts_with(&self.current[k]))
+            || (k != i
+                // It sits inside this directory and would go along with it
+                && ((linked
+                    && !self.pending[i].is_main
+                    && self.current[k].starts_with(&self.current[i]))
+                    // Its target holds this target, so must be there first
+                    || target.starts_with(&self.targets[k])))
+    }
+
+    /// Every candidate left waits on another, so move one to staging, out of
+    /// the others' way.
+    fn park(&mut self) -> anyhow::Result<()> {
+        // The deepest directory holds no other pending worktree to carry along.
+        let i = self
+            .left
+            .iter()
+            .copied()
+            .filter(|&i| !self.pending[i].is_main && !self.current[i].starts_with(&self.staging))
+            .min_by_key(|&i| std::cmp::Reverse(self.current[i].components().count()))
+            .context("No worktree can move")?;
+        let branch = self.pending[i].branch();
+        let msg = cformat!("Moving <bold>{branch}</> to temporary location...");
+        eprintln!("{}", progress_message(msg));
+
+        // Prefix with the candidate index because sanitize_for_filename's
+        // short hash can collide for distinct branch names.
+        let safe_branch = worktrunk::path::sanitize_for_filename(branch);
+        let staged = self.staging.join(format!("{i}-{safe_branch}"));
+        if staged.exists() {
+            let staged = format_path_for_display(&staged);
+            bail!(cformat!(
+                "Cannot move <bold>{branch}</> to {staged} — path already exists"
+            ));
         }
+        self.git_move(i, &staged)?;
+        self.current[i] = staged;
+        Ok(())
+    }
 
+    /// `git worktree move` the candidate from where it is now to `dest`,
+    /// which the caller has seen doesn't exist: git would move into it.
+    fn git_move(&self, idx: usize, dest: &Path) -> anyhow::Result<()> {
+        let dest_display = format_path_for_display(dest);
+        // `git worktree move` doesn't create leading directories, unlike
+        // the `git worktree add` behind `wt switch --create`.
+        dest.parent()
+            .map(std::fs::create_dir_all)
+            .transpose()
+            .with_context(|| format!("Failed to create the parent of {dest_display}"))?;
+        let src = self.current[idx].to_string_lossy();
+        self.repo
+            .worktree_at(self.repo.repo_path()?)
+            .run_command(&["worktree", "move", &src, &dest.to_string_lossy()])
+            .context("Failed to move worktree")?;
         Ok(())
     }
 
@@ -677,75 +669,6 @@ impl<'a> RelocationExecutor<'a> {
             .map(|index| ShellPosition { cwd, index }))
     }
 
-    /// Check if target path is empty (not occupied by a pending worktree).
-    ///
-    /// Returns:
-    /// - `Some(true)` if target doesn't exist
-    /// - `Some(false)` if target is occupied by another pending worktree
-    /// - `None` if anything else occupies it
-    fn is_target_empty(&self, idx: usize) -> Option<bool> {
-        let expected = &self.pending[idx].expected_path;
-
-        if !expected.exists() {
-            return Some(true);
-        }
-
-        let canonical = expected.canonicalize().unwrap_or_else(|_| expected.clone());
-
-        // Check if it's a worktree we're tracking
-        self.current_locations
-            .contains_key(&canonical)
-            .then_some(false)
-    }
-
-    /// If `idx`'s target is occupied by a worktree we've already classified as
-    /// blocked (it will never vacate), return that occupant's index.
-    ///
-    /// A dependent whose occupant is blocked can never reach its target, so it
-    /// must be blocked too rather than handed to `break_cycle`. `break_cycle`
-    /// assumes "no progress ⟹ a cycle," temp-moves the dependent into the
-    /// staging dir, and `finalize_temp_relocations` then fails moving it into
-    /// the still-occupied target — erroring out and stranding the worktree in
-    /// staging.
-    fn blocked_occupant(&self, idx: usize) -> Option<usize> {
-        // The sole caller reaches here from `is_target_empty`'s `Some(false)`
-        // arm, which already established the target exists and is a tracked
-        // worktree — so no existence guard is needed. If the path were somehow
-        // gone, `canonicalize` falls back to the raw path, which won't match a
-        // canonical key, and `get` returns `None`.
-        let expected = &self.pending[idx].expected_path;
-        let canonical = expected.canonicalize().unwrap_or_else(|_| expected.clone());
-        self.current_locations
-            .get(&canonical)
-            .copied()
-            .filter(|occupant_idx| self.blocked.contains(occupant_idx))
-    }
-
-    /// For each of `indices` whose directory holds another registered
-    /// worktree, that index and the inner worktree's branch.
-    ///
-    /// `git worktree move` would carry the inner worktree along without
-    /// updating its registration: git then lists it as prunable, and its files
-    /// sit inside the outer worktree at a path no template names. Git leaves
-    /// that to whoever typed the paths; relocate chooses its own moves, so it
-    /// doesn't move a worktree while it holds another. An earlier move in the
-    /// same run can land a worktree inside this one, which `self.repo`'s cached
-    /// listing predates, so this reads the registry afresh. Relocating the main
-    /// worktree leaves its directory in place, so it carries nothing along.
-    fn held_worktrees(&self, indices: &[usize]) -> anyhow::Result<Vec<(usize, String)>> {
-        let repo = Repository::at(self.repo.repo_path()?)?;
-        let mut held = Vec::new();
-        for &idx in indices {
-            if self.pending[idx].is_main {
-                continue;
-            }
-            if let Some(inner) = worktree_inside(&repo, &self.pending[idx].wt.path)? {
-                held.push((idx, inner));
-            }
-        }
-        Ok(held)
-    }
-
     /// Move a single worktree to its expected path.
     fn move_worktree(
         &mut self,
@@ -753,37 +676,42 @@ impl<'a> RelocationExecutor<'a> {
         default_branch: &str,
         shell: Option<ShellPosition<'_>>,
     ) -> anyhow::Result<()> {
-        // Extract data we need before any mutable borrows
         let branch = self.pending[idx].branch().to_string();
-        let is_main = self.pending[idx].is_main;
         let src_path = self.pending[idx].wt.path.clone();
         let dest_path = self.pending[idx].expected_path.clone();
-
-        let src_display = format_path_for_display(&src_path);
         let dest_display = format_path_for_display(&dest_path);
 
-        if is_main {
-            self.move_main_worktree(idx, default_branch)?;
-        } else {
-            // `git worktree move` doesn't create leading directories, unlike
-            // the `git worktree add` behind `wt switch --create`.
-            dest_path
-                .parent()
-                .map(std::fs::create_dir_all)
-                .transpose()
-                .with_context(|| format!("Failed to create the parent of {dest_display}"))?;
-            let src = src_path.to_string_lossy();
-            let dest = dest_path.to_string_lossy();
-            self.repo
-                .worktree_at(self.repo.repo_path()?)
-                .run_command(&["worktree", "move", &src, &dest])
-                .context("Failed to move worktree")?;
+        // Something reached the target after planning, such as a branch whose
+        // target differs only in case on a case-insensitive filesystem. Skip
+        // it, unless that strands it in staging or another move waits on it.
+        if dest_path.exists() {
+            if self.current[idx].starts_with(&self.staging)
+                || self.left.iter().any(|&j| self.blocks(idx, j))
+            {
+                let here = format_path_for_display(&self.current[idx]);
+                bail!(cformat!(
+                    "Cannot move <bold>{branch}</> to {dest_display} — path already exists; it stays @ {here}"
+                ));
+            }
+            let msg = cformat!("Skipping <bold>{branch}</> (path already exists @ {dest_display})");
+            eprintln!("{}", warning_message(msg));
+            self.skipped_entries.push(SkippedEntry {
+                branch,
+                reason: "target_occupied",
+            });
+            return Ok(());
         }
 
+        if self.pending[idx].is_main {
+            self.move_main_worktree(idx, default_branch)?;
+        } else {
+            self.git_move(idx, &dest_path)?;
+        }
+
+        let src_display = format_path_for_display(&src_path);
         let msg = cformat!("Relocated <bold>{branch}</>: {src_display} → {dest_display}");
         eprintln!("{}", success_message(msg));
 
-        self.moved.insert(idx);
         self.relocated_entries.push(RelocatedEntry {
             branch,
             from: src_path.clone(),
@@ -821,140 +749,6 @@ impl<'a> RelocationExecutor<'a> {
 
         Ok(())
     }
-
-    /// Called when a pass moves nothing: skip the worktrees still holding
-    /// another, or else break a cycle by moving one worktree to a temp
-    /// location.
-    ///
-    /// Returns `true` if it skipped or moved a worktree, `false` if none remain.
-    fn break_cycle(&mut self) -> anyhow::Result<bool> {
-        let remaining: Vec<usize> = (0..self.pending.len())
-            .filter(|i| !self.moved.contains(i) && !self.blocked.contains(i))
-            .collect();
-        if remaining.is_empty() {
-            return Ok(false);
-        }
-
-        // Skip every worktree still holding another before parking one: a
-        // skip found after the park could leave the parked worktree's target
-        // occupied. The next pass propagates these skips to the worktrees
-        // waiting on them.
-        let held = self.held_worktrees(&remaining)?;
-        for (idx, inner) in &held {
-            let branch = self.pending[*idx].branch().to_string();
-            eprintln!(
-                "{}",
-                warning_message(cformat!(
-                    "Skipping <bold>{branch}</> (contains worktree for <bold>{inner}</>)"
-                ))
-            );
-            self.blocked.insert(*idx);
-            self.skipped_entries.push(SkippedEntry {
-                branch,
-                reason: "contains_worktree",
-            });
-        }
-        if !held.is_empty() {
-            return Ok(true);
-        }
-
-        // Prefer a non-main worktree (git worktree move can't move main);
-        // falling back to main shouldn't happen in practice.
-        let i = remaining
-            .iter()
-            .copied()
-            .find(|&i| !self.pending[i].is_main)
-            .unwrap_or(remaining[0]);
-
-        let candidate = &self.pending[i];
-        let branch = candidate.branch();
-
-        // Create temp directory if needed
-        std::fs::create_dir_all(&self.temp_dir)?;
-
-        // Prefix with the candidate index because sanitize_for_filename's
-        // short hash can collide for distinct branch names. Multiple cycles
-        // keep their temporary worktrees alive until finalization.
-        let safe_branch = worktrunk::path::sanitize_for_filename(branch);
-        let temp_path = self.temp_dir.join(format!("{i}-{safe_branch}"));
-
-        let msg = cformat!("Moving <bold>{branch}</> to temporary location...");
-        eprintln!("{}", progress_message(msg));
-
-        let src = candidate.wt.path.to_string_lossy();
-        let dest = temp_path.to_string_lossy();
-        self.repo
-            .worktree_at(self.repo.repo_path()?)
-            .run_command(&["worktree", "move", &src, &dest])
-            .context("Failed to move worktree to temp")?;
-
-        // Update current_locations to reflect the move
-        let old_canonical = candidate
-            .wt
-            .path
-            .canonicalize()
-            .unwrap_or_else(|_| candidate.wt.path.clone());
-        self.current_locations.remove(&old_canonical);
-
-        self.temp_relocated.push(TempRelocation {
-            index: i,
-            temp_path,
-            original_path: candidate.wt.path.clone(),
-        });
-        self.moved.insert(i);
-
-        Ok(true)
-    }
-
-    /// Move worktrees from temp locations to their final destinations.
-    fn finalize_temp_relocations(
-        &mut self,
-        shell: Option<ShellPosition<'_>>,
-    ) -> anyhow::Result<()> {
-        for temp in std::mem::take(&mut self.temp_relocated) {
-            let candidate = &self.pending[temp.index];
-            let branch = candidate.branch();
-
-            let src_display = format_path_for_display(&temp.original_path);
-            let dest_display = format_path_for_display(&candidate.expected_path);
-
-            let src = temp.temp_path.to_string_lossy();
-            let dest = candidate.expected_path.to_string_lossy();
-            self.repo
-                .worktree_at(self.repo.repo_path()?)
-                .run_command(&["worktree", "move", &src, &dest])
-                .context("Failed to move worktree from temp to final location")?;
-
-            let msg = cformat!("Relocated <bold>{branch}</>: {src_display} → {dest_display}");
-            eprintln!("{}", success_message(msg));
-
-            self.relocated_entries.push(RelocatedEntry {
-                branch: branch.to_string(),
-                from: temp.original_path.clone(),
-                to: candidate.expected_path.clone(),
-            });
-            follow_shell(
-                shell,
-                temp.index,
-                &temp.original_path,
-                &candidate.expected_path,
-            )?;
-        }
-
-        Ok(())
-    }
-}
-
-/// The branch of a registered worktree inside `path`, or `(detached)` for a
-/// detached one.
-fn worktree_inside(repo: &Repository, path: &Path) -> anyhow::Result<Option<String>> {
-    let Some(inner) = repo.worktree_nested_in(path)? else {
-        return Ok(None);
-    };
-    let branch = repo
-        .worktree_at_path(&inner)?
-        .and_then(|(_, branch)| branch);
-    Ok(Some(branch.unwrap_or_else(|| "(detached)".into())))
 }
 
 /// Send the shell to the worktree's new path if it stood in the worktree that

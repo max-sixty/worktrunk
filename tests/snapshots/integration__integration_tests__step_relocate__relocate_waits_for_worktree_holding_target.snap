@@ -1,5 +1,6 @@
 ---
 source: tests/integration_tests/step_relocate.rs
+assertion_line: 1893
 info:
   program: wt
   args:
@@ -65,7 +66,7 @@ exit_code: 0
 ----- stdout -----
 
 ----- stderr -----
+[32m✓[39m [32mRelocated [1mb[22m: _PARENT_/wt/a → _PARENT_/wt/b[39m
 [32m✓[39m [32mRelocated [1ma/y[22m: _PARENT_/elsewhere → _PARENT_/wt/a/y[39m
-[33m▲[39m [33mSkipping [1mb[22m (contains worktree for [1ma/y[22m)[39m
 
-[32m✓[39m [32mRelocated 1 worktree, skipped 1 worktree[39m
+[32m✓[39m [32mRelocated 2 worktrees[39m
