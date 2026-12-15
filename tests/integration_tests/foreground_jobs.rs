@@ -1531,7 +1531,22 @@ while True:
             1,
             "EXIT ran more than once: {status}"
         );
-        let observed = (status, next_path.exists(), after_path.exists());
+        // Native Bash reports 0 when it takes its own SIGINT while still
+        // waiting for the child, and 130 when it reaps the child first. Linux
+        // delivers the key so that Bash reports 0, which pins the wrapper
+        // there. macOS can let Bash reap the child before its own signal
+        // arrives, and each run samples that race on its own, so there the
+        // reference pins only the native continuation.
+        let native_statuses: &[&str] = if cfg!(target_os = "linux") {
+            &["0\n"]
+        } else {
+            &["0\n", "130\n"]
+        };
+        assert!(
+            native_statuses.contains(&status.as_str()),
+            "{mode}: EXIT saw a non-native status {status:?}"
+        );
+        let observed = (next_path.exists(), after_path.exists());
         if mode == "reference" {
             expectations = Some(observed);
         } else {
