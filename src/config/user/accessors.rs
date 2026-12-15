@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use normalize_path::NormalizePath;
 
 use crate::config::commands::CommandConfig;
-use crate::config::expansion::{expand_template, template_references_var};
+use crate::config::expansion::{expand_template, template_renders};
 use crate::config::{HooksConfig, ProjectId};
 use crate::path::format_path_for_display;
 use crate::shell_exec::ShellEscapeMode;
@@ -40,19 +40,34 @@ fn render_path_template(
 ) -> anyhow::Result<String> {
     // Use native path format (not POSIX) since this is used for filesystem operations
     let repo_path = repo.repo_path()?.to_string_lossy().to_string();
+    let parsed_remote = repo.primary_remote_parsed_url();
+    let remote = parsed_remote
+        .as_ref()
+        .map(|remote| (remote.owner(), remote.repo()));
+    let vars = path_template_vars(repo_name, branch, &repo_path, remote);
+    let rendered = expand_template(template, &vars, ShellEscapeMode::Literal, repo, name)?;
+    Ok(shellexpand::tilde(&rendered).into_owned())
+}
+
+/// The variables a user-config path template renders with. `remote` supplies
+/// `{{ owner }}` and `{{ remote_repo }}`.
+fn path_template_vars<'a>(
+    repo_name: &'a str,
+    branch: Option<&'a str>,
+    repo_path: &'a str,
+    remote: Option<(&'a str, &'a str)>,
+) -> HashMap<&'static str, &'a str> {
     let mut vars = HashMap::new();
     vars.insert("repo", repo_name);
     if let Some(branch) = branch {
         vars.insert("branch", branch);
     }
-    vars.insert("repo_path", repo_path.as_str());
-    let parsed_remote = repo.primary_remote_parsed_url();
-    if let Some(ref parsed_remote) = parsed_remote {
-        vars.insert("owner", parsed_remote.owner());
-        vars.insert("remote_repo", parsed_remote.repo());
+    vars.insert("repo_path", repo_path);
+    if let Some((owner, remote_repo)) = remote {
+        vars.insert("owner", owner);
+        vars.insert("remote_repo", remote_repo);
     }
-    let rendered = expand_template(template, &vars, ShellEscapeMode::Literal, repo, name)?;
-    Ok(shellexpand::tilde(&rendered).into_owned())
+    vars
 }
 
 /// The repository directory's name, which `{{ repo }}` renders as.
@@ -329,21 +344,20 @@ impl UserConfig {
             return Ok(None);
         };
         let repo_root = repo.repo_path()?;
-        let rendered = match render_path_template(
-            template,
-            repo_dir_name(repo_root)?,
-            None,
-            repo,
-            "project-config",
-        ) {
+        let repo_name = repo_dir_name(repo_root)?;
+        let rendered = match render_path_template(template, repo_name, None, repo, "project-config")
+        {
             Ok(rendered) => rendered,
-            Err(_)
-                if repo.primary_remote_parsed_url().is_none()
-                    && ["owner", "remote_repo"]
-                        .into_iter()
-                        .any(|var| template_references_var(template, var)) =>
-            {
-                return Ok(None);
+            Err(err) if repo.primary_remote_parsed_url().is_none() => {
+                // Bind the remote's variables to stand-ins: if the template
+                // then renders, the missing remote was its only failure.
+                let repo_path = repo_root.to_string_lossy();
+                let vars =
+                    path_template_vars(repo_name, None, &repo_path, Some(("owner", "remote_repo")));
+                if template_renders(template, &vars, repo, "project-config") {
+                    return Ok(None);
+                }
+                return Err(err);
             }
             Err(err) => return Err(err),
         };

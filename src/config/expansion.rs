@@ -1237,6 +1237,25 @@ pub fn expand_template(
     expand_template_with(template, vars, escape_mode, repo, name, VarsMode::Resolve)
 }
 
+/// Whether `template` renders as a path template with `vars`, without the
+/// `-v`/`-vv` output [`expand_template`] writes for an expansion it reports.
+pub fn template_renders(
+    template: &str,
+    vars: &HashMap<&str, &str>,
+    repo: &Repository,
+    name: &str,
+) -> bool {
+    render_template(
+        template,
+        vars,
+        ShellEscapeMode::Literal,
+        repo,
+        name,
+        VarsMode::Resolve,
+    )
+    .is_ok()
+}
+
 /// [`expand_template`], with control over how `{{ vars.<key> }}` resolves.
 ///
 /// Previews pass [`VarsMode::Literal`] so a `vars.*` reference renders back as
