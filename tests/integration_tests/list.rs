@@ -140,14 +140,11 @@ exec {real_git} "$@"
     )
     .unwrap();
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut path = vec![bin_dir];
-    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-
-    let output = repo
-        .wt_command()
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, &bin_dir);
+    let output = cmd
         .current_dir(&l1)
         .arg("list")
-        .env("PATH", std::env::join_paths(path).unwrap())
         .env("GIT_DIR", l1_git_dir)
         .output()
         .unwrap();

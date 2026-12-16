@@ -21,9 +21,6 @@ fn test_switch_create_propagates_ref_query_failure(repo: TestRepo) {
     let script = scratch.path().join("git");
     let reached = scratch.path().join("reached");
     let real_git = which::which("git").unwrap();
-    let mut path = vec![scratch.path().to_path_buf()];
-    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let path = std::env::join_paths(path).unwrap();
 
     for (reference, explicit_base) in [
         ("main", true),
@@ -53,8 +50,8 @@ exec {real_git} "$@"
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let mut cmd = repo.wt_command();
-        cmd.env("PATH", &path)
-            .args(["switch", "--create", "new-branch", "--yes"]);
+        crate::common::prepend_path(&mut cmd, scratch.path());
+        cmd.args(["switch", "--create", "new-branch", "--yes"]);
         if explicit_base {
             cmd.args(["--base", "main"]);
         }

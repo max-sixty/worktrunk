@@ -1948,23 +1948,17 @@ approved-commands = ["echo 'fish background task'"]
             .unwrap();
             fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let path = std::env::join_paths(
-            std::iter::once(stub_dir)
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
-
         let script = format!(
             "{}\nwt step tether -- preview --source page.html\nwt --source list --source\n",
             generate_wrapper(&repo, shell)
         );
         let mut command = Command::new(shell);
         repo.configure_wt_cmd(&mut command);
+        crate::common::prepend_path(&mut command, &stub_dir);
         let output = command
             .args(crate::common::shell_no_rc_args(shell))
             .args(["-c", &script])
             .env("WORKTRUNK_BIN", &wt_stub)
-            .env("PATH", path)
             .output()
             .unwrap();
 
@@ -2006,11 +2000,10 @@ cargo [run] [--bin] [wt] [--quiet] [--] [list] [--source]
         )
         .unwrap();
         fs::set_permissions(&stub_cargo, fs::Permissions::from_mode(0o755)).unwrap();
-        let stub_path = format!(
-            "{}:{}",
-            stub_dir.display(),
-            env::var("PATH").unwrap_or_default()
-        );
+        let stub_path =
+            crate::common::path_with_first(&stub_dir, std::env::var_os("PATH").as_deref())
+                .to_string_lossy()
+                .into_owned();
 
         // Fish startup configuration can prepend PATH and displace the cargo
         // stub. Shell tests must bypass it, just as bash bypasses ~/.bashrc.

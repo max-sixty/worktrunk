@@ -15,14 +15,9 @@ fn wt_with_git_version(version: &str) -> (TempDir, Command) {
         .version(version)
         .write(mock_bin.path());
 
-    let mut paths = vec![mock_bin.path().to_path_buf()];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-
     let mut cmd = wt_command();
-    cmd.env("PATH", std::env::join_paths(paths).unwrap())
-        .env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", mock_bin.path());
+    crate::common::prepend_path(&mut cmd, mock_bin.path());
+    cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", mock_bin.path());
     (mock_bin, cmd)
 }
 
@@ -660,13 +655,9 @@ exec {} "$@"
     fs::write(&wrapper_git, script).unwrap();
     fs::set_permissions(&wrapper_git, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let mut paths = vec![wrapper.path().to_path_buf()];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-    let output = repo
-        .wt_command()
-        .env("PATH", std::env::join_paths(paths).unwrap())
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, wrapper.path());
+    let output = cmd
         .env(
             "WORKTRUNK_COMMIT__GENERATION__COMMAND",
             "cat >/dev/null && echo 'feat: retained commit'",
