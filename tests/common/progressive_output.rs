@@ -507,6 +507,9 @@ mod tests {
         let mut cmd = CommandBuilder::new("sleep");
         cmd.arg("600");
         super::super::configure_pty_command(&mut cmd);
+        // Without a cwd, portable-pty starts the child in `$HOME`, which need
+        // not exist (the nix build sandbox sets `HOME=/homeless-shelter`).
+        cmd.cwd(std::env::temp_dir());
         let mut options = ProgressiveCaptureOptions::with_byte_interval(500);
         options.timeout = Duration::from_millis(500);
         capture_pty_command(cmd, "sleep 600", options);
