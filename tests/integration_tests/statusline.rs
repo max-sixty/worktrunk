@@ -574,11 +574,7 @@ fn test_statusline_detached_head(mut repo: TestRepo) {
     let feature_path = repo.add_worktree("feature");
 
     // Detach HEAD
-    repo.git_command()
-        .args(["checkout", "--detach"])
-        .current_dir(&feature_path)
-        .run()
-        .unwrap();
+    repo.detach_head_in_worktree("feature");
 
     // Verify the statusline names a detached worktree the way its `wt list`
     // row does — by the abbreviated HEAD — and not by the prior branch name.

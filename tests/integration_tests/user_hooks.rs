@@ -9,7 +9,7 @@
 use crate::common::{
     SLEEP_FOR_ABSENCE_CHECK, TestRepo, make_snapshot_cmd, make_snapshot_cmd_with_global_flags,
     repo, repo_with_remote, resolve_git_common_dir, setup_snapshot_settings, wait_for_file,
-    wait_for_file_content, wait_for_file_count,
+    wait_for_file_content, wait_for_file_count, wait_for_worktree_removed,
 };
 #[cfg(unix)]
 use ansi_str::AnsiStr;
@@ -19,7 +19,6 @@ use path_slash::PathExt as _;
 use rstest::rstest;
 use std::fs;
 use std::thread;
-use std::time::Duration;
 use worktrunk::config::HookSource;
 
 #[rstest]
@@ -454,10 +453,8 @@ check = "echo 'USER_PRE_MERGE' > user_premerge_marker.txt"
 #[rstest]
 #[cfg(unix)]
 fn test_pre_merge_hook_receives_sigint(repo: TestRepo) {
-    use nix::sys::signal::{Signal, kill};
-    use nix::unistd::Pid;
+    use nix::sys::signal::{Signal, killpg};
     use std::io::Read;
-    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
 
     repo.commit("Initial commit");
@@ -470,25 +467,19 @@ long = "sh -c 'echo start >> hook.log; sleep 30; echo done >> hook.log'"
     );
     repo.commit("Add pre-merge hook");
 
-    // Spawn wt in its own process group (so SIGINT to that group doesn't kill the test)
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.args(["hook", "pre-merge", "--yes"]);
-    cmd.stdout(Stdio::null());
-    cmd.stderr(Stdio::null());
-    cmd.process_group(0); // wt becomes leader of its own process group
-    let mut child = cmd.spawn().expect("failed to spawn wt hook pre-merge");
+    // Spawn wt in a process group of its own (so SIGINT to that group doesn't kill the test)
+    let mut job =
+        crate::common::SignalJob::spawn(&repo, &["hook", "pre-merge", "--yes"], Stdio::null());
 
     // Wait until hook writes "start" to hook.log (verifies the hook is running)
     let hook_log = repo.root_path().join("hook.log");
     wait_for_file_content(&hook_log);
 
-    // Send SIGINT to wt's process group (wt's PID == its PGID since it's the leader)
+    // Send SIGINT to wt's process group
     // This simulates real Ctrl-C which sends SIGINT to the foreground process group
-    let wt_pgid = Pid::from_raw(child.id() as i32);
-    kill(Pid::from_raw(-wt_pgid.as_raw()), Signal::SIGINT).expect("failed to send SIGINT to pgrp");
+    killpg(job.group(), Signal::SIGINT).expect("failed to send SIGINT to pgrp");
 
-    let status = child.wait().expect("failed to wait for wt");
+    let status = job.wait();
 
     // wt was killed by signal, so code() returns None and we check the signal
     use std::os::unix::process::ExitStatusExt;
@@ -514,10 +505,8 @@ long = "sh -c 'echo start >> hook.log; sleep 30; echo done >> hook.log'"
 #[rstest]
 #[cfg(unix)]
 fn test_pre_merge_hook_receives_sigterm(repo: TestRepo) {
-    use nix::sys::signal::{Signal, kill};
-    use nix::unistd::Pid;
+    use nix::sys::signal::{Signal, killpg};
     use std::io::Read;
-    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
 
     repo.commit("Initial commit");
@@ -530,25 +519,18 @@ long = "sh -c 'echo start >> hook.log; sleep 30; echo done >> hook.log'"
     );
     repo.commit("Add pre-merge hook");
 
-    // Spawn wt in its own process group (so SIGTERM to that group doesn't kill the test)
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.args(["hook", "pre-merge", "--yes"]);
-    cmd.stdout(Stdio::null());
-    cmd.stderr(Stdio::null());
-    cmd.process_group(0); // wt becomes leader of its own process group
-    let mut child = cmd.spawn().expect("failed to spawn wt hook pre-merge");
+    // Spawn wt in a process group of its own (so SIGTERM to that group doesn't kill the test)
+    let mut job =
+        crate::common::SignalJob::spawn(&repo, &["hook", "pre-merge", "--yes"], Stdio::null());
 
     // Wait until hook writes "start" to hook.log (verifies the hook is running)
     let hook_log = repo.root_path().join("hook.log");
     wait_for_file_content(&hook_log);
 
-    // Send SIGTERM to wt's process group (wt's PID == its PGID since it's the leader)
-    let wt_pgid = Pid::from_raw(child.id() as i32);
-    kill(Pid::from_raw(-wt_pgid.as_raw()), Signal::SIGTERM)
-        .expect("failed to send SIGTERM to pgrp");
+    // Send SIGTERM to wt's process group
+    killpg(job.group(), Signal::SIGTERM).expect("failed to send SIGTERM to pgrp");
 
-    let status = child.wait().expect("failed to wait for wt");
+    let status = job.wait();
 
     // wt was killed by signal, so code() returns None and we check the signal
     use std::os::unix::process::ExitStatusExt;
@@ -790,16 +772,7 @@ block = "exit 1"
 
     // Worktree should be removed (hooks skipped)
     // Background removal needs time to complete
-    let timeout = Duration::from_secs(5);
-    let poll_interval = Duration::from_millis(50);
-    let start = std::time::Instant::now();
-    while feature_wt.exists() && start.elapsed() < timeout {
-        thread::sleep(poll_interval);
-    }
-    assert!(
-        !feature_wt.exists(),
-        "Worktree should be removed when --no-hooks skips failing hook"
-    );
+    wait_for_worktree_removed(&feature_wt);
 }
 
 // ============================================================================
@@ -1106,16 +1079,7 @@ marker = "echo 'SHOULD_NOT_RUN' > ../no_hooks_postremove.txt"
     );
 
     // Worktree should be removed
-    let timeout = Duration::from_secs(5);
-    let poll_interval = Duration::from_millis(50);
-    let start = std::time::Instant::now();
-    while feature_wt.exists() && start.elapsed() < timeout {
-        thread::sleep(poll_interval);
-    }
-    assert!(
-        !feature_wt.exists(),
-        "Worktree should be removed with --no-hooks"
-    );
+    wait_for_worktree_removed(&feature_wt);
 
     // Post-remove hook should NOT have run
     let marker_file = repo

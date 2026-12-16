@@ -289,7 +289,7 @@ fn test_relocate_dirty_without_commit(repo: TestRepo) {
 }
 
 /// Test that a dirty main worktree is still skipped — its relocation runs
-/// `git checkout <default-branch>` which refuses to switch over uncommitted
+/// `git switch <default-branch>` which refuses to switch over uncommitted
 /// changes.
 #[rstest]
 fn test_relocate_dirty_main_worktree_skipped(repo: TestRepo) {
@@ -1181,7 +1181,7 @@ fn test_relocate_template_error_counted_in_summary(repo: TestRepo) {
 }
 
 /// Regression test: main worktree relocation must surface a failed
-/// `git checkout <default_branch>` rather than silently claiming success.
+/// `git switch <default_branch>` rather than silently claiming success.
 ///
 /// Setup engineers a state where `worktrunk.default-branch` is set to a
 /// branch that does not exist locally. `Repository::default_branch()`
@@ -1206,7 +1206,7 @@ fn test_relocate_main_worktree_checkout_failure_surfaces(repo: TestRepo) {
     // Point worktrunk's default-branch cache at a branch that doesn't
     // resolve locally. `default_branch()` now returns this value without
     // validating it, so relocate's preflight does NOT bail and the main
-    // worktree code path runs `git checkout nonexistent-branch-xyz`.
+    // worktree code path runs `git switch nonexistent-branch-xyz`.
     repo.run_git(&[
         "config",
         "worktrunk.default-branch",
@@ -1339,7 +1339,7 @@ fn test_relocate_json_with_skip(repo: TestRepo) {
     let repo_path = repo.root_path().to_path_buf();
     // Switch the main worktree to a feature branch so it becomes a relocation
     // candidate, then dirty it. A dirty main worktree is skipped because its
-    // relocation runs `git checkout`, which won't switch over dirty state.
+    // relocation runs `git switch`, which won't switch over dirty state.
     repo.run_git(&["checkout", "-b", "feature"]);
     fs::write(repo_path.join("dirty.txt"), "uncommitted").unwrap();
 

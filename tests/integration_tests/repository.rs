@@ -1197,10 +1197,7 @@ fn test_branch_returns_none_for_detached_head() {
     let repo = TestRepo::with_initial_commit();
     let root = repo.root_path().to_path_buf();
 
-    // Detach HEAD by checking out a specific commit
-    let sha = repo.git_output(&["rev-parse", "HEAD"]);
-
-    repo.run_git(&["checkout", "--detach", &sha]);
+    repo.detach_head();
 
     // Create a fresh repository instance to avoid cached result
     let repository = Repository::at(&root).unwrap();

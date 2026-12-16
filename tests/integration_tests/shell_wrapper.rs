@@ -31,8 +31,11 @@
 // =============================================================================
 
 // Shared imports (both platforms)
-use crate::common::{TestRepo, shell::shell_binary, wt_bin};
-use std::process::Command;
+use crate::common::{
+    TestRepo,
+    shell::{generate_init_code as generate_wrapper, shell_binary},
+    wt_bin,
+};
 
 use worktrunk::shell;
 
@@ -41,7 +44,7 @@ use worktrunk::shell;
 use {
     crate::common::{add_pty_filters, canonicalize, wait_for_file_content},
     insta::assert_snapshot,
-    std::{fs, path::PathBuf, sync::LazyLock},
+    std::{fs, path::PathBuf, process::Command, sync::LazyLock},
 };
 
 /// Output from executing a command through a shell wrapper
@@ -132,38 +135,6 @@ fn shell_wrapper_settings() -> insta::Settings {
     settings
 }
 
-/// Generate a shell wrapper script using the actual `wt config shell init` command
-fn generate_wrapper(repo: &TestRepo, shell: &str) -> String {
-    let wt_bin = wt_bin();
-
-    let mut cmd = Command::new(&wt_bin);
-    cmd.arg("config").arg("shell").arg("init").arg(shell);
-
-    // Configure environment
-    repo.configure_wt_cmd(&mut cmd);
-
-    let output = cmd.output().unwrap_or_else(|e| {
-        panic!(
-            "Failed to run wt config shell init {}: {} (binary: {})",
-            shell,
-            e,
-            wt_bin.display()
-        )
-    });
-
-    if !output.status.success() {
-        panic!(
-            "wt config shell init {} failed with exit code: {:?}\nOutput:\n{}",
-            shell,
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    String::from_utf8(output.stdout)
-        .unwrap_or_else(|_| panic!("wt config shell init {} produced invalid UTF-8", shell))
-}
-
 /// Generate shell completions script for the given shell
 ///
 /// Note: Fish completions are custom (use $WORKTRUNK_BIN to bypass shell wrapper).
@@ -194,7 +165,9 @@ fn quote_arg(arg: &str) -> String {
 }
 
 /// Always quote a string for shell use, properly escaping single quotes.
-/// Handles paths like `/path/to/worktrunk.'∅'/target/debug/wt`
+/// Handles paths like `/path/to/worktrunk.'∅'/target/debug/wt`. Unlike
+/// `shell_escape`, it quotes plain paths too, which Nushell's `$env.KEY = …`
+/// assignments in `wrapper_env_vars` need.
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
@@ -346,8 +319,6 @@ fn build_shell_script(shell: &str, repo: &TestRepo, subcommand: &str, args: &[&s
     match shell {
         "fish" => {
             // Fish uses begin...end for grouping
-            // Note: This exposes a Fish wrapper buffering bug where child output appears out of order
-            // (see templates/fish.fish - psub causes buffering). Tests document current behavior.
             format!("begin\n{}\nend 2>&1", script)
         }
         "nu" => {
@@ -3946,7 +3917,7 @@ mod windows_tests {
     // redirected. This is a known Windows limitation documented in:
     // https://github.com/microsoft/terminal/issues/11276
     //
-    // The simplified PowerShell template (`& $wtBin @Arguments`) works correctly
+    // The simplified PowerShell template (`& $wtBin @args`) works correctly
     // in normal terminal usage. Only the test harness is affected because cargo
     // test redirects stdout to capture test output.
     //
