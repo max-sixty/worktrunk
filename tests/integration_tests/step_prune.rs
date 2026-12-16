@@ -1724,7 +1724,7 @@ fn test_prune_unmerged_pre_remove_is_not_approved(mut repo: TestRepo) {
         "prune should report no removable worktrees; stderr:\n{stderr}"
     );
     assert!(
-        !stderr.contains("needs approval"),
+        !stderr.contains("approval required"),
         "unmerged pre-remove must not be requested for approval; stderr:\n{stderr}"
     );
     assert!(wt_path.exists(), "unmerged worktree should remain");
@@ -1750,7 +1750,7 @@ fn test_prune_non_current_removal_does_not_approve_post_switch(mut repo: TestRep
         "prune should not gate on post-switch for non-current removals; stderr:\n{stderr}"
     );
     assert!(
-        !stderr.contains("needs approval"),
+        !stderr.contains("approval required"),
         "primary post-switch must not be requested for approval; stderr:\n{stderr}"
     );
     assert!(

@@ -2107,7 +2107,7 @@ cleanup = "echo cleanup"
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("No hook named") || stderr.contains("nonexistent"),
+        stderr.contains("No command named") && stderr.contains("nonexistent"),
         "Error should mention the unmatched filter, got: {stderr}"
     );
 }
@@ -4362,11 +4362,32 @@ capture = "echo 'wt_path={{ worktree_path }} base={{ base }} base_wt={{ base_wor
         "base should be source branch 'main', got: {content}"
     );
 
-    // cwd should be the source (where the hook actually runs)
-    assert!(
-        content.contains(&format!("/{main_name}")) || content.contains(&format!(r"\{main_name}")),
-        "cwd should point to source worktree '{main_name}', got: {content}"
+    // base_worktree_path and cwd should be the source (where the hook runs)
+    assert_eq!(
+        captured_dir_name(&content, "base_wt"),
+        main_name,
+        "base_worktree_path should point to source worktree, got: {content}"
     );
+    assert_eq!(
+        captured_dir_name(&content, "cwd"),
+        main_name,
+        "cwd should point to source worktree, got: {content}"
+    );
+}
+
+/// The final path component of the `key=<path>` token a capture hook wrote.
+/// Comparing the whole component, rather than searching for a substring,
+/// keeps `repo` from matching a sibling such as `repo.feature`.
+fn captured_dir_name<'a>(content: &'a str, key: &str) -> &'a str {
+    let prefix = format!("{key}=");
+    let path = content
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix(prefix.as_str()))
+        .unwrap_or_else(|| panic!("no {key}= in captured vars: {content}"));
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap()
 }
 
 /// Regression test for #2309: `wt switch -` should resolve the symbolic
@@ -4639,9 +4660,10 @@ capture = "echo 'branch={{ branch }} target={{ target }} target_wt={{ target_wor
         .unwrap()
         .to_string_lossy()
         .to_string();
-    assert!(
-        content.contains(&main_name),
-        "target_worktree_path should contain primary worktree name '{main_name}', got: {content}"
+    assert_eq!(
+        captured_dir_name(&content, "target_wt"),
+        main_name,
+        "target_worktree_path should point to the primary worktree, got: {content}"
     );
 }
 
