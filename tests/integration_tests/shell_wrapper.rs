@@ -2000,11 +2000,10 @@ cargo [run] [--bin] [wt] [--quiet] [--] [list] [--source]
         )
         .unwrap();
         fs::set_permissions(&stub_cargo, fs::Permissions::from_mode(0o755)).unwrap();
-        let stub_path = format!(
-            "{}:{}",
-            stub_dir.display(),
-            env::var("PATH").unwrap_or_default()
-        );
+        let stub_path =
+            crate::common::path_with_first(&stub_dir, std::env::var_os("PATH").as_deref())
+                .to_string_lossy()
+                .into_owned();
 
         // Fish startup configuration can prepend PATH and displace the cargo
         // stub. Shell tests must bypass it, just as bash bypasses ~/.bashrc.
