@@ -324,7 +324,7 @@ jobs:
         crate: cargo-udeps
         version: "=0.1.61"
 
-    - uses: clechasseur/rs-cargo@v5.1.2
+    - uses: clechasseur/rs-cargo@v5.1.3
       with:
         command: udeps
         args: --all-targets
