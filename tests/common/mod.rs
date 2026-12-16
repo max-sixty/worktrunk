@@ -683,14 +683,8 @@ pub fn shell_command(
     configure_pty_command(&mut cmd);
 
     if let Some(dir) = bin_dir {
-        cmd.env(
-            "PATH",
-            format!(
-                "{}:{}",
-                dir.display(),
-                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string())
-            ),
-        );
+        let base = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+        cmd.env("PATH", path_with_first(dir, Some(&base)));
     }
 
     if shell == "zsh" {

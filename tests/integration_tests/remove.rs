@@ -224,26 +224,24 @@ fn test_remove_reap_kills_process(mut repo: TestRepo) {
     // Linux discovery must not depend on lsof completing its system-wide
     // scan. An empty lsof result reproduces the timeout's lost output.
     #[cfg(target_os = "linux")]
-    let mock_path = {
+    let mock_bin = {
         use crate::common::mock_commands::{MockConfig, MockResponse};
         let bin_dir = repo.root_path().join(".bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
         MockConfig::new("lsof")
             .command("_default", MockResponse::output(""))
             .write(&bin_dir);
-        let mut paths: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect())
-            .unwrap_or_default();
-        paths.insert(0, bin_dir.clone());
-        (std::env::join_paths(paths).unwrap(), bin_dir)
+        bin_dir
     };
 
     let run_remove = |repo: &TestRepo| {
         let mut cmd = repo.wt_command();
         cmd.args(["remove", "--reap", "feature-reapkill"]);
         #[cfg(target_os = "linux")]
-        cmd.env("PATH", &mock_path.0)
-            .env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &mock_path.1);
+        {
+            crate::common::prepend_path(&mut cmd, &mock_bin);
+            cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &mock_bin);
+        }
         let output = cmd.output().unwrap();
         String::from_utf8_lossy(&output.stderr).into_owned()
     };
@@ -1433,12 +1431,9 @@ exec {real_git} "$@"
     )
     .unwrap();
     fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut paths = vec![bin_dir];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-
-    let output = repo
-        .wt_command()
-        .env("PATH", std::env::join_paths(paths).unwrap())
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, &bin_dir);
+    let output = cmd
         .args(["remove", "target", "later", "--foreground", "--yes"])
         .output()
         .unwrap();
@@ -1755,10 +1750,9 @@ exec {real_git} "$@"
     )
     .unwrap();
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
-    paths.insert(0, bin_dir);
-    let output = repo
-        .wt_command()
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, &bin_dir);
+    let output = cmd
         .args([
             "remove",
             "feature",
@@ -1768,7 +1762,6 @@ exec {real_git} "$@"
             "--no-delete-branch",
             "--yes",
         ])
-        .env("PATH", std::env::join_paths(paths).unwrap())
         .env("TMPDIR", &temp_dir)
         .env("WORKTRUNK_TEST_WT", crate::common::wt_bin())
         .env("WORKTRUNK_TEST_REPO", repo.root_path())
@@ -1820,10 +1813,9 @@ exec {real_git} "$@"
     )
     .unwrap();
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
-    paths.insert(0, bin_dir);
-    let output = repo
-        .wt_command()
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, &bin_dir);
+    let output = cmd
         .args([
             "remove",
             "feature",
@@ -1833,7 +1825,6 @@ exec {real_git} "$@"
             "--no-hooks",
             "--yes",
         ])
-        .env("PATH", std::env::join_paths(paths).unwrap())
         .env(
             "WORKTRUNK_TEST_KILL_IN",
             dunce::canonicalize(&worktree).unwrap(),
@@ -4928,14 +4919,11 @@ exec {real_git} "$@"
     )
     .unwrap();
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut path = vec![bin_dir];
-    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-
-    let output = repo
-        .wt_command()
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, &bin_dir);
+    let output = cmd
         .current_dir(&l1)
         .args(["remove", "l2"])
-        .env("PATH", std::env::join_paths(path).unwrap())
         .env("GIT_DIR", l1_git_dir)
         .output()
         .unwrap();
@@ -5252,22 +5240,16 @@ fn test_remove_resolves_all_fsmonitor_daemons_in_one_lsof(mut repo: TestRepo) {
         )
         .write(&bin_dir);
 
-    let mut paths: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    paths.insert(0, bin_dir.clone());
-    let new_path = std::env::join_paths(&paths).unwrap();
-
     // Outside the repo: a call log written under `bin_dir` (which lives at
     // `<repo>/.bin`) would leave an untracked file in the working tree the
     // command under test is inspecting.
     let call_log = worktrunk::testing::tempdir().unwrap();
 
     repo.add_worktree("feature-fsmon");
-    let output = repo
-        .wt_command()
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, &bin_dir);
+    let output = cmd
         .args(["remove", "feature-fsmon", "-vv"])
-        .env("PATH", &new_path)
         .env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &bin_dir)
         .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
         .output()
@@ -5369,18 +5351,13 @@ fn test_remove_sweep_spares_bare_socket_daemon_holding_live_git_dir(mut repo: Te
         )
         .write(&bin_dir);
 
-    let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    paths.insert(0, bin_dir.clone());
-    let new_path = std::env::join_paths(&paths).unwrap();
     let call_log = worktrunk::testing::tempdir().unwrap();
 
     repo.add_worktree("feature-fsmon");
-    let output = repo
-        .wt_command()
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, &bin_dir);
+    let output = cmd
         .args(["remove", "feature-fsmon", "-vv"])
-        .env("PATH", &new_path)
         .env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &bin_dir)
         .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
         .output()
@@ -5441,19 +5418,13 @@ fn test_remove_sweep_skips_lsof_when_no_daemon_pids(mut repo: TestRepo) {
         .command("_default", MockResponse::output(""))
         .write(&bin_dir);
 
-    let mut paths: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    paths.insert(0, bin_dir.clone());
-    let new_path = std::env::join_paths(&paths).unwrap();
-
     let call_log = worktrunk::testing::tempdir().unwrap();
 
     repo.add_worktree("feature-fsmon");
-    let output = repo
-        .wt_command()
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, &bin_dir);
+    let output = cmd
         .args(["remove", "feature-fsmon", "-vv"])
-        .env("PATH", &new_path)
         .env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &bin_dir)
         .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
         .output()
@@ -5910,11 +5881,6 @@ cleanup = "flyctl scale count 0"
         .join(".wt-directive-docs-remove");
     std::fs::write(&directive_file, "").unwrap();
 
-    let mut paths: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    paths.insert(0, bin_dir.clone());
-    let new_path = std::env::join_paths(&paths).unwrap();
     let bin_dir_str = bin_dir.to_string_lossy().into_owned();
     let directive_file_str = directive_file.to_string_lossy().into_owned();
 
@@ -5922,7 +5888,7 @@ cleanup = "flyctl scale count 0"
     settings.bind(|| {
         assert_cmd_snapshot!("docs_remove_pre_remove_hook", {
             let mut cmd = make_snapshot_cmd(&repo, "remove", &["--yes"], Some(&api_wt));
-            cmd.env("PATH", &new_path);
+            crate::common::prepend_path(&mut cmd, &bin_dir);
             cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &bin_dir_str);
             cmd.env("WORKTRUNK_DIRECTIVE_CD_FILE", &directive_file_str);
             cmd

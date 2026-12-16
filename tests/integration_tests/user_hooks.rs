@@ -5415,18 +5415,13 @@ lint = "cargo clippy"
     repo.run_git(&["add", ".config", ".bin"]);
     repo.run_git(&["commit", "-m", "Add project config"]);
 
-    let mut paths: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    paths.insert(0, bin_dir.clone());
-    let new_path = std::env::join_paths(&paths).unwrap();
     let bin_dir_str = bin_dir.to_string_lossy().into_owned();
 
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
         assert_cmd_snapshot!("docs_hook_pre_merge", {
             let mut cmd = make_snapshot_cmd(&repo, "hook", &["pre-merge", "--yes"], None);
-            cmd.env("PATH", &new_path);
+            crate::common::prepend_path(&mut cmd, &bin_dir);
             cmd.env("WORKTRUNK_TEST_MOCK_CONFIG_DIR", &bin_dir_str);
             cmd
         });
