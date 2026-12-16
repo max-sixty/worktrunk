@@ -371,11 +371,11 @@ fn build_shell_script(shell: &str, repo: &TestRepo, subcommand: &str, args: &[&s
 /// // The output will show: "Allow? [y/N] y"
 /// ```
 #[cfg(test)]
-fn exec_in_pty_interactive(
+fn exec_in_pty_interactive<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsStr>>(
     shell: &str,
     script: &str,
     working_dir: &std::path::Path,
-    env_vars: &[(&str, &str)],
+    env_vars: &[(K, V)],
     inputs: &[&str],
 ) -> (String, i32) {
     exec_in_pty_shell(shell, script, working_dir, env_vars, inputs, true)
@@ -393,11 +393,11 @@ fn exec_in_pty_interactive(
 /// that don't assert on job-control output. Tests that *do* (e.g.
 /// `test_zsh_no_job_control`) pass `interactive = true`.
 #[cfg(test)]
-fn exec_in_pty_shell(
+fn exec_in_pty_shell<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsStr>>(
     shell: &str,
     script: &str,
     working_dir: &std::path::Path,
-    env_vars: &[(&str, &str)],
+    env_vars: &[(K, V)],
     inputs: &[&str],
     interactive: bool,
 ) -> (String, i32) {
@@ -485,12 +485,12 @@ fn exec_in_pty_shell(
 /// `success_marker` is a substring the command is expected to print; the helper
 /// polls for it to know the command finished, instead of sleeping a fixed guess.
 #[cfg(all(test, unix))]
-fn exec_bash_truly_interactive(
+fn exec_bash_truly_interactive<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsStr>>(
     setup_script: &str,
     final_cmd: &str,
     success_marker: &str,
     working_dir: &std::path::Path,
-    env_vars: &[(&str, &str)],
+    env_vars: &[(K, V)],
 ) -> (String, i32) {
     use portable_pty::CommandBuilder;
     use std::io::{Read, Write};
@@ -703,17 +703,18 @@ fn exec_through_wrapper_with_env(
 ) -> ShellOutput {
     let script = build_shell_script(shell, repo, subcommand, args);
 
-    let config_path = repo.test_config_path().to_string_lossy().to_string();
-    let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-
     let final_dir_dir = worktrunk::testing::tempdir().unwrap();
     let final_dir_file = final_dir_dir.path().join("final-dir");
     let final_dir_file_str = final_dir_file.to_string_lossy().to_string();
 
-    let mut env_vars = build_test_env_vars(&config_path, &approvals_path);
-    env_vars.push((FINAL_DIR_FILE_ENV, &final_dir_file_str));
+    let mut env_vars = build_test_env_vars(repo);
+    env_vars.push((FINAL_DIR_FILE_ENV.to_string(), final_dir_file_str));
     // Add extra env vars (these can override defaults if needed)
-    env_vars.extend(extra_env.iter().copied());
+    env_vars.extend(
+        extra_env
+            .iter()
+            .map(|&(key, value)| (key.to_string(), value.to_string())),
+    );
 
     let (combined, exit_code) =
         exec_in_pty_interactive(shell, &script, working_dir, &env_vars, inputs);
@@ -736,26 +737,15 @@ fn exec_through_wrapper_with_env(
 /// Build the per-test half of a shell-wrapper PTY environment.
 ///
 /// The determinism baselines come from [`crate::common::configure_pty_command`],
-/// which `exec_in_pty_shell` applies first; these are what it can't supply —
-/// the paths pointing wt at this test's fixture, a git identity for the
-/// commits the scripts make, and a `TERM` with real terminfo. The caller must
-/// keep both path strings alive for the duration of the returned Vec's use.
+/// which `exec_in_pty_shell` applies first; [`TestRepo::test_env_vars`] adds
+/// what it can't supply — the fixture's `HOME`, `XDG_CONFIG_HOME` and config
+/// paths, and a git identity for the commits the scripts make. On top goes a
+/// `TERM` with real terminfo.
 #[cfg(test)]
-fn build_test_env_vars<'a>(
-    config_path: &'a str,
-    approvals_path: &'a str,
-) -> Vec<(&'a str, &'a str)> {
-    vec![
-        ("WORKTRUNK_CONFIG_PATH", config_path),
-        ("WORKTRUNK_APPROVALS_PATH", approvals_path),
-        ("TERM", "xterm"),
-        ("GIT_AUTHOR_NAME", "Test User"),
-        ("GIT_AUTHOR_EMAIL", "test@example.com"),
-        ("GIT_COMMITTER_NAME", "Test User"),
-        ("GIT_COMMITTER_EMAIL", "test@example.com"),
-        ("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z"),
-        ("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z"),
-    ]
+fn build_test_env_vars(repo: &TestRepo) -> Vec<(String, String)> {
+    let mut vars = repo.test_env_vars();
+    vars.push(("TERM".to_string(), "xterm".to_string()));
+    vars
 }
 
 // =============================================================================
@@ -1088,10 +1078,8 @@ mod unix_tests {
         script.push_str("let out = (wt config show)\n");
         script.push_str("print $\"WRAPPER_STDOUT_EMPTY:($out | is-empty)\"\n");
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let mut env_vars = build_test_env_vars(&config_path, &approvals_path);
-        env_vars.push(("TMPDIR", &tmp_path));
+        let mut env_vars = build_test_env_vars(&repo);
+        env_vars.push(("TMPDIR".to_string(), tmp_path));
 
         let (combined, exit_code) =
             exec_in_pty_interactive("nu", &script, repo.root_path(), &env_vars, &[]);
@@ -1130,9 +1118,7 @@ mod unix_tests {
         script.push_str("let out = (wt config show)\n");
         script.push_str("print $\"WRAPPER_STDOUT_ALIASED:($out | str contains ALIASED)\"\n");
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars = build_test_env_vars(&config_path, &approvals_path);
+        let env_vars = build_test_env_vars(&repo);
         let (combined, exit_code) =
             exec_in_pty_interactive("nu", &script, repo.root_path(), &env_vars, &[]);
 
@@ -1159,9 +1145,7 @@ mod unix_tests {
              print $\"PIPELINE_CAPTURED:(not ($out | is-empty))\"\n",
         );
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars = build_test_env_vars(&config_path, &approvals_path);
+        let env_vars = build_test_env_vars(&repo);
         let (combined, exit_code) =
             exec_in_pty_interactive("nu", &script, repo.root_path(), &env_vars, &[]);
 
@@ -1312,10 +1296,8 @@ mod unix_tests {
         );
         script.push_str("print $\"WT_EXIT:($code)\"\n");
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let mut env_vars = build_test_env_vars(&config_path, &approvals_path);
-        env_vars.push(("TMPDIR", &tmp_path));
+        let mut env_vars = build_test_env_vars(&repo);
+        env_vars.push(("TMPDIR".to_string(), tmp_path));
 
         let (combined, _) =
             exec_in_pty_interactive("nu", &script, repo.root_path(), &env_vars, &[]);
@@ -1356,11 +1338,11 @@ mod unix_tests {
             "$env.WORKTRUNK_BIN = {}\nwt config show\n",
             nushell_quote(&executable.to_string_lossy()),
         ));
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let tmp_path = tmp.path().to_string_lossy().to_string();
-        let mut env_vars = build_test_env_vars(&config_path, &approvals_path);
-        env_vars.push(("TMPDIR", &tmp_path));
+        let mut env_vars = build_test_env_vars(&repo);
+        env_vars.push((
+            "TMPDIR".to_string(),
+            tmp.path().to_string_lossy().to_string(),
+        ));
         let (combined, exit_code) =
             exec_in_pty_interactive("nu", &script, repo.root_path(), &env_vars, &[]);
         assert_ne!(exit_code, 0, "invalid directive should fail: {combined}");
@@ -1383,9 +1365,7 @@ mod unix_tests {
             nushell_quote(&target.to_string_lossy()),
         ));
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars = build_test_env_vars(&config_path, &approvals_path);
+        let env_vars = build_test_env_vars(&repo);
         let (combined, exit_code) =
             exec_in_pty_interactive("nu", &script, repo.root_path(), &env_vars, &[]);
 
@@ -1425,10 +1405,8 @@ mod unix_tests {
             ));
         }
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let mut env_vars = build_test_env_vars(&config_path, &approvals_path);
-        env_vars.push(("TMPDIR", &tmp_path));
+        let mut env_vars = build_test_env_vars(&repo);
+        env_vars.push(("TMPDIR".to_string(), tmp_path));
         let (combined, exit_code) =
             exec_in_pty_interactive("nu", &script, repo.root_path(), &env_vars, &[]);
 
@@ -2241,18 +2219,7 @@ approved-commands = ["echo 'bash background'"]
         let mut setup_script = String::new();
         append_wrapper_setup(&mut setup_script, "bash", &repo);
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars: Vec<(&str, &str)> = vec![
-            ("CLICOLOR_FORCE", "1"),
-            ("WORKTRUNK_CONFIG_PATH", &config_path),
-            ("WORKTRUNK_APPROVALS_PATH", &approvals_path),
-            ("TERM", "xterm"),
-            ("GIT_AUTHOR_NAME", "Test User"),
-            ("GIT_AUTHOR_EMAIL", "test@example.com"),
-            ("GIT_COMMITTER_NAME", "Test User"),
-            ("GIT_COMMITTER_EMAIL", "test@example.com"),
-        ];
+        let env_vars = build_test_env_vars(&repo);
 
         // Run wt at the prompt (where job notifications appear)
         let (output, exit_code) = exec_bash_truly_interactive(
@@ -2314,13 +2281,7 @@ approved-commands = ["echo 'bash background'"]
         ));
 
         let final_script = format!("( {} ) 2>&1", script);
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars: Vec<(&str, &str)> = vec![
-            ("WORKTRUNK_CONFIG_PATH", &config_path),
-            ("WORKTRUNK_APPROVALS_PATH", &approvals_path),
-            ("TERM", "xterm"),
-        ];
+        let env_vars = build_test_env_vars(&repo);
 
         let (_combined, exit_code) =
             exec_in_pty_interactive("bash", &final_script, repo.root_path(), &env_vars, &[]);
@@ -2365,13 +2326,7 @@ approved-commands = ["echo 'bash background'"]
         ));
 
         let final_script = format!("begin\n{}\nend 2>&1", script);
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars: Vec<(&str, &str)> = vec![
-            ("WORKTRUNK_CONFIG_PATH", &config_path),
-            ("WORKTRUNK_APPROVALS_PATH", &approvals_path),
-            ("TERM", "xterm"),
-        ];
+        let env_vars = build_test_env_vars(&repo);
 
         let (_combined, exit_code) =
             exec_in_pty_interactive("fish", &final_script, repo.root_path(), &env_vars, &[]);
@@ -2426,14 +2381,7 @@ approved-commands = ["echo 'bash background'"]
         );
 
         let final_script = format!("( {} ) 2>&1", script);
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars: Vec<(&str, &str)> = vec![
-            ("WORKTRUNK_CONFIG_PATH", &config_path),
-            ("WORKTRUNK_APPROVALS_PATH", &approvals_path),
-            ("TERM", "xterm"),
-            ("ZDOTDIR", "/dev/null"),
-        ];
+        let env_vars = build_test_env_vars(&repo);
 
         let (_combined, exit_code) =
             exec_in_pty_interactive("zsh", &final_script, repo.root_path(), &env_vars, &[]);
@@ -2507,9 +2455,7 @@ approved-commands = ["echo 'bash background'"]
             _ => format!("( {} ) 2>&1", script),
         };
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars = build_test_env_vars(&config_path, &approvals_path);
+        let env_vars = build_test_env_vars(&repo);
 
         let (combined, exit_code) =
             exec_in_pty_interactive(shell, &final_script, repo.root_path(), &env_vars, &[]);
@@ -2581,9 +2527,7 @@ approved-commands = ["echo 'bash background'"]
 
         let final_script = format!("begin\n{}\nend 2>&1", script);
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars = build_test_env_vars(&config_path, &approvals_path);
+        let env_vars = build_test_env_vars(&repo);
 
         let (combined, exit_code) =
             exec_in_pty_interactive(shell, &final_script, repo.root_path(), &env_vars, &[]);
@@ -2668,9 +2612,7 @@ approved-commands = ["echo 'bash background'"]
 
         let final_script = format!("begin\n{}\nend 2>&1", script);
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars = build_test_env_vars(&config_path, &approvals_path);
+        let env_vars = build_test_env_vars(&repo);
 
         let (combined, exit_code) =
             exec_in_pty_interactive(shell, &final_script, repo.root_path(), &env_vars, &[]);
@@ -3132,7 +3074,7 @@ fi
         let wt_bin_dir = wt_bin.parent().unwrap();
 
         // Generate wrapper without WORKTRUNK_BIN (simulates installed wt)
-        let output = std::process::Command::new(&wt_bin)
+        let output = crate::common::wt_command()
             .args(["config", "shell", "init", "bash"])
             .output()
             .unwrap();
@@ -3205,6 +3147,9 @@ fi
         let pair = crate::common::open_pty();
 
         let mut cmd = crate::common::shell_command("bash", Some(wt_bin_dir));
+        for (key, value) in repo.test_env_vars() {
+            cmd.env(key, value);
+        }
         cmd.arg("-c");
         cmd.arg(&script);
         cmd.cwd(repo.root_path());
@@ -3265,7 +3210,7 @@ fi
         let wt_bin_dir = wt_bin.parent().unwrap();
 
         // Generate wrapper without WORKTRUNK_BIN (simulates installed wt)
-        let output = std::process::Command::new(&wt_bin)
+        let output = crate::common::wt_command()
             .args(["config", "shell", "init", "zsh"])
             .output()
             .unwrap();
@@ -3327,6 +3272,9 @@ fi
         let pair = crate::common::open_pty();
 
         let mut cmd = crate::common::shell_command("zsh", Some(wt_bin_dir));
+        for (key, value) in repo.test_env_vars() {
+            cmd.env(key, value);
+        }
         cmd.arg("-c");
         cmd.arg(&script);
         cmd.cwd(repo.root_path());
@@ -3411,7 +3359,7 @@ fi
     #[test]
     fn test_zsh_completion_subcommands() {
         let wt_bin = wt_bin();
-        let init = std::process::Command::new(&wt_bin)
+        let init = crate::common::wt_command()
             .args(["config", "shell", "init", "zsh"])
             .output()
             .unwrap();
@@ -3438,7 +3386,7 @@ _wt_lazy_complete
         // `-f` skips ~/.zshenv (which typically sources ~/.cargo/env and
         // re-prepends ~/.cargo/bin). `/etc/zshenv` is still read — it can't
         // be bypassed — but doesn't touch PATH in our test environments.
-        let mut cmd = std::process::Command::new("zsh");
+        let mut cmd = crate::common::command_with_wt_env("zsh");
         cmd.args(crate::common::shell_no_rc_args("zsh"))
             .arg("-c")
             .arg(&script)
@@ -3455,7 +3403,7 @@ _wt_lazy_complete
     #[test]
     fn test_bash_completion_subcommands() {
         let wt_bin = wt_bin();
-        let init = std::process::Command::new(&wt_bin)
+        let init = crate::common::wt_command()
             .args(["config", "shell", "init", "bash"])
             .output()
             .unwrap();
@@ -3474,7 +3422,7 @@ for c in "${{COMPREPLY[@]}}"; do echo "${{c%%	*}}"; done
 
         // `--noprofile --norc` skips ~/.bash_profile, ~/.bashrc, /etc/profile
         // so our clean PATH isn't polluted with ~/.cargo/bin etc.
-        let mut cmd = std::process::Command::new("bash");
+        let mut cmd = crate::common::command_with_wt_env("bash");
         cmd.args(crate::common::shell_no_rc_args("bash"))
             .arg("-c")
             .arg(&script)
@@ -3493,7 +3441,7 @@ for c in "${{COMPREPLY[@]}}"; do echo "${{c%%	*}}"; done
         let wt_bin = wt_bin();
         let (_dir, clean_path) = completion_test_path(&wt_bin);
 
-        let mut cmd = std::process::Command::new(&wt_bin);
+        let mut cmd = crate::common::wt_command();
         cmd.args(["--", "wt", ""])
             .env("COMPLETE", "fish")
             .env("_CLAP_COMPLETE_INDEX", "1")
@@ -3519,7 +3467,7 @@ for c in "${{COMPREPLY[@]}}"; do echo "${{c%%	*}}"; done
         let wt_bin = wt_bin();
         let (_dir, clean_path) = completion_test_path(&wt_bin);
 
-        let mut cmd = std::process::Command::new(&wt_bin);
+        let mut cmd = crate::common::wt_command();
         cmd.args(["--", "wt", ""])
             .env("COMPLETE", "nu")
             .env("PATH", &clean_path);
@@ -3563,7 +3511,7 @@ for c in "${{COMPREPLY[@]}}"; do echo "${{c%%	*}}"; done
         // _CLAP_COMPLETE_INDEX=2 (completing the 3rd word "—" in "wt fake --").
         // The forwarding code should detect "fake" is external, forward to
         // wt-fake, and decrement the index to 1.
-        let output = std::process::Command::new(&wt_bin)
+        let output = crate::common::wt_command()
             .args(["--", "wt", "fake", "--"])
             .env("COMPLETE", "fish")
             .env("_CLAP_COMPLETE_INDEX", "2")
@@ -3602,7 +3550,7 @@ for c in "${{COMPREPLY[@]}}"; do echo "${{c%%	*}}"; done
         .unwrap();
         std::fs::set_permissions(&ext_script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let init = std::process::Command::new(&wt_bin)
+        let init = crate::common::wt_command()
             .args(["config", "shell", "init", "bash"])
             .output()
             .unwrap();
@@ -3618,7 +3566,7 @@ for c in "${{COMPREPLY[@]}}"; do echo "${{c%%	*}}"; done
 "#
         );
 
-        let output = std::process::Command::new("bash")
+        let output = crate::common::command_with_wt_env("bash")
             .args(crate::common::shell_no_rc_args("bash"))
             .arg("-c")
             .arg(&script)
@@ -3668,7 +3616,7 @@ for c in "${{COMPREPLY[@]}}"; do echo "${{c%%	*}}"; done
         let redirect_path = redirect_file.display().to_string();
 
         // Generate wrapper script
-        let output = std::process::Command::new(&wt_bin)
+        let output = crate::common::wt_command()
             .args(["config", "shell", "init", shell])
             .output()
             .unwrap();
@@ -3720,6 +3668,9 @@ echo "SCRIPT_COMPLETED"
         let pair = crate::common::open_pty();
 
         let mut cmd = crate::common::shell_command(shell, Some(wt_bin_dir));
+        for (key, value) in repo.test_env_vars() {
+            cmd.env(key, value);
+        }
         cmd.arg("-c");
         cmd.arg(&script);
         cmd.cwd(repo.root_path());
@@ -3812,7 +3763,7 @@ echo "SCRIPT_COMPLETED"
         }
 
         // Generate wrapper script
-        let output = std::process::Command::new(&wt_bin)
+        let output = crate::common::wt_command()
             .args(["config", "shell", "init", shell])
             .output()
             .unwrap();
@@ -3863,6 +3814,9 @@ echo "SCRIPT_COMPLETED"
         let pair = crate::common::open_pty();
 
         let mut cmd = crate::common::shell_command(shell, Some(wt_bin_dir));
+        for (key, value) in repo.test_env_vars() {
+            cmd.env(key, value);
+        }
         cmd.arg("-c");
         cmd.arg(&script);
         cmd.cwd(repo.root_path());
@@ -4243,9 +4197,7 @@ mod windows_tests {
             wrapper_script
         );
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars = build_test_env_vars(&config_path, &approvals_path);
+        let env_vars = build_test_env_vars(&repo);
 
         let (combined, exit_code) =
             exec_in_pty_interactive("powershell", &script, repo.root_path(), &env_vars, &[]);
@@ -4290,9 +4242,7 @@ mod windows_tests {
             wrapper_script
         );
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars = build_test_env_vars(&config_path, &approvals_path);
+        let env_vars = build_test_env_vars(&repo);
 
         let (combined, exit_code) =
             exec_in_pty_interactive("powershell", &script, repo.root_path(), &env_vars, &[]);
@@ -4372,9 +4322,7 @@ mod windows_tests {
             wrapper_script
         );
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let env_vars = build_test_env_vars(&config_path, &approvals_path);
+        let env_vars = build_test_env_vars(&repo);
 
         let (combined, exit_code) =
             exec_in_pty_interactive("powershell", &script, repo.root_path(), &env_vars, &[]);

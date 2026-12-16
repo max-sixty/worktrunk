@@ -5,8 +5,6 @@
 
 #![cfg(feature = "shell-integration-tests")]
 
-use std::process::Command;
-
 use worktrunk::shell::{Shell, ShellInit};
 
 /// Test that the PowerShell config_line() actually works when evaluated.
@@ -42,7 +40,7 @@ if ($cmd -and $cmd.CommandType -eq 'Function') {{
         config_line
     );
 
-    let output = Command::new("pwsh")
+    let output = crate::common::command_with_wt_env("pwsh")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .expect("Failed to run pwsh");
@@ -95,7 +93,7 @@ wt remove -D test --force
 "#
     );
 
-    let output = Command::new("pwsh")
+    let output = crate::common::command_with_wt_env("pwsh")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .expect("Failed to run pwsh");
@@ -153,7 +151,7 @@ wt list
 "#
     );
 
-    let output = Command::new("pwsh")
+    let output = crate::common::command_with_wt_env("pwsh")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .expect("Failed to run pwsh");
@@ -218,7 +216,7 @@ exit $LASTEXITCODE
 "#
     );
 
-    let output = Command::new("pwsh")
+    let output = crate::common::command_with_wt_env("pwsh")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .env("TMP", &temp_path)
         .env("TEMP", &temp_path)
@@ -282,7 +280,7 @@ Write-Output "code=$LASTEXITCODE"
     let mut failures = Vec::new();
     for shell in shells {
         let _ = std::fs::remove_file(&marker);
-        let output = Command::new(shell)
+        let output = crate::common::command_with_wt_env(shell)
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .env("TMP", &missing_temp)
             .env("TEMP", &missing_temp)
@@ -337,7 +335,7 @@ Write-Output "moved=$((Get-Location).Path -ne $before)"
 "#
     );
 
-    let output = Command::new("pwsh")
+    let output = crate::common::command_with_wt_env("pwsh")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .env("WORKTRUNK_TEST_TARGET", &missing)
         .output()
@@ -414,7 +412,7 @@ exit 0
 "#
     );
 
-    let output = Command::new("pwsh")
+    let output = crate::common::command_with_wt_env("pwsh")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .env("WORKTRUNK_TEST_CALL_LOG", &call_log)
         .env_remove("WORKTRUNK_BIN")
