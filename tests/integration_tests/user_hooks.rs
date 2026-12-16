@@ -1406,9 +1406,7 @@ broken = "{% if not vars.ready %}echo {{ does_not_exist }} > should_not_exist.tx
 "#,
     );
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -1624,9 +1622,7 @@ exit 9
     );
 
     for hook_type in ["post-start", "post-switch"] {
-        let mut cmd = crate::common::wt_command();
-        cmd.current_dir(repo.root_path());
-        cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+        let mut cmd = repo.wt_command();
         cmd.args(["hook", hook_type, "--yes"]);
         let output = cmd.output().unwrap();
         assert!(
@@ -1673,9 +1669,7 @@ fn test_foreground_pipeline_undefined_var_runs_earlier_steps(repo: TestRepo) {
 "#,
     );
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "pre-merge", "--yes"]);
 
     let settings = setup_snapshot_settings(&repo);
@@ -2057,9 +2051,7 @@ cleanup = "echo cleanup"
 "#,
     );
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     // Use a name filter that doesn't match any configured hook
     cmd.args(["hook", "post-remove", "nonexistent", "--yes"]);
 
@@ -2455,9 +2447,7 @@ fn test_standalone_hook_pre_start(repo: TestRepo) {
     // Write project config with pre-start hook
     repo.write_project_config(r#"pre-start = "echo 'STANDALONE_PRE_CREATE' > hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "pre-start", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -2476,9 +2466,7 @@ fn test_standalone_hook_create_alias_runs_silently(repo: TestRepo) {
     // emits no warning (issue #2838).
     repo.write_project_config(r#"pre-start = "echo 'CREATE_ALIAS' > hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "pre-create", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -2521,9 +2509,7 @@ fn test_standalone_hook_post_start(repo: TestRepo) {
     // Write project config with post-start hook
     repo.write_project_config(r#"post-start = "echo 'STANDALONE_POST_START' > hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -2543,9 +2529,7 @@ fn test_standalone_hook_post_start_foreground(repo: TestRepo) {
         r#"post-start = "echo 'FOREGROUND_POST_START' && echo 'marker' > hook_ran.txt""#,
     );
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes", "--foreground"]);
 
     let output = cmd.output().unwrap();
@@ -2580,9 +2564,7 @@ fn test_standalone_hook_post_start_foreground_inherits_stdin(repo: TestRepo) {
     // `test_post_start_detached_hook_gets_no_stdin`.)
     repo.write_project_config(r#"post-start = "cat > captured.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes", "--foreground"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2625,9 +2607,7 @@ fn test_pre_start_hook_shares_parent_pgroup(repo: TestRepo) {
 
     repo.write_project_config(r#"pre-start = "ps -o pgid= -p $$ | tr -d ' \n' > hook_pgid.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "pre-start", "--yes"])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -2662,9 +2642,7 @@ fn test_foreground_pipeline_steps_share_one_stdin(repo: TestRepo) {
     // still prompt in turn.
     repo.write_project_config(r#"post-start = ["cat > a.txt", "cat > b.txt"]"#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes", "--foreground"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2713,9 +2691,7 @@ b = "true"
 "#,
     );
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes", "--foreground"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2748,9 +2724,7 @@ fn test_standalone_hook_pre_commit(repo: TestRepo) {
     // Write project config with pre-commit hook
     repo.write_project_config(r#"pre-commit = "echo 'STANDALONE_PRE_COMMIT' > hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "pre-commit", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -2768,9 +2742,7 @@ fn test_standalone_hook_post_merge(repo: TestRepo) {
     // Write project config with post-merge hook
     repo.write_project_config(r#"post-merge = "echo 'STANDALONE_POST_MERGE' > hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-merge", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -2810,9 +2782,7 @@ fn test_standalone_hook_pre_remove(repo: TestRepo) {
     // Write project config with pre-remove hook
     repo.write_project_config(r#"pre-remove = "echo 'STANDALONE_PRE_REMOVE' > hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "pre-remove", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -2830,9 +2800,7 @@ fn test_standalone_hook_post_remove(repo: TestRepo) {
     // Write project config with post-remove hook
     repo.write_project_config(r#"post-remove = "echo 'STANDALONE_POST_REMOVE' > hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-remove", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -2853,9 +2821,7 @@ fn test_standalone_hook_post_remove_foreground(repo: TestRepo) {
     // Write project config with post-remove hook
     repo.write_project_config(r#"post-remove = "echo 'FOREGROUND_POST_REMOVE' > hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-remove", "--yes", "--foreground"]);
 
     let output = cmd.output().unwrap();
@@ -2875,9 +2841,7 @@ fn test_standalone_hook_post_remove_foreground(repo: TestRepo) {
 fn test_standalone_hook_no_hooks_configured(repo: TestRepo) {
     // No project config, no user config with hooks: `wt hook` should exit 0
     // with a warning — running hooks that don't exist is a no-op, not an error.
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "pre-start", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -2920,9 +2884,7 @@ fn test_hook_dry_run_shows_expanded_command(repo: TestRepo) {
 fn test_hook_dry_run_does_not_execute(repo: TestRepo) {
     repo.write_project_config(r#"pre-start = "echo 'SHOULD_NOT_RUN' > hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "pre-start", "--dry-run"]);
 
     let output = cmd.output().unwrap();
@@ -2967,9 +2929,7 @@ fn test_concurrent_hook_single_failure(repo: TestRepo) {
     // Write project config with a hook that writes output before failing
     repo.write_project_config(r#"post-start = "echo HOOK_OUTPUT_MARKER; exit 1""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -3020,9 +2980,7 @@ second = "echo SECOND_OUTPUT"
 "#,
     );
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -3077,9 +3035,7 @@ user = "echo 'USER_HOOK' > user_hook_ran.txt"
     // Write project config with post-start hook
     repo.write_project_config(r#"post-start = "echo 'PROJECT_HOOK' > project_hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -3107,9 +3063,7 @@ fn test_concurrent_hook_post_switch(repo: TestRepo) {
     // Write project config with post-switch hook
     repo.write_project_config(r#"post-switch = "echo 'POST_SWITCH' > hook_ran.txt""#);
 
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-switch", "--yes"]);
 
     let output = cmd.output().unwrap();
@@ -3136,9 +3090,7 @@ second = "echo 'SECOND' > second.txt"
     );
 
     // Run only the "first" hook by name
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes", "first"]);
 
     let output = cmd.output().unwrap();
@@ -3169,9 +3121,7 @@ first = "echo 'FIRST'"
     );
 
     // Try to run a non-existent hook by name
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes", "nonexistent"]);
 
     let output = cmd.output().unwrap();
@@ -4773,9 +4723,7 @@ fn test_user_post_start_pipeline_lazy_vars_foreground(repo: TestRepo) {
 
     // Run the hook in foreground on the main worktree.
     // Step 1 uses `git config` directly (avoids needing `wt` on PATH in CI).
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes", "--foreground"]);
 
     let output = cmd.output().expect("Failed to run foreground hook");
@@ -4920,9 +4868,7 @@ fn test_user_post_start_pipeline_shell_escaping(repo: TestRepo) {
     );
 
     // Use foreground so we can check the result immediately.
-    let mut cmd = crate::common::wt_command();
-    cmd.current_dir(repo.root_path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    let mut cmd = repo.wt_command();
     cmd.args(["hook", "post-start", "--yes", "--foreground"]);
 
     let output = cmd.output().expect("Failed to run foreground hook");
@@ -5664,7 +5610,9 @@ exit "$result"
     configure_pty_command(&mut command);
     command.cwd(repo.root_path());
     command.env("WT_JOB_TEST_BINARY", wt_bin());
-    command.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+    for (key, value) in repo.test_env_vars() {
+        command.env(key, value);
+    }
     let pair = open_pty();
     let mut child = pair.slave.spawn_command(command).unwrap();
     drop(pair.slave);

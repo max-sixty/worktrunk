@@ -1280,6 +1280,11 @@ impl Drop for MockReleaseGate {
 /// Browser launchers must receive the selected URL without writing into skim's
 /// terminal. A launcher that starts and fails must not open a second browser.
 /// Linux launchers resolve through PATH; macOS uses absolute /usr/bin/open.
+///
+/// The launchers come from `open::commands`, as wt's own do: on WSL the list
+/// starts with `powershell.exe`, which takes the URL from its environment
+/// rather than argv. So the test mocks whichever programs the list names and
+/// checks the first one received exactly the argv `open::commands` built.
 #[rstest]
 #[case::success(0)]
 #[case::failed_launcher(17)]
@@ -1291,10 +1296,15 @@ fn test_switch_picker_open_url_keeps_launcher_output_out_of_terminal(
     use worktrunk::trace::{TraceEntryKind, TraceResult};
 
     const URL: &str = "https://github.com/owner/test-repo/pull/42";
-    // WSL uses PowerShell's environment transport rather than Unix launcher argv.
-    if open::commands(URL)[0].get_program() != "xdg-open" {
-        return;
-    }
+    let launchers = open::commands(URL);
+    let program =
+        |command: &std::process::Command| command.get_program().to_str().unwrap().to_string();
+    let launcher = program(&launchers[0]);
+    let launcher_args: Vec<&str> = launchers[0]
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    let fallbacks: Vec<String> = launchers[1..].iter().map(program).collect();
     const STDOUT: &str = "BROWSER_LAUNCHER_STDOUT";
     const STDERR: &str = "BROWSER_LAUNCHER_STDERR";
     repo.run_git(&[
@@ -1314,8 +1324,8 @@ fn test_switch_picker_open_url_keeps_launcher_output_out_of_terminal(
         .command("pr list --head", MockResponse::output("[]"))
         .command("_default", MockResponse::exit(1))
         .write(&mock_bin);
-    for launcher in ["xdg-open", "gio", "gnome-open", "kde-open"] {
-        MockConfig::new(launcher)
+    for name in std::iter::once(&launcher).chain(&fallbacks) {
+        MockConfig::new(name)
             .command(
                 "_default",
                 MockResponse::output(STDOUT)
@@ -1370,7 +1380,7 @@ fn test_switch_picker_open_url_keeps_launcher_output_out_of_terminal(
                             command,
                             result: TraceResult::Completed { success },
                             ..
-                        } if command.contains("xdg-open") && *success == (launcher_exit == 0))
+                        } if command.contains(&launcher) && *success == (launcher_exit == 0))
                 })
             } {
                 completed_at = Some(Instant::now());
@@ -1379,9 +1389,16 @@ fn test_switch_picker_open_url_keeps_launcher_output_out_of_terminal(
         },
     );
     assert_valid_abort_exit_code(abort_and_exit_code(child, writer, rx));
-    assert_eq!(mock_calls(call_log.path(), "xdg-open"), [URL]);
-    for fallback in ["gio", "gnome-open", "kde-open"] {
-        assert!(mock_calls(call_log.path(), fallback).is_empty());
+    // The whole log rather than `mock_calls` lines: WSL's PowerShell script
+    // argument spans several lines of the space-joined log.
+    let launcher_calls =
+        std::fs::read_to_string(call_log.path().join(format!("{launcher}.calls"))).unwrap();
+    assert_eq!(launcher_calls, format!("{}\n", launcher_args.join(" ")));
+    for fallback in &fallbacks {
+        assert!(
+            mock_calls(call_log.path(), fallback).is_empty(),
+            "{fallback}"
+        );
     }
     let terminal_output = String::from_utf8_lossy(&terminal_output);
     assert!(!terminal_output.contains(STDOUT), "{terminal_output}");
