@@ -6506,11 +6506,25 @@ fn test_switch_pr_failed_tea_login_falls_back_to_github(repo: TestRepo) {
     let call_log = worktrunk::testing::tempdir().unwrap();
     let mut cmd = repo.wt_command();
     configure_mock_cli_env(&mut cmd, &mock_bin);
-    cmd.args(["switch", "pr:101"])
+    let output = cmd
+        .args(["switch", "pr:101"])
         .env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path())
         .output()
         .unwrap();
-    assert!(call_log.path().join("gh.calls").exists());
+    assert!(!output.status.success());
+    // A Gitea route would also log a `gh auth token` probe, so the GitHub
+    // route shows only in the PR lookup itself, with no Gitea API call.
+    assert_eq!(
+        fs::read_to_string(call_log.path().join("tea.calls")).unwrap(),
+        "logins list --output json\n"
+    );
+    let gh_calls = fs::read_to_string(call_log.path().join("gh.calls")).unwrap();
+    assert!(
+        gh_calls
+            .lines()
+            .any(|line| line.starts_with("pr view 101 ")),
+        "{gh_calls}"
+    );
 }
 
 /// Gitea API returns malformed JSON — covers the JSON parse error path
