@@ -37,13 +37,7 @@ use std::sync::LazyLock;
 
 /// Snapshots where a blank line before `↳` is intentional (phase boundary, not
 /// a detached hint). Each entry needs a comment explaining why.
-const BLANK_BEFORE_HINT_ALLOWED: &[&str] = &[
-    // config show: blank line separates "Shell integration not active" diagnostic
-    // from per-shell status section. The `↳` here is a status item, not a hint.
-    "config_show__config_show_partial_shell_config_shows_hint",
-    "config_show__config_show_unmatched_candidate_warning",
-    "config_show__config_show_unmatched_candidate_not_suppressed_by_wrapper",
-];
+const BLANK_BEFORE_HINT_ALLOWED: &[&str] = &[];
 
 #[test]
 fn test_no_blank_line_before_hint_in_snapshots() {
