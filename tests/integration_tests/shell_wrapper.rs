@@ -147,21 +147,6 @@ fn generate_wrapper(repo: &TestRepo, shell: &str) -> String {
 /// Note: Fish completions are custom (use $WORKTRUNK_BIN to bypass shell wrapper).
 /// Bash and Zsh use inline lazy loading in the init script.
 #[cfg(unix)]
-fn generate_completions(_repo: &TestRepo, shell: &str) -> String {
-    match shell {
-        "fish" => {
-            // Fish uses a custom completion that bypasses the shell wrapper
-            r#"# worktrunk completions for fish - uses $WORKTRUNK_BIN to bypass shell wrapper
-complete --keep-order --exclusive --command wt --arguments "(COMPLETE=fish \$WORKTRUNK_BIN -- (commandline --current-process --tokenize --cut-at-cursor) (commandline --current-token))"
-"#.to_string()
-        }
-        _ => {
-            // Bash and Zsh use inline lazy loading in the init script
-            String::new()
-        }
-    }
-}
-
 /// Quote a shell argument if it contains special characters
 fn quote_arg(arg: &str) -> String {
     if arg.is_empty() || arg.contains(' ') || arg.contains(';') || arg.contains('\'') {
@@ -321,8 +306,11 @@ fn build_shell_script(shell: &str, repo: &TestRepo, subcommand: &str, args: &[&s
             format!("{}\nexit $LASTEXITCODE", script)
         }
         _ => {
-            // zsh uses parentheses for subshell grouping
-            format!("( {} ) 2>&1", script)
+            // zsh, like bash, runs in the shell itself: a `( … )` subshell
+            // turns job control off, so a background job the wrapper started
+            // would never announce itself and the job-control tests couldn't
+            // catch the leak.
+            format!("exec 2>&1\n{}", script)
         }
     }
 }
@@ -2138,8 +2126,12 @@ cargo [run] [--bin] [wt] [--quiet] [--] [list] [--source]
     // don't leak into user output. Zsh suppresses these with NO_MONITOR,
     // bash shows them at the next prompt (less intrusive).
 
-    /// Test that zsh doesn't show job control notifications inline
-    /// The NO_MONITOR option should suppress [1] 12345 and [1] + done messages
+    /// Test that zsh doesn't show job control notifications inline.
+    ///
+    /// The script runs in an interactive zsh with job control on (not a
+    /// subshell, which turns it off), so a job the wrapper put in the
+    /// background would print `[1] 12345` and `[1]  + done`. The post-start hook
+    /// runs detached from wt, not as a shell job.
     #[rstest]
     fn test_zsh_no_job_control_notifications(repo: TestRepo) {
         // Configure a post-start command that will trigger background job
@@ -2308,10 +2300,26 @@ approved-commands = ["echo 'bash background'"]
         );
     }
 
-    /// Test that fish completions are properly registered
+    /// Test that the completion file `wt config shell install fish` writes
+    /// completes `wt` subcommands in fish alongside the wrapper.
     #[rstest]
     fn test_fish_completions_registered(repo: TestRepo) {
-        let completions_script = generate_completions(&repo, "fish");
+        let temp_home = crate::common::temp_home();
+        let mut install = crate::common::wt_command();
+        repo.configure_wt_cmd(&mut install);
+        crate::common::set_temp_home_env(&mut install, temp_home.path());
+        let install_output = install
+            .args(["config", "shell", "install", "fish", "--yes"])
+            .current_dir(repo.root_path())
+            .output()
+            .unwrap();
+        assert!(
+            install_output.status.success(),
+            "install failed: {}",
+            String::from_utf8_lossy(&install_output.stderr)
+        );
+        let completions_script =
+            fs::read_to_string(temp_home.path().join(".config/fish/completions/wt.fish")).unwrap();
 
         // Use a marker file to avoid PTY output race conditions.
         // PTY buffer flushing is unreliable on CI, so we write to a file and poll for it.
@@ -2325,14 +2333,10 @@ approved-commands = ["echo 'bash background'"]
         script.push_str(&completions_script);
         script.push_str(&format!(
             r#"
-            # Check if wt completions are registered and write result to marker file
-            if complete -c wt 2>/dev/null | grep -q .
-                echo "__COMPLETION_REGISTERED__" > {}
-            else
-                echo "__NO_COMPLETION__" > {}
-            end
+            # Ask fish for completions and write them to the marker file
+            echo "__COMPLETIONS__" (complete -C 'wt swi') > {}
             "#,
-            marker_quoted, marker_quoted,
+            marker_quoted,
         ));
 
         let final_script = format!("begin\n{}\nend 2>&1", script);
@@ -2353,8 +2357,8 @@ approved-commands = ["echo 'bash background'"]
         wait_for_file_content(&marker_file);
         let result = std::fs::read_to_string(&marker_file).unwrap();
         assert!(
-            result.contains("__COMPLETION_REGISTERED__"),
-            "Fish completions should be registered after sourcing wrapper.\nMarker file content:\n{}",
+            result.contains("switch"),
+            "Fish should complete `wt swi` to `switch`.\nMarker file content:\n{}",
             result
         );
     }
@@ -2504,11 +2508,24 @@ approved-commands = ["echo 'bash background'"]
             output.combined
         );
 
-        // Verify we actually cd'd to the new worktree
-        assert!(
-            output.combined.contains("fallback-test"),
-            "{}: Should be in the new worktree directory.\nOutput:\n{}",
-            shell,
+        // Verify the shell actually cd'd to the new worktree. The success
+        // message names the branch whether or not the cd happened, so read
+        // the PWD the script echoes after `wt` returns.
+        let pwd = output
+            .combined
+            .lines()
+            .find_map(|line| line.split_once("__PWD__ ").map(|(_, pwd)| pwd))
+            .unwrap_or_else(|| panic!("{shell}: no __PWD__ line.\nOutput:\n{}", output.combined));
+        let repo_name = repo.root_path().file_name().unwrap().to_str().unwrap();
+        let expected = repo
+            .root_path()
+            .parent()
+            .unwrap()
+            .join(format!("{repo_name}.fallback-test"));
+        assert_eq!(
+            canonicalize(std::path::Path::new(pwd.trim())).unwrap(),
+            canonicalize(&expected).unwrap(),
+            "{shell}: Should be in the new worktree directory.\nOutput:\n{}",
             output.combined
         );
     }
@@ -3721,7 +3738,7 @@ echo "SCRIPT_COMPLETED"
 
         // Verify help content went to the file
         assert!(
-            file_content.contains("Usage:") || file_content.contains("wt"),
+            file_content.contains("Usage:"),
             "{}: Help content should be in the redirect file.\nFile content:\n{}\nTerminal output:\n{}",
             shell,
             file_content,
@@ -3942,10 +3959,9 @@ mod windows_tests {
         eprintln!("ConPTY test output: {:?}", output);
         eprintln!("ConPTY test exit code: {}", exit_code);
 
-        // Accept exit code 0 or check for expected output
         // On ConPTY, we should now get the output without blocking
         assert!(
-            output.contains("CONPTY_WORKS") || exit_code == 0,
+            output.contains("CONPTY_WORKS") && exit_code == 0,
             "ConPTY basic test should work. Output: {}, Exit: {}",
             output,
             exit_code
@@ -4267,11 +4283,10 @@ mod windows_tests {
         let (combined, exit_code) =
             exec_in_pty_interactive("powershell", &script, repo.root_path(), &env_vars, &[]);
 
-        // Completion registration might fail silently if COMPLETE env handling differs
-        // Just verify the wrapper loaded without errors
+        // `COMPLETION_NOT_REGISTERED` doesn't contain this marker.
         assert!(
-            exit_code == 0 || combined.contains("COMPLETION"),
-            "PowerShell: Should attempt completion registration.\nOutput:\n{}",
+            exit_code == 0 && combined.contains("COMPLETION_REGISTERED"),
+            "PowerShell: Should register completions.\nOutput:\n{}",
             combined
         );
     }
@@ -4482,7 +4497,7 @@ mod windows_tests {
 
         // Should contain version number
         assert!(
-            output.combined.contains("wt ") || output.combined.contains("worktrunk"),
+            output.combined.contains("wt "),
             "PowerShell: Should show version info.\nOutput:\n{}",
             output.combined
         );

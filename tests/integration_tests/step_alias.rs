@@ -740,9 +740,11 @@ deploy = "echo deploying from user config"
     ));
 }
 
-/// User override of project alias skips approval (user is trusted)
+/// A user alias with the same name as a project alias doesn't approve the
+/// project one: without `-y`, the project command still needs approval, while
+/// the user command (trusted) isn't listed for approval.
 #[rstest]
-fn test_alias_approval_user_and_project_both_need_approval(mut repo: TestRepo) {
+fn test_alias_approval_user_override_still_needs_project_approval(mut repo: TestRepo) {
     repo.write_project_config(
         r#"
 [aliases]
@@ -761,13 +763,11 @@ deploy = "echo user deploy"
     let settings = setup_snapshot_settings(&repo);
     let _guard = settings.bind_to_scope();
 
-    // Both run with -y: user first, then project (project needs approval)
-    assert_cmd_snapshot!(make_snapshot_cmd_with_global_flags(
+    assert_cmd_snapshot!(make_snapshot_cmd(
         &repo,
         "step",
         &["deploy"],
         Some(&feature_path),
-        &["-y"],
     ));
 }
 

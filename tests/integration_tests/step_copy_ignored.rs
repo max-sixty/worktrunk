@@ -1327,6 +1327,11 @@ fn test_copy_ignored_broken_symlink_idempotent(mut repo: TestRepo) {
         "copy-ignored should succeed with broken symlink at destination: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // Without --force, the existing destination symlink is left alone.
+    assert_eq!(
+        fs::read_link(dest_target.join("link")).unwrap(),
+        Path::new("old_target")
+    );
 }
 
 /// Test that non-regular files (sockets) inside directories are skipped (GitHub issue #1084)
@@ -1630,6 +1635,11 @@ fn test_copy_ignored_broken_symlink_at_dest_for_regular_file(mut repo: TestRepo)
         "copy-ignored should succeed when destination has broken symlink: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // Without --force, the existing destination symlink is left alone.
+    assert_eq!(
+        fs::read_link(feature_path.join(".env")).unwrap(),
+        Path::new("/nonexistent/path/file")
+    );
 }
 
 /// Test that broken symlinks inside directories don't prevent copying (GitHub #1547)
@@ -1660,6 +1670,11 @@ fn test_copy_ignored_broken_symlink_in_dir_at_dest(mut repo: TestRepo) {
         output.status.success(),
         "copy-ignored should succeed when dir entry has broken symlink at dest: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    // Without --force, the existing destination symlink is left alone.
+    assert_eq!(
+        fs::read_link(dest_target.join("data.txt")).unwrap(),
+        Path::new("/nonexistent/path/file")
     );
 }
 

@@ -3046,13 +3046,14 @@ fn test_concurrent_hook_single_failure(repo: TestRepo) {
 
 #[rstest]
 fn test_concurrent_hook_multiple_failures(repo: TestRepo) {
-    // Write project config with multiple named hooks (table format).
-    // Map configs run as a concurrent group in one pipeline runner,
-    // each command producing its own log file.
+    // Write project config with multiple named hooks (table format) that
+    // both fail. Map configs run as a concurrent group in one pipeline
+    // runner, each command producing its own log file; one command failing
+    // must not stop the other from running and logging its output.
     repo.write_project_config(
         r#"[post-start]
-first = "echo FIRST_OUTPUT"
-second = "echo SECOND_OUTPUT"
+first = "echo FIRST_OUTPUT; exit 1"
+second = "echo SECOND_OUTPUT; exit 2"
 "#,
     );
 
@@ -3985,10 +3986,13 @@ fn test_var_shorthand_does_not_leak_into_hook_show() {
         .output()
         .expect("Failed to run wt");
 
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Exit 2 is clap's usage-error status.
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
     assert!(
-        stderr.contains("unexpected argument") || stderr.contains("--branch"),
+        stderr.contains("unexpected argument '--branch'"),
         "Expected clap to reject --branch on `hook show`, got: {stderr}"
     );
 }

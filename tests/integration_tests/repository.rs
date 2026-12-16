@@ -1259,13 +1259,12 @@ fn test_branch_caches_result() {
     let repository = Repository::at(&root).unwrap();
     let wt = repository.worktree_at(&root);
 
-    // First call
-    let result1 = wt.branch().unwrap();
-    // Second call should return cached result
-    let result2 = wt.branch().unwrap();
+    assert_eq!(wt.branch().unwrap(), Some("main".to_string()));
 
-    assert_eq!(result1, result2);
-    assert_eq!(result1, Some("main".to_string()));
+    // Move HEAD behind the cache's back: a second call returns the cached
+    // branch rather than reading git again.
+    repo.run_git(&["switch", "-c", "other"]);
+    assert_eq!(wt.branch().unwrap(), Some("main".to_string()));
 }
 
 // =============================================================================
@@ -1358,12 +1357,17 @@ fn test_sparse_checkout_paths_cached() {
     repo.run_git(&["sparse-checkout", "set", "dir1"]);
 
     let repository = Repository::at(repo.root_path().to_path_buf()).unwrap();
+    assert_eq!(repository.sparse_checkout_paths(), &["dir1".to_string()]);
 
-    let first = repository.sparse_checkout_paths();
-    let second = repository.sparse_checkout_paths();
-
-    assert_eq!(first, second);
-    assert_eq!(first, &["dir1".to_string()]);
+    // Change the sparse set behind the cache's back: a fresh Repository sees
+    // it, the cached one keeps its first answer.
+    repo.run_git(&["sparse-checkout", "set", "dir1", "dir2"]);
+    let fresh = Repository::at(repo.root_path().to_path_buf()).unwrap();
+    assert_eq!(
+        fresh.sparse_checkout_paths(),
+        &["dir1".to_string(), "dir2".to_string()]
+    );
+    assert_eq!(repository.sparse_checkout_paths(), &["dir1".to_string()]);
 }
 
 /// `submodule.<name>.ignore = all` hides gitlink changes even from plumbing,
