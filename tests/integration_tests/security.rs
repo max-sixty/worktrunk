@@ -167,12 +167,6 @@ fn test_branch_name_is_directive_not_executed(repo: TestRepo) {
 
         assert_cd_file_holds_worktree_path(&cd_path, &expected_worktree);
     });
-
-    // Verify the malicious file was NOT created
-    assert!(
-        !std::path::Path::new("/tmp/hacked2").exists(),
-        "Malicious code was executed! File /tmp/hacked2 should not exist"
-    );
 }
 
 /// The worktree path `wt switch --create <branch>` produces under the default
@@ -194,9 +188,9 @@ fn expected_worktree_path(repo: &TestRepo, branch: &str) -> std::path::PathBuf {
 /// This is the assertion that carries the directive tests. `wt` writes the CD
 /// file itself (`src/output/global.rs`), so a branch name that smuggled a
 /// second line or a different destination past the display layer would show up
-/// here — whereas the `/tmp/hackedN` canaries in the callers can only ever
-/// pass: these tests run the binary directly, and no shell evaluates the
-/// file's contents.
+/// here. Checking for the payload's side effect (say, a file under `/tmp`)
+/// could only ever pass: these tests run the binary directly, and no shell
+/// evaluates the file's contents.
 ///
 /// It compares against `expected` rather than asking whether the line names
 /// *a* directory, because the directive these tests model
@@ -285,12 +279,6 @@ fn test_commit_message_with_directive_not_executed(mut repo: TestRepo) {
         // Verify output - commit message should be escaped/sanitized
         assert_cmd_snapshot!(cmd);
     });
-
-    // Verify the malicious file was NOT created
-    assert!(
-        !std::path::Path::new("/tmp/hacked4").exists(),
-        "Malicious code was executed from commit message!"
-    );
 }
 
 ///
@@ -357,11 +345,6 @@ fn test_error_message_with_directive_not_executed(repo: TestRepo) {
 
         assert_cd_file_unwritten(&cd_path);
     });
-
-    assert!(
-        !std::path::Path::new("/tmp/hacked6").exists(),
-        "Malicious code was executed from error message!"
-    );
 }
 
 ///
@@ -395,11 +378,6 @@ fn test_execute_flag_with_directive_like_branch_name(repo: TestRepo) {
 
         assert_cd_file_holds_worktree_path(&cd_path, &expected_worktree);
     });
-
-    assert!(
-        !std::path::Path::new("/tmp/hacked7").exists(),
-        "Malicious code was executed alongside legitimate -x command!"
-    );
 }
 
 // =============================================================================
