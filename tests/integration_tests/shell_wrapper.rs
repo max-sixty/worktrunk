@@ -4,7 +4,7 @@
 //! the actual shell wrapper (wt_exec in bash/zsh/fish).
 //!
 //! These tests ensure that:
-//! - Directives are never leaked to users
+//! - The shell ends in the directory wt directed it to
 //! - Output is properly formatted for humans
 //! - Shell integration works end-to-end as users experience it
 //!
@@ -31,8 +31,11 @@
 // =============================================================================
 
 // Shared imports (both platforms)
-use crate::common::{TestRepo, shell::shell_binary, wt_bin};
-use std::process::Command;
+use crate::common::{
+    TestRepo,
+    shell::{generate_init_code as generate_wrapper, shell_binary},
+    wt_bin,
+};
 
 use worktrunk::shell;
 
@@ -41,7 +44,7 @@ use worktrunk::shell;
 use {
     crate::common::{add_pty_filters, canonicalize, wait_for_file_content},
     insta::assert_snapshot,
-    std::{fs, path::PathBuf, sync::LazyLock},
+    std::{fs, path::PathBuf, process::Command, sync::LazyLock},
 };
 
 /// Output from executing a command through a shell wrapper
@@ -51,6 +54,9 @@ struct ShellOutput {
     combined: String,
     /// Exit code from the command
     exit_code: i32,
+    /// The shell's working directory after the `wt` call, as recorded by a
+    /// script from [`build_shell_script`]
+    final_dir: Option<std::path::PathBuf>,
 }
 
 /// Regex for detecting bash job control messages
@@ -60,16 +66,26 @@ static JOB_CONTROL_REGEX: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\[\d+\][+-]?\s+(Done|\d+)").unwrap());
 
 impl ShellOutput {
-    /// Check if output contains no directive leaks
-    fn assert_no_directive_leaks(&self) {
-        assert!(
-            !self.combined.contains("__WORKTRUNK_CD__"),
-            "Output contains leaked __WORKTRUNK_CD__ directive:\n{}",
-            self.combined
-        );
-        assert!(
-            !self.combined.contains("__WORKTRUNK_EXEC__"),
-            "Output contains leaked __WORKTRUNK_EXEC__ directive:\n{}",
+    /// Assert the shell ended in `expected` after the `wt` call.
+    ///
+    /// wt hands the wrapper its target directory through the file named by
+    /// `WORKTRUNK_DIRECTIVE_CD_FILE`. A wrapper that doesn't name the file,
+    /// doesn't read it, or skips the `cd` leaves the shell where it started.
+    fn assert_final_dir(&self, expected: &std::path::Path) {
+        let Some(final_dir) = &self.final_dir else {
+            panic!(
+                "The script did not record the shell's final directory.\nOutput:\n{}",
+                self.combined
+            );
+        };
+        let canonical = |path: &std::path::Path| {
+            worktrunk::testing::canonicalize(path)
+                .unwrap_or_else(|e| panic!("failed to canonicalize {}: {e}", path.display()))
+        };
+        assert_eq!(
+            canonical(final_dir),
+            canonical(expected),
+            "The shell ended in the wrong directory.\nOutput:\n{}",
             self.combined
         );
     }
@@ -99,6 +115,15 @@ impl ShellOutput {
     }
 }
 
+/// Path where wt creates the worktree for `branch_dir` (the branch name with
+/// `/` replaced by `-`) under the default `../{{ repo }}.{{ branch }}` template.
+fn sibling_worktree(repo: &TestRepo, branch_dir: &str) -> std::path::PathBuf {
+    repo.root_path()
+        .parent()
+        .unwrap()
+        .join(format!("repo.{branch_dir}"))
+}
+
 /// Insta settings for shell wrapper tests.
 ///
 /// Inherits snapshot_path and path filters from TestRepo (bound to scope),
@@ -108,38 +133,6 @@ fn shell_wrapper_settings() -> insta::Settings {
     let mut settings = insta::Settings::clone_current();
     add_pty_filters(&mut settings);
     settings
-}
-
-/// Generate a shell wrapper script using the actual `wt config shell init` command
-fn generate_wrapper(repo: &TestRepo, shell: &str) -> String {
-    let wt_bin = wt_bin();
-
-    let mut cmd = Command::new(&wt_bin);
-    cmd.arg("config").arg("shell").arg("init").arg(shell);
-
-    // Configure environment
-    repo.configure_wt_cmd(&mut cmd);
-
-    let output = cmd.output().unwrap_or_else(|e| {
-        panic!(
-            "Failed to run wt config shell init {}: {} (binary: {})",
-            shell,
-            e,
-            wt_bin.display()
-        )
-    });
-
-    if !output.status.success() {
-        panic!(
-            "wt config shell init {} failed with exit code: {:?}\nOutput:\n{}",
-            shell,
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    String::from_utf8(output.stdout)
-        .unwrap_or_else(|_| panic!("wt config shell init {} produced invalid UTF-8", shell))
 }
 
 /// Quote a shell argument if it contains special characters
@@ -152,7 +145,9 @@ fn quote_arg(arg: &str) -> String {
 }
 
 /// Always quote a string for shell use, properly escaping single quotes.
-/// Handles paths like `/path/to/worktrunk.'∅'/target/debug/wt`
+/// Handles paths like `/path/to/worktrunk.'∅'/target/debug/wt`. Unlike
+/// `shell_escape`, it quotes plain paths too, which Nushell's `$env.KEY = …`
+/// assignments in `wrapper_env_vars` need.
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
@@ -232,12 +227,25 @@ fn append_wrapper_setup(script: &mut String, shell_name: &str, repo: &TestRepo) 
     script.push('\n');
 }
 
+/// Environment variable naming the file where a [`build_shell_script`] script
+/// records the shell's working directory after the `wt` call.
+const FINAL_DIR_FILE_ENV: &str = "WORKTRUNK_TEST_FINAL_DIR_FILE";
+
 /// Build a shell script that sources the wrapper and runs a command
+///
+/// After the `wt` call, the script writes the shell's working directory to the
+/// file named by [`FINAL_DIR_FILE_ENV`], silently and keeping `wt`'s exit
+/// status, so tests can check that the wrapper applied wt's `cd`.
 fn build_shell_script(shell: &str, repo: &TestRepo, subcommand: &str, args: &[&str]) -> String {
     let mut script = String::new();
     append_wrapper_setup(&mut script, shell, repo);
 
-    // Build the command
+    // Build the command. Nushell records the directory in a `finally`, which
+    // keeps the call as the script's last expression: its value prints, and
+    // its failure becomes the script's exit status, exactly as without it.
+    if shell == "nu" {
+        script.push_str("try { ");
+    }
     script.push_str("wt ");
     script.push_str(subcommand);
     for arg in args {
@@ -268,6 +276,20 @@ fn build_shell_script(shell: &str, repo: &TestRepo, subcommand: &str, args: &[&s
             }
         }
     }
+    let record_final_dir = match shell {
+        "nu" => format!(" }} finally {{ $env.PWD | save --force $env.{FINAL_DIR_FILE_ENV} }}"),
+        "fish" => format!(
+            "\nset -l __wt_status $status\nbuiltin pwd > \"${FINAL_DIR_FILE_ENV}\"\nexit $__wt_status"
+        ),
+        "powershell" | "pwsh" => format!(
+            "\n$__wt_status = $LASTEXITCODE\n(Get-Location).Path | Set-Content -LiteralPath $env:{FINAL_DIR_FILE_ENV}\nexit $__wt_status"
+        ),
+        // A subshell `exit` sets the status without bash announcing `exit`.
+        _ => format!(
+            "\n__wt_status=$?\nbuiltin pwd > \"${FINAL_DIR_FILE_ENV}\"\n( exit $__wt_status )"
+        ),
+    };
+    script.push_str(&record_final_dir);
     script.push('\n');
 
     // Merge stderr to stdout to simulate real terminal behavior
@@ -277,8 +299,6 @@ fn build_shell_script(shell: &str, repo: &TestRepo, subcommand: &str, args: &[&s
     match shell {
         "fish" => {
             // Fish uses begin...end for grouping
-            // Note: This exposes a Fish wrapper buffering bug where child output appears out of order
-            // (see templates/fish.fish - psub causes buffering). Tests document current behavior.
             format!("begin\n{}\nend 2>&1", script)
         }
         "nu" => {
@@ -297,8 +317,8 @@ fn build_shell_script(shell: &str, repo: &TestRepo, subcommand: &str, args: &[&s
             // PowerShell: run script directly, redirect stderr to stdout for the wt call
             // The & { } wrapper was causing output to be lost in ConPTY.
             // Instead, we run the script directly - stderr naturally appears in the PTY.
-            // Exit with LASTEXITCODE to propagate the wt function's exit code to the calling process.
-            format!("{}\nexit $LASTEXITCODE", script)
+            // The script ends by exiting with the wt function's exit code.
+            script
         }
         _ => {
             // zsh, like bash, runs in the shell itself: a `( … )` subshell
@@ -669,16 +689,30 @@ fn exec_through_wrapper_with_env(
     let config_path = repo.test_config_path().to_string_lossy().to_string();
     let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
 
+    let final_dir_dir = worktrunk::testing::tempdir().unwrap();
+    let final_dir_file = final_dir_dir.path().join("final-dir");
+    let final_dir_file_str = final_dir_file.to_string_lossy().to_string();
+
     let mut env_vars = build_test_env_vars(&config_path, &approvals_path);
+    env_vars.push((FINAL_DIR_FILE_ENV, &final_dir_file_str));
     // Add extra env vars (these can override defaults if needed)
     env_vars.extend(extra_env.iter().copied());
 
     let (combined, exit_code) =
         exec_in_pty_interactive(shell, &script, working_dir, &env_vars, inputs);
 
+    // `pwd` and PowerShell's Set-Content end the path with a line ending.
+    let final_dir = std::fs::read_to_string(&final_dir_file).ok().map(|dir| {
+        std::path::PathBuf::from(
+            dir.trim_start_matches('\u{feff}')
+                .trim_end_matches(['\r', '\n']),
+        )
+    });
+
     ShellOutput {
         combined,
         exit_code,
+        final_dir,
     }
 }
 
@@ -837,7 +871,7 @@ mod unix_tests {
             "{}: Command should fail with exit code 2",
             shell
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
         assert!(
             output.combined.contains("already exists"),
             "{}: Error message should mention 'already exists'.\nOutput:\n{}",
@@ -971,7 +1005,7 @@ mod unix_tests {
             "wrapper tried to introduce an implicit POSIX shell.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "nu-exec-no-sh"));
     }
 
     #[rstest]
@@ -985,7 +1019,10 @@ mod unix_tests {
 
         // Shell-agnostic assertions
         assert_eq!(output.exit_code, 0, "{}: Command should succeed", shell);
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(
+            &repo,
+            "feature-with-dashes_and_underscores",
+        ));
         output.assert_no_job_control_messages();
 
         assert!(
@@ -1166,7 +1203,7 @@ mod unix_tests {
             "{}: Command should succeed\nOutput:\n{}",
             shell, output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "test-exec"));
 
         assert!(
             output.combined.contains("EXEC_STDOUT_TTY:true"),
@@ -1218,7 +1255,7 @@ mod unix_tests {
             "{}: Should propagate execute command's exit code (42), not wt's (0)",
             shell
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "test-exit-code"));
 
         // Should still show wt's success message (worktree was created)
         assert!(
@@ -1432,7 +1469,7 @@ approved-commands = [
         let output = exec_through_wrapper(shell, &repo, "switch", &["--create", "feature-hooks"]);
 
         assert_eq!(output.exit_code, 0, "{}: Command should succeed", shell);
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "feature-hooks"));
 
         // Shell-specific snapshot - output ordering varies due to PTY buffering
         shell_wrapper_settings().bind(|| {
@@ -1484,7 +1521,7 @@ approved-commands = [
             exec_through_wrapper_from(shell, &repo, "merge", &["main", "--yes"], &feature_wt);
 
         assert_eq!(output.exit_code, 0, "{}: Merge should succeed", shell);
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
 
         // Shell-specific snapshot - output ordering varies due to PTY buffering
         shell_wrapper_settings().bind(|| {
@@ -1542,7 +1579,7 @@ approved-commands = [
         let output =
             exec_through_wrapper_from(shell, &repo, "merge", &["main", "--yes"], &feature_wt);
 
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&feature_wt);
 
         // Shell-specific snapshot - output ordering varies due to PTY buffering
         shell_wrapper_settings().bind(|| {
@@ -1611,7 +1648,7 @@ approved-commands = [
             exec_through_wrapper_from(shell, &repo, "merge", &["main", "--yes"], &feature_wt);
 
         assert_eq!(output.exit_code, 0, "{}: Merge should succeed", shell);
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
 
         // Verify output shows proper temporal ordering:
         // header1 → all check1 output (interleaved stdout/stderr) → header2 → all check2 output
@@ -1653,10 +1690,8 @@ approved-commands = ["echo 'test command executed'"]
         let output =
             exec_through_wrapper("bash", &repo, "switch", &["--create", "feature-with-hooks"]);
 
-        // The critical assertion: directives must never appear in user-facing output
-        // This is where the bug occurs - "🔄 Starting (background):" is printed with println!
-        // which causes it to concatenate with the directive
-        output.assert_no_directive_leaks();
+        // Post-start hook output must not stop the wrapper from applying the cd
+        output.assert_final_dir(&sibling_worktree(&repo, "feature-with-hooks"));
         output.assert_no_job_control_messages();
 
         output.assert_success();
@@ -1684,8 +1719,8 @@ approved-commands = ["echo 'test command executed'"]
             ],
         );
 
-        // No directives should leak
-        output.assert_no_directive_leaks();
+        // The wrapper should cd into the new worktree
+        output.assert_final_dir(&sibling_worktree(&repo, "test-exec"));
         output.assert_success();
 
         // The executed command output should appear
@@ -1794,8 +1829,8 @@ approved-commands = ["echo 'background task'"]
 
         let output = exec_through_wrapper("bash", &repo, "switch", &["--create", "feature-bg"]);
 
-        // No directives should leak
-        output.assert_no_directive_leaks();
+        // The wrapper should cd into the new worktree
+        output.assert_final_dir(&sibling_worktree(&repo, "feature-bg"));
 
         output.assert_success();
 
@@ -1839,8 +1874,8 @@ approved-commands = ["echo 'fish background task'"]
 
         let output = exec_through_wrapper("fish", &repo, "switch", &["--create", "fish-bg"]);
 
-        // No directives should leak
-        output.assert_no_directive_leaks();
+        // The wrapper should cd into the new worktree
+        output.assert_final_dir(&sibling_worktree(&repo, "fish-bg"));
 
         output.assert_success();
 
@@ -1870,8 +1905,8 @@ approved-commands = ["echo 'fish background task'"]
             ],
         );
 
-        // No directives should leak
-        output.assert_no_directive_leaks();
+        // The wrapper should cd into the new worktree
+        output.assert_final_dir(&sibling_worktree(&repo, "fish-multiline"));
 
         output.assert_success();
 
@@ -1890,8 +1925,8 @@ approved-commands = ["echo 'fish background task'"]
         // This verifies Fish's `test -n "$chunk"` check works correctly
         let output = exec_through_wrapper("fish", &repo, "switch", &["--create", "fish-minimal"]);
 
-        // No directives should leak even with minimal output
-        output.assert_no_directive_leaks();
+        // The wrapper should cd into the new worktree even with minimal output
+        output.assert_final_dir(&sibling_worktree(&repo, "fish-minimal"));
 
         output.assert_success();
 
@@ -1931,23 +1966,17 @@ approved-commands = ["echo 'fish background task'"]
             .unwrap();
             fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let path = std::env::join_paths(
-            std::iter::once(stub_dir)
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
-
         let script = format!(
             "{}\nwt step tether -- preview --source page.html\nwt --source list --source\n",
             generate_wrapper(&repo, shell)
         );
         let mut command = Command::new(shell);
         repo.configure_wt_cmd(&mut command);
+        crate::common::prepend_path(&mut command, &stub_dir);
         let output = command
             .args(crate::common::shell_no_rc_args(shell))
             .args(["-c", &script])
             .env("WORKTRUNK_BIN", &wt_stub)
-            .env("PATH", path)
             .output()
             .unwrap();
 
@@ -1989,11 +2018,10 @@ cargo [run] [--bin] [wt] [--quiet] [--] [list] [--source]
         )
         .unwrap();
         fs::set_permissions(&stub_cargo, fs::Permissions::from_mode(0o755)).unwrap();
-        let stub_path = format!(
-            "{}:{}",
-            stub_dir.display(),
-            env::var("PATH").unwrap_or_default()
-        );
+        let stub_path =
+            crate::common::path_with_first(&stub_dir, std::env::var_os("PATH").as_deref())
+                .to_string_lossy()
+                .into_owned();
 
         // Fish startup configuration can prepend PATH and displace the cargo
         // stub. Shell tests must bypass it, just as bash bypasses ~/.bashrc.
@@ -2079,6 +2107,7 @@ cargo [run] [--bin] [wt] [--quiet] [--] [list] [--source]
         let output = ShellOutput {
             combined,
             exit_code,
+            final_dir: None,
         };
 
         assert!(
@@ -2150,7 +2179,7 @@ approved-commands = ["echo 'background job'"]
         let output = exec_through_wrapper("zsh", &repo, "switch", &["--create", "zsh-job-test"]);
 
         output.assert_success();
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "zsh-job-test"));
 
         // Critical: zsh should NOT show job control notifications
         // These patterns indicate job control messages leaked through
@@ -2487,6 +2516,7 @@ approved-commands = ["echo 'bash background'"]
         let output = ShellOutput {
             combined,
             exit_code,
+            final_dir: None,
         };
 
         assert_eq!(
@@ -2494,7 +2524,6 @@ approved-commands = ["echo 'bash background'"]
             "{}: Command should succeed with WORKTRUNK_BIN fallback",
             shell
         );
-        output.assert_no_directive_leaks();
 
         assert!(
             output.combined.contains("Created branch") && output.combined.contains("and worktree"),
@@ -2574,6 +2603,7 @@ approved-commands = ["echo 'bash background'"]
         let output = ShellOutput {
             combined,
             exit_code,
+            final_dir: None,
         };
 
         // PRIMARY CHECK: Verify exit code 127 via marker file (reliable on all platforms)
@@ -3899,7 +3929,7 @@ mod windows_tests {
     // redirected. This is a known Windows limitation documented in:
     // https://github.com/microsoft/terminal/issues/11276
     //
-    // The simplified PowerShell template (`& $wtBin @Arguments`) works correctly
+    // The simplified PowerShell template (`& $wtBin @args`) works correctly
     // in normal terminal usage. Only the test harness is affected because cargo
     // test redirects stdout to capture test output.
     //
@@ -4064,7 +4094,7 @@ mod windows_tests {
         eprintln!("=== End Output ===");
 
         assert_eq!(output.exit_code, 0, "PowerShell: Command should succeed");
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "feature"));
 
         assert!(
             output.combined.contains("Created branch") && output.combined.contains("and worktree"),
@@ -4087,7 +4117,7 @@ mod windows_tests {
             output.exit_code, 1,
             "PowerShell: Command should fail with exit code 1"
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
         assert!(
             output.combined.contains("already exists"),
             "PowerShell: Error message should mention 'already exists'.\nOutput:\n{}",
@@ -4105,7 +4135,7 @@ mod windows_tests {
         let output = exec_through_wrapper("powershell", &repo, "remove", &["to-remove"]);
 
         assert_eq!(output.exit_code, 0, "PowerShell: Command should succeed");
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
     }
 
     /// Test that PowerShell shell integration works for wt list
@@ -4115,7 +4145,7 @@ mod windows_tests {
         let output = exec_through_wrapper("powershell", &repo, "list", &[]);
 
         assert_eq!(output.exit_code, 0, "PowerShell: Command should succeed");
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
 
         // Should show the main worktree
         assert!(
@@ -4152,7 +4182,7 @@ mod windows_tests {
             "PowerShell: Should propagate exit code 42 from --execute.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "feature"));
     }
 
     /// Test that PowerShell handles branch names with slashes correctly
@@ -4167,7 +4197,7 @@ mod windows_tests {
             "PowerShell: Should handle branch names with slashes.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "feature-auth"));
 
         // Verify the worktree was created with sanitized name
         assert!(
@@ -4193,7 +4223,7 @@ mod windows_tests {
             "PowerShell: Should handle branch names with dashes/underscores.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "my-feature_branch"));
     }
 
     /// Test that PowerShell wrapper function is properly registered
@@ -4306,7 +4336,7 @@ mod windows_tests {
             "PowerShell: step for-each should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
     }
 
     /// Test that PowerShell handles help output correctly
@@ -4320,7 +4350,7 @@ mod windows_tests {
             "PowerShell: --help should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
 
         // Should show usage information
         assert!(
@@ -4385,7 +4415,7 @@ mod windows_tests {
             "PowerShell: merge should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
     }
 
     /// Test that PowerShell switch with execute works
@@ -4415,7 +4445,7 @@ mod windows_tests {
             "PowerShell: switch with execute should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "test-exec"));
 
         assert!(
             output.combined.contains("executed"),
@@ -4439,7 +4469,7 @@ mod windows_tests {
             "PowerShell: switch to existing should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.worktree_path("existing-feature"));
     }
 
     /// Test PowerShell with --format json output
@@ -4453,7 +4483,7 @@ mod windows_tests {
             "PowerShell: list --format json should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
 
         // JSON output should be parseable (contains array brackets)
         assert!(
@@ -4474,7 +4504,7 @@ mod windows_tests {
             "PowerShell: config show should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
     }
 
     /// Test PowerShell version command
@@ -4488,7 +4518,7 @@ mod windows_tests {
             "PowerShell: --version should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
 
         // Should contain version number
         assert!(
@@ -4537,7 +4567,7 @@ mod windows_tests {
             "PowerShell: switch to existing worktree should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.worktree_path("feature-first"));
     }
 
     /// Test PowerShell with long branch names
@@ -4552,7 +4582,7 @@ mod windows_tests {
             "PowerShell: Should handle long branch names.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, long_name));
     }
 
     /// Test PowerShell remove with branch name argument
@@ -4570,7 +4600,7 @@ mod windows_tests {
             "PowerShell: remove by name should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
     }
 
     /// Test PowerShell list with verbose output
@@ -4593,7 +4623,7 @@ mod windows_tests {
             "PowerShell: list --verbose should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
     }
 
     /// Test PowerShell config shell init output
@@ -4612,7 +4642,7 @@ mod windows_tests {
             "PowerShell: config shell init should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
 
         // Should output PowerShell init script
         assert!(
@@ -4635,7 +4665,7 @@ mod windows_tests {
             "PowerShell: switch to nonexistent branch should fail.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
     }
 
     /// Test PowerShell step next command
@@ -4649,7 +4679,7 @@ mod windows_tests {
         let output = exec_through_wrapper("powershell", &repo, "step", &["next"]);
 
         // Step next might succeed or indicate nothing to step to
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
     }
 
     /// Test PowerShell step prev command
@@ -4663,7 +4693,7 @@ mod windows_tests {
         let output = exec_through_wrapper("powershell", &repo, "step", &["prev"]);
 
         // Step prev might succeed or indicate nothing to step to
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
     }
 
     /// Test PowerShell handles paths with spaces (common on Windows)
@@ -4681,7 +4711,7 @@ mod windows_tests {
             "PowerShell: Should handle special chars in branch names.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(&sibling_worktree(&repo, "fix_bug-123"));
     }
 
     /// Test PowerShell hook show command
@@ -4695,6 +4725,6 @@ mod windows_tests {
             "PowerShell: hook show should succeed.\nOutput:\n{}",
             output.combined
         );
-        output.assert_no_directive_leaks();
+        output.assert_final_dir(repo.root_path());
     }
 }

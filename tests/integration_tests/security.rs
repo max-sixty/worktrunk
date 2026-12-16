@@ -24,8 +24,7 @@
 //! impossible. These tests verify the remaining attack surface:
 //!
 //! 1. Branch names with shell metacharacters don't corrupt the cd path
-//! 2. Malicious branch names don't create unexpected files
-//! 3. Git's ref-name validation rejects the most dangerous characters
+//! 2. Git's ref-name validation rejects the most dangerous characters
 //!
 //! ## Testing Limitations
 //!
@@ -40,8 +39,8 @@
 //! rule 4), which reject a space and every ASCII control character — so
 //! `echo PWNED > /tmp/…` and anything carrying a newline can never become a
 //! branch, and a test built on one exercises nothing. Word-split the payload
-//! with `$IFS` instead: `touch$IFS/tmp/hacked2` is a legal ref name and still
-//! creates the canary if a shell ever evaluates it. A payload that reaches a
+//! with `$IFS` instead: `touch$IFS/tmp/hacked2` is a legal ref name that would
+//! still run as a command if a shell ever evaluated it. A payload that reaches a
 //! worktree path must also be a legal filename on Windows, which rules out
 //! `< > : " | ? *` — `sanitize_branch_name` only rewrites `/` and `\`.
 //!
@@ -138,14 +137,13 @@ fn test_rust_prevents_nul_bytes_in_args(repo: TestRepo) {
 /// (as it does control characters), so a name built around `echo PWNED >
 /// /tmp/…` can never be created and everything below it would be skipped.
 /// `touch$IFS/tmp/hacked2` is the space-free equivalent — a valid ref name, a
-/// legal path component on every platform `wt` builds a worktree on, and a
-/// shell command that still creates the canary through `$IFS` word splitting
-/// if anything ever evaluates it.
+/// legal path component on every platform `wt` builds a worktree on, and still
+/// a command once a shell splits it on `$IFS`, if anything ever evaluated it.
 ///
 /// `wt switch --create` creates the branch itself, so this covers the success
 /// path: the snapshot shows the directive-shaped name reaching the worktree
-/// path and the success message verbatim, and the canary assertion shows
-/// nothing evaluated it on the way.
+/// path and the success message verbatim, and the CD file holds exactly that
+/// worktree path.
 #[rstest]
 fn test_branch_name_is_directive_not_executed(repo: TestRepo) {
     let malicious_branch = "__WORKTRUNK_EXEC__touch$IFS/tmp/hacked2";
@@ -167,12 +165,6 @@ fn test_branch_name_is_directive_not_executed(repo: TestRepo) {
 
         assert_cd_file_holds_worktree_path(&cd_path, &expected_worktree);
     });
-
-    // Verify the malicious file was NOT created
-    assert!(
-        !std::path::Path::new("/tmp/hacked2").exists(),
-        "Malicious code was executed! File /tmp/hacked2 should not exist"
-    );
 }
 
 /// The worktree path `wt switch --create <branch>` produces under the default
@@ -194,9 +186,9 @@ fn expected_worktree_path(repo: &TestRepo, branch: &str) -> std::path::PathBuf {
 /// This is the assertion that carries the directive tests. `wt` writes the CD
 /// file itself (`src/output/global.rs`), so a branch name that smuggled a
 /// second line or a different destination past the display layer would show up
-/// here — whereas the `/tmp/hackedN` canaries in the callers can only ever
-/// pass: these tests run the binary directly, and no shell evaluates the
-/// file's contents.
+/// here. Checking for the payload's side effect (say, a file under `/tmp`)
+/// could only ever pass: these tests run the binary directly, and no shell
+/// evaluates the file's contents.
 ///
 /// It compares against `expected` rather than asking whether the line names
 /// *a* directory, because the directive these tests model
@@ -285,12 +277,6 @@ fn test_commit_message_with_directive_not_executed(mut repo: TestRepo) {
         // Verify output - commit message should be escaped/sanitized
         assert_cmd_snapshot!(cmd);
     });
-
-    // Verify the malicious file was NOT created
-    assert!(
-        !std::path::Path::new("/tmp/hacked4").exists(),
-        "Malicious code was executed from commit message!"
-    );
 }
 
 ///
@@ -357,11 +343,6 @@ fn test_error_message_with_directive_not_executed(repo: TestRepo) {
 
         assert_cd_file_unwritten(&cd_path);
     });
-
-    assert!(
-        !std::path::Path::new("/tmp/hacked6").exists(),
-        "Malicious code was executed from error message!"
-    );
 }
 
 ///
@@ -395,11 +376,6 @@ fn test_execute_flag_with_directive_like_branch_name(repo: TestRepo) {
 
         assert_cd_file_holds_worktree_path(&cd_path, &expected_worktree);
     });
-
-    assert!(
-        !std::path::Path::new("/tmp/hacked7").exists(),
-        "Malicious code was executed alongside legitimate -x command!"
-    );
 }
 
 // =============================================================================

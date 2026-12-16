@@ -1250,14 +1250,9 @@ fn forge_mock_env_vars(repo: &TestRepo, mock_bin: &Path) -> Vec<(String, String)
         "WORKTRUNK_TEST_MOCK_CONFIG_DIR".to_string(),
         mock_bin.display().to_string(),
     ));
-    // Prepend mock-bin to PATH using the OS separator (`;` on Windows, `:` on
-    // Unix) — a hardcoded `:` corrupts the PATH on Windows, so the mock
-    // `gh.exe`/`glab.exe` is never found and the `--prs` fetch silently no-ops.
     // `configure_pty_command` sets `PATH` (uppercase), which this entry overrides.
-    let base_path = std::env::var_os("PATH").unwrap_or_default();
-    let mut paths = vec![mock_bin.to_path_buf()];
-    paths.extend(std::env::split_paths(&base_path));
-    let joined = std::env::join_paths(paths).expect("mock-bin joins into PATH");
+    let base_path = std::env::var_os("PATH");
+    let joined = crate::common::path_with_first(mock_bin, base_path.as_deref());
     env_vars.push(("PATH".to_string(), joined.to_string_lossy().into_owned()));
     env_vars
 }

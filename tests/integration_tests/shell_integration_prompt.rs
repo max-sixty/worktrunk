@@ -759,7 +759,6 @@ mod pty_tests {
         fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
 
         let mut env_vars = repo.test_env_vars();
-        env_vars.retain(|(k, _)| k != "WORKTRUNK_DIRECTIVE_FILE");
         env_vars.push(("SHELL".to_string(), "/bin/bash".to_string()));
 
         let cmd = build_pty_command(

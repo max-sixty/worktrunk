@@ -422,19 +422,7 @@ fn test_promote_detached_head_main(mut repo: TestRepo) {
     let _feature_path = repo.add_worktree("feature");
 
     // Detach HEAD in main worktree
-    let sha = repo
-        .git_command()
-        .args(["rev-parse", "HEAD"])
-        .current_dir(repo.root_path())
-        .run()
-        .unwrap();
-    let sha = String::from_utf8_lossy(&sha.stdout).trim().to_string();
-
-    repo.git_command()
-        .args(["checkout", "--detach", &sha])
-        .current_dir(repo.root_path())
-        .run()
-        .unwrap();
+    repo.detach_head();
 
     // Promote should fail due to detached HEAD
     assert_cmd_snapshot!(make_snapshot_cmd(
@@ -1131,19 +1119,7 @@ fn test_promote_detached_head_linked(mut repo: TestRepo) {
     let feature_path = repo.add_worktree("feature");
 
     // Detach HEAD in the linked worktree
-    let sha = repo
-        .git_command()
-        .args(["rev-parse", "HEAD"])
-        .current_dir(&feature_path)
-        .run()
-        .unwrap();
-    let sha = String::from_utf8_lossy(&sha.stdout).trim().to_string();
-
-    repo.git_command()
-        .args(["checkout", "--detach", &sha])
-        .current_dir(&feature_path)
-        .run()
-        .unwrap();
+    repo.detach_head_in_worktree("feature");
 
     // No-arg promote from linked worktree should fail due to detached HEAD
     assert_cmd_snapshot!(make_snapshot_cmd(

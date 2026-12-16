@@ -31,7 +31,8 @@ fn group_alive(pgid: i32) -> bool {
 
 /// Poll `cond` with a generous cap and fast interval (per tests/AGENTS.md:
 /// long timeout for slow CI, fast polling so it returns immediately when the
-/// event has happened).
+/// event has happened). Unlike `wait_for`, a timeout returns `false` rather
+/// than panicking, so callers kill the supervised sleeps before asserting.
 #[cfg(unix)]
 fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -274,14 +275,11 @@ fn test_tether_runs_batch_launcher(repo: TestRepo) {
         format!("@echo ran> \"{}\"\r\n", marker.display()),
     )
     .unwrap();
-    let mut path = vec![bin];
-    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-
-    let status = repo
-        .wt_command()
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, &bin);
+    let status = cmd
         .args(["step", "tether", "--", "wt-tether-launcher"])
         .current_dir(repo.path())
-        .env("PATH", std::env::join_paths(path).unwrap())
         .status()
         .expect("run wt step tether");
 

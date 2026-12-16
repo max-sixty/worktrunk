@@ -78,6 +78,23 @@ pub struct SignalJob {
 #[cfg(unix)]
 impl SignalJob {
     pub fn spawn(repo: &TestRepo, args: &[&str], stderr: std::process::Stdio) -> Self {
+        let mut command = repo.wt_command();
+        command
+            .args(args)
+            .current_dir(repo.root_path())
+            .stdout(std::process::Stdio::null())
+            .stderr(stderr);
+        Self::spawn_command(repo, command, repo.root_path().join("release"))
+    }
+
+    /// Run a caller-built wt command, such as one with a PATH wrapper, as the
+    /// job. Dropping the job writes `release`, so a fixture barrier outside
+    /// the group opens even when an assertion fails first.
+    pub fn spawn_command(
+        repo: &TestRepo,
+        mut command: std::process::Command,
+        release: std::path::PathBuf,
+    ) -> Self {
         use std::os::unix::process::CommandExt;
         // This owned, unreaped child reserves the caller group's numeric ID
         // even after wt finishes or a group interrupt kills the keeper.
@@ -92,16 +109,11 @@ impl SignalJob {
         let mut job = Self {
             child: None,
             keeper,
-            release: repo.root_path().join("release"),
+            release,
             trace: resolve_git_common_dir(repo.root_path()).join("wt/logs/trace.jsonl"),
         };
-        let mut command = repo.wt_command();
-        command.args(args);
         command
-            .current_dir(repo.root_path())
             .env("RUST_LOG", crate::common::FOREGROUND_TRACE_FILTER)
-            .stdout(std::process::Stdio::null())
-            .stderr(stderr)
             .process_group(job.group().as_raw());
         job.child = Some(command.spawn().unwrap());
         job
@@ -135,6 +147,12 @@ impl SignalJob {
             .unwrap();
         wait_for_foreground_admission(repo, &[pid]);
         nix::sys::signal::killpg(self.group(), nix::sys::signal::Signal::SIGINT).unwrap();
+    }
+
+    /// Wait for wt, then collect what its piped streams captured.
+    pub fn output(mut self) -> std::process::Output {
+        self.wait();
+        self.child.take().unwrap().wait_with_output().unwrap()
     }
 
     pub fn wait(&mut self) -> std::process::ExitStatus {
@@ -683,14 +701,8 @@ pub fn shell_command(
     configure_pty_command(&mut cmd);
 
     if let Some(dir) = bin_dir {
-        cmd.env(
-            "PATH",
-            format!(
-                "{}:{}",
-                dir.display(),
-                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string())
-            ),
-        );
+        let base = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+        cmd.env("PATH", path_with_first(dir, Some(&base)));
     }
 
     if shell == "zsh" {
