@@ -142,11 +142,6 @@ fn generate_wrapper(repo: &TestRepo, shell: &str) -> String {
         .unwrap_or_else(|_| panic!("wt config shell init {} produced invalid UTF-8", shell))
 }
 
-/// Generate shell completions script for the given shell
-///
-/// Note: Fish completions are custom (use $WORKTRUNK_BIN to bypass shell wrapper).
-/// Bash and Zsh use inline lazy loading in the init script.
-#[cfg(unix)]
 /// Quote a shell argument if it contains special characters
 fn quote_arg(arg: &str) -> String {
     if arg.is_empty() || arg.contains(' ') || arg.contains(';') || arg.contains('\'') {
