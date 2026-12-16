@@ -144,8 +144,8 @@ fn test_rust_prevents_nul_bytes_in_args(repo: TestRepo) {
 ///
 /// `wt switch --create` creates the branch itself, so this covers the success
 /// path: the snapshot shows the directive-shaped name reaching the worktree
-/// path and the success message verbatim, and the canary assertion shows
-/// nothing evaluated it on the way.
+/// path and the success message verbatim, and the CD file holds exactly that
+/// worktree path.
 #[rstest]
 fn test_branch_name_is_directive_not_executed(repo: TestRepo) {
     let malicious_branch = "__WORKTRUNK_EXEC__touch$IFS/tmp/hacked2";
