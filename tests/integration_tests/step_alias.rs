@@ -1036,12 +1036,10 @@ echo-stdin = "cat"
         "wt step echo-stdin failed: stdout={stdout}\nstderr={stderr}",
     );
 
-    // stderr carries the "Running alias" banner; the alias body's stdout is
-    // redirected to stderr for deterministic ordering (see
-    // `execute_shell_command`). Check the combined output.
+    // An alias body's stdout passes through to wt's stdout (#2478).
     let combined = format!("{stdout}{stderr}");
     assert!(
-        combined.contains(sentinel),
+        stdout.contains(sentinel),
         "alias body should read the parent's stdin ({sentinel} expected), \
          got stdout={stdout:?} stderr={stderr:?}",
     );

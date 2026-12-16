@@ -31,7 +31,8 @@ fn group_alive(pgid: i32) -> bool {
 
 /// Poll `cond` with a generous cap and fast interval (per tests/AGENTS.md:
 /// long timeout for slow CI, fast polling so it returns immediately when the
-/// event has happened).
+/// event has happened). Unlike `wait_for`, a timeout returns `false` rather
+/// than panicking, so callers kill the supervised sleeps before asserting.
 #[cfg(unix)]
 fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);

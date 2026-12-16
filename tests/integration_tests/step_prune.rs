@@ -135,9 +135,9 @@ fn test_prune_skips_unmerged(mut repo: TestRepo) {
 
 /// Min-age guard: worktrees younger than threshold are skipped.
 ///
-/// With test epoch (Jan 2025) and real file creation (Feb 2026), epoch_now()
-/// returns a time before the file was created, so age is 0 — always younger
-/// than any positive threshold. This verifies the guard works.
+/// With test epoch (Jan 2025) and real file creation (the current time),
+/// epoch_now() returns a time before the file was created, so age is 0 — always
+/// younger than any positive threshold. This verifies the guard works.
 #[rstest]
 fn test_prune_min_age_skips_young(mut repo: TestRepo) {
     repo.commit("initial");
@@ -465,7 +465,7 @@ fn test_prune_orphan_branches(mut repo: TestRepo) {
 /// Orphan branches (no worktree) respect the min-age guard via reflog timestamps.
 ///
 /// The branch is created at GIT_COMMITTER_DATE=2025-01-01T00:00:00Z, so its
-/// reflog entry is epoch 1735689600, and TEST_EPOCH 30 minutes later
+/// reflog entry is epoch 1735689600, and a test epoch 30 minutes later
 /// (1735691400) makes it 30 minutes old, younger than the default 1d. The
 /// commit it points at is a month older: the guard ages the branch, not the
 /// commit, so `git branch <name> main` on a days-old tip still counts as new.
@@ -911,16 +911,16 @@ fn test_prune_keeps_stale_entries_holding_work(mut repo: TestRepo) {
 
 /// Min-age check passes when worktrees are old enough.
 ///
-/// Uses a far-future epoch (2030) so real worktrees (created Feb 2026) appear
-/// ~4 years old, passing the default 1d min-age. This exercises the age
-/// fall-through path that `--min-age=0s` bypasses entirely.
+/// Uses a far-future epoch (2030) so real worktrees (created at the current
+/// time) appear years old, passing the default 1d min-age. This exercises the
+/// age fall-through path that `--min-age=0s` bypasses entirely.
 #[rstest]
 fn test_prune_min_age_passes(mut repo: TestRepo) {
     repo.commit("initial");
 
     repo.add_worktree("old-merged");
 
-    // Far-future epoch: worktrees appear ~4 years old
+    // Far-future epoch: worktrees appear years old
     let mut cmd = make_snapshot_cmd(&repo, "step", &["prune", "--dry-run"], None);
     cmd.env("WORKTRUNK_TEST_EPOCH", "1893456000"); // 2030-01-01
 
@@ -2487,68 +2487,6 @@ touch {0}/completed-{{{{ branch }}}}
     }
 }
 
-#[cfg(unix)]
-struct PruneSignalJob {
-    keeper: std::process::Child,
-    child: Option<std::process::Child>,
-    release: std::path::PathBuf,
-}
-
-#[cfg(unix)]
-impl PruneSignalJob {
-    fn spawn(mut cmd: std::process::Command, release: std::path::PathBuf) -> Self {
-        use std::os::unix::process::CommandExt;
-        use std::process::{Command, Stdio};
-
-        let mut job = Self {
-            keeper: Command::new("sleep")
-                .arg("300")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .process_group(0)
-                .spawn()
-                .unwrap(),
-            child: None,
-            release,
-        };
-        job.child = Some(
-            cmd.stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .process_group(job.keeper.id() as i32)
-                .spawn()
-                .unwrap(),
-        );
-        job
-    }
-
-    fn output(mut self) -> std::process::Output {
-        crate::common::wait_for("parallel prune completion", || {
-            self.child.as_mut().unwrap().try_wait().unwrap().is_some()
-        });
-        self.child.take().unwrap().wait_with_output().unwrap()
-    }
-}
-
-#[cfg(unix)]
-impl Drop for PruneSignalJob {
-    fn drop(&mut self) {
-        use nix::sys::signal::{Signal, killpg};
-        use nix::unistd::Pid;
-
-        // Captured Git commands own separate groups. Release their fixture
-        // barriers even when an assertion prevents the normal path.
-        let _ = std::fs::write(&self.release, "");
-        // The unreaped keeper reserves the group even if wt was collected.
-        let _ = killpg(Pid::from_raw(self.keeper.id() as i32), Signal::SIGKILL);
-        if let Some(child) = &mut self.child {
-            let _ = child.wait();
-        }
-        let _ = self.keeper.wait();
-    }
-}
-
 /// A signal wt receives cancels the operation before the running hooks finish.
 /// Release a later worktree's scan once wt has the signal, while one hook of
 /// the earlier worktree is still running.
@@ -2622,8 +2560,10 @@ esac
     crate::common::prepend_path(&mut cmd, &wrapper);
     cmd.args(["-vv", "step", "prune", "--yes", "--min-age=0s"])
         .env("RAYON_NUM_THREADS", "2")
-        .env("RUST_LOG", "worktrunk::wt_trace=debug");
-    let job = PruneSignalJob::spawn(cmd, barriers.join("release-c"));
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let job = crate::common::SignalJob::spawn_command(&repo, cmd, barriers.join("release-c"));
     let trace = repo.root_path().join(".git/wt/logs/trace.jsonl");
     let received = format!("Foreground signal received:{}", nix::libc::SIGINT);
     crate::common::wait_for("wt to receive SIGINT", || {
@@ -2705,11 +2645,10 @@ elif branch == 'b':
     let mut cmd = repo.wt_command();
     cmd.args(["-vv", "step", "prune", "--yes", "--min-age=0s"])
         .env("RAYON_NUM_THREADS", "2")
-        .env(
-            "RUST_LOG",
-            "worktrunk::wt_trace=debug,worktrunk::trace::emit=debug",
-        );
-    let job = PruneSignalJob::spawn(cmd, barriers.join("release-b"));
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let job = crate::common::SignalJob::spawn_command(&repo, cmd, barriers.join("release-b"));
     let trace = repo.root_path().join(".git/wt/logs/trace.jsonl");
     crate::common::wait_for("first prune removal's complete failure", || {
         std::fs::read_to_string(&trace).is_ok_and(|records| {
@@ -2797,11 +2736,10 @@ elif branch == 'a':
     crate::common::prepend_path(&mut cmd, &wrapper);
     cmd.args(["-vv", "step", "prune", "--yes", "--min-age=0s"])
         .env("RAYON_NUM_THREADS", "2")
-        .env(
-            "RUST_LOG",
-            "worktrunk::wt_trace=debug,worktrunk::trace::emit=debug",
-        );
-    let job = PruneSignalJob::spawn(cmd, barriers.join("release-b"));
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let job = crate::common::SignalJob::spawn_command(&repo, cmd, barriers.join("release-b"));
     let trace = repo.root_path().join(".git/wt/logs/trace.jsonl");
     crate::common::wait_for("ordinary failure before captured Git error", || {
         std::fs::read_to_string(&trace).is_ok_and(|records| {
