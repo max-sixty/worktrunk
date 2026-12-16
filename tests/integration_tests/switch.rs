@@ -1758,21 +1758,34 @@ fn test_switch_no_config_commands_skips_post_start_commands(repo: TestRepo) {
 
     repo.commit("Add config");
 
-    // Pre-approve the command (repo.home_path() is automatically set as HOME)
-    let user_config_dir = repo.home_path().join(".config/worktrunk");
-    fs::create_dir_all(&user_config_dir).unwrap();
-    fs::write(
-        user_config_dir.join("config.toml"),
-        format!(
-            r#"worktree-path = "../{{{{ repo }}}}.{{{{ branch }}}}"
+    // Pre-approve the command, so only --no-hooks stands between it and
+    // running.
+    repo.write_test_approvals(&format!(
+        r#"[projects."../origin"]
+approved-commands = ["{create_file_cmd}"]
+"#
+    ));
+    let repo_name = repo.root_path().file_name().unwrap().to_str().unwrap();
+    let worktree_for = |branch: &str| {
+        repo.root_path()
+            .parent()
+            .unwrap()
+            .join(format!("{repo_name}.{branch}"))
+    };
 
-[projects."main"]
-approved-commands = ["{}"]
-"#,
-            create_file_cmd
-        ),
-    )
-    .unwrap();
+    // Precondition: without --no-hooks the approved hook runs.
+    let output = repo
+        .wt_command()
+        .args(["switch", "--create", "with-hooks"])
+        .current_dir(repo.root_path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    wait_for_file_content(&worktree_for("with-hooks").join("marker.txt"));
 
     // With --no-hooks, the post-start command should be skipped
     snapshot_switch(
@@ -1785,14 +1798,8 @@ approved-commands = ["{}"]
     // but sleep briefly so a regression that incorrectly spawns it has time to
     // create the marker (per tests/AGENTS.md "Testing absence").
     std::thread::sleep(SLEEP_FOR_ABSENCE_CHECK);
-    let repo_name = repo.root_path().file_name().unwrap().to_str().unwrap();
-    let worktree = repo
-        .root_path()
-        .parent()
-        .unwrap()
-        .join(format!("{repo_name}.no-post-start"));
     assert!(
-        !worktree.join("marker.txt").exists(),
+        !worktree_for("no-post-start").join("marker.txt").exists(),
         "post-start hook should have been skipped, but marker.txt was created"
     );
 }

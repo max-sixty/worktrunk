@@ -2009,10 +2009,12 @@ fn test_switch_picker_no_cd_switches_without_cd_directive(mut repo: TestRepo) {
 /// before, the picker left `base` unset while pre-flight validation still
 /// accepted the template, so `-x 'echo {{ base }}'` passed validation and then
 /// errored on the undefined value *after* the switch had already landed.
-/// Selecting from the `main` worktree, `{{ base }}` expands to `main`.
+/// Selecting from a `source-branch` worktree, `{{ base }}` expands to
+/// `source-branch` — not the default branch, which the picker also lists.
 #[rstest]
 fn test_switch_picker_execute_base_resolves_to_source(mut repo: TestRepo) {
     repo.run_git(&["remote", "remove", "origin"]);
+    let source_path = repo.add_worktree("source-branch");
     repo.add_worktree("target-branch");
 
     let (cd_path, _guard) = worktrunk::testing::directive_file();
@@ -2023,11 +2025,11 @@ fn test_switch_picker_execute_base_resolves_to_source(mut repo: TestRepo) {
         cd_path.display().to_string(),
     ));
 
-    // Run from the `main` worktree so the captured source branch is `main`.
+    // Run from a non-default worktree so the source and default branches differ.
     let result = exec_in_pty_with_input_expectations(
         wt_bin().to_str().unwrap(),
-        &["switch", "--execute", "echo", "--", "{{ base }}"],
-        repo.root_path(),
+        &["switch", "--execute", "echo", "--", "base={{ base }}"],
+        &source_path,
         &env_vars,
         &[
             // Cursor-navigation select: see test_switch_picker_emits_cd_directive_by_default.
@@ -2045,7 +2047,7 @@ fn test_switch_picker_execute_base_resolves_to_source(mut repo: TestRepo) {
     );
 
     assert!(
-        result.screen().contains("main"),
+        result.screen().contains("base=source-branch"),
         "Screen:\n{}",
         result.screen()
     );
