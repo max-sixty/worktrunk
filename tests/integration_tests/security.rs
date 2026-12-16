@@ -24,8 +24,7 @@
 //! impossible. These tests verify the remaining attack surface:
 //!
 //! 1. Branch names with shell metacharacters don't corrupt the cd path
-//! 2. Malicious branch names don't create unexpected files
-//! 3. Git's ref-name validation rejects the most dangerous characters
+//! 2. Git's ref-name validation rejects the most dangerous characters
 //!
 //! ## Testing Limitations
 //!
@@ -40,8 +39,8 @@
 //! rule 4), which reject a space and every ASCII control character — so
 //! `echo PWNED > /tmp/…` and anything carrying a newline can never become a
 //! branch, and a test built on one exercises nothing. Word-split the payload
-//! with `$IFS` instead: `touch$IFS/tmp/hacked2` is a legal ref name and still
-//! creates the canary if a shell ever evaluates it. A payload that reaches a
+//! with `$IFS` instead: `touch$IFS/tmp/hacked2` is a legal ref name that would
+//! still run as a command if a shell ever evaluated it. A payload that reaches a
 //! worktree path must also be a legal filename on Windows, which rules out
 //! `< > : " | ? *` — `sanitize_branch_name` only rewrites `/` and `\`.
 //!
@@ -138,9 +137,8 @@ fn test_rust_prevents_nul_bytes_in_args(repo: TestRepo) {
 /// (as it does control characters), so a name built around `echo PWNED >
 /// /tmp/…` can never be created and everything below it would be skipped.
 /// `touch$IFS/tmp/hacked2` is the space-free equivalent — a valid ref name, a
-/// legal path component on every platform `wt` builds a worktree on, and a
-/// shell command that still creates the canary through `$IFS` word splitting
-/// if anything ever evaluates it.
+/// legal path component on every platform `wt` builds a worktree on, and still
+/// a command once a shell splits it on `$IFS`, if anything ever evaluated it.
 ///
 /// `wt switch --create` creates the branch itself, so this covers the success
 /// path: the snapshot shows the directive-shaped name reaching the worktree
