@@ -65,8 +65,8 @@ Don't try to `cargo install` them in the sandbox — past attempts at
 source-compiling installs cascaded into bash-tool interrupts that blocked
 even `pwd` and `echo`. Instead, query Codecov directly, following
 `tests/AGENTS.md` → **Coverage Investigation** for the endpoints and their
-traps. The scratch paths there and below go to `${TMPDIR:-/tmp}` — write new
-ones the same way.
+traps. The scratch paths below go to `${TMPDIR:-/tmp}` — write new ones the
+same way.
 
 If the Codecov API markers aren't enough, download the `code-coverage-report`
 artifact from the PR head's `coverage` workflow run — it contains a

@@ -84,8 +84,8 @@ right where std's macro is right throughout.
 A write that names no macro misses that scan entirely, since the scan looks for
 the name: `writeln!(std::io::stderr(), …)`, `std::io::stderr().write_all(…)`, a
 locked handle, a bound one. `check_raw_stderr_writes_go_through_anstream`
-refuses those shapes too, with its own `RAW_STDERR_ALLOWED_PATHS` — currently
-just `progress.rs`, whose spinner holds one lock across a frame (anstream's
+refuses those shapes too, with its own `RAW_STDERR_ALLOWED_PATHS` — such as
+`progress.rs`, whose spinner holds one lock across a frame (anstream's
 `stderr()` has none) and is tty-gated, so nothing of its output ever reaches a
 redirected stderr. The shape to watch for is a message rendered in one place
 and printed several layers below, where the printer has no idea it is handling
@@ -1066,7 +1066,7 @@ In a command pipeline the executor already separates the block from the next
 output, so the expansion adds nothing.
 
 **`-vv` (debug):** Developer-facing logging output. MAY violate these guidelines.
-Uses `log::debug!()` with structured format for deep debugging. Not intended for
+Uses `tracing::debug!()` with structured format for deep debugging. Not intended for
 regular users.
 
 ## Path Formatting
@@ -1122,7 +1122,7 @@ eprintln!("{}", success_message(format!(
 - Dry-run previews
 
 **Exceptions:**
-- Debug logging (`log::debug!`) — full paths help debugging
+- Debug logging (`tracing::debug!`) — full paths help debugging
 - Paths passed to git commands — must be real paths
 
 ## Table Column Alignment
