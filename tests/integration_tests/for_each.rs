@@ -402,26 +402,9 @@ fn test_for_each_json_preserves_caught_exit_on_controller_term(
     repo: TestRepo,
     #[case] exit_code: i32,
 ) {
-    use nix::sys::signal::{Signal, kill, killpg};
+    use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
-    use std::os::unix::process::CommandExt;
-    use std::process::{Child, Command, Stdio};
-
-    struct OwnedJob {
-        keeper: Child,
-        child: Option<Child>,
-    }
-    impl Drop for OwnedJob {
-        fn drop(&mut self) {
-            // The keeper is never reaped before this signal: its PID reserves
-            // the group even if wt has already exited and been collected.
-            let _ = killpg(Pid::from_raw(self.keeper.id() as i32), Signal::SIGKILL);
-            if let Some(child) = &mut self.child {
-                let _ = child.wait();
-            }
-            let _ = self.keeper.wait();
-        }
-    }
+    use std::process::Stdio;
 
     let markers = worktrunk::testing::tempdir().unwrap();
     let ready = markers.path().join("ready");
@@ -436,51 +419,34 @@ while True:
     signal.pause()
 "#;
 
-    let mut job = OwnedJob {
-        keeper: Command::new("sleep")
-            .arg("300")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .unwrap(),
-        child: None,
-    };
-    job.child = Some(
-        repo.wt_command()
-            .args([
-                "-vv",
-                "step",
-                "for-each",
-                "--format=json",
-                "--",
-                "python3",
-                "-c",
-            ])
-            .arg(worker)
-            .arg(&ready)
-            .arg(exit_code.to_string())
-            .env("RUST_LOG", crate::common::FOREGROUND_TRACE_FILTER)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(job.keeper.id() as i32)
-            .spawn()
-            .unwrap(),
-    );
+    let mut command = repo.wt_command();
+    command
+        .args([
+            "-vv",
+            "step",
+            "for-each",
+            "--format=json",
+            "--",
+            "python3",
+            "-c",
+        ])
+        .arg(worker)
+        .arg(&ready)
+        .arg(exit_code.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut job =
+        crate::common::SignalJob::spawn_command(&repo, command, markers.path().join("release"));
 
     crate::common::wait_for("for-each command readiness", || {
-        assert!(
-            job.child.as_mut().unwrap().try_wait().unwrap().is_none(),
-            "wt exited before its command became ready"
-        );
+        assert!(job.running(), "wt exited before its command became ready");
         std::fs::read_dir(&ready).unwrap().next().is_some()
     });
     let entry = std::fs::read_dir(&ready).unwrap().next().unwrap().unwrap();
     let metadata: serde_json::Value =
         serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
-    let controller = job.child.as_ref().unwrap().id() as i32;
+    let controller = job.pid().as_raw();
     assert_eq!(metadata["parent"], controller);
     crate::common::wait_for_foreground_admission(
         &repo,
@@ -491,14 +457,11 @@ while True:
             Pid::from_raw(metadata["pid"].as_i64().unwrap() as i32)
         ))
         .unwrap(),
-        Pid::from_raw(job.keeper.id() as i32),
+        job.group(),
     );
     kill(Pid::from_raw(controller), Signal::SIGTERM).unwrap();
 
-    crate::common::wait_for("cancelled for-each completion", || {
-        job.child.as_mut().unwrap().try_wait().unwrap().is_some()
-    });
-    let output = job.child.take().unwrap().wait_with_output().unwrap();
+    let output = job.output();
     assert_eq!(crate::common::shell_exit_code(&output.status), Some(143));
     let json: serde_json::Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|e| panic!("cancelled run must emit JSON: {e}\n{output:?}"));
