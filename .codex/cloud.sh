@@ -15,7 +15,8 @@
 # an environment restored from cache. Both run as root, which is how Codex Cloud
 # runs the agent — so the tests that need an unprivileged uid skip, as they
 # already do under `task setup-web` (see the root skips in
-# tests/integration_tests/config_init.rs and step_prune.rs).
+# tests/integration_tests/config_init.rs, tests/integration_tests/step_prune.rs
+# and src/git/repository/tests.rs).
 #
 # The gate runs `--all-features`, so nu and pwsh drive PTY snapshots their own
 # versions can move. cargo-insta, cargo-nextest, and nu are kept level with the
