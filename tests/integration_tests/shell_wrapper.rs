@@ -1645,9 +1645,8 @@ approved-commands = [
     // ========================================================================
 
     #[rstest]
-    fn test_switch_with_post_start_command_no_directive_leak(repo: TestRepo) {
-        // Configure a post-start command in the project config (this is where the bug manifests)
-        // The println! in handle_post_start_commands causes directive leaks
+    fn test_switch_with_post_start_command_changes_directory(repo: TestRepo) {
+        // A post-start hook prints while the wrapper waits to apply the cd
         let config_dir = repo.root_path().join(".config");
         fs::create_dir_all(&config_dir).unwrap();
         fs::write(
@@ -2042,34 +2041,12 @@ cargo [run] [--bin] [wt] [--quiet] [--] [list] [--source]
             _ => format!("( {} ) 2>&1", script),
         };
 
-        let config_path = repo.test_config_path().to_string_lossy().to_string();
-        let approvals_path = repo.test_approvals_path().to_string_lossy().to_string();
-        let stub_marker_path = stub_marker.to_string_lossy().to_string();
-        let fixture_home = repo.home_path().to_string_lossy().to_string();
-        let xdg_config = repo
-            .home_path()
-            .join(".config")
-            .to_string_lossy()
-            .to_string();
-        let env_vars: Vec<(&str, &str)> = vec![
-            ("HOME", &fixture_home),
-            ("XDG_CONFIG_HOME", &xdg_config),
-            ("PATH", &stub_path),
-            ("WORKTRUNK_TEST_CARGO_STUB_MARKER", &stub_marker_path),
-            ("CLICOLOR_FORCE", "1"),
-            ("WORKTRUNK_CONFIG_PATH", &config_path),
-            ("WORKTRUNK_APPROVALS_PATH", &approvals_path),
-            ("TERM", "xterm"),
-            ("GIT_AUTHOR_NAME", "Test User"),
-            ("GIT_AUTHOR_EMAIL", "test@example.com"),
-            ("GIT_COMMITTER_NAME", "Test User"),
-            ("GIT_COMMITTER_EMAIL", "test@example.com"),
-            ("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z"),
-            ("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z"),
-            ("LANG", "C"),
-            ("LC_ALL", "C"),
-            ("WORKTRUNK_TEST_EPOCH", "1735776000"),
-        ];
+        let mut env_vars = build_test_env_vars(&repo);
+        env_vars.push(("PATH".to_string(), stub_path));
+        env_vars.push((
+            "WORKTRUNK_TEST_CARGO_STUB_MARKER".to_string(),
+            stub_marker.to_string_lossy().to_string(),
+        ));
 
         // Run non-interactively: this test only checks that the `--source`
         // branch forwards wt's error, never job-control output. Skipping `-i`
@@ -4239,8 +4216,8 @@ mod windows_tests {
              $env:WORKTRUNK_CONFIG_PATH = {}\n\
              $env:WORKTRUNK_APPROVALS_PATH = {}\n\
              {}\n\
-             $completers = Get-ArgumentCompleter -Native\n\
-             if ($completers | Where-Object {{ $_.CommandName -eq 'wt' }}) {{\n\
+             $completion = TabExpansion2 -inputScript 'wt sw' -cursorColumn 5\n\
+             if ($completion.CompletionMatches | Where-Object {{ $_.CompletionText -eq 'switch' }}) {{\n\
                  Write-Host 'COMPLETION_REGISTERED'\n\
                  exit 0\n\
              }} else {{\n\

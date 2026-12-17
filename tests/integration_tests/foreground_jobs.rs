@@ -33,7 +33,9 @@ impl Shell {
         command.env("PS1", "job-test> ");
         command.env("TERM", "dumb");
         command.env("WT_JOB_TEST_BINARY", wt_bin());
-        command.env("WORKTRUNK_CONFIG_PATH", repo.test_config_path());
+        for (key, value) in repo.test_env_vars() {
+            command.env(key, value);
+        }
         let pair = open_pty();
         let child = pair.slave.spawn_command(command).unwrap();
         drop(pair.slave);
