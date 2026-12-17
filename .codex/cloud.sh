@@ -14,9 +14,9 @@
 # needs. `setup` installs them; `maintain` re-warms the toolchain and caches for
 # an environment restored from cache. Both run as root, which is how Codex Cloud
 # runs the agent — so the tests that need an unprivileged uid skip, as they
-# already do under `task setup-web` (see the root skips in
-# tests/integration_tests/config_init.rs, tests/integration_tests/step_prune.rs
-# and src/git/repository/tests.rs).
+# already do under `task setup-web`. There is no shared helper; each such test
+# probes whether mode bits restrict it, and
+# `grep -rniE 'elevated privileges|root ignores' src tests` finds them.
 #
 # The gate runs `--all-features`, so nu and pwsh drive PTY snapshots their own
 # versions can move. cargo-insta, cargo-nextest, and nu are kept level with the
