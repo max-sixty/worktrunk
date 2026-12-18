@@ -89,6 +89,11 @@
 # [commit.generation]
 # command = "opencode run -m anthropic/claude-haiku-5-5 --variant fast"
 #
+# ### Throng
+#
+# [commit.generation]
+# command = "throng --mode plan -p -"
+#
 # ### Pi
 #
 # [commit.generation]

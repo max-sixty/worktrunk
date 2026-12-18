@@ -36,9 +36,14 @@ Either of these replaces the `command` line above:
 # OpenCode — use a fast model variant
 command = "opencode run -m anthropic/claude-haiku-5-5 --variant fast"
 
+# Throng — use read-only plan mode
+command = "throng --mode plan -p -"
+
 # Pi — no session file, tools, extensions, or context files
 command = "pi -p --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-context-files --model anthropic/claude-haiku-5-5 --thinking off"
 ```
+
+[Throng](https://github.com/Mattbusel/throng) reads the prompt from stdin and sends it to the configured model. Use it in trusted repositories since `.throng/config.toml` can override provider settings.
 
 ## Usage
 

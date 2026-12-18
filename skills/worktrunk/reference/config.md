@@ -174,6 +174,13 @@ command = "codex exec -m gpt-6-luna -c model_reasoning_effort='none' -c project_
 command = "opencode run -m anthropic/claude-haiku-5-5 --variant fast"
 ```
 
+### Throng
+
+```toml
+[commit.generation]
+command = "throng --mode plan -p -"
+```
+
 ### Pi
 
 ```toml
@@ -629,7 +636,7 @@ See [`wt config shell`](#wt-config-shell) for setup, activation, and current-she
 
 ### First-run prompts
 
-On first run without shell integration, Worktrunk offers to install it. On first commit without LLM configuration, it offers to configure a detected tool (`claude`, `codex`, `opencode`). Declining sets `skip-shell-integration-prompt` or `skip-commit-generation-prompt` automatically.
+On first run without shell integration, Worktrunk offers to install it. On first commit without LLM configuration, it offers to configure a detected tool (`claude`, `codex`, `opencode`, `throng`). Declining sets `skip-shell-integration-prompt` or `skip-commit-generation-prompt` automatically.
 
 # Other
 

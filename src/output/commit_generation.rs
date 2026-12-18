@@ -1,7 +1,7 @@
 //! Commit generation prompt for first-time LLM setup.
 //!
 //! Prompts users to configure LLM commit message generation when they first
-//! attempt a commit without configuration. Detects available tools (claude, codex, opencode)
+//! attempt a commit without configuration. Detects available tools (claude, codex, opencode, throng)
 //! and offers to auto-configure the recommended settings.
 
 use std::collections::HashMap;
@@ -65,6 +65,7 @@ pub enum LlmTool {
     Claude,
     Codex,
     OpenCode,
+    Throng,
 }
 
 impl LlmTool {
@@ -74,6 +75,7 @@ impl LlmTool {
             LlmTool::Claude => "claude",
             LlmTool::Codex => "codex",
             LlmTool::OpenCode => "opencode",
+            LlmTool::Throng => "throng",
         }
     }
 
@@ -83,6 +85,7 @@ impl LlmTool {
             LlmTool::Claude => "Claude Code",
             LlmTool::Codex => "Codex",
             LlmTool::OpenCode => "OpenCode",
+            LlmTool::Throng => "Throng",
         }
     }
 
@@ -150,6 +153,8 @@ fn detect_llm_tool_with(checker: impl Fn(&str) -> bool) -> Option<LlmTool> {
         Some(LlmTool::Codex)
     } else if checker("opencode") {
         Some(LlmTool::OpenCode)
+    } else if checker("throng") {
+        Some(LlmTool::Throng)
     } else {
         None
     }
@@ -157,7 +162,7 @@ fn detect_llm_tool_with(checker: impl Fn(&str) -> bool) -> Option<LlmTool> {
 
 /// Detect available LLM tool on the system.
 ///
-/// Checks for claude first (preferred), then codex, then opencode.
+/// Checks for claude first (preferred), then codex, opencode, and throng.
 /// Returns None if none are found.
 pub fn detect_llm_tool() -> Option<LlmTool> {
     detect_llm_tool_with(worktrunk::shell_exec::program_installed)
@@ -315,6 +320,7 @@ mod tests {
         assert_eq!(LlmTool::Claude.command_name(), "claude");
         assert_eq!(LlmTool::Codex.command_name(), "codex");
         assert_eq!(LlmTool::OpenCode.command_name(), "opencode");
+        assert_eq!(LlmTool::Throng.command_name(), "throng");
     }
 
     #[test]
@@ -322,6 +328,7 @@ mod tests {
         assert_snapshot!(LlmTool::Claude.recommended_config(), @"MAX_THINKING_TOKENS=0 claude -p --no-session-persistence --model=haiku --tools='' --safe-mode --setting-sources='user' --system-prompt=''");
         assert_snapshot!(LlmTool::Codex.recommended_config(), @r#"codex exec -m gpt-6-luna -c model_reasoning_effort='none' -c project_doc_max_bytes=0 -c skills.max_context_tokens=1 -c agents.enabled=false -c features.goals=false -c web_search=disabled -c 'model_instructions_file="~/.codex/worktrunk-commit-instructions.txt"' -c features.shell_tool=false -c features.unified_exec=false -c features.apps=false -c features.plugins=false --ephemeral --sandbox=read-only --json - | jq -sr '[.[] | select(.item.type? == "agent_message")] | last.item.text'"#);
         assert_snapshot!(LlmTool::OpenCode.recommended_config(), @"opencode run -m anthropic/claude-haiku-5-5 --variant fast");
+        assert_snapshot!(LlmTool::Throng.recommended_config(), @"throng --mode plan -p -");
     }
 
     #[test]
@@ -395,6 +402,7 @@ mod tests {
         assert_eq!(format!("{}", LlmTool::Claude), "claude");
         assert_eq!(format!("{}", LlmTool::Codex), "codex");
         assert_eq!(format!("{}", LlmTool::OpenCode), "opencode");
+        assert_eq!(format!("{}", LlmTool::Throng), "throng");
     }
 
     #[test]
@@ -426,10 +434,15 @@ mod tests {
             Some(LlmTool::Codex),
         );
 
-        // Only OpenCode available
+        // OpenCode takes priority over Throng
         assert_eq!(
-            detect_llm_tool_with(|cmd| cmd == "opencode"),
+            detect_llm_tool_with(|cmd| matches!(cmd, "opencode" | "throng")),
             Some(LlmTool::OpenCode),
+        );
+
+        assert_eq!(
+            detect_llm_tool_with(|cmd| cmd == "throng"),
+            Some(LlmTool::Throng),
         );
 
         // Nothing available
