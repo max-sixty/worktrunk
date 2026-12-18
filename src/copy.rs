@@ -825,7 +825,7 @@ fn create_symlink(target: &Path, src_path: &Path, dest_path: &Path) -> anyhow::R
 /// background copies ran at once (#5185); reading the directory again from
 /// the start is safe. A signal that cancels the command stops the retries, so
 /// Ctrl-C still ends the copy.
-fn retry_interrupted<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn retry_interrupted<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     loop {
         match op() {
             Err(e) if e.kind() == ErrorKind::Interrupted => {

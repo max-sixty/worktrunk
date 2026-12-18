@@ -768,6 +768,16 @@ mod tests {
         drop(foreground);
         assert_eq!(operation.interrupt_signal(), Some(SIGINT));
 
+        // A copy stops retrying an interrupted directory read.
+        let mut reads = 0;
+        let error = crate::copy::retry_interrupted(|| -> std::io::Result<()> {
+            reads += 1;
+            Err(std::io::ErrorKind::Interrupted.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(reads, 1);
+
         // The scope that received the signal has retired. A new scope must
         // still refuse work from the same cancelled operation.
         let error = Cmd::new("sh")
