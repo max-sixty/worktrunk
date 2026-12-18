@@ -674,8 +674,9 @@ pub fn copy_dir_recursive_with_mode(
 
         // Read the source before creating the destination directory, so a
         // subtree that vanished leaves no empty directory behind.
-        let entries = match fs::read_dir(&src_dir).and_then(|it| it.collect::<Result<Vec<_>, _>>())
-        {
+        let entries = match retry_interrupted(|| {
+            fs::read_dir(&src_dir).and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        }) {
             Ok(entries) => entries,
             Err(e) if e.kind() == ErrorKind::NotFound && !is_root => {
                 tracing::debug!(path = %src_dir.display(), "skipping vanished directory: {}", src_dir.display());
@@ -817,9 +818,52 @@ fn create_symlink(target: &Path, src_path: &Path, dest_path: &Path) -> anyhow::R
     Ok(())
 }
 
+/// Runs `op` again while it fails with `EINTR`, as std's own read and write
+/// loops do.
+///
+/// A directory read on macOS has failed with `EINTR` while several
+/// background copies ran at once (#5185); reading the directory again from
+/// the start is safe. A signal that cancels the command stops the retries, so
+/// Ctrl-C still ends the copy.
+fn retry_interrupted<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match op() {
+            Err(e)
+                if e.kind() == ErrorKind::Interrupted
+                    && crate::signal_forwarder::operation_interrupt_signal().is_none() =>
+            {
+                tracing::debug!("retrying interrupted read: {e}");
+            }
+            result => return result,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_retry_interrupted_retries_eintr_only() {
+        let mut calls = 0;
+        let result = retry_interrupted(|| {
+            calls += 1;
+            if calls < 3 {
+                Err(io::Error::from(ErrorKind::Interrupted))
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(result.unwrap(), 3);
+
+        let mut calls = 0;
+        let result: io::Result<()> = retry_interrupted(|| {
+            calls += 1;
+            Err(io::Error::from(ErrorKind::PermissionDenied))
+        });
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert_eq!(calls, 1);
+    }
 
     #[test]
     fn test_remove_if_exists_nonexistent() {
