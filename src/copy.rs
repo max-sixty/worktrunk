@@ -828,10 +828,11 @@ fn create_symlink(target: &Path, src_path: &Path, dest_path: &Path) -> anyhow::R
 fn retry_interrupted<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     loop {
         match op() {
-            Err(e)
-                if e.kind() == ErrorKind::Interrupted
-                    && crate::signal_forwarder::operation_interrupt_signal().is_none() =>
-            {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {
+                #[cfg(unix)]
+                if crate::signal_forwarder::operation_interrupt_signal().is_some() {
+                    return Err(e);
+                }
                 tracing::debug!("retrying interrupted read: {e}");
             }
             result => return result,
