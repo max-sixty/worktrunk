@@ -215,14 +215,6 @@ jobs:
         crate: worktrunk
         version: "=0.84.0"
 
-    - name: "Use fast D: drive for temp files (Windows)"
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        New-Item -ItemType Directory -Force -Path "D:\tmp" | Out-Null
-        echo "TEMP=D:\tmp" >> $env:GITHUB_ENV
-        echo "TMP=D:\tmp" >> $env:GITHUB_ENV
-
     - name: 🧪 Full test suite
       run: wt hook pre-merge --yes insta
 

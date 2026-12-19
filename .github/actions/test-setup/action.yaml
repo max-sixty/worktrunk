@@ -1,7 +1,8 @@
 name: test setup
 description: |
-  Cargo test tooling, rust-cache, and the shells our PTY tests exercise.
-  Used by the test matrix and the cargo-affected jobs (which add their own
+  Cargo test tooling, rust-cache, the shells our PTY tests exercise, and a
+  fast temp directory on Windows. Used by the test, full-tests, fast-checks,
+  release-target and cargo-affected jobs (the last add their own
   cargo-affected + llvm-tools steps after this).
 
 inputs:
@@ -85,3 +86,12 @@ runs:
       uses: hustcer/setup-nu@v3
       with:
         version: '0.117.0'
+
+    - name: "Use fast D: drive for temp files (Windows)"
+      # TEMP/TMP apply to the job's later steps, which is where the tests run.
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force -Path "D:\tmp" | Out-Null
+        echo "TEMP=D:\tmp" >> $env:GITHUB_ENV
+        echo "TMP=D:\tmp" >> $env:GITHUB_ENV
