@@ -101,14 +101,6 @@ jobs:
         crate: worktrunk
         version: "=0.84.0"
 
-    - name: "Use fast D: drive for temp files (Windows)"
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        New-Item -ItemType Directory -Force -Path "D:\tmp" | Out-Null
-        echo "TEMP=D:\tmp" >> $env:GITHUB_ENV
-        echo "TMP=D:\tmp" >> $env:GITHUB_ENV
-
     # The full nextest suite (snapshots included) — CI's long-pole. The fast
     # pre-merge gates (lockfile/doctest/rustdoc) live in the `fast-checks` job,
     # so this job is now just the suite and can later be swapped for the
