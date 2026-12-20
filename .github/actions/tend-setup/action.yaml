@@ -57,4 +57,4 @@ runs:
     - name: Install nushell
       uses: hustcer/setup-nu@v3
       with:
-        version: '0.117.0'
+        version: '0.118.0'
