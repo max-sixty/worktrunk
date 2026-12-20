@@ -31,15 +31,28 @@ use worktrunk::path::to_posix_path;
 #[cfg(unix)]
 pub const FOREGROUND_TRACE_FILTER: &str = "worktrunk::wt_trace=debug,worktrunk::trace::emit=debug";
 
-/// Foreground wait whose INT trap runs under macOS `/bin/sh` (bash 3.2).
+/// Shell wait loop for a hook or alias fixture that a test interrupts with
+/// Ctrl-C, so its `trap ... INT` runs promptly under both `/bin/sh`
+/// implementations: dash on Linux, bash 3.2 on macOS.
 ///
-/// `while :; do sleep 0.1; done` can drop one SIGINT: the signal arrives after
-/// bash has forked the next `sleep` and before `wait_for` runs the trap
-/// (#4748). Waiting on a background `sleep` makes SIGINT interrupt the `wait`
-/// builtin, which runs the trap. One keypress still stops the child.
+/// Both shells defer SIGINT while waiting on a foreground child, so a
+/// foreground `sleep 30` holds the trap until it exits, and `while :; do sleep
+/// 0.1; done` can drop the key when it lands after the shell forks the next
+/// `sleep` and before the trap check (#4748). Waiting on a background `sleep`
+/// lets SIGINT interrupt the `wait` builtin, which runs the trap. bash 3.2 can
+/// still hold a trap pending until an in-progress `wait` returns when the key
+/// lands just before `wait` starts, so each wait lasts only `interval`, and a
+/// pending trap runs within one step. One keypress still stops the child.
 #[cfg(unix)]
 pub fn sigint_observable_wait(interval: &str) -> String {
     format!("while :; do sleep {interval} & wait $!; done")
+}
+
+/// [`sigint_observable_wait`] limited to `steps` intervals, for a fixture that
+/// must still run what follows the wait when no key arrives.
+#[cfg(unix)]
+pub fn sigint_observable_wait_bounded(interval: &str, steps: u32) -> String {
+    format!("i=0; while [ $i -lt {steps} ]; do sleep {interval} & wait $!; i=$((i+1)); done")
 }
 
 /// Child readiness may precede the parent's spawn return. Caught-signal tests

@@ -458,20 +458,16 @@ fn test_pre_merge_hook_receives_sigint(repo: TestRepo) {
 
     repo.commit("Initial commit");
 
-    // Project pre-merge hook: write start, then sleep, then write done (if not
-    // interrupted). A shell waiting on a foreground child defers SIGINT until
-    // that child exits, so a key landing after `start` but before `sleep`
-    // execs never reaches `sleep`, and the hook would run its full 30s. The
-    // trap ends the hook on the key, and `wait` lets the trap run before a
-    // background `sleep` exits. bash 3.2 (macOS `/bin/sh`) can still hold a
-    // trap pending until `wait` returns if the key lands just before `wait`
-    // starts, so the hook waits in 0.1s steps: a pending trap runs within one
-    // step, and the bounded loop still reaches `done` if no key arrives.
-    repo.write_project_config(
+    // Project pre-merge hook: write start, wait up to 30s, then write done (if
+    // not interrupted). A key landing after `start` but before the wait starts
+    // never reaches a child, so the trap is what ends the hook, and the
+    // bounded wait still reaches `done` if no key arrives.
+    repo.write_project_config(&format!(
         r#"[pre-merge]
-long = "trap 'exit 130' INT; echo start >> hook.log; i=0; while [ $i -lt 300 ]; do sleep 0.1 & wait $!; i=$((i+1)); done; echo done >> hook.log"
+long = "trap 'exit 130' INT; echo start >> hook.log; {wait}; echo done >> hook.log"
 "#,
-    );
+        wait = crate::common::sigint_observable_wait_bounded("0.1", 300),
+    ));
     repo.commit("Add pre-merge hook");
 
     // Spawn wt in a process group of its own (so SIGINT to that group doesn't kill the test)
@@ -608,13 +604,14 @@ fn test_pre_merge_pipeline_signal(
 #[rstest]
 #[cfg(unix)]
 fn test_post_start_pipeline_stops_on_caught_ctrl_c(repo: TestRepo) {
-    repo.write_project_config(
+    repo.write_project_config(&format!(
         r#"post-start = [
-    "trap 'exit 130' INT; echo $$ > hook-pid; while :; do sleep 0.1 & wait $!; done",
+    "trap 'exit 130' INT; echo $$ > hook-pid; {wait}",
     "echo after > after.log",
 ]
 "#,
-    );
+        wait = crate::common::sigint_observable_wait("0.1"),
+    ));
     repo.commit("Add post-start pipeline");
     let mut job = crate::common::SignalJob::spawn(
         &repo,

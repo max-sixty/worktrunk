@@ -1443,9 +1443,10 @@ fn test_alias_group_sigint_does_not_escalate(
 #[rstest]
 #[cfg(unix)]
 fn test_alias_last_step_keeps_status_after_caught_ctrl_c(repo: TestRepo) {
-    repo.write_test_config(
-        "[aliases]\nsignal-test = \"trap 'echo handled > int; while [ ! -e release ]; do sleep 0.01; done; exit 0' INT; echo $$ > pid; while :; do sleep 0.1 & wait $!; done\"\n",
-    );
+    repo.write_test_config(&format!(
+        "[aliases]\nsignal-test = \"trap 'echo handled > int; while [ ! -e release ]; do sleep 0.01; done; exit 0' INT; echo $$ > pid; {}\"\n",
+        crate::common::sigint_observable_wait("0.1"),
+    ));
     let stderr_path = repo.root_path().join("stderr");
     let stderr = std::fs::File::create(&stderr_path).unwrap();
     let mut job = SignalJob::spawn(&repo, &["-vv", "step", "signal-test"], stderr.into());

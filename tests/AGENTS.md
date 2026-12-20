@@ -51,6 +51,10 @@ For eventual presence, poll quickly with a generous cap and assert a diagnostic 
 
 An absence test must keep observing through the interval in which the unwanted event could occur. Set up and assert the precondition that would make that event possible before starting the window.
 
+## Signal Fixtures
+
+A hook or alias script that a test interrupts with Ctrl-C waits with sigint_observable_wait() from tests/common/mod.rs under `trap 'exit 130' INT`, or with sigint_observable_wait_bounded() when the script must still reach its end without a key. A foreground `sleep 30` or a single `sleep 30 & wait $!` can outlive the test's deadline under `/bin/sh`; the helper's doc comment says why. Comments on such fixtures describe only what both dash and bash 3.2 do.
+
 ## No Retries
 
 Reproduce intermittent failures under representative concurrent load and fix the shared cause. wt_bin() handles Cargo's binary-replacement window. Put named temporary files inside a TempDir; a shared temp namespace can fail differently on Windows.
