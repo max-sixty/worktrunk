@@ -458,10 +458,18 @@ fn test_pre_merge_hook_receives_sigint(repo: TestRepo) {
 
     repo.commit("Initial commit");
 
-    // Project pre-merge hook: write start, then sleep, then write done (if not interrupted)
+    // Project pre-merge hook: write start, then sleep, then write done (if not
+    // interrupted). A shell waiting on a foreground child defers SIGINT until
+    // that child exits, so a key landing after `start` but before `sleep`
+    // execs never reaches `sleep`, and the hook would run its full 30s. The
+    // trap ends the hook on the key, and `wait` lets the trap run before a
+    // background `sleep` exits. bash 3.2 (macOS `/bin/sh`) can still hold a
+    // trap pending until `wait` returns if the key lands just before `wait`
+    // starts, so the hook waits in 0.1s steps: a pending trap runs within one
+    // step, and the bounded loop still reaches `done` if no key arrives.
     repo.write_project_config(
         r#"[pre-merge]
-long = "sh -c 'echo start >> hook.log; sleep 30; echo done >> hook.log'"
+long = "trap 'exit 130' INT; echo start >> hook.log; i=0; while [ $i -lt 300 ]; do sleep 0.1 & wait $!; i=$((i+1)); done; echo done >> hook.log"
 "#,
     );
     repo.commit("Add pre-merge hook");
