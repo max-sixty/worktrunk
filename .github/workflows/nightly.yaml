@@ -146,7 +146,7 @@ jobs:
     - name: Install nushell
       uses: hustcer/setup-nu@v3
       with:
-        version: '0.117.0'
+        version: '0.118.0'
 
     - run: cargo hack check --feature-powerset --no-dev-deps --exclude-features large-repository-benches
 
