@@ -38,7 +38,10 @@ const WORKTREE_COUNTS: [usize; 2] = [1, 8];
 /// Run `wt` with `args` in `repo_path`, on a warm or cold cache.
 ///
 /// Fixture-agnostic: callers build whatever repo shape they want, then pass
-/// `cache` to pick the iteration strategy (see [`bench_wt`]).
+/// `cache` to pick the iteration strategy (see [`bench_wt`]). Criterion calls
+/// a bench closure for warm-up and again for every sample, so each benchmark
+/// id builds its fixture once in a `OnceCell` and reuses it; a fixture built
+/// per call would start every warm sample on empty caches.
 fn run_benchmark(
     b: &mut criterion::Bencher,
     binary: &Path,
@@ -63,11 +66,13 @@ fn bench_skeleton(c: &mut Criterion) {
 
     for total_worktrees in WORKTREE_COUNTS {
         for cache in CacheState::WARM_AND_COLD {
+            let fixture = OnceCell::new();
             group.bench_with_input(
                 BenchmarkId::new(cache.label(), total_worktrees),
                 &cache,
                 |b, &cache| {
-                    let fixture = FixtureRecipe::generated(total_worktrees - 1).create();
+                    let fixture = fixture
+                        .get_or_init(|| FixtureRecipe::generated(total_worktrees - 1).create());
                     run_benchmark(
                         b,
                         binary,
@@ -90,12 +95,16 @@ fn bench_worktree_scaling(c: &mut Criterion) {
 
     for total_worktrees in WORKTREE_COUNTS {
         for cache in CacheState::WARM_AND_COLD {
+            let fixture = OnceCell::new();
             group.bench_with_input(
                 BenchmarkId::new(cache.label(), total_worktrees),
                 &cache,
                 |b, &cache| {
-                    let fixture = FixtureRecipe::generated(total_worktrees - 1).create();
-                    run_git(fixture.path(), &["status"]);
+                    let fixture = fixture.get_or_init(|| {
+                        let fixture = FixtureRecipe::generated(total_worktrees - 1).create();
+                        run_git(fixture.path(), &["status"]);
+                        fixture
+                    });
                     run_benchmark(b, binary, fixture.path(), cache, &["list"], None);
                 },
             );
@@ -157,15 +166,19 @@ fn bench_divergent_branches(c: &mut Criterion) {
     let binary = &worktrunk::testing::wt_bin();
 
     for cache in CacheState::WARM_AND_COLD {
+        let fixture = OnceCell::new();
         group.bench_function(cache.label(), |b| {
-            let fixture = FixtureRecipe::Generated {
-                linked_worktrees: 0,
-                branchless_branches: 200,
-                remote_tracking_refs: 0,
-                detached_worktrees: 0,
-            }
-            .create();
-            run_git(fixture.path(), &["status"]);
+            let fixture = fixture.get_or_init(|| {
+                let fixture = FixtureRecipe::Generated {
+                    linked_worktrees: 0,
+                    branchless_branches: 200,
+                    remote_tracking_refs: 0,
+                    detached_worktrees: 0,
+                }
+                .create();
+                run_git(fixture.path(), &["status"]);
+                fixture
+            });
             run_benchmark(
                 b,
                 binary,
@@ -224,14 +237,17 @@ fn bench_full(c: &mut Criterion) {
 
     let binary = &worktrunk::testing::wt_bin();
     for cache in CacheState::WARM_AND_COLD {
+        let fixture = OnceCell::new();
         group.bench_function(cache.label(), |b| {
-            let fixture = FixtureRecipe::Generated {
-                linked_worktrees: 24,
-                branchless_branches: 120,
-                remote_tracking_refs: 0,
-                detached_worktrees: 6,
-            }
-            .create();
+            let fixture = fixture.get_or_init(|| {
+                FixtureRecipe::Generated {
+                    linked_worktrees: 24,
+                    branchless_branches: 120,
+                    remote_tracking_refs: 0,
+                    detached_worktrees: 6,
+                }
+                .create()
+            });
             run_benchmark(
                 b,
                 binary,

@@ -237,40 +237,32 @@ fn bench_prune_large_repository(c: &mut Criterion) {
         // eager setup in it) unconditionally. This keeps a filtered run
         // (`cargo bench --bench prune prune_e2e`) from cloning the large
         // corpus. Both variants share the fresh fixture when both match.
-        let fixture = fixture.get_or_init(|| {
-            let fixture = FixtureRecipe::Imported.create();
-            add_prune_populations(
-                fixture.path(),
-                IMPORTED_PRUNE_CANDIDATE_PAIRS,
-                IMPORTED_PRUNE_BACKDROP_PAIRS,
-            );
-            fixture
-        });
-        let repo = fixture.path();
-        verify_candidates(repo, IMPORTED_PRUNE_CANDIDATE_PAIRS * 2);
+        let repo = fixture.get_or_init(imported_prune_fixture).path();
         bench_wt(b, repo, CacheState::Warm, || wt_cmd(repo, DRY_RUN_ARGS));
     });
 
     group.bench_function("dry_run_probe_cold", |b| {
         // Built inside the closure for the same filter-matching reason as
         // dry_run_warm above.
-        let fixture = fixture.get_or_init(|| {
-            let fixture = FixtureRecipe::Imported.create();
-            add_prune_populations(
-                fixture.path(),
-                IMPORTED_PRUNE_CANDIDATE_PAIRS,
-                IMPORTED_PRUNE_BACKDROP_PAIRS,
-            );
-            fixture
-        });
-        let repo = fixture.path();
-        verify_candidates(repo, IMPORTED_PRUNE_CANDIDATE_PAIRS * 2);
+        let repo = fixture.get_or_init(imported_prune_fixture).path();
         bench_wt(b, repo, CacheState::ProbeCold, || {
             wt_cmd(repo, DRY_RUN_ARGS)
         });
     });
 
     group.finish();
+}
+
+/// The imported fixture with the prune populations, checked once at build.
+fn imported_prune_fixture() -> FixtureRepo {
+    let fixture = FixtureRecipe::Imported.create();
+    add_prune_populations(
+        fixture.path(),
+        IMPORTED_PRUNE_CANDIDATE_PAIRS,
+        IMPORTED_PRUNE_BACKDROP_PAIRS,
+    );
+    verify_candidates(fixture.path(), IMPORTED_PRUNE_CANDIDATE_PAIRS * 2);
+    fixture
 }
 
 criterion_group! {
