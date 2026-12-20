@@ -53,7 +53,7 @@ An absence test must keep observing through the interval in which the unwanted e
 
 ## Signal Fixtures
 
-A hook or alias script that a test interrupts with Ctrl-C runs under `/bin/sh`: dash on Linux, bash 3.2 on macOS. Both shells defer SIGINT while waiting on a foreground child, and bash 3.2 can hold a pending trap until an in-progress `wait` returns, so a foreground `sleep 30` or a single `sleep 30 & wait $!` can outlive the test's deadline. Wait in short intervals under `trap 'exit 130' INT` instead. sigint_observable_wait() in tests/common/mod.rs builds the endless loop; a script that must still reach its end bounds it: `i=0; while [ $i -lt 300 ]; do sleep 0.1 & wait $!; i=$((i+1)); done`. Comments on such fixtures describe only what both shells do.
+A hook or alias script that a test interrupts with Ctrl-C waits with sigint_observable_wait() from tests/common/mod.rs under `trap 'exit 130' INT`, or with sigint_observable_wait_bounded() when the script must still reach its end without a key. A foreground `sleep 30` or a single `sleep 30 & wait $!` can outlive the test's deadline under `/bin/sh`; the helper's doc comment says why. Comments on such fixtures describe only what both dash and bash 3.2 do.
 
 ## No Retries
 
