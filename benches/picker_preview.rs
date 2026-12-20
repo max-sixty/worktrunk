@@ -58,11 +58,15 @@ fn bench_picker_preview(c: &mut Criterion) {
     let total_worktrees = 8;
 
     for cache in CacheState::WARM_AND_COLD {
+        // Criterion calls the closure for warm-up and every sample; build the
+        // fixture once so warm samples stay warm.
+        let fixture = std::cell::OnceCell::new();
         group.bench_with_input(
             BenchmarkId::new(cache.label(), format!("{total_worktrees}-worktrees")),
             &cache,
             |b, &cache| {
-                let fixture = FixtureRecipe::generated(total_worktrees - 1).create();
+                let fixture =
+                    fixture.get_or_init(|| FixtureRecipe::generated(total_worktrees - 1).create());
 
                 let make_cmd = || {
                     let mut cmd = wt_command(binary, fixture.path(), None);

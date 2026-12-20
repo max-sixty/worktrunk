@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 use criterion::{Criterion, criterion_group, criterion_main};
 use wt_perf::{
     CacheState, FixtureRecipe, FixtureRepo, add_heterogeneous_linked_worktrees,
-    invalidate_caches_auto, invalidate_probe_caches, linked_worktree_path, run_and_check, run_git,
-    run_git_ok, setup_fake_remote, wt_command,
+    invalidate_caches_auto, invalidate_probe_caches, run_and_check, run_git, run_git_ok,
+    setup_fake_remote, wt_command,
 };
 
 const BRANCH: &str = "wt-0000";
@@ -104,7 +104,7 @@ impl RemoveFixture {
     }
 
     fn worktree_path(&self) -> PathBuf {
-        linked_worktree_path(self.repo.path(), BRANCH)
+        self.repo.worktree_path(BRANCH)
     }
 
     /// Prewarm the integration probes without consuming the unmerged candidate.
