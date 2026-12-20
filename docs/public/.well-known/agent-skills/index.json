@@ -6,7 +6,7 @@
       "type": "skill-md",
       "description": "Guidance for Worktrunk (the `wt` CLI) — git worktree management, hooks, and config. Load when working out which worktree a `wt` command will act on, or reaching for the global `-C <path>` to target one; editing .config/wt.toml or ~/.config/worktrunk/config.toml; adding, modifying, or debugging hooks (post-merge, post-start, pre-commit, pre-merge, post-switch, etc.); configuring commit message generation or command aliases; cleaning up worktrees after PRs merge; or troubleshooting wt behavior. Also answers general worktrunk/wt questions.",
       "url": "./worktrunk/SKILL.md",
-      "digest": "sha256:afbf42975f841b6a7c6d11337264c1072190505d67001e01f29e19a54b67bed3"
+      "digest": "sha256:fba41a9feb19d945c8e7a489bc76d44f18d5b8f246323543e90fd919feca9db5"
     }
   ]
 }

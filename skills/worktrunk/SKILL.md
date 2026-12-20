@@ -55,15 +55,20 @@ Some requests span both: commit-message generation is user config, while the tea
 
 ### Cleaning up after pull requests merge
 
-For one PR, check that it merged into the intended target and that the worktree's branch and HEAD still match the PR's head. A branch can gain commits after merge. For a backlog, start with a preview from the primary worktree.
+For one PR, verify it merged into the intended target and the worktree's branch and HEAD still match the PR's head. A branch can gain commits without changing its content and still count as integrated. For a backlog, preview from the primary worktree.
 
 ```bash
-wt step prune --dry-run --no-delete-branch --format=json
+wt step prune --dry-run --format=json
 ```
 
-Check each candidate's `target`. For worktrees, `--min-age` measures time since creation. Even an old, clean worktree can have a session running in it or hold ignored files that removal would delete. Check for active sessions and nested worktrees. Inspect local files with `git -C <path> status --short --ignored --untracked-files=normal`. Leave uncertain candidates alone.
+Check each candidate's `target` and `branch_deleted`. Prune and remove delete integrated branches by default and honor `[remove] delete-branch = false`. If asked to keep branches, add `--no-delete-branch` to both preview and removal. This also excludes branches without worktrees from the preview.
 
-When asked to remove only the reviewed worktrees, recheck each path and run `wt remove --no-delete-branch <path>` from outside it. This keeps local branches. A live prune recomputes the candidate set and can remove more than the preview showed. See `reference/step.md` and `reference/remove.md`.
+For worktrees, `--min-age` measures time since creation. Check even old worktrees for activity and local files.
+
+- Look for nested worktrees and agent markers (🤖 working, 💬 waiting or idle) in `wt list`. Markers can be stale or absent. On macOS or Linux, search `lsof -nP -Fn` output for the absolute worktree path and its descendants. Skip active worktrees, those containing another worktree, and any whose status is unclear.
+- Run `git -C <path> status --short --ignored --untracked-files=normal`. Treat build output like `target/` as disposable only if the project can recreate everything inside. Leave worktrees with local changes, secrets like `.env`, local data, or uncertain contents alone.
+
+To remove only reviewed worktrees, recheck each path and HEAD, repeat these checks, then run `wt remove <path>` from outside the worktree. A live prune recomputes the candidate set and can remove more than the preview showed. See `reference/step.md` and `reference/remove.md`.
 
 ### Setting up commit message generation (user config)
 
