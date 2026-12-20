@@ -315,6 +315,10 @@ pub enum RemovalPlan {
         /// prediction. The deletion itself re-decides against fresh refs via
         /// `delete_branch_if_safe`'s atomic CAS, so this is never a safety input.
         integration_reason: Option<IntegrationReason>,
+        /// The cached default branch the integration check targeted no longer
+        /// resolves, so there is no verdict and the deletion will fail with
+        /// this error; see [`IntegrationCheck`](crate::commands::repository_ext::IntegrationCheck).
+        missing_default_branch: Option<worktrunk::git::GitError>,
         /// Force git worktree removal even with untracked files.
         force_worktree: bool,
         /// Commit SHA of the removed worktree's HEAD, captured before removal.
@@ -484,6 +488,7 @@ mod tests {
             deletion_mode: BranchDeletionMode::default(),
             target_branch: None,
             integration_reason: None,
+            missing_default_branch: None,
             force_worktree: false,
             removed_commit: None,
             branch_checked_out_at: None,
@@ -652,6 +657,7 @@ mod tests {
             deletion_mode: BranchDeletionMode::SafeDelete,
             target_branch: Some("main".to_string()),
             integration_reason: None,
+            missing_default_branch: None,
             force_worktree: false,
             removed_commit: Some("abc1234567890".to_string()),
             branch_checked_out_at: None,
@@ -665,6 +671,7 @@ mod tests {
                 deletion_mode,
                 target_branch,
                 integration_reason: _,
+                missing_default_branch: _,
                 force_worktree,
                 removed_commit,
                 branch_checked_out_at,
@@ -759,6 +766,7 @@ mod tests {
             deletion_mode: BranchDeletionMode::ForceDelete,
             target_branch: None,
             integration_reason: None,
+            missing_default_branch: None,
             force_worktree: true,
             removed_commit: None, // Detached HEAD may not have meaningful commit
             branch_checked_out_at: None,

@@ -324,7 +324,7 @@ impl RepositoryCliExt for Repository {
                 }
                 let default_branch = self.default_branch();
                 let target = default_branch.as_deref().or(Some("HEAD"));
-                let (integration_reason, target_branch) = compute_integration_reason(
+                let check = compute_integration_reason(
                     self,
                     snapshot,
                     Some(&branch),
@@ -334,21 +334,15 @@ impl RepositoryCliExt for Repository {
                 // With no verdict, the deletion step would report the branch as
                 // unmerged; a cached default branch that no longer exists is the
                 // real reason, and it has a fix the user can run.
-                if integration_reason.is_none()
-                    && !deletion_mode.should_keep()
-                    && !deletion_mode.is_force()
-                    && let Some(err) = default_branch
-                        .as_deref()
-                        .and_then(|branch| self.missing_default_branch_error(branch))
-                {
-                    return Err(err);
+                if let Some(err) = check.missing_default_branch {
+                    return Err(err.into());
                 }
                 return Ok(RemovalPlan::BranchOnly {
                     branch_name: branch,
                     deletion_mode,
                     prune_entry: pruned_from,
-                    target_branch,
-                    integration_reason,
+                    target_branch: check.effective_target,
+                    integration_reason: check.reason,
                     branch_checked_out_at: None,
                     detached_worktree: None,
                 });
@@ -408,26 +402,28 @@ impl RepositoryCliExt for Repository {
         // single chokepoint every deletion path honors — settles the outcome,
         // so an integration verdict would only be computed to be ignored, and
         // beside a branch that survives it reads as a contradiction.
-        let (deletion_mode, target_branch, integration_reason) =
+        let (deletion_mode, target_branch, integration_reason, missing_default_branch) =
             if branch_checked_out_at.is_some() || branch_unborn {
-                (BranchDeletionMode::Keep, None, None)
+                (BranchDeletionMode::Keep, None, None, None)
             } else {
                 let default_branch = self.default_branch();
                 let target_branch = match (&default_branch, &branch_name) {
                     (Some(db), Some(bn)) if db == bn => None,
                     _ => default_branch,
                 };
-                let (integration_reason, target_branch) = match compute_integration_reason(
+                let check = compute_integration_reason(
                     self,
                     snapshot,
                     branch_name.as_deref(),
                     target_branch.as_deref(),
                     deletion_mode,
-                ) {
-                    (reason, Some(effective_target)) => (reason, Some(effective_target)),
-                    (reason, None) => (reason, target_branch),
-                };
-                (deletion_mode, target_branch, integration_reason)
+                );
+                (
+                    deletion_mode,
+                    check.effective_target.or(target_branch),
+                    check.reason,
+                    check.missing_default_branch,
+                )
             };
 
         // Capture commit SHA before removal for post-remove hook template variables.
@@ -446,6 +442,7 @@ impl RepositoryCliExt for Repository {
             deletion_mode,
             target_branch,
             integration_reason,
+            missing_default_branch,
             force_worktree,
             removed_commit,
             branch_checked_out_at,
@@ -550,15 +547,31 @@ pub(crate) fn is_primary_worktree(repo: &Repository) -> anyhow::Result<bool> {
     Ok(primary.as_deref() == Some(current_root.as_path()))
 }
 
+/// The planning-time integration check behind a branch deletion.
+pub(crate) struct IntegrationCheck {
+    /// Why the branch counts as integrated; `None` when it doesn't, or when
+    /// the check didn't run or failed.
+    pub reason: Option<IntegrationReason>,
+    /// The target the verdict was reached against, which may differ from the
+    /// local default branch (e.g., `origin/main` when upstream is ahead).
+    pub effective_target: Option<String>,
+    /// The target is the cached default branch and its ref is missing
+    /// ([`GitError::StaleDefaultBranch`] or [`GitError::UnbornDefaultBranch`]).
+    /// Only recorded when a deletion would run: the safe deletion fails with
+    /// this same error, so the missing verdict doesn't mean "unmerged".
+    pub missing_default_branch: Option<GitError>,
+}
+
 /// Compute integration reason and effective target for branch deletion.
 ///
-/// Returns `(None, None)` if:
+/// Returns an empty check if:
 /// - `deletion_mode` is `ForceDelete` (skip integration check)
 /// - `branch_name` is `None` (detached HEAD)
 /// - `target_branch` is `None` (no target to check against)
 ///
-/// When `Some`, the effective target may differ from the local default branch
-/// (e.g., `origin/main` when upstream is ahead).
+/// Errors from the check collapse to no verdict, except a missing cached
+/// default branch, which is kept in
+/// [`missing_default_branch`](IntegrationCheck::missing_default_branch).
 ///
 /// Note: Integration is computed even for `Keep` mode so we can inform the user
 /// if the flag had an effect (branch was integrated) or not (branch was unmerged).
@@ -568,21 +581,37 @@ pub(crate) fn compute_integration_reason(
     branch_name: Option<&str>,
     target_branch: Option<&str>,
     deletion_mode: BranchDeletionMode,
-) -> (Option<IntegrationReason>, Option<String>) {
+) -> IntegrationCheck {
+    let mut check = IntegrationCheck {
+        reason: None,
+        effective_target: None,
+        missing_default_branch: None,
+    };
     // Skip for force delete (we'll delete regardless of integration status)
     // But compute for keep mode so we can inform user if the flag had no effect
     if deletion_mode.is_force() {
-        return (None, None);
+        return check;
     }
-    let (branch, target) = match branch_name.zip(target_branch) {
-        Some(pair) => pair,
-        None => return (None, None),
+    let Some((branch, target)) = branch_name.zip(target_branch) else {
+        return check;
     };
-    // On error, return None (informational only)
     match repo.integration_reason(snapshot, branch, target) {
-        Ok((effective_target, reason)) => (reason, Some(effective_target)),
-        Err(_) => (None, None),
+        Ok((effective_target, reason)) => {
+            check.reason = reason;
+            check.effective_target = Some(effective_target);
+        }
+        Err(err) => {
+            if !deletion_mode.should_keep()
+                && let Ok(
+                    err @ (GitError::StaleDefaultBranch { .. }
+                    | GitError::UnbornDefaultBranch { .. }),
+                ) = err.downcast::<GitError>()
+            {
+                check.missing_default_branch = Some(err);
+            }
+        }
     }
+    check
 }
 
 /// The worktree, other than the one being removed, whose checkout of `branch`

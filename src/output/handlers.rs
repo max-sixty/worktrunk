@@ -1238,6 +1238,7 @@ pub fn handle_remove_output(
             deletion_mode,
             target_branch,
             integration_reason,
+            missing_default_branch,
             force_worktree,
             removed_commit,
             branch_checked_out_at,
@@ -1250,6 +1251,7 @@ pub fn handle_remove_output(
                 deletion_mode: *deletion_mode,
                 target_branch: target_branch.as_deref(),
                 integration_reason: *integration_reason,
+                missing_default_branch: missing_default_branch.is_some(),
                 force_worktree: *force_worktree,
                 removed_commit: removed_commit.as_deref(),
                 branch_checked_out_at: branch_checked_out_at.as_ref(),
@@ -1778,6 +1780,9 @@ struct WorktreeRemovalContext<'a> {
     /// Planning-time integration verdict (display and retention prediction
     /// only — the deletion re-decides via `delete_branch_if_safe`'s CAS).
     integration_reason: Option<IntegrationReason>,
+    /// The plan's integration check found its cached default-branch target
+    /// missing, so the absent verdict doesn't mean the branch is unmerged.
+    missing_default_branch: bool,
     force_worktree: bool,
     removed_commit: Option<&'a str>,
     /// A surviving checkout of this branch, when one exists. `Some` means the
@@ -2032,16 +2037,10 @@ fn handle_named_removed_worktree_background(
     );
 
     display_info.print_message(branch_name, false, None)?;
-    // A cached default branch that no longer exists leaves no verdict, but the
-    // branch isn't known to be unmerged: the deletion below fails naming the
-    // stale cache, as the foreground path reports it, so don't predict here.
-    let stale_target = ctx.integration_reason.is_none()
-        && !ctx.deletion_mode.should_keep()
-        && !ctx.deletion_mode.is_force()
-        && ctx
-            .target_branch
-            .is_some_and(|target| repo.missing_default_branch_error(target).is_some());
-    if !stale_target {
+    // A missing cached default branch leaves no verdict, but the branch isn't
+    // known to be unmerged: the deletion below fails naming the stale cache, as
+    // the foreground path reports it, so don't predict here.
+    if !ctx.missing_default_branch {
         display_info.print_hints(branch_name, ctx.deletion_mode, ctx.integration_reason)?;
     }
     if let Some(shared) = ctx.branch_checked_out_at {

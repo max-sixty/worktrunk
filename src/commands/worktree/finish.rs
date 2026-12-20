@@ -159,23 +159,26 @@ pub fn finish_after_merge(
         // A retained branch has no deletion to justify, so the integration
         // check is skipped rather than computed and discarded — same shape as
         // `prepare_worktree_removal`'s Phase 5.
-        let (deletion_mode, display_target, integration_reason) = if branch_checked_out_at.is_some()
-        {
-            (BranchDeletionMode::Keep, None, None)
-        } else {
-            let (integration_reason, effective_target) = compute_integration_reason(
-                repo,
-                &repo.capture_refs()?,
-                Some(current_branch),
-                Some(target_branch),
-                BranchDeletionMode::SafeDelete,
-            );
-            (
-                BranchDeletionMode::SafeDelete,
-                effective_target.or_else(|| Some(target_branch.to_string())),
-                integration_reason,
-            )
-        };
+        let (deletion_mode, display_target, integration_reason, missing_default_branch) =
+            if branch_checked_out_at.is_some() {
+                (BranchDeletionMode::Keep, None, None, None)
+            } else {
+                let check = compute_integration_reason(
+                    repo,
+                    &repo.capture_refs()?,
+                    Some(current_branch),
+                    Some(target_branch),
+                    BranchDeletionMode::SafeDelete,
+                );
+                (
+                    BranchDeletionMode::SafeDelete,
+                    check
+                        .effective_target
+                        .or_else(|| Some(target_branch.to_string())),
+                    check.reason,
+                    check.missing_default_branch,
+                )
+            };
 
         // No config snapshot: `pre-remove` / `post-remove` were selected and
         // frozen into `plan` at the gate (anchored at `feature_path`), so the
@@ -188,6 +191,7 @@ pub fn finish_after_merge(
             deletion_mode,
             target_branch: display_target,
             integration_reason,
+            missing_default_branch,
             force_worktree: false,
             removed_commit: feature_commit.clone(),
             branch_checked_out_at,
