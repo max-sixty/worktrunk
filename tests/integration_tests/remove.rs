@@ -7223,14 +7223,23 @@ fn test_remove_worktree_git_failure_preserves_context(mut repo: TestRepo) {
 /// A default branch renamed after `worktrunk.default-branch` cached the old
 /// name: the integration check behind branch deletion names the stale cache
 /// and how to reset it instead of passing through git's `Needed a single
-/// revision`. The branch is kept either way.
+/// revision`. The branch is kept either way, and a background removal doesn't
+/// first predict that it is unmerged.
 #[rstest]
-fn test_remove_with_stale_default_branch_cache(mut repo: TestRepo) {
+fn test_remove_with_stale_default_branch_cache(
+    mut repo: TestRepo,
+    #[values(true, false)] foreground: bool,
+) {
     let worktree_path = repo.add_worktree("feature");
     repo.run_git(&["config", "worktrunk.default-branch", "main"]);
     repo.run_git(&["branch", "-m", "main", "next"]);
 
-    let output = make_snapshot_cmd(&repo, "remove", &["feature", "--foreground"], None)
+    let args: &[&str] = if foreground {
+        &["feature", "--foreground"]
+    } else {
+        &["feature"]
+    };
+    let output = make_snapshot_cmd(&repo, "remove", args, None)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr)
@@ -7240,7 +7249,8 @@ fn test_remove_with_stale_default_branch_cache(mut repo: TestRepo) {
     assert!(
         stderr.contains("Default branch main does not exist locally")
             && stderr.contains("wt config state default-branch clear")
-            && !stderr.contains("Needed a single revision"),
+            && !stderr.contains("Needed a single revision")
+            && !stderr.contains("unmerged"),
         "{stderr}"
     );
     assert!(!worktree_path.exists());

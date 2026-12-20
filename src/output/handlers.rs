@@ -2032,7 +2032,18 @@ fn handle_named_removed_worktree_background(
     );
 
     display_info.print_message(branch_name, false, None)?;
-    display_info.print_hints(branch_name, ctx.deletion_mode, ctx.integration_reason)?;
+    // A cached default branch that no longer exists leaves no verdict, but the
+    // branch isn't known to be unmerged: the deletion below fails naming the
+    // stale cache, as the foreground path reports it, so don't predict here.
+    let stale_target = ctx.integration_reason.is_none()
+        && !ctx.deletion_mode.should_keep()
+        && !ctx.deletion_mode.is_force()
+        && ctx
+            .target_branch
+            .is_some_and(|target| repo.missing_default_branch_error(target).is_some());
+    if !stale_target {
+        display_info.print_hints(branch_name, ctx.deletion_mode, ctx.integration_reason)?;
+    }
     if let Some(shared) = ctx.branch_checked_out_at {
         print_branch_checked_out_elsewhere(branch_name, shared);
     }
