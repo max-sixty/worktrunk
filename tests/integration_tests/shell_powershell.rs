@@ -352,6 +352,84 @@ Write-Output "moved=$((Get-Location).Path -ne $before)"
     );
 }
 
+/// With `$PSNativeCommandUseErrorActionPreference` and `Stop`, a failing `wt`
+/// throws out of the wrapper. The wrapper still follows the cd directive and
+/// removes its cd file, as it does when the failure doesn't throw, and the
+/// caller still sees the error and `$LASTEXITCODE`.
+#[test]
+fn test_powershell_wrapper_cleans_up_when_native_failure_throws() {
+    let temp_dir = worktrunk::testing::test_tempdir();
+    let cd_temp = temp_dir.path().join("temp");
+    std::fs::create_dir(&cd_temp).unwrap();
+    let target = temp_dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let target = dunce::canonicalize(&target).unwrap();
+
+    // `$PSNativeCommandUseErrorActionPreference` covers native commands only,
+    // so the mock is a native executable rather than a `.ps1`.
+    #[cfg(unix)]
+    let mock_bin = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_dir.path().join("mock-wt");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\n[ -n \"$COMPLETE\" ] && exit 0\nprintf '%s' \"$WORKTRUNK_TEST_TARGET\" > \"$WORKTRUNK_DIRECTIVE_CD_FILE\"\nexit 3\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    #[cfg(windows)]
+    let mock_bin = {
+        let path = temp_dir.path().join("mock-wt.cmd");
+        std::fs::write(
+            &path,
+            "@echo off\r\nif defined COMPLETE exit /b 0\r\n<nul set /p=\"%WORKTRUNK_TEST_TARGET%\">\"%WORKTRUNK_DIRECTIVE_CD_FILE%\"\r\nexit /b 3\r\n",
+        )
+        .unwrap();
+        path
+    };
+
+    let wrapper = ShellInit::with_prefix(Shell::PowerShell, "wt".to_string())
+        .generate()
+        .unwrap();
+    let mock_bin_escaped = mock_bin.display().to_string().replace('\'', "''");
+    let script = format!(
+        r#"
+$env:WORKTRUNK_BIN = '{mock_bin_escaped}'
+{wrapper}
+$PSNativeCommandUseErrorActionPreference = $true
+$ErrorActionPreference = 'Stop'
+try {{ wt switch feature; Write-Output "threw=False" }} catch {{ Write-Output "threw=True" }}
+Write-Output "code=$LASTEXITCODE"
+Write-Output "pwd=$((Get-Location).Path)"
+"#
+    );
+
+    let output = crate::common::command_with_wt_env("pwsh")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .env("TMP", &cd_temp)
+        .env("TEMP", &cd_temp)
+        .env("TMPDIR", &cd_temp)
+        .env("WORKTRUNK_TEST_TARGET", &target)
+        .output()
+        .expect("Failed to run pwsh");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let context = format!("stdout: {stdout}\nstderr: {stderr}");
+    assert!(stdout.contains("threw=True"), "{context}");
+    assert!(stdout.contains("code=3"), "{context}");
+    assert!(
+        stdout.contains(&format!("pwd={}", target.display())),
+        "the directive must still apply.\n{context}"
+    );
+    let left: Vec<_> = std::fs::read_dir(&cd_temp)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "cd file left behind: {left:?}\n{context}");
+}
+
 /// Write a `wt` into `dir` that appends `<label> <args>` to the file named by
 /// `WORKTRUNK_TEST_CALL_LOG`, so the log shows which `wt` each call reached.
 fn write_logging_wt(dir: &std::path::Path, label: &str) {

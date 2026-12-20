@@ -50,30 +50,32 @@ if ((Get-Command wt -ErrorAction SilentlyContinue) -or $env:WORKTRUNK_BIN) {
             # Run wt with the parent-shell cd directive
             $env:WORKTRUNK_DIRECTIVE_CD_FILE = $cdFile
             & $wtBin @args
-            $exitCode = $LASTEXITCODE
         }
         finally {
+            # With $PSNativeCommandUseErrorActionPreference, wt's nonzero exit
+            # throws, so the directive and cleanup run here, where the throw
+            # still reaches them.
+            $exitCode = $LASTEXITCODE
             Remove-Item Env:\WORKTRUNK_DIRECTIVE_CD_FILE -ErrorAction SilentlyContinue
-        }
 
-        # Process the directive and clean it up even if cd throws.
-        try {
-            # cd file holds a raw path (no shell escaping needed)
-            if ((Test-Path -LiteralPath $cdFile) -and (Get-Item -LiteralPath $cdFile).Length -gt 0) {
-                $target = Get-Content -LiteralPath $cdFile -Raw
-                if ($target) {
-                    Set-Location -LiteralPath $target
-                    # Set-Location is a cmdlet: a failure clears $? but leaves
-                    # $LASTEXITCODE at wt's own status.
-                    if (-not $? -and $exitCode -eq 0) {
-                        $exitCode = 1
+            # Process the directive and clean it up even if cd throws.
+            try {
+                # cd file holds a raw path (no shell escaping needed)
+                if ((Test-Path -LiteralPath $cdFile) -and (Get-Item -LiteralPath $cdFile).Length -gt 0) {
+                    $target = Get-Content -LiteralPath $cdFile -Raw
+                    if ($target) {
+                        Set-Location -LiteralPath $target
+                        # Set-Location is a cmdlet: a failure clears $? but leaves
+                        # $LASTEXITCODE at wt's own status.
+                        if (-not $? -and $exitCode -eq 0) {
+                            $exitCode = 1
+                        }
                     }
                 }
             }
-
-        }
-        finally {
-            Remove-Item -LiteralPath $cdFile -ErrorAction SilentlyContinue
+            finally {
+                Remove-Item -LiteralPath $cdFile -ErrorAction SilentlyContinue
+            }
         }
 
         # Propagate the exit code so scripts/CI can read $LASTEXITCODE.
