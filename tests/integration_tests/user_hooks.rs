@@ -458,10 +458,15 @@ fn test_pre_merge_hook_receives_sigint(repo: TestRepo) {
 
     repo.commit("Initial commit");
 
-    // Project pre-merge hook: write start, then sleep, then write done (if not interrupted)
+    // Project pre-merge hook: write start, then sleep, then write done (if not
+    // interrupted). A `sh -c` shell defers SIGINT until its foreground child
+    // exits and continues when that child exits normally, so an interrupt
+    // landing after `start` but before `sleep` execs would be lost and the
+    // hook would run its full 30s. The trap ends the hook on the key whenever
+    // it arrives, and `wait` lets the trap run without waiting for `sleep`.
     repo.write_project_config(
         r#"[pre-merge]
-long = "sh -c 'echo start >> hook.log; sleep 30; echo done >> hook.log'"
+long = "trap 'exit 130' INT; echo start >> hook.log; sleep 30 & wait $!; echo done >> hook.log"
 "#,
     );
     repo.commit("Add pre-merge hook");
