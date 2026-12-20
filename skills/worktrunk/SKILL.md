@@ -1,6 +1,6 @@
 ---
 name: worktrunk
-description: Guidance for Worktrunk (the `wt` CLI) — git worktree management, hooks, and config. Load when working out which worktree a `wt` command will act on, or reaching for the global `-C <path>` to target one; editing .config/wt.toml or ~/.config/worktrunk/config.toml; adding, modifying, or debugging hooks (post-merge, post-start, pre-commit, pre-merge, post-switch, etc.); configuring commit message generation or command aliases; or troubleshooting wt behavior. Also answers general worktrunk/wt questions.
+description: Guidance for Worktrunk (the `wt` CLI) — git worktree management, hooks, and config. Load when working out which worktree a `wt` command will act on, or reaching for the global `-C <path>` to target one; editing .config/wt.toml or ~/.config/worktrunk/config.toml; adding, modifying, or debugging hooks (post-merge, post-start, pre-commit, pre-merge, post-switch, etc.); configuring commit message generation or command aliases; cleaning up worktrees after PRs merge; or troubleshooting wt behavior. Also answers general worktrunk/wt questions.
 license: MIT OR Apache-2.0
 compatibility: Requires the `wt` CLI (https://worktrunk.dev)
 ---
@@ -52,6 +52,18 @@ Worktrunk uses two config files with different scopes and permission models:
 Some requests span both: commit-message generation is user config, while the team's quality checks are project config.
 
 ## Core workflows
+
+### Cleaning up after pull requests merge
+
+For one PR, check that it merged into the intended target and that the worktree's branch and HEAD still match the PR's head. A branch can gain commits after merge. For a backlog, start with a preview from the primary worktree.
+
+```bash
+wt step prune --dry-run --no-delete-branch --format=json
+```
+
+Check each candidate's `target`. For worktrees, `--min-age` measures time since creation. Even an old, clean worktree can have a session running in it or hold ignored files that removal would delete. Check for active sessions and nested worktrees. Inspect local files with `git -C <path> status --short --ignored --untracked-files=normal`. Leave uncertain candidates alone.
+
+When asked to remove only the reviewed worktrees, recheck each path and run `wt remove --no-delete-branch <path>` from outside it. This keeps local branches. A live prune recomputes the candidate set and can remove more than the preview showed. See `reference/step.md` and `reference/remove.md`.
 
 ### Setting up commit message generation (user config)
 
