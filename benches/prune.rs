@@ -219,17 +219,6 @@ fn bench_prune_e2e(c: &mut Criterion) {
 /// workloads at this scale: the former adds commit-graph rebuilding to the
 /// probe cost, while the latter consumes its fixture. Use `wt-perf setup
 /// imported --prune-candidates 12 --prune-backdrop 24 --path <new-path>` for either.
-fn imported_prune_fixture() -> FixtureRepo {
-    let fixture = FixtureRecipe::Imported.create();
-    add_prune_populations(
-        fixture.path(),
-        IMPORTED_PRUNE_CANDIDATE_PAIRS,
-        IMPORTED_PRUNE_BACKDROP_PAIRS,
-    );
-    verify_candidates(fixture.path(), IMPORTED_PRUNE_CANDIDATE_PAIRS * 2);
-    fixture
-}
-
 fn bench_prune_large_repository(c: &mut Criterion) {
     // Opt-in only (`--features large-repository-benches`): the fixture is multi-gigabyte —
     // bigger than a hosted CI runner's disk and the actions cache cap — so
@@ -262,6 +251,18 @@ fn bench_prune_large_repository(c: &mut Criterion) {
     });
 
     group.finish();
+}
+
+/// The imported fixture with the prune populations, checked once at build.
+fn imported_prune_fixture() -> FixtureRepo {
+    let fixture = FixtureRecipe::Imported.create();
+    add_prune_populations(
+        fixture.path(),
+        IMPORTED_PRUNE_CANDIDATE_PAIRS,
+        IMPORTED_PRUNE_BACKDROP_PAIRS,
+    );
+    verify_candidates(fixture.path(), IMPORTED_PRUNE_CANDIDATE_PAIRS * 2);
+    fixture
 }
 
 criterion_group! {
