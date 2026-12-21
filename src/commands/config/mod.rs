@@ -230,12 +230,13 @@ mod tests {
     // ==================== agent plugin sources ====================
 
     /// The `worktrunkBin()` block, from its leading comment to the function's
-    /// closing brace.
+    /// closing brace. The end is found without its trailing newline, since a
+    /// Windows checkout gives the sources CRLF line endings.
     fn worktrunk_bin_block(source: &str) -> &str {
         let start = source
             .find("// The worktrunk binary, chosen as")
             .expect("worktrunkBin comment");
-        let len = source[start..].find("\n}\n").expect("worktrunkBin end") + 3;
+        let len = source[start..].find("\n}").expect("worktrunkBin end") + 2;
         &source[start..start + len]
     }
 
