@@ -132,30 +132,32 @@ be included in all copies or substantial portions of the Software."), and
 offers the simplest change that meets it: Worktrunk's `LICENSE-MIT` beside the
 copied code, or `LICENSE-APACHE` if they take the code under Apache-2.0. It
 claims nothing beyond what you measured, and invites them to point out a notice
-the check missed. In the digest, report the project in its usual section, with
-the measurement and a link to the issue.
+the check missed. In the digest, report the project under **Adoption and
+praise**, with the measurement and a link to the issue.
 
 ## Write and post the digest
 
-Head the digest with its window, then two to four sentences on the week: the
-themes, saying which have come up in earlier weeks too, and the items most
-worth reading. Then these sections, leaving out an empty one:
+Open with two to four sentences on the week, starting with what people praised
+or chose Worktrunk for, then the themes, saying which have come up in earlier
+weeks too, and the items most worth reading. Then these sections in this order,
+leaving out an empty one:
 
+- **Adoption and praise**, including comparisons and what projects built on
+  Worktrunk show about it
 - **Bugs and wrong behavior**
 - **Frictions, workarounds and requests**
 - **Left, replaced or declined**
-- **Adoption and praise**, including comparisons and projects built on Worktrunk
-- **New issues here from outside the project**, one line each with its state,
-  and listed only here
 
-Give each point one bullet: the point in a phrase, its sources with author and
-date, one short quote, its status, and for a theme from earlier weeks the link
-to its first digest. A departure's point is the reason its author gave, not what
-replaced Worktrunk. Where several projects make the same point, list them all in
-that bullet and quote the clearest. Projects that build on Worktrunk without a
-specific point share one bullet. When a week holds more than a few minutes'
-reading, shorten adoption and praise first, and keep every bug and every
-departure.
+Give each point one bullet: the point in a phrase, its sources, one short quote,
+and its status where it might call for a change. Give each source its author,
+its date, and a link to the page that holds what you report or quote from it, so
+the maintainer can read it in context. A departure's point is the reason its
+author gave, not what replaced Worktrunk. Where several projects make the same
+point, list them all in that bullet and quote the clearest. Report each issue
+opened here from outside the project under its point, with its state.
+
+When a week holds more than a few minutes' reading, shorten the least important
+points first, and keep every bug and every departure.
 
 Write authors as plain logins, never `@login`, which notifies them. Link issues,
 pull requests and comments in other repositories through
@@ -163,7 +165,8 @@ pull requests and comments in other repositories through
 record the digest as a mention on their thread.
 
 Close with a collapsed `<details>` block holding the coverage note: each
-source's window and records read, the mention counts by kind, any source that
+source's window and records read, the mention counts by kind, links to the
+projects that build on Worktrunk but make no point above, any source that
 failed, and the sources nothing in CI reads. End the digest with
 `summary.json`'s `marker` as its last line, verbatim; the next run reads it.
 
