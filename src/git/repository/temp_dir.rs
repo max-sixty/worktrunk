@@ -61,6 +61,19 @@ impl TempDirKind {
     }
 }
 
+/// Pathspecs for every file under the current directory except those in
+/// Worktrunk's temporary directories.
+///
+/// The `.gitignore` inside each directory is absent while the directory is
+/// being created or removed, so a listing that runs alongside another
+/// command's temporary index, when the system temp directory is inside a
+/// worktree, depends on these names instead. A caller removes an inherited
+/// `GIT_LITERAL_PATHSPECS`, which would disable the exclusions.
+pub(super) fn pathspecs_without_temp_dirs() -> impl Iterator<Item = String> {
+    std::iter::once(".".to_string())
+        .chain(TempDirKind::iter().map(|kind| format!(":(exclude,glob)**/{}*/**", kind.prefix())))
+}
+
 /// A private temporary directory and the locked owner file that marks it in
 /// use. Dropping it removes the directory.
 #[derive(Debug)]
