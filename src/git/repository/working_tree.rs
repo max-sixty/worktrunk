@@ -13,7 +13,7 @@ use crate::styling::{eprintln, hint_message, suggest_command};
 use color_print::cformat;
 use dunce::canonicalize;
 
-use super::temp_dir::{OwnedTempDir, TempDirKind};
+use super::temp_dir::{OwnedTempDir, TempDirKind, untracked_exclusions};
 use super::{GitError, LineDiff, Repository};
 use crate::git::{CommandError, PlumbingDiff};
 
@@ -1019,8 +1019,9 @@ impl<'a> WorkingTree<'a> {
     /// their contents as blobs. The real-index diff fills any tracked entry the
     /// copied index misses because of racy stat data.
     pub fn working_tree_diff_stats_with_untracked(&self) -> anyhow::Result<LineDiff> {
-        let args = ["ls-files", "--others", "--exclude-standard", "-z"];
-        let untracked_output = self.run_command_output(&args)?;
+        let args = untracked_files_args();
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let untracked_output = self.run_command_output(&arg_refs)?;
         if !untracked_output.status.success() {
             return Err(CommandError::from_failed_output("git", &args, &untracked_output).into());
         }
@@ -1289,6 +1290,16 @@ impl<'a> WorkingTree<'a> {
     }
 }
 
+/// `git ls-files` arguments that list untracked, non-ignored files as
+/// NUL-separated paths, leaving out Worktrunk's own temporary directories.
+fn untracked_files_args() -> Vec<String> {
+    ["ls-files", "--others", "--exclude-standard", "-z"]
+        .map(String::from)
+        .into_iter()
+        .chain(untracked_exclusions())
+        .collect()
+}
+
 /// A temporary copy of a worktree's index, plus the bits needed to run
 /// `git` commands against it.
 ///
@@ -1363,18 +1374,16 @@ impl TempIndex {
     /// Register untracked files in the temporary index without adding their
     /// contents. A following `git diff <base>` can then include those files as
     /// new while preserving the user's real index and staging state.
+    ///
+    /// The files come from [`untracked_files_args`], which leaves out other
+    /// commands' temporary directories when the system temp directory is
+    /// inside the worktree.
     pub(super) fn register_untracked(&self) -> anyhow::Result<()> {
-        self.run_command([
-            "add",
-            "--intent-to-add",
-            // An untracked file may sit outside a sparse-checkout definition.
-            // Without --sparse git refuses the entire add, hiding both that
-            // file and otherwise-valid worktree changes from the preview.
-            "--sparse",
-            "--",
-            ".",
-        ])?;
-        Ok(())
+        let output = self.run_command_output(untracked_files_args())?;
+        if output.stdout.is_empty() {
+            return Ok(());
+        }
+        self.register_untracked_paths(output.stdout)
     }
 
     /// Register an exact NUL-separated set of untracked paths as intent-to-add.
@@ -1388,6 +1397,9 @@ impl TempIndex {
         let args = [
             "add",
             "--intent-to-add",
+            // An untracked file may sit outside a sparse-checkout definition.
+            // Without --sparse git refuses the entire add, hiding both that
+            // file and otherwise-valid worktree changes from the preview.
             "--sparse",
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
@@ -1467,6 +1479,7 @@ mod tests {
     use crate::git::{LineDiff, Repository};
     use crate::shell_exec::Cmd;
     use crate::testing::TestRepo;
+    use std::path::Path;
 
     #[test]
     fn lock_reason_errors_when_locked_is_unreadable() {
@@ -1905,6 +1918,53 @@ mod tests {
         assert_eq!(
             index_before, index_after,
             "real index must not be mutated by the temp-index path"
+        );
+    }
+
+    /// Another command's temporary directory mid-creation or mid-removal, in a
+    /// system temp directory inside the worktree: its `.gitignore` is gone but
+    /// `owner` remains.
+    fn write_unprotected_temp_dirs(root: &Path) {
+        for name in [
+            "local-tmp/worktrunk-temp-index-QIDqKX",
+            "local-tmp/worktrunk-list-objects-QIDqKX",
+        ] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("owner"), "").unwrap();
+        }
+        std::fs::write(root.join("loose.txt"), "a\nb\n").unwrap();
+    }
+
+    #[test]
+    fn untracked_registration_skips_worktrunk_temp_dirs_without_gitignore() {
+        let test = TestRepo::with_initial_commit();
+        write_unprotected_temp_dirs(test.root_path());
+        let repo = Repository::at(test.root_path()).unwrap();
+        let wt = repo.worktree_at(test.root_path());
+
+        let index = wt.temp_index_with_untracked().unwrap();
+        let listed = index.run_command(["ls-files"]).unwrap();
+        assert!(listed.contains("loose.txt"), "{listed:?}");
+        assert!(!listed.contains("local-tmp"), "{listed:?}");
+
+        let stats = wt.working_tree_diff_stats_with_untracked().unwrap();
+        assert_eq!(stats.added, 2, "only loose.txt's lines");
+    }
+
+    #[test]
+    fn untracked_registration_with_only_worktrunk_temp_dirs_registers_nothing() {
+        let test = TestRepo::with_initial_commit();
+        write_unprotected_temp_dirs(test.root_path());
+        std::fs::remove_file(test.root_path().join("loose.txt")).unwrap();
+        let repo = Repository::at(test.root_path()).unwrap();
+        let wt = repo.worktree_at(test.root_path());
+
+        let index = wt.temp_index_with_untracked().unwrap();
+        let listed = index.run_command(["ls-files"]).unwrap();
+        assert!(!listed.contains("local-tmp"), "{listed:?}");
+        assert_eq!(
+            wt.working_tree_diff_stats_with_untracked().unwrap(),
+            LineDiff::default()
         );
     }
 

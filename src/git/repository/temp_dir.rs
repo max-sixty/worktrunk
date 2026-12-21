@@ -50,6 +50,11 @@ impl TempDirKind {
         }
     }
 
+    /// A gitignore pattern matching this kind's directories at any depth.
+    fn ignore_pattern(self) -> String {
+        format!("{}*/", self.prefix())
+    }
+
     /// The directory and the two places [`OwnedTempDir::create`] tries.
     fn description(self) -> &'static str {
         match self {
@@ -59,6 +64,17 @@ impl TempDirKind {
             }
         }
     }
+}
+
+/// `git ls-files` arguments that exclude every Worktrunk temporary directory
+/// from an untracked-file listing.
+///
+/// The `.gitignore` inside each directory is absent while the directory is
+/// being created or removed, so a listing that runs alongside another
+/// command's temporary index, when the system temp directory is inside a
+/// worktree, depends on these names instead.
+pub(super) fn untracked_exclusions() -> impl Iterator<Item = String> {
+    TempDirKind::iter().map(|kind| format!("--exclude={}", kind.ignore_pattern()))
 }
 
 /// A private temporary directory and the locked owner file that marks it in
