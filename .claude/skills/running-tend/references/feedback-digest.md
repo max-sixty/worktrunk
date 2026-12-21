@@ -132,8 +132,8 @@ be included in all copies or substantial portions of the Software."), and
 offers the simplest change that meets it: Worktrunk's `LICENSE-MIT` beside the
 copied code, or `LICENSE-APACHE` if they take the code under Apache-2.0. It
 claims nothing beyond what you measured, and invites them to point out a notice
-the check missed. In the digest, report the project in its usual section, with
-the measurement and a link to the issue.
+the check missed. In the digest, report the project under **Adoption and
+praise**, with the measurement and a link to the issue.
 
 ## Write and post the digest
 
