@@ -366,7 +366,7 @@ jobs:
         # continue-on-error only covers a step that exits; bound a stalled
         # Sigstore call so it cannot hold the release until the job timeout.
         timeout-minutes: 10
-        uses: jdx/packslip@512beebdbf8d4ecd2e60b4b4376909abcb49c609 # v1.12.0
+        uses: jdx/packslip@9c99dc0dc4b5607684826dfbb1ffbb1cb27f2041 # v1.12.1
         with:
           artifacts: artifacts/worktrunk-*.tar.xz artifacts/worktrunk-*.zip
           bin: wt git-wt
