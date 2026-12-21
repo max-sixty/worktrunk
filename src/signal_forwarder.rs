@@ -637,12 +637,40 @@ mod tests {
         }
         .unwrap();
         let foreground = ForegroundSignals::install(TerminalInterrupt::Cancels).unwrap();
+        // Only the process owner receives SIGINT, and the handler above spins
+        // wherever it interrupts the owner. Park the owner in a lock-free loop
+        // first: interrupted during its own thread startup or inside the
+        // allocator, it would hold a lock the admission thread needs in order
+        // to start, and admission would stall behind the release it gates.
+        let parked = Arc::new(AtomicBool::new(false));
+        let resume = Arc::new(AtomicBool::new(false));
+        let resume_on_panic = Release(resume.clone());
+        let owner_parked = {
+            let parked = parked.clone();
+            let resume = resume.clone();
+            thread::spawn(move || {
+                crate::shell_exec::on_process_owner(move || {
+                    parked.store(true, Ordering::SeqCst);
+                    while !resume.load(Ordering::SeqCst) {
+                        std::hint::spin_loop();
+                    }
+                })
+                .unwrap()
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !parked.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "process owner did not park");
+            thread::yield_now();
+        }
         kill(Pid::this(), Signal::SIGINT).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         while !entered.load(Ordering::SeqCst) {
             assert!(Instant::now() < deadline, "signal receiver did not run");
             thread::yield_now();
         }
+        // The handler now holds the owner; the parked request ends after it.
+        drop(resume_on_panic);
 
         let temp = crate::testing::tempdir().unwrap();
         let marker = temp.path().join("late-child");
@@ -671,6 +699,7 @@ mod tests {
         );
         drop(release_on_panic);
         assert_eq!(admission.join().unwrap(), Some(SIGINT));
+        owner_parked.join().unwrap();
         assert_eq!(operation.interrupt_signal(), Some(SIGINT));
         assert!(!marker.exists());
         signal_hook::low_level::unregister(delayed);
