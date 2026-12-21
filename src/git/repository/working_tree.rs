@@ -13,7 +13,7 @@ use crate::styling::{eprintln, hint_message, suggest_command};
 use color_print::cformat;
 use dunce::canonicalize;
 
-use super::temp_dir::{OwnedTempDir, TempDirKind, untracked_exclusions};
+use super::temp_dir::{OwnedTempDir, TempDirKind, pathspecs_without_temp_dirs};
 use super::{GitError, LineDiff, Repository};
 use crate::git::{CommandError, PlumbingDiff};
 
@@ -1019,9 +1019,18 @@ impl<'a> WorkingTree<'a> {
     /// their contents as blobs. The real-index diff fills any tracked entry the
     /// copied index misses because of racy stat data.
     pub fn working_tree_diff_stats_with_untracked(&self) -> anyhow::Result<LineDiff> {
-        let args = untracked_files_args();
+        let args: Vec<String> = ["ls-files", "--others", "--exclude-standard", "-z", "--"]
+            .map(String::from)
+            .into_iter()
+            .chain(pathspecs_without_temp_dirs())
+            .collect();
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let untracked_output = self.run_command_output(&arg_refs)?;
+        // A user's exported literal setting would disable the exclusions.
+        let untracked_output = self
+            .git_command(&arg_refs)
+            .env_remove("GIT_LITERAL_PATHSPECS")
+            .run()
+            .with_context(|| format!("Failed to execute: git {}", args.join(" ")))?;
         if !untracked_output.status.success() {
             return Err(CommandError::from_failed_output("git", &args, &untracked_output).into());
         }
@@ -1290,16 +1299,6 @@ impl<'a> WorkingTree<'a> {
     }
 }
 
-/// `git ls-files` arguments that list untracked, non-ignored files as
-/// NUL-separated paths, leaving out Worktrunk's own temporary directories.
-fn untracked_files_args() -> Vec<String> {
-    ["ls-files", "--others", "--exclude-standard", "-z"]
-        .map(String::from)
-        .into_iter()
-        .chain(untracked_exclusions())
-        .collect()
-}
-
 /// A temporary copy of a worktree's index, plus the bits needed to run
 /// `git` commands against it.
 ///
@@ -1375,15 +1374,28 @@ impl TempIndex {
     /// contents. A following `git diff <base>` can then include those files as
     /// new while preserving the user's real index and staging state.
     ///
-    /// The files come from [`untracked_files_args`], which leaves out other
-    /// commands' temporary directories when the system temp directory is
-    /// inside the worktree.
+    /// [`pathspecs_without_temp_dirs`] leaves out other commands' temporary
+    /// directories when the system temp directory is inside the worktree.
     pub(super) fn register_untracked(&self) -> anyhow::Result<()> {
-        let output = self.run_command_output(untracked_files_args())?;
-        if output.stdout.is_empty() {
-            return Ok(());
-        }
-        self.register_untracked_paths(output.stdout)
+        let args: Vec<String> = [
+            "add",
+            "--intent-to-add",
+            // An untracked file may sit outside a sparse-checkout definition.
+            // Without --sparse git refuses the entire add, hiding both that
+            // file and otherwise-valid worktree changes from the preview.
+            "--sparse",
+            "--",
+        ]
+        .map(String::from)
+        .into_iter()
+        .chain(pathspecs_without_temp_dirs())
+        .collect();
+        // A user's exported literal setting would disable the exclusions.
+        let command = self
+            .command(args.iter().cloned())
+            .env_remove("GIT_LITERAL_PATHSPECS");
+        run_checked(command, &args)?;
+        Ok(())
     }
 
     /// Register an exact NUL-separated set of untracked paths as intent-to-add.
@@ -1397,9 +1409,6 @@ impl TempIndex {
         let args = [
             "add",
             "--intent-to-add",
-            // An untracked file may sit outside a sparse-checkout definition.
-            // Without --sparse git refuses the entire add, hiding both that
-            // file and otherwise-valid worktree changes from the preview.
             "--sparse",
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
