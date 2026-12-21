@@ -227,6 +227,37 @@ mod tests {
     use super::create::comment_out_config;
     use super::show::{render_ci_tool_status, warn_unknown_keys};
 
+    // ==================== agent plugin sources ====================
+
+    /// The `worktrunkBin()` block, from its leading comment to the function's
+    /// closing brace. The end is found without its trailing newline, since a
+    /// Windows checkout gives the sources CRLF line endings.
+    fn worktrunk_bin_block(source: &str) -> &str {
+        let start = source
+            .find("// The worktrunk binary, chosen as")
+            .expect("worktrunkBin comment");
+        let len = source[start..].find("\n}").expect("worktrunkBin end") + 2;
+        &source[start..start + len]
+    }
+
+    /// Each plugin installs as a standalone file, so `worktrunkBin()` is copied
+    /// into all three rather than shared (#4698). A fix to one copy has to
+    /// reach the others.
+    #[test]
+    fn test_plugin_worktrunk_bin_copies_match() {
+        let pi = worktrunk_bin_block(include_str!("../../../dev/pi-extension.ts"));
+        assert_eq!(
+            worktrunk_bin_block(include_str!("../../../dev/omp-hook.ts")),
+            pi,
+            "dev/omp-hook.ts and dev/pi-extension.ts differ in worktrunkBin()"
+        );
+        assert_eq!(
+            worktrunk_bin_block(include_str!("../../../dev/opencode-plugin.ts")),
+            pi,
+            "dev/opencode-plugin.ts and dev/pi-extension.ts differ in worktrunkBin()"
+        );
+    }
+
     // ==================== comment_out_config tests ====================
 
     #[test]

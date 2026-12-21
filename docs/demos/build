@@ -703,10 +703,6 @@ Examples:
         check_dependencies(["delta"])
         check_ffmpeg_libass()
 
-    # Kill stale Zellij processes from previous demo runs (they interfere
-    # with new recordings by holding locks or sockets)
-    subprocess.run(["pkill", "-f", "zellij.*wt-demos"], capture_output=True)
-
     # Ensure VHS is built (requires Go)
     vhs_binary = str(ensure_vhs_binary())
 
