@@ -73,6 +73,48 @@ Env HOME "{{DEMO_HOME}}"
     assert str(environments[0]) not in dark_tape
 
 
+def test_text_mode_records_with_the_given_vhs_binary(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """`--text` runs the VHS fork the build resolved, not whatever `vhs` is on PATH."""
+    build = runpy.run_path(str(DEMOS_DIR / "build"))
+    fake_vhs = tmp_path / "fake-vhs"
+    fake_vhs.write_text(
+        """#!/usr/bin/env python3
+import re
+import sys
+from pathlib import Path
+
+tape = Path(sys.argv[1]).read_text()
+output = Path(re.search(r'^Output "([^"]+)"', tape, re.MULTILINE).group(1))
+output.write_text("recorded by the fake\\n")
+"""
+    )
+    fake_vhs.chmod(0o755)
+    # No `vhs` on PATH, as on a machine where the fork is the only copy.
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    tape = tmp_path / "demo.tape"
+    tape.write_text('Output "{{OUTPUT_GIF}}"\n')
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    build["record_demo"].__globals__["TAPES_DIR"] = tmp_path
+    build["record_demo"](
+        tape.name,
+        "recording",
+        lambda environment: None,
+        out_dir,
+        ["light"],
+        DemoSize(width=1600, height=900, fontsize=24),
+        vhs_binary=str(fake_vhs),
+        target="docs",
+        text_mode=True,
+    )
+
+    assert (out_dir / "recording.txt").read_text() == "recorded by the fake\n"
+
+
 def test_docs_demos_open_on_a_complete_command_before_execution() -> None:
     build = runpy.run_path(str(DEMOS_DIR / "build"))
     first_commands = {

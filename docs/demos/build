@@ -370,7 +370,7 @@ url = "http://localhost:{{ branch | hash_port }}"
 
     # Zellij + Fish configs (with --create in wsl abbreviation)
     setup_zellij_config(env, default_cwd=str(env.repo))
-    setup_fish_config(env, wsl_create=True)
+    setup_fish_config(env)
 
     # Claude Code config with pre-approved tools
     worktree_branches = ["api", "auth", "billing", "feature"]
@@ -521,7 +521,9 @@ def record_demo(
         with prepared_demo_env(output_name, themes[0], setup_func) as env:
             replacements = build_tape_replacements(env, REPO_ROOT)
             output_txt = mode_out_dir / f"{output_name}.txt"
-            record_text(env, tape_path, output_txt, replacements, REPO_ROOT)
+            record_text(
+                env, tape_path, output_txt, replacements, REPO_ROOT, vhs_binary
+            )
         elapsed = time.monotonic() - t0
         print(f"✓ {output_name}: Text saved ({elapsed:.0f}s)")
         return elapsed

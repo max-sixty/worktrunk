@@ -722,7 +722,7 @@ def write_gh_mock_data(env: DemoEnv) -> None:
         )
 
 
-def commit_dated(repo: Path, message: str, offset: str, env_extra: dict = None):
+def commit_dated(repo: Path, message: str, offset: str):
     """Commit with a date offset like '7d' or '2H'."""
     now = datetime.now()
     if offset.endswith("d"):
@@ -737,8 +737,6 @@ def commit_dated(repo: Path, message: str, offset: str, env_extra: dict = None):
     env["GIT_AUTHOR_DATE"] = date_str
     env["GIT_COMMITTER_DATE"] = date_str
     env["SKIP_DEMO_HOOK"] = "1"
-    if env_extra:
-        env.update(env_extra)
     git(["-C", str(repo), "commit", "-qm", message], env=env)
 
 
@@ -748,11 +746,10 @@ def prepare_base_repo(env: DemoEnv, repo_root: Path):
     Creates:
     - Git repo with initial commit
     - Rust project (Cargo.toml, lib.rs, Cargo.lock)
-    - Mock gh CLI for CI status
     - bat wrapper for syntax highlighting
     - User config directory
 
-    Demos should call this first, then add their own:
+    prepare_demo_repo calls this first, then adds:
     - Project hooks config (.config/wt.toml)
     - Branches and worktrees
     - Additional mock CLIs
@@ -1111,7 +1108,7 @@ keybinds clear-defaults=true {{
 """)
 
 
-def setup_fish_config(env: DemoEnv, wsl_create: bool = False) -> None:
+def setup_fish_config(env: DemoEnv) -> None:
     """Set up Fish shell configuration for demo recording.
 
     Creates config with wsl abbreviation, starship, wt shell integration,
@@ -1123,21 +1120,14 @@ def setup_fish_config(env: DemoEnv, wsl_create: bool = False) -> None:
 
     Args:
         env: Demo environment
-        wsl_create: If True, wsl abbreviation includes --create flag
     """
     fish_config_dir = env.home / ".config" / "fish"
     fish_config_dir.mkdir(parents=True, exist_ok=True)
 
-    wsl_cmd = (
-        "wt switch --execute=claude --create"
-        if wsl_create
-        else "wt switch --execute=claude"
-    )
-
     fish_config = fish_config_dir / "config.fish"
     fish_config.write_text(f"""# Demo fish config
 # wsl abbreviation: switch to worktree and launch Claude
-abbr --add wsl '{wsl_cmd}'
+abbr --add wsl 'wt switch --execute=claude --create'
 # New Zellij tabs start new fish processes, so disable suggestions here rather
 # than only in the tape's initial shell.
 set -g fish_autosuggestion_enabled 0
@@ -1154,7 +1144,7 @@ printf '\\e[2 q'   # Set steady block cursor (non-blinking)
 # Auto-rename Zellij tabs based on git branch (for demo)
 function __zellij_tab_rename --on-variable PWD
     if set -q ZELLIJ
-        # Get git branch name, fallback to directory basename
+        # Rename only when inside a git repo
         set -l branch (git rev-parse --abbrev-ref HEAD 2>/dev/null)
         if test -n "$branch"
             zellij action rename-tab $branch
@@ -1248,7 +1238,7 @@ def prepare_demo_repo(env: DemoEnv, repo_root: Path, hooks_config: str = None):
     - Mock CLIs (npm, docker, flyctl, llm, cargo, gh)
     - bat wrapper for syntax highlighting
     - Extra branches without worktrees (docs/readme, spike/search)
-    - alpha: large diff, unpushed commits, behind main
+    - alpha: large diff, unpushed commits
     - beta: staged changes, behind main
     - hooks: no remote, staged+unstaged changes
 
@@ -1481,7 +1471,7 @@ def record_text(
     output_txt: Path,
     replacements: dict,
     repo_root: Path,
-    vhs_binary: str = "vhs",
+    vhs_binary: str,
 ) -> None:
     """Record text output by rendering tape via VHS.
 
