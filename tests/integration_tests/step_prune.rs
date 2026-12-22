@@ -2834,7 +2834,7 @@ if [ "$1 $2 $3 $4" = 'show-ref --verify --hash --' ] &&
 fi
 if [ "$1 $2" = 'update-ref -d' ] &&
    mkdir "$WORKTRUNK_TEST_CAS_BARRIERS/first" 2>/dev/null; then
-  printf '%s\n' "$3" > "$WORKTRUNK_TEST_CAS_BARRIERS/first-ref"
+  printf '%s\n' "$4" > "$WORKTRUNK_TEST_CAS_BARRIERS/first-ref"
   i=0
   while [ ! -f "$WORKTRUNK_TEST_CAS_BARRIERS/release" ]; do
     i=$((i+1))
@@ -2846,11 +2846,11 @@ if [ "$1 $2" = 'update-ref -d' ] &&
   done
   case "$WORKTRUNK_TEST_CAS_FAILURE" in
     moved)
-      {real} update-ref "$3" "$WORKTRUNK_TEST_CAS_ADVANCE" || exit 2
+      {real} update-ref "$4" "$WORKTRUNK_TEST_CAS_ADVANCE" || exit 2
       ;;
     locked|classification-error)
-      printf '%s\n' "$3" > "$WORKTRUNK_TEST_CAS_BARRIERS/locked-ref"
-      lock="$WORKTRUNK_TEST_CAS_COMMON/$3.lock"
+      printf '%s\n' "$4" > "$WORKTRUNK_TEST_CAS_BARRIERS/locked-ref"
+      lock="$WORKTRUNK_TEST_CAS_COMMON/$4.lock"
       mkdir -p "${{lock%/*}}"
       printf 'external writer\n' > "$lock"
       ;;
@@ -3148,15 +3148,15 @@ fn write_prune_git_wrapper(dir: &std::path::Path, real_git: &std::path::Path, bo
     let script = format!(
         r#"#!/bin/sh
 if [ "$1 $2" = 'update-ref -d' ]; then
-  printf '%s\n%s\n' "$3" "$4" > {shell_dir}/delete-$$
+  printf '%s\n%s\n' "$4" "$5" > {shell_dir}/delete-$$
 fi
 has_delete() {{
-  [ "$original_command" = "update-ref -d refs/heads/$1" ]
+  [ "$original_command" = "update-ref -d --no-deref refs/heads/$1" ]
 }}
 run_git() {{
   {real_git} "$@"
 }}
-original_command="$1 $2 $3"
+original_command="$1 $2 $3 $4"
 {body}
 run_git "$@"
 "#

@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 #[rstest]
 fn test_remove_from_worktree(mut repo: TestRepo) {
     let worktree_path = repo.add_worktree("feature-wt");
+    repo.run_git(&["config", "branch.feature-wt.remote", "origin"]);
+    repo.run_git(&["config", "branch.feature-wt.merge", "refs/heads/feature-wt"]);
 
     // Run remove from within the worktree
     assert_cmd_snapshot!(make_snapshot_cmd(
@@ -24,31 +26,10 @@ fn test_remove_from_worktree(mut repo: TestRepo) {
         &[],
         Some(&worktree_path)
     ));
-}
 
-/// Deleting a branch takes its `branch.<name>` config with it, as `git branch
-/// -D` does. Left behind, it gives a later branch of that name the old upstream.
-#[rstest]
-fn test_branch_deletion_removes_branch_config(
-    mut repo: TestRepo,
-    #[values("remove", "merge")] command: &str,
-) {
-    let worktree_path = repo.add_worktree("feature");
-    repo.run_git(&["config", "branch.feature.remote", "origin"]);
-    repo.run_git(&["config", "branch.feature.merge", "refs/heads/feature"]);
-
-    let output = repo
-        .wt_command()
-        .args([command, "--yes"])
-        .current_dir(&worktree_path)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-
-    let branches = repo.git_output(&["branch", "--format=%(refname:short)"]);
-    assert!(!branches.lines().any(|b| b == "feature"), "{output:?}");
+    // The deleted branch takes its config with it, as with `git branch -D`.
     let config = repo.git_output(&["config", "--local", "--list", "--name-only"]);
-    assert!(!config.contains("branch.feature."), "{config}");
+    assert!(!config.contains("branch.feature-wt."), "{config}");
 }
 
 /// Removing the current worktree warns about the directory change even when

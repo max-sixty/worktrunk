@@ -1,7 +1,9 @@
 //! Repository-owned serialization of compare-and-swap branch deletion.
 //!
-//! Each call runs one `git update-ref -d <ref> <original-sha>`, then removes
-//! the branch's config, which `git branch -D` would have removed with the ref.
+//! Each call runs one `git update-ref -d --no-deref <ref> <original-sha>`, then
+//! removes the branch's config, which `git branch -D` would have removed with
+//! the ref. A branch can be a symbolic ref to another one, and without
+//! `--no-deref` Git would delete the branch it points to.
 //! Serialization avoids Worktrunk's own contention on Git's packed-refs and
 //! config locks; the original SHA comparison protects commits from concurrent
 //! writers. Integration and checkout reads remain outside this coordinator.
@@ -48,7 +50,8 @@ impl RefDeletionCoordinator {
         #[cfg(unix)]
         crate::signal_forwarder::check_cancelled()?;
 
-        if let Err(error) = repo.run_command(&["update-ref", "-d", &ref_name, expected_sha]) {
+        let args = ["update-ref", "-d", "--no-deref", &ref_name, expected_sha];
+        if let Err(error) = repo.run_command(&args) {
             return match repo.run_command(&["show-ref", "--verify", "--hash", "--", &ref_name]) {
                 Ok(live_sha) if live_sha.trim() != expected_sha => Ok(false),
                 _ => Err(error),
@@ -132,6 +135,23 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn deleting_an_alias_keeps_the_branch_it_points_to() {
+        let test = TestRepo::with_initial_commit();
+        test.run_git(&["branch", "target"]);
+        test.run_git(&["symbolic-ref", "refs/heads/alias", "refs/heads/target"]);
+        let sha = test.git_output(&["rev-parse", "alias"]);
+        let repo = Repository::at(test.root_path()).unwrap();
+
+        assert!(
+            repo.branch_deletions()
+                .delete(&repo, "alias", &sha)
+                .unwrap()
+        );
+        let branches = test.git_output(&["branch", "--format=%(refname:short)"]);
+        assert_eq!(branches, "main\ntarget");
     }
 
     #[test]
