@@ -420,9 +420,7 @@ def render_tape(template_path: Path, replacements: dict, repo_root: Path) -> str
     return rendered
 
 
-def record_vhs(
-    tape_path: Path, vhs_binary: str = "vhs", expected_output: Path = None
-):
+def record_vhs(tape_path: Path, vhs_binary: str, expected_output: Path = None):
     """Record a demo GIF using VHS."""
     env = recorder_env()
     # GIF assets include ANSI styling independent of the recorder's shell.
@@ -1743,7 +1741,7 @@ def record_theme(
     tape_template: Path,
     output_gif: Path,
     repo_root: Path,
-    vhs_binary: str = "vhs",
+    vhs_binary: str,
     size: DemoSize = None,
 ):
     """Record one demo GIF in a prepared environment, in the environment's theme.
@@ -1753,7 +1751,7 @@ def record_theme(
         tape_template: Path to the .tape template file
         output_gif: Output GIF path
         repo_root: Path to worktrunk repo root (for target/debug)
-        vhs_binary: VHS binary to use (default "vhs", can be path to custom build)
+        vhs_binary: The VHS fork binary from ``ensure_vhs_binary``
         size: Canvas and font size (default SIZE_DOCS)
     """
     if size is None:
