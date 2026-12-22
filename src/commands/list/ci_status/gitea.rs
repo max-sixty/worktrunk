@@ -375,6 +375,7 @@ mod tests {
             full_name: "ghost-local".to_string(),
             remote: None,
             name: "ghost-local".to_string(),
+            local: None,
         };
         assert_eq!(
             branch_owner_repo(&repo, &branch),
@@ -393,6 +394,7 @@ mod tests {
             full_name: "ghost/feature".to_string(),
             remote: Some("ghost".to_string()),
             name: "feature".to_string(),
+            local: None,
         };
         assert_eq!(branch_owner_repo(&repo, &branch), None);
     }
@@ -421,6 +423,7 @@ mod tests {
             full_name: "fork/feature".to_string(),
             remote: Some("fork".to_string()),
             name: "feature".to_string(),
+            local: None,
         };
         assert_eq!(
             branch_owner_repo(&repo, &branch),
@@ -449,6 +452,7 @@ mod tests {
             full_name: "ghost-local".to_string(),
             remote: None,
             name: "ghost-local".to_string(),
+            local: None,
         };
         assert_eq!(
             branch_owner_repo(&repo, &branch),

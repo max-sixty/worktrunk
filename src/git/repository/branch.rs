@@ -1,6 +1,6 @@
 //! Branch - a handle for branch-specific git operations.
 
-use super::Repository;
+use super::{LocalBranch, Repository};
 use crate::git::{CommandError, GitError};
 
 /// Whether `refs/heads/<name>` is a well-formed ref, which is what a branch is.
@@ -139,47 +139,20 @@ impl<'a> Branch<'a> {
             .local_branch(&self.name)?
             .and_then(|b| b.upstream_short.clone()))
     }
+}
 
-    /// Configured upstream remote, as reported by git's local-branch inventory.
-    /// Local tracking (`.`) has no remote.
-    pub fn upstream_remote(&self) -> anyhow::Result<Option<String>> {
-        Ok(self
-            .repo
-            .local_branch(&self.name)?
-            .and_then(|b| b.upstream_remote.clone()))
-    }
-
-    /// Where this branch pushes: a remote name, or a URL when
-    /// `branch.<name>.pushRemote` is one (`gh pr checkout` sets that for a
-    /// fork's PR). Resolves `pushRemote` → `remote.pushDefault` → the tracking
-    /// remote, as `git push` does.
-    ///
-    /// Reads `%(push:remotename)` from the local-branch inventory (see
-    /// [`Repository::local_branches`]), so it forks nothing after the first
-    /// scan. Unlike `@{push}`, that field doesn't fail when the push remote is
-    /// a URL. Returns `None` when no push remote is configured or no local
-    /// branch has this name.
-    ///
-    /// [`Repository::local_branches`]: super::Repository::local_branches
-    pub fn push_remote(&self) -> Option<String> {
-        self.repo
-            .local_branch(&self.name)
-            .ok()
-            .flatten()
-            .and_then(|b| b.push_remote.clone())
-    }
-
+impl LocalBranch {
     /// Get the URL of the remote where this branch would be pushed.
     ///
     /// A remote name goes through `effective_remote_url` to apply
     /// `url.insteadOf` rewrites; a URL push remote is returned as is.
     /// Returns `None` if no push remote is configured or the remote has no URL.
-    pub fn push_remote_url(&self) -> Option<String> {
-        let push_remote = self.push_remote()?;
-        if is_url(&push_remote) {
-            Some(push_remote)
+    pub fn push_remote_url(&self, repo: &Repository) -> Option<String> {
+        let push_remote = self.push_remote.as_ref()?;
+        if is_url(push_remote) {
+            Some(push_remote.clone())
         } else {
-            self.repo.effective_remote_url(&push_remote)
+            repo.effective_remote_url(push_remote)
         }
     }
 }

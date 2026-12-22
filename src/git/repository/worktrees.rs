@@ -408,6 +408,19 @@ impl Repository {
             .with_context(|| format!("No worktree registered @ {}", format_path_for_display(path)))
     }
 
+    /// The worktree path that `git_dir` records, if it is one of this
+    /// repository's registrations (`<common>/worktrees/<id>`).
+    ///
+    /// `None` when it isn't, because the checkout it was read from answers to a
+    /// different repository or is the main worktree, or when the registration
+    /// has lost its `gitdir` file.
+    pub(super) fn registered_path(&self, git_dir: &Path) -> Option<PathBuf> {
+        let registrations = self.git_common_dir().join("worktrees");
+        (git_dir.parent() == Some(registrations.as_path()))
+            .then(|| registration_worktree_path(git_dir).ok())
+            .flatten()
+    }
+
     /// Remove a worktree at the specified path.
     ///
     /// When `force` is true, passes `--force` to `git worktree remove`,

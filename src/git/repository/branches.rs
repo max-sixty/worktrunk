@@ -126,15 +126,16 @@ impl Repository {
     /// Returns `None` if no branch with that exact name exists. First call
     /// triggers the `refs/heads/` scan the same way
     /// [`local_branches`](Self::local_branches) would.
-    pub(super) fn local_branch(&self, name: &str) -> anyhow::Result<Option<&LocalBranch>> {
+    pub fn local_branch(&self, name: &str) -> anyhow::Result<Option<&LocalBranch>> {
         Ok(self.local_branch_inventory()?.get(name))
     }
 
     /// Access the local-branch inventory (entries + name index).
     fn local_branch_inventory(&self) -> anyhow::Result<&LocalBranchInventory> {
-        self.cache
-            .local_branches
-            .get_or_try_init(|| Ok(LocalBranchInventory::new(self.scan_local_branch_records()?)))
+        self.cache.local_branches.get_or_try_init(|| {
+            let branches = self.scan_local_branch_records(&["refs/heads/"])?;
+            Ok(LocalBranchInventory::new(branches))
+        })
     }
 
     /// Access the remote-tracking branch inventory, scanning on first call.
@@ -150,7 +151,8 @@ impl Repository {
             .map(Vec::as_slice)
     }
 
-    /// One `for-each-ref refs/heads/` scan, parsed and sorted by committer
+    /// One `for-each-ref` scan of the local branches `patterns` match
+    /// (`refs/heads/` for all of them), parsed and sorted by committer
     /// timestamp (most recent first). The shared scan primitive behind both
     /// the cache accessor ([`local_branches`](Self::local_branches), via
     /// [`local_branch_inventory`](Self::local_branch_inventory)) and the
@@ -161,8 +163,12 @@ impl Repository {
     /// `commit_sha` is a snapshot at scan time — callers that need a
     /// current SHA must resolve through [`Repository::capture_refs`] at the
     /// moment of the read, not through this list.
-    pub(super) fn scan_local_branch_records(&self) -> anyhow::Result<Vec<LocalBranch>> {
-        let output = self.run_command(&["for-each-ref", LOCAL_BRANCH_FORMAT, "refs/heads/"])?;
+    pub(super) fn scan_local_branch_records(
+        &self,
+        patterns: &[&str],
+    ) -> anyhow::Result<Vec<LocalBranch>> {
+        let args = [&["for-each-ref", LOCAL_BRANCH_FORMAT][..], patterns].concat();
+        let output = self.run_command(&args)?;
         let mut branches: Vec<LocalBranch> =
             output.lines().filter_map(parse_local_branch_line).collect();
         branches.sort_by_key(|b| std::cmp::Reverse(b.committer_ts));

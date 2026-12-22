@@ -6,9 +6,11 @@
 //! a ref-mutating write (`wt merge`'s `git update-ref refs/heads/main` is the
 //! canonical example) the caller captures a new snapshot for downstream
 //! reads — the old one remains valid as a pre-write view, but cannot
-//! masquerade as current state. [`Repository::inventory_snapshot`] is as of
-//! the repository's cached branch inventories, for read-only commands whose
-//! rows come from those same inventories.
+//! masquerade as current state. [`Repository::capture_branch_refs`] scans at
+//! the call too, but holds only the branches it names and their upstreams.
+//! [`Repository::inventory_snapshot`] is as of the repository's cached branch
+//! inventories, for read-only commands whose rows come from those same
+//! inventories.
 
 use std::collections::HashMap;
 
@@ -87,6 +89,27 @@ impl Repository {
         Ok(build(locals, remotes))
     }
 
+    /// Capture `branches` and the tips of their upstreams, for a caller that
+    /// describes one branch and shouldn't pay to read every other one.
+    pub fn capture_branch_refs(&self, branches: &[&str]) -> anyhow::Result<RefSnapshot> {
+        // Git would read an empty list of patterns as every ref.
+        if branches.is_empty() {
+            return Ok(RefSnapshot::default());
+        }
+        let refs: Vec<_> = branches.iter().map(|b| format!("refs/heads/{b}")).collect();
+        let patterns: Vec<_> = refs.iter().map(String::as_str).collect();
+        let mut snapshot = build(self.scan_local_branch_records(&patterns)?, Vec::new());
+        for branch in &snapshot.locals {
+            if let Some(upstream) = &branch.upstream_short
+                && !snapshot.commits.contains_key(upstream)
+            {
+                let sha = self.rev_parse_commit(upstream)?;
+                snapshot.commits.insert(upstream.clone(), sha);
+            }
+        }
+        Ok(snapshot)
+    }
+
     /// Reuse the cached branch inventories so list tasks and rows see the same tips.
     pub fn inventory_snapshot(&self) -> anyhow::Result<RefSnapshot> {
         Ok(build(
@@ -97,7 +120,7 @@ impl Repository {
 }
 
 fn scan_locals(repo: &Repository) -> anyhow::Result<Vec<LocalBranch>> {
-    let branches = repo.scan_local_branch_records()?;
+    let branches = repo.scan_local_branch_records(&["refs/heads/"])?;
 
     // Populate the local-branch inventory cache as a side-effect so that
     // subsequent `repo.local_branches()` callers (e.g., `Branch::upstream`
@@ -197,6 +220,33 @@ mod tests {
         assert_eq!(snap.resolve("refs/heads/main"), Some(main_sha.as_str()));
         assert_eq!(snap.resolve("feature"), Some(feature_sha.as_str()));
         assert_eq!(snap.local_branches().len(), 2);
+    }
+
+    /// A narrow capture holds the branches it names and both kinds of
+    /// upstream, local and remote-tracking, and no other branch.
+    #[test]
+    fn capture_branch_refs_holds_named_branches_and_their_upstreams() {
+        let test = TestRepo::with_initial_commit();
+        let sha = test.git_output(&["rev-parse", "main"]);
+        test.run_git(&["remote", "add", "origin", "../origin.git"]);
+        test.run_git(&["update-ref", "refs/remotes/origin/main", &sha]);
+        test.run_git(&["branch", "-u", "origin/main", "main"]);
+        for branch in ["base", "feature", "other"] {
+            test.run_git(&["branch", branch]);
+        }
+        test.run_git(&["branch", "-u", "base", "feature"]);
+
+        let repo = Repository::at(test.root_path()).unwrap();
+        let snap = repo.capture_branch_refs(&["main", "feature"]).unwrap();
+        assert_eq!(snap.local_branches().len(), 2);
+        assert_eq!(snap.upstream_of("feature"), Some("base"));
+        for held in ["main", "refs/heads/feature", "origin/main", "base"] {
+            assert_eq!(snap.resolve(held), Some(sha.as_str()), "{held}");
+        }
+        assert_eq!(snap.resolve("other"), None);
+
+        let none = repo.capture_branch_refs(&[]).unwrap();
+        assert!(none.local_branches().is_empty());
     }
 
     #[test]
