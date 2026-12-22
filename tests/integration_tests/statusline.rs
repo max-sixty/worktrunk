@@ -299,32 +299,47 @@ fn test_statusline_json_directory_flag(mut repo: TestRepo) {
     assert_eq!(items[0]["branch"], "feature");
 }
 
+/// The line describes one worktree, so no git command behind it covers the
+/// repository's other worktrees or branches, whose number its cost would
+/// otherwise follow.
 #[rstest]
-fn test_statusline_does_not_run_repo_wide_ahead_behind_scan(repo: TestRepo) {
-    repo.create_branches(&(0..12).map(|i| format!("unused-{i}")).collect::<Vec<_>>());
+fn test_statusline_reads_only_its_own_worktree_and_branches(mut repo: TestRepo) {
+    use worktrunk::trace::{TraceEntryKind, emit::DIAGNOSTIC_CONTEXT, parse_lines};
 
-    let output = repo
-        .wt_command()
-        .args(["list", "statusline"])
-        .env("RUST_LOG", "debug")
-        .output()
-        .expect("statusline should run");
-    assert!(
-        output.status.success(),
-        "statusline failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let feature_path = repo.add_worktree("feature");
+    for branch in ["main", "feature"] {
+        repo.run_git(&[
+            "update-ref",
+            &format!("refs/remotes/origin/{branch}"),
+            branch,
+        ]);
+        repo.run_git(&["branch", "-u", &format!("origin/{branch}"), branch]);
+    }
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("for-each-ref"),
-        "debug trace should include ref scans so this assertion is meaningful:\n{stderr}"
-    );
-    assert!(
-        !stderr.contains("%(ahead-behind:"),
-        "single-row statusline must not run repo-wide ahead/behind scans:\n{stderr}"
-    );
+    let output = run_statusline_from_dir(&repo, &["-vv"], None, &feature_path);
+    assert!(output.contains("feature"), "{output}");
+
+    let trace = std::fs::read_to_string(repo.root_path().join(".git/wt/logs/trace.jsonl"))
+        .expect("-vv should write trace.jsonl");
+    let mut inventories: Vec<String> = parse_lines(&trace)
+        .into_iter()
+        .filter(|entry| entry.context.as_deref() != Some(DIAGNOSTIC_CONTEXT))
+        .filter_map(|entry| match entry.kind {
+            TraceEntryKind::Command { command, .. } => Some(command),
+            _ => None,
+        })
+        .filter(|command| command.contains("worktree list") || command.contains("for-each-ref"))
+        .map(|command| {
+            let arguments = command
+                .split(' ')
+                .filter(|arg| !arg.starts_with("--format"));
+            arguments.collect::<Vec<_>>().join(" ")
+        })
+        .collect();
+    inventories.sort();
+    assert_snapshot!(inventories.join("\n"), @"
+    git for-each-ref refs/heads/main refs/heads/feature
+    ");
 }
 
 // --- Claude Code Mode Tests ---

@@ -431,7 +431,9 @@ pub struct LocalBranch {
     pub upstream_remote: Option<String>,
     /// Where this branch pushes, from `%(push:remotename)`: a remote name, or a
     /// URL when `branch.<name>.pushRemote` is one (`gh pr checkout` sets that
-    /// for a fork's PR). `None` when no push remote is configured.
+    /// for a fork's PR). Git resolves `pushRemote` → `remote.pushDefault` → the
+    /// tracking remote, as `git push` does; unlike `@{push}`, the field doesn't
+    /// fail on a URL. `None` when no push remote is configured.
     pub push_remote: Option<String>,
 }
 

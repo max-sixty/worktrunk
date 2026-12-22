@@ -9,7 +9,8 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use worktrunk::git::{
-    ErrorExt, IntegrationTargets, LineDiff, RefSnapshot, Repository, select_comparison_base,
+    ErrorExt, IntegrationTargets, LineDiff, LocalBranch, RefSnapshot, Repository,
+    select_comparison_base,
 };
 
 use super::super::ci_status::{CiBranchName, PrStatus};
@@ -168,6 +169,18 @@ impl TaskContext {
     /// snapshot capture failed during pre-skeleton.
     fn snapshot(&self) -> Option<&RefSnapshot> {
         self.snapshot.as_deref()
+    }
+
+    /// The item's local branch as of the snapshot, or from the branch inventory
+    /// when no snapshot was captured.
+    fn local_branch(&self) -> anyhow::Result<Option<&LocalBranch>> {
+        let Some(name) = self.branch_ref.short_name() else {
+            return Ok(None);
+        };
+        match self.snapshot() {
+            Some(snapshot) => Ok(snapshot.local_branch(name)),
+            None => self.repo.local_branch(name),
+        }
     }
 
     /// Resolve a ref name to its commit SHA via the snapshot, falling back
@@ -678,24 +691,16 @@ fn compute_user_marker(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
 fn compute_upstream(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
     let repo = &ctx.repo;
 
-    // No branch means no upstream
-    let Some(branch) = ctx.branch_ref.short_name() else {
+    // Get upstream branch (None is valid - no branch, or no upstream configured)
+    let local = ctx.local_branch()?;
+    let Some(upstream_branch) = local.and_then(|b| b.upstream_short.clone()) else {
         return Ok(TaskResult::Upstream {
             item_idx: ctx.item_idx,
             upstream: UpstreamStatus::default(),
         });
     };
 
-    // Get upstream branch (None is valid - just means no upstream configured)
-    let upstream_branch = repo.branch(branch).upstream()?;
-    let Some(upstream_branch) = upstream_branch else {
-        return Ok(TaskResult::Upstream {
-            item_idx: ctx.item_idx,
-            upstream: UpstreamStatus::default(),
-        });
-    };
-
-    let remote = repo.branch(branch).upstream_remote()?;
+    let remote = local.and_then(|b| b.upstream_remote.clone());
     let upstream_sha = ctx.resolve_sha(&upstream_branch)?;
     let (ahead, behind) = repo.ahead_behind_by_sha(&upstream_sha, &ctx.branch_ref.commit_sha)?;
 
@@ -721,7 +726,8 @@ fn compute_upstream(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
 /// fallback for remote-only branches shown via `wt list --remotes`.
 fn compute_ci_status(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
     let repo = &ctx.repo;
-    let pr_status = CiBranchName::from_branch_ref(&ctx.branch_ref)
+    let local = ctx.local_branch().ok().flatten();
+    let pr_status = CiBranchName::from_branch_ref(&ctx.branch_ref, local)
         .and_then(|ci_branch| PrStatus::detect(repo, &ci_branch, &ctx.branch_ref.commit_sha));
 
     Ok(TaskResult::CiStatus {

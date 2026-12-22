@@ -398,6 +398,7 @@ mod tests {
             full_name: "ghost-local".to_string(),
             remote: None,
             name: "ghost-local".to_string(),
+            local: None,
         };
 
         let ctx = azure_context(&repo, &branch).expect("scan should find the azure remote");
@@ -421,6 +422,7 @@ mod tests {
             full_name: "feature".to_string(),
             remote: None,
             name: "feature".to_string(),
+            local: None,
         };
 
         let ctx = azure_context(&repo, &branch).expect("origin is an azure remote");
@@ -442,6 +444,7 @@ mod tests {
             full_name: "ghost-local".to_string(),
             remote: None,
             name: "ghost-local".to_string(),
+            local: None,
         };
         assert!(azure_context(&repo, &branch).is_none());
     }

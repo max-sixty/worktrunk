@@ -868,31 +868,31 @@ fn statusline_options(repo: &Repository) -> CollectOptions {
     }
 }
 
-/// Build the unpopulated list item for `worktree`, matched by its toplevel
-/// against the repo's worktree list.
+/// Build the unpopulated list item for `worktree`.
 ///
 /// `None` when the directory belongs to no worktree of the repo; the two
 /// callers render that differently (an empty JSON result, a bare branch
 /// segment), so this reports it rather than deciding.
 fn current_worktree_item(worktree: &WorkingTree) -> Result<Option<list::model::ListItem>> {
     let repo = worktree.repo();
-
-    // `WorkingTree::root()` identifies the checkout containing a nested
-    // directory. Convert it once to the same canonical identity every
-    // inventory and primary-worktree comparison uses.
-    let current_id = WorktreeId::new(worktree.root()?);
-    let worktrees = repo.list_worktrees()?;
-    let Some(wt) = worktrees.iter().find(|wt| wt.id() == current_id) else {
+    let Some(wt) = worktree.worktree_info()? else {
         return Ok(None);
     };
 
     // Determine if this is the primary worktree
     // - Normal repos: the main worktree (repo root)
-    // - Bare repos: the default branch's worktree
-    let primary_id = repo.primary_worktree().ok().flatten().map(WorktreeId::new);
-    let is_home = primary_id.as_ref() == Some(&current_id);
+    // - Bare repos: the default branch's worktree. Finding it lists every
+    //   worktree, so a worktree on another branch, which can't be it, doesn't
+    //   ask.
+    let may_be_home = !repo.is_bare()? || wt.branch == repo.default_branch();
+    let is_home = may_be_home
+        && repo
+            .primary_worktree()
+            .ok()
+            .flatten()
+            .is_some_and(|primary| WorktreeId::new(primary) == wt.id());
 
-    Ok(Some(list::build_worktree_item(wt, is_home, true, false)))
+    Ok(Some(list::build_worktree_item(&wt, is_home, true, false)))
 }
 
 /// Run statusline with JSON output format.
