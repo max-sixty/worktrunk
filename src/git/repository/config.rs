@@ -200,6 +200,20 @@ impl Repository {
         }
     }
 
+    /// Remove the config of a branch `wt` just deleted: its marker, and the
+    /// `branch.<name>` section, as `git branch -D` does. Left behind, the
+    /// section would give a later branch reusing the name the old upstream.
+    /// Best effort, as [`Self::clear_branch_marker`] is.
+    pub(in crate::git) fn remove_branch_config(&self, branch: &str) {
+        self.clear_branch_marker(branch);
+        // Also fails when the branch has no section, as one never pushed
+        // usually doesn't.
+        let section = format!("branch.{branch}");
+        if let Err(e) = self.run_command(&["config", "--remove-section", &section]) {
+            tracing::debug!(error = %e, "No config section removed for branch {branch}: {e}");
+        }
+    }
+
     /// Read user-defined branch-keyed marker.
     pub fn user_marker(&self, branch: Option<&str>) -> Option<String> {
         branch.and_then(|branch| self.branch_marker(branch))

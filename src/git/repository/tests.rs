@@ -1363,7 +1363,7 @@ fn repository_instances_share_mutation_coordination() {
         assert!(
             second
                 .branch_deletions()
-                .delete(&second, "refs/heads/safe-deletion", &expected)
+                .delete(&second, "safe-deletion", &expected)
                 .unwrap(),
             "registry coordination must not block ref mutation"
         );

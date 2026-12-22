@@ -26,6 +26,31 @@ fn test_remove_from_worktree(mut repo: TestRepo) {
     ));
 }
 
+/// Deleting a branch takes its `branch.<name>` config with it, as `git branch
+/// -D` does. Left behind, it gives a later branch of that name the old upstream.
+#[rstest]
+fn test_branch_deletion_removes_branch_config(
+    mut repo: TestRepo,
+    #[values("remove", "merge")] command: &str,
+) {
+    let worktree_path = repo.add_worktree("feature");
+    repo.run_git(&["config", "branch.feature.remote", "origin"]);
+    repo.run_git(&["config", "branch.feature.merge", "refs/heads/feature"]);
+
+    let output = repo
+        .wt_command()
+        .args([command, "--yes"])
+        .current_dir(&worktree_path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let branches = repo.git_output(&["branch", "--format=%(refname:short)"]);
+    assert!(!branches.lines().any(|b| b == "feature"), "{output:?}");
+    let config = repo.git_output(&["config", "--local", "--list", "--name-only"]);
+    assert!(!config.contains("branch.feature."), "{config}");
+}
+
 /// Removing the current worktree warns about the directory change even when
 /// the primary worktree it falls back to is on a detached HEAD, and the
 /// explicit-path hint addresses that worktree by path, not by its label.

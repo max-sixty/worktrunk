@@ -1880,11 +1880,12 @@ fn test_prune_summary_counts_declined_deletion_as_worktree_only(mut repo: TestRe
 /// Prune's hook-free removals — the rename-failure fallback included — run
 /// concurrently with the parallel `integration_reason` readers. That is safe
 /// because the chain's branch deletion is a CAS `git update-ref -d`, which never
-/// rewrites `.git/config`; a deletion mechanism that rewrites config via
-/// lockfile+rename (as `git branch -D` does — the original Windows race,
-/// #2801) would collide with those readers again. Each branch here gets a
-/// `[branch "<name>"]` section so any such regression has a section to
-/// rewrite, and the assertion watches for the Windows
+/// rewrites `.git/config`, and prune removes the deleted branches' config
+/// sections once the readers are done; a deletion mechanism that rewrites
+/// config via lockfile+rename beside them (as `git branch -D` does — the
+/// original Windows race, #2801) would collide with those readers again. Each
+/// branch here gets a `[branch "<name>"]` section so any such regression has a
+/// section to rewrite, and the assertion watches for the Windows
 /// `unable to access '.git/config'` failure.
 ///
 /// The fallback must also complete synchronously
@@ -1992,6 +1993,11 @@ fn test_prune_fallback_config_race_canary(mut repo: TestRepo) {
     assert!(
         !branches.lines().any(|branch| branch == blocked),
         "fallback branch deletion should finish before prune exits; branches:\n{branches}"
+    );
+    let config = repo.git_output(&["config", "--local", "--list", "--name-only"]);
+    assert!(
+        !config.contains("branch.merged-canary-"),
+        "prune should remove its deleted branches' config sections; config:\n{config}"
     );
 
     let _ = std::fs::remove_file(&staged_path);

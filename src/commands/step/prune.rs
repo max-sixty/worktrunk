@@ -1271,6 +1271,8 @@ pub fn step_prune(
     // `removal_needs_write`). The current worktree is the one exception to
     // the fan-out: its removal cd's to the primary, so defer it until last.
     let scan_span = Span::new("prune-scan");
+    // The checks read the git config while the workers delete branches.
+    let config_cleanup = repo.defer_branch_config_cleanup();
     let (removed, deferred_current, mut first_err) = std::thread::scope(|s| {
         let (tx, rx) = chan::unbounded::<(usize, anyhow::Result<CheckOutcome>)>();
         // Pre-shadow with references so `move` on s.spawn moves only `tx`
@@ -1469,6 +1471,7 @@ pub fn step_prune(
         }
         (removed, deferred_current, first_err)
     });
+    drop(config_cleanup);
     drop(scan_span);
 
     let mut removed = removed;
