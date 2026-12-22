@@ -215,7 +215,7 @@ Use `-D` to force-delete branches with unmerged changes. Use `--no-delete-branch
 
 A branch checked out in a second worktree is retained regardless, `-D` included. Deleting it would leave that worktree unable to resolve `HEAD`; only `git worktree add --force` produces that state.
 
-Deleting a branch also clears its [marker](/config/#wt-config-state-marker), so a later branch with the same name starts without one.
+Deleting a branch also clears its [marker](/config/#wt-config-state-marker) and, as `git branch -D` does, its `branch.<name>` git config, so a later branch with the same name starts without either.
 
 ### Other cleanup
 

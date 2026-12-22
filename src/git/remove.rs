@@ -652,9 +652,6 @@ pub fn delete_branch_if_safe(
         }
         None => BranchDeletionOutcome::NotDeleted,
     };
-    if matches!(outcome, BranchDeletionOutcome::Integrated(_)) {
-        repo.clear_branch_marker(branch_name);
-    }
 
     Ok(BranchDeletionResult {
         outcome,
@@ -714,7 +711,6 @@ fn cas_delete_branch_outcome(
     expected_sha: &str,
     reason: IntegrationReason,
 ) -> anyhow::Result<BranchDeletionOutcome> {
-    let ref_name = format!("refs/heads/{branch_name}");
     // update-ref bypasses Git's checked-out-branch protection. Sample topology
     // from a fresh Repository cache, independent of the planning-time cache.
     if let Some(path) = fresh_branch_checkout(repo, branch_name)? {
@@ -722,7 +718,7 @@ fn cas_delete_branch_outcome(
     }
     if repo
         .branch_deletions()
-        .delete(repo, &ref_name, expected_sha)?
+        .delete(repo, branch_name, expected_sha)?
     {
         Ok(BranchDeletionOutcome::Integrated(reason))
     } else {
@@ -1086,10 +1082,11 @@ mod tests {
         assert!(!exit.success(), "branch should have been deleted");
     }
 
-    /// Deleting a branch drops its marker, so a later branch reusing the name
-    /// doesn't inherit it; a retained branch keeps its marker.
+    /// Deleting a branch drops its marker and its `branch.<name>` section, so
+    /// a later branch reusing the name doesn't inherit them; a retained branch
+    /// keeps both.
     #[test]
-    fn deletion_clears_branch_marker() {
+    fn deletion_clears_branch_config() {
         let test = TestRepo::with_initial_commit();
         let repo = Repository::at(test.root_path()).unwrap();
         for branch in ["integrated", "forced", "unmerged"] {
@@ -1099,6 +1096,7 @@ mod tests {
                 r#"{"marker":"🤖","set_at":0}"#,
             )
             .unwrap();
+            test.run_git(&["config", &format!("branch.{branch}.remote"), "origin"]);
         }
         test.run_git(&["checkout", "unmerged"]);
         std::fs::write(test.root_path().join("work.txt"), "work\n").unwrap();
@@ -1112,9 +1110,16 @@ mod tests {
         }
 
         let fresh = Repository::at(test.root_path()).unwrap();
-        assert_eq!(fresh.branch_marker("integrated"), None);
-        assert_eq!(fresh.branch_marker("forced"), None);
-        assert_eq!(fresh.branch_marker("unmerged").as_deref(), Some("🤖"));
+        let config = |branch| {
+            let remote = fresh.config_last(&format!("branch.{branch}.remote"));
+            (fresh.branch_marker(branch), remote.unwrap())
+        };
+        assert_eq!(config("integrated"), (None, None));
+        assert_eq!(config("forced"), (None, None));
+        assert_eq!(
+            config("unmerged"),
+            (Some("🤖".to_string()), Some("origin".to_string()))
+        );
     }
 
     /// Deleting `<name>.vars` leaves branch `<name>`'s var named `marker`,

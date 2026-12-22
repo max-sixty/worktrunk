@@ -70,6 +70,8 @@ fn assert_hidden_untracked_auto_staging_warning(output: &std::process::Output, c
 #[rstest]
 fn test_merge_fast_forward(merge_scenario: (TestRepo, PathBuf)) {
     let (repo, feature_wt) = merge_scenario;
+    repo.run_git(&["config", "branch.feature.remote", "origin"]);
+    repo.run_git(&["config", "branch.feature.merge", "refs/heads/feature"]);
 
     // Merge feature into main
     assert_cmd_snapshot!(make_snapshot_cmd(
@@ -78,6 +80,10 @@ fn test_merge_fast_forward(merge_scenario: (TestRepo, PathBuf)) {
         &["main"],
         Some(&feature_wt)
     ));
+
+    // The deleted branch takes its config with it, as with `git branch -D`.
+    let config = repo.git_output(&["config", "--local", "--list", "--name-only"]);
+    assert!(!config.contains("branch.feature."), "{config}");
 }
 
 /// A diff between two revisions passes them as two arguments, and git checks
