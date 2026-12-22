@@ -2345,11 +2345,19 @@ pub fn populate_item(
         options.default_branch = repo.default_branch();
     }
     if options.snapshot.is_none() {
-        // Statusline needs one row. Avoid the list path's repo-wide
-        // `for-each-ref %(ahead-behind:BASE)` prelude here; the
-        // AheadBehind/Upstream tasks already have cached per-pair
+        // One row compares its own branch and the default branch, each with
+        // its upstream, so capture those refs alone. The list path's repo-wide
+        // `for-each-ref %(ahead-behind:BASE)` prelude has no counterpart here
+        // either: the AheadBehind/Upstream tasks have cached per-pair
         // fallbacks that do work only for this item.
-        options.snapshot = repo.capture_refs().ok().map(std::sync::Arc::new);
+        let branches: Vec<&str> = [options.default_branch.as_deref(), item.branch()]
+            .into_iter()
+            .flatten()
+            .collect();
+        options.snapshot = repo
+            .capture_branch_refs(&branches)
+            .ok()
+            .map(std::sync::Arc::new);
     }
     if options.integration_targets.is_none() {
         options.integration_targets = options

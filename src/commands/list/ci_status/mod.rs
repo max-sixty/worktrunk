@@ -16,7 +16,7 @@ use super::layout::LinkStyle;
 use anstyle::{AnsiColor, Color, Style};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use worktrunk::git::{BranchRef, GitRemoteUrl, RefType, Repository, parse_owner_repo};
+use worktrunk::git::{BranchRef, GitRemoteUrl, LocalBranch, RefType, Repository, parse_owner_repo};
 use worktrunk::shell_exec::Cmd;
 use worktrunk::utils::epoch_now;
 
@@ -28,6 +28,7 @@ use worktrunk::utils::epoch_now;
 /// 1. `name` - bare branch name for CI tool API calls
 /// 2. `remote` - remote name for URL lookups (if remote branch)
 /// 3. `full_name` - original name for cache keys
+/// 4. `local` - upstream and push remote (if local branch)
 #[derive(Debug, Clone)]
 pub struct CiBranchName {
     /// The original full name (e.g., "origin/feature" or "feature")
@@ -36,6 +37,9 @@ pub struct CiBranchName {
     pub remote: Option<String>,
     /// The bare branch name (e.g., "feature")
     pub name: String,
+    /// For local branches: the branch's record, which names its upstream and
+    /// push remote. `None` if it couldn't be read.
+    pub local: Option<LocalBranch>,
 }
 
 impl CiBranchName {
@@ -46,13 +50,14 @@ impl CiBranchName {
     /// For local branches, the name is already bare.
     ///
     /// Returns `None` for detached HEAD (no short name).
-    pub fn from_branch_ref(branch_ref: &BranchRef) -> Option<Self> {
+    pub fn from_branch_ref(branch_ref: &BranchRef, local: Option<&LocalBranch>) -> Option<Self> {
         let short = branch_ref.short_name()?;
         if let Some((remote, name)) = branch_ref.remote_parts() {
             return Some(Self {
                 full_name: short.to_string(),
                 remote: Some(remote.to_string()),
                 name: name.to_string(),
+                local: None,
             });
         }
         // Local branch — name is already bare
@@ -60,6 +65,7 @@ impl CiBranchName {
             full_name: short.to_string(),
             remote: None,
             name: short.to_string(),
+            local: local.cloned(),
         })
     }
 
@@ -72,8 +78,9 @@ impl CiBranchName {
     ///
     /// Remote branches inherently "have upstream" since they ARE the upstream.
     /// Local branches need tracking config to have upstream.
-    pub fn has_upstream(&self, repo: &Repository) -> bool {
-        self.is_remote() || repo.branch(&self.name).upstream().ok().flatten().is_some()
+    pub fn has_upstream(&self) -> bool {
+        let tracks = |local: &LocalBranch| local.upstream_short.is_some();
+        self.is_remote() || self.local.as_ref().is_some_and(tracks)
     }
 
     /// Whether `local_head` is on a remote, so a forge lookup by commit SHA can
@@ -188,7 +195,8 @@ fn branch_remote_url(repo: &Repository, branch: &CiBranchName) -> Option<String>
     if let Some(remote_name) = &branch.remote {
         repo.effective_remote_url(remote_name)
     } else {
-        repo.branch(&branch.name).push_remote_url().or_else(|| {
+        let push_remote_url = |local: &LocalBranch| local.push_remote_url(repo);
+        branch.local.as_ref().and_then(push_remote_url).or_else(|| {
             let remote = repo.primary_remote().ok()?;
             repo.effective_remote_url(&remote)
         })
@@ -544,7 +552,7 @@ impl PrStatus {
     /// * `branch` - The parsed branch name (may be local or remote).
     /// * `local_head` - The commit SHA to check CI status for.
     pub fn detect(repo: &Repository, branch: &CiBranchName, local_head: &str) -> Option<Self> {
-        let has_upstream = branch.has_upstream(repo);
+        let has_upstream = branch.has_upstream();
         let repo_path = repo.current_worktree().root().ok()?;
 
         // Check cache first to avoid hitting API rate limits
@@ -863,7 +871,7 @@ mod tests {
     #[test]
     fn test_ci_branch_name_from_local_branch_ref() {
         let branch_ref = BranchRef::local_branch("feature", "abc123");
-        let ci = CiBranchName::from_branch_ref(&branch_ref).expect("local has short_name");
+        let ci = CiBranchName::from_branch_ref(&branch_ref, None).expect("local has short_name");
         assert_eq!(ci.full_name, "feature");
         assert_eq!(ci.name, "feature");
         assert_eq!(ci.remote, None);
@@ -873,7 +881,7 @@ mod tests {
     #[test]
     fn test_ci_branch_name_from_remote_branch_ref() {
         let branch_ref = BranchRef::remote_branch("origin", "feature", "abc123");
-        let ci = CiBranchName::from_branch_ref(&branch_ref).expect("remote has short_name");
+        let ci = CiBranchName::from_branch_ref(&branch_ref, None).expect("remote has short_name");
         assert_eq!(ci.full_name, "origin/feature");
         assert_eq!(ci.name, "feature");
         assert_eq!(ci.remote.as_deref(), Some("origin"));
@@ -883,7 +891,7 @@ mod tests {
     #[test]
     fn test_ci_branch_name_from_slash_named_remote_branch_ref() {
         let branch_ref = BranchRef::remote_branch("team/fork", "feature", "abc123");
-        let ci = CiBranchName::from_branch_ref(&branch_ref).expect("remote has short_name");
+        let ci = CiBranchName::from_branch_ref(&branch_ref, None).expect("remote has short_name");
         assert_eq!(ci.full_name, "team/fork/feature");
         assert_eq!(ci.name, "feature");
         assert_eq!(ci.remote.as_deref(), Some("team/fork"));
@@ -894,7 +902,7 @@ mod tests {
     fn test_ci_branch_name_from_detached_head() {
         let detached =
             worktrunk::git::WorktreeRef::new("/tmp/detached", None, "abc123").into_branch_ref();
-        assert!(CiBranchName::from_branch_ref(&detached).is_none());
+        assert!(CiBranchName::from_branch_ref(&detached, None).is_none());
     }
 
     #[test]

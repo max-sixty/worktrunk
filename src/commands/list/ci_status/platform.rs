@@ -87,12 +87,13 @@ fn may_head_pr(repo: &Repository, branch: &CiBranchName) -> bool {
     if branch.is_remote() {
         return true;
     }
-    let handle = repo.branch(&branch.name);
-    if handle.remotes().map_or(true, |r| !r.is_empty()) {
+    let remotes = repo.branch(&branch.name).remotes();
+    if remotes.map_or(true, |r| !r.is_empty()) {
         return true;
     }
     // Where `git push` sends it, as `branch_remote_url` resolves it.
-    let push_remote = handle.push_remote().or_else(|| repo.primary_remote().ok());
+    let push_remote = branch.local.as_ref().and_then(|b| b.push_remote.clone());
+    let push_remote = push_remote.or_else(|| repo.primary_remote().ok());
     !push_remote.is_some_and(|remote| repo.fetch_tracks_branch(&remote, &branch.name))
 }
 

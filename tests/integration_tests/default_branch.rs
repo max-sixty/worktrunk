@@ -693,8 +693,10 @@ fn test_push_remote_url_insteadof_fallback(repo: TestRepo) {
 
     let git_repo = Repository::at(repo.root_path()).unwrap();
     let url = git_repo
-        .branch("main")
-        .push_remote_url()
+        .local_branch("main")
+        .unwrap()
+        .unwrap()
+        .push_remote_url(&git_repo)
         .expect("push_remote_url should resolve via insteadOf");
     let parsed = GitRemoteUrl::parse(&url).unwrap();
     assert_eq!(parsed.host(), "github.com");
@@ -710,8 +712,10 @@ fn test_push_remote_url_returns_non_github_url(repo: TestRepo) {
 
     let git_repo = Repository::at(repo.root_path()).unwrap();
     let url = git_repo
-        .branch("main")
-        .push_remote_url()
+        .local_branch("main")
+        .unwrap()
+        .unwrap()
+        .push_remote_url(&git_repo)
         .expect("push_remote_url resolves the configured remote regardless of host");
     let parsed = GitRemoteUrl::parse(&url).unwrap();
     assert_eq!(parsed.host(), "gitlab.com");
@@ -731,8 +735,10 @@ fn test_push_remote_url_is_cached(repo: TestRepo) {
 
     let git_repo = Repository::at(repo.root_path()).unwrap();
     let first = git_repo
-        .branch("main")
-        .push_remote_url()
+        .local_branch("main")
+        .unwrap()
+        .unwrap()
+        .push_remote_url(&git_repo)
         .expect("first call resolves to a URL");
 
     // Remove the push tracking config. A fresh `for-each-ref
@@ -742,8 +748,10 @@ fn test_push_remote_url_is_cached(repo: TestRepo) {
     repo.run_git(&["config", "--unset", "branch.main.merge"]);
 
     let second = git_repo
-        .branch("main")
-        .push_remote_url()
+        .local_branch("main")
+        .unwrap()
+        .unwrap()
+        .push_remote_url(&git_repo)
         .expect("second call returns the cached URL");
     assert_eq!(first, second);
 }
@@ -762,8 +770,10 @@ fn test_push_remote_url_insteadof_resolves_to_non_github(repo: TestRepo) {
 
     let git_repo = Repository::at(repo.root_path()).unwrap();
     let url = git_repo
-        .branch("main")
-        .push_remote_url()
+        .local_branch("main")
+        .unwrap()
+        .unwrap()
+        .push_remote_url(&git_repo)
         .expect("push_remote_url resolves through insteadOf regardless of host");
     let parsed = GitRemoteUrl::parse(&url).unwrap();
     assert_eq!(parsed.host(), "gitlab.com");

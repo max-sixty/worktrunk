@@ -839,7 +839,8 @@ pub fn handle_state_get(
                 }
             };
 
-            let pr_status = CiBranchName::from_branch_ref(&branch_ref)
+            let local = repo.local_branch(&branch_name).ok().flatten();
+            let pr_status = CiBranchName::from_branch_ref(&branch_ref, local)
                 .and_then(|ci_branch| PrStatus::detect(&repo, &ci_branch, &branch_ref.commit_sha));
 
             if format == SwitchFormat::Json {

@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use dashmap::mapref::entry::Entry;
 
-use crate::path::canonicalize_with_parents;
+use crate::path::{canonicalize_with_parents, paths_match};
 use crate::shell_exec::Cmd;
 use crate::styling::{eprintln, hint_message, suggest_command};
 use color_print::cformat;
 use dunce::canonicalize;
 
 use super::temp_dir::{OwnedTempDir, TempDirKind, pathspecs_without_temp_dirs};
-use super::{GitError, LineDiff, Repository};
-use crate::git::{CommandError, PlumbingDiff};
+use super::{GitError, LineDiff, Repository, WorktreeInfo};
+use crate::git::{CommandError, NULL_OID, PlumbingDiff, rebase_branch};
 
 /// A safety backup: an immutable snapshot of uncommitted changes and the ref
 /// whose reflog retains it. The backup commit's parent is the HEAD the changes
@@ -575,6 +575,41 @@ impl<'a> WorkingTree<'a> {
         self.repo.index_base_for(self.head_sha()?)
     }
 
+    /// This worktree's entry in [`Repository::list_worktrees`], read from its
+    /// own git dir, so the cost doesn't grow with the repository's other
+    /// worktrees.
+    ///
+    /// `None` when the listing has no entry for this directory: it belongs to
+    /// another repository, it is a bare repository, or the registration behind
+    /// its `.git` names another path (a copied checkout). An entry this finds
+    /// is never prunable, since git resolved the directory through the `.git`
+    /// its registration names.
+    pub fn worktree_info(&self) -> anyhow::Result<Option<WorktreeInfo>> {
+        let git_dir = self.git_dir()?;
+        let listed = if git_dir != self.repo.git_common_dir() {
+            self.repo.registered_path(&git_dir)
+        } else if self.repo.is_bare()? {
+            None
+        } else {
+            Some(self.repo.repo_path()?.to_path_buf())
+        };
+        let root = self.root()?;
+        let Some(path) = listed.filter(|path| paths_match(path, &root)) else {
+            return Ok(None);
+        };
+
+        let head_branch = self.branch()?;
+        Ok(Some(WorktreeInfo {
+            path,
+            head: self.head_sha()?.unwrap_or_else(|| NULL_OID.to_string()),
+            bare: false,
+            detached: head_branch.is_none(),
+            branch: head_branch.or_else(|| rebase_branch(&git_dir)),
+            locked: self.lock_reason()?.map(Option::unwrap_or_default),
+            prunable: None,
+        }))
+    }
+
     /// Return cached `git status --porcelain -z` bytes for this worktree.
     ///
     /// Keyed by worktree path in the shared `RepoCache`, so parallel tasks that
@@ -949,19 +984,13 @@ impl<'a> WorkingTree<'a> {
             return Ok(common_dir.to_path_buf());
         }
 
-        // Where the occupant's own registration says it lives. `None` when there
-        // is no registration of ours to ask — the occupant answers to a
-        // different repository, or its registration here has lost its `gitdir`
-        // file.
-        let registrations = common_dir.join("worktrees");
-        let registration = git_dir.filter(|dir| dir.parent() == Some(registrations.as_path()));
-        let occupant_registered_at = registration
+        let occupant_registered_at = git_dir
             .as_deref()
-            .and_then(|entry| registration_worktree_path(entry).ok());
-        if let Some(registration) = registration
+            .and_then(|dir| self.repo.registered_path(dir));
+        if let Some(registration) = git_dir
             && occupant_registered_at
                 .as_deref()
-                .is_some_and(|recorded| crate::path::paths_match(recorded, &self.path))
+                .is_some_and(|recorded| paths_match(recorded, &self.path))
         {
             return Ok(registration);
         }

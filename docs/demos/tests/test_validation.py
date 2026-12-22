@@ -7,7 +7,7 @@ import pytest
 DEMOS_DIR = Path(__file__).parents[1]
 sys.path.insert(0, str(DEMOS_DIR))
 
-from shared.validation import extract_frames  # noqa: E402
+from shared.validation import extract_frames, ocr_image  # noqa: E402
 
 
 @pytest.fixture
@@ -42,3 +42,31 @@ def test_extract_frames_ignores_an_earlier_calls_files(tmp_path: Path) -> None:
 
     assert list(frames) == [1000]
     assert frames[1000] != first[10]
+
+
+@pytest.mark.parametrize("succeeds", [True, False])
+def test_ocr_image_leaves_no_files_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, succeeds: bool
+) -> None:
+    """OCR runs once per sampled frame, so a leaked output file per call adds up."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tesseract = bin_dir / "tesseract"
+    tesseract.write_text(
+        f"""#!/usr/bin/env python3
+import sys
+from pathlib import Path
+
+if {succeeds}:
+    Path(sys.argv[2] + ".txt").write_text("Claude Code")
+sys.exit(0 if {succeeds} else 1)
+"""
+    )
+    tesseract.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(scratch))
+
+    assert ocr_image(Path("frame.png")) == ("Claude Code" if succeeds else "")
+    assert list(scratch.iterdir()) == []

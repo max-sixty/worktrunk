@@ -89,6 +89,40 @@ fn test_finalize_worktree_detached_no_branch() {
     assert_eq!(finalized.branch, None);
 }
 
+/// `worktree_info` answers for one worktree without the listing, so it has to
+/// agree with the listing about every worktree that is in it.
+#[test]
+fn worktree_info_matches_the_listing() {
+    let mut test = TestRepo::with_initial_commit();
+    let feature = test.add_worktree("feature");
+    for name in ["detached", "locked", "locked-for-a-reason", "rebasing"] {
+        test.add_worktree(name);
+    }
+    test.detach_head_in_worktree("detached");
+    test.lock_worktree("locked", None);
+    test.lock_worktree("locked-for-a-reason", Some("on a removable disk"));
+    test.detach_head_in_worktree("rebasing");
+    let rebase = test
+        .root_path()
+        .join(".git/worktrees/repo.rebasing/rebase-merge");
+    std::fs::create_dir(&rebase).unwrap();
+    std::fs::write(rebase.join("head-name"), "refs/heads/rebasing\n").unwrap();
+
+    let repo = Repository::at(test.root_path()).unwrap();
+    let listed = repo.list_worktrees().unwrap();
+    assert_eq!(listed.len(), 6);
+    for entry in listed {
+        let info = repo.worktree_at(&entry.path).worktree_info().unwrap();
+        assert_eq!(info.as_ref(), Some(entry));
+    }
+
+    // The registration a copied checkout points at names the original.
+    let copy = feature.with_file_name("copy");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::copy(feature.join(".git"), copy.join(".git")).unwrap();
+    assert_eq!(repo.worktree_at(&copy).worktree_info().unwrap(), None);
+}
+
 #[test]
 fn test_finalize_worktree_linked_mid_rebase() {
     // A linked worktree stopped mid-rebase is detached, so `git worktree list`
