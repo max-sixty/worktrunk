@@ -255,20 +255,17 @@ def frame_count(gif_path: Path) -> int:
 
 def ocr_image(image_path: Path) -> str:
     """Run OCR on an image and return the extracted text."""
-    with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as f:
-        output_base = f.name[:-4]  # Remove .txt suffix for tesseract
-
-    result = subprocess.run(
-        ["tesseract", str(image_path), output_base, "-l", "eng"],
-        capture_output=True,
-    )
-
-    output_path = Path(f"{output_base}.txt")
-    if result.returncode == 0 and output_path.exists():
-        text = output_path.read_text()
-        output_path.unlink()
-        return text
-    return ""
+    with tempfile.TemporaryDirectory(prefix="wt-ocr-") as work_dir:
+        # tesseract appends `.txt` to the output base it is given.
+        output_base = Path(work_dir) / "ocr"
+        result = subprocess.run(
+            ["tesseract", str(image_path), str(output_base), "-l", "eng"],
+            capture_output=True,
+        )
+        output_path = output_base.with_suffix(".txt")
+        if result.returncode == 0 and output_path.exists():
+            return output_path.read_text()
+        return ""
 
 
 def ocr_low_contrast_text(image_path: Path) -> str:
