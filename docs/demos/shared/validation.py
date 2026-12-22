@@ -22,6 +22,7 @@ Usage:
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -60,21 +61,23 @@ class Checkpoint:
 # frame within the range. Every forbidden pattern must be absent from every
 # sampled frame.
 
+# Claude Code states that must never reach a recording: logged out, an upsell
+# banner, or the recorder's own Claude Code session leaking in.
+CLAUDE_FORBIDDEN = [
+    "Not logged in",
+    "Fable 5 is now",
+    "Tackle your toughest",
+    "claude.ai/code",
+    "Transcript saving",
+]
+
 TUI_CHECKPOINTS: dict[str, list[Checkpoint]] = {
     "wt-switch": [
         Checkpoint(
             start=-100,
             end=-1,
             expected=["Claude Code", "Opus", "acme.dashboard"],
-            forbidden=[
-                "Not logged in",
-                "Unknown command",
-                "Fable 5 is now",
-                "Tackle your toughest",
-                # The recorder's own Claude Code session leaking in.
-                "claude.ai/code",
-                "Transcript saving",
-            ],
+            forbidden=["Unknown command", *CLAUDE_FORBIDDEN],
         ),
     ],
     "wt-switch-picker": [
@@ -115,15 +118,7 @@ TUI_CHECKPOINTS: dict[str, list[Checkpoint]] = {
             start=-130,
             end=-1,
             expected=["Claude Code", "Opus", "acme.alpha"],
-            forbidden=[
-                "Not logged in",
-                "Unknown command",
-                "Fable 5 is now",
-                "Tackle your toughest",
-                # The recorder's own Claude Code session leaking in.
-                "claude.ai/code",
-                "Transcript saving",
-            ],
+            forbidden=["Unknown command", *CLAUDE_FORBIDDEN],
         ),
     ],
     "wt-zellij-omnibus": [
@@ -135,31 +130,14 @@ TUI_CHECKPOINTS: dict[str, list[Checkpoint]] = {
             start=150,
             end=450,
             expected=["Opus", "acme"],
-            forbidden=[
-                "command not found",
-                "Unknown command",
-                "Not logged in",
-                "Fable 5 is now",
-                "Tackle your toughest",
-                # The recorder's own Claude Code session leaking in.
-                "claude.ai/code",
-                "Transcript saving",
-            ],
+            forbidden=["command not found", "Unknown command", *CLAUDE_FORBIDDEN],
         ),
         # Claude UI visible on TAB 2 (billing), without referral or model ads.
         Checkpoint(
             start=550,
             end=700,
             expected=["Opus", "billing"],
-            forbidden=[
-                "Not logged in",
-                "Share Claude Code",
-                "Fable 5 is now",
-                "Tackle your toughest",
-                # The recorder's own Claude Code session leaking in.
-                "claude.ai/code",
-                "Transcript saving",
-            ],
+            forbidden=["Share Claude Code", *CLAUDE_FORBIDDEN],
         ),
         # The API agent adds a test, and `wt merge` squashes it together with
         # api's own commit. The generated message must describe that combined
@@ -210,14 +188,9 @@ TUI_CHECKPOINTS: dict[str, list[Checkpoint]] = {
 
 def check_dependencies() -> list[str]:
     """Check that required tools are available. Returns list of missing tools."""
-    missing = []
-    for cmd in ["ffmpeg", "tesseract"]:
-        result = subprocess.run(
-            ["which", cmd], capture_output=True, text=True
-        )
-        if result.returncode != 0:
-            missing.append(cmd)
-    return missing
+    return [
+        cmd for cmd in ["ffmpeg", "ffprobe", "tesseract"] if shutil.which(cmd) is None
+    ]
 
 
 def extract_frames(
