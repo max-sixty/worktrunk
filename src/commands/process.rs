@@ -319,39 +319,6 @@ fn detach(cmd: &mut std::process::Command) {
     cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
 }
 
-/// Repo-wide internal cleanup op, run fire-and-forget after `wt remove`'s
-/// primary user-visible output.
-///
-/// This is worktrunk's opportunistic janitor: it reclaims resources orphaned
-/// by interrupted or out-of-band operations. It runs on the `wt remove`
-/// cadence (not a timer, not a user command, not a read-only command), and
-/// after primary output so it can never delay a user-visible message. Every
-/// step is best-effort and additive — failures log at debug level and the
-/// `wt remove` operation proceeds regardless.
-///
-/// It DOES delay process exit — the shell wrapper waits on it. Enumeration is
-/// two spawns, one `pgrep` plus one `lsof` over the whole daemon PID set, flat
-/// in the machine-wide daemon count. Classifying them reads files only, and a
-/// classified orphan costs a `SIGTERM`→`SIGKILL` wait bounded by
-/// `REAP_KILL_DEADLINE`, flat in the daemon count too (see the
-/// `internal-sweep` / `enumerate-fsmonitor-daemons` trace spans and
-/// benches/AGENTS.md § Recording `wt remove` / `wt step prune` staging).
-///
-/// Steps:
-///
-/// 1. [`sweep_trash`] — restart deletion of `.git/wt/trash/` entries left
-///    by an interrupted background removal.
-/// 2. [`worktrunk::git::fsmonitor::reap_orphan_fsmonitor_daemons`] — terminate
-///    `git fsmonitor--daemon` processes whose worktree no longer exists.
-///    Defense-in-depth for daemons orphaned by paths that bypass `wt remove`
-///    (plain `git worktree remove`, manual `rm -rf`, a crashed `wt`); the
-///    `wt remove` source itself stops the daemon synchronously.
-pub fn run_internal_sweep(repo: &Repository) {
-    let _span = worktrunk::trace::Span::new("internal-sweep");
-    sweep_trash(repo);
-    worktrunk::git::fsmonitor::reap_orphan_fsmonitor_daemons(repo);
-}
-
 /// Fire-and-forget restart of trash deletion.
 ///
 /// Worktree removal renames the worktree into

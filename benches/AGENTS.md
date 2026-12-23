@@ -16,7 +16,7 @@ WORKTRUNK_FIRST_OUTPUT stops selected commands at first visible output. WORKTRUN
 
 ## Recording wt remove / wt step prune staging
 
-Use Criterion for repeatable cadence and wt-perf timeline for phase attribution. Live prune consumes its candidates; build a fresh fixture for each run. Imported fixtures are I/O bound, so compare shape and phase timings under similar machine load, not absolute thresholds. The prune-scan span includes concurrent prune-check and prune-remove spans; internal-sweep covers remove's final janitor.
+Use Criterion for repeatable cadence and wt-perf timeline for phase attribution. Live prune consumes its candidates; build a fresh fixture for each run. Imported fixtures are I/O bound, so compare shape and phase timings under similar machine load, not absolute thresholds. The prune-scan span includes concurrent prune-check and prune-remove spans.
 
 ## Analyzing a trace
 

@@ -176,7 +176,7 @@ pub fn stop_fsmonitor_daemon(worktree: &WorkingTree) {
     // linked worktree uses — never hand-construct `<path>/.git`). The daemon
     // binds its IPC socket at `<git-dir>/fsmonitor--daemon.ipc`.
     let socket = match worktree.git_dir() {
-        Ok(git_dir) => git_dir.join(super::fsmonitor::IPC_SOCKET_NAME),
+        Ok(git_dir) => git_dir.join(super::repository::FSMONITOR_SOCKET_NAME),
         Err(e) => {
             tracing::debug!(error = %e, "fsmonitor: could not resolve git dir, skipping force-kill: {e}");
             return;
@@ -221,11 +221,7 @@ fn force_kill_fsmonitor_via_socket(socket: &Path) {
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
         .collect();
-    super::fsmonitor::escalate_terminate(
-        &super::fsmonitor::NixSignaller,
-        &pids,
-        super::fsmonitor::REAP_KILL_DEADLINE,
-    );
+    super::reap::reap_pids(&pids);
 }
 
 /// Non-Unix: the daemon uses a named pipe rather than a Unix-domain socket, so
