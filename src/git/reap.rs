@@ -449,8 +449,8 @@ header junk
         use std::process::Command;
 
         // The shell touches `ready` once its trap is installed, so `SIGTERM`
-        // can't arrive first. It forks `sleep`, which the group `SIGKILL` below
-        // ends: left running, it would hold this test's output open.
+        // can't arrive first. It forks `sleep`, which outlives it and would hold
+        // this test's output open, so the group `SIGKILL` below ends that too.
         let tmp = crate::testing::tempdir().unwrap();
         let ready = tmp.path().join("ready");
         let mut child = Command::new("sh")
@@ -470,8 +470,10 @@ header junk
         }
 
         reap_pids(&[pid]);
+        // Before the group `SIGKILL`, which would end the shell as well.
+        let status = child.wait().unwrap();
         let _ = kill(Pid::from_raw(-(pid as i32)), Signal::SIGKILL);
 
-        assert_eq!(child.wait().unwrap().signal(), Some(Signal::SIGKILL as i32));
+        assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
     }
 }
