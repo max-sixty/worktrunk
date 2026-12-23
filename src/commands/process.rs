@@ -331,10 +331,10 @@ fn detach(cmd: &mut std::process::Command) {
 ///
 /// It DOES delay process exit — the shell wrapper waits on it. Enumeration is
 /// two spawns, one `pgrep` plus one `lsof` over the whole daemon PID set, flat
-/// in the machine-wide daemon count. Any live daemon then costs a
-/// `git worktree list`, and a classified orphan a `SIGTERM`→`SIGKILL` wait
-/// bounded by `REAP_KILL_DEADLINE` — both flat in the daemon count too (see
-/// the `internal-sweep` / `enumerate-fsmonitor-daemons` trace spans and
+/// in the machine-wide daemon count. Classifying them reads files only, and a
+/// classified orphan costs a `SIGTERM`→`SIGKILL` wait bounded by
+/// `REAP_KILL_DEADLINE`, flat in the daemon count too (see the
+/// `internal-sweep` / `enumerate-fsmonitor-daemons` trace spans and
 /// benches/AGENTS.md § Recording `wt remove` / `wt step prune` staging).
 ///
 /// Steps:

@@ -192,7 +192,7 @@ fn sequencer_operation(git_dir: &Path) -> Option<InProgressOperation> {
 /// no longer exist — the case the caller is usually asking about, and the path it
 /// then shows the user. Normalizing rewrites spellings only, so it cannot make
 /// two directories compare equal.
-pub(super) fn registration_worktree_path(registration: &Path) -> std::io::Result<PathBuf> {
+pub(in crate::git) fn registration_worktree_path(registration: &Path) -> std::io::Result<PathBuf> {
     let content = std::fs::read(registration.join("gitdir"))?;
     let recorded = super::super::git_path_from_file(&content)?;
     let mut absolute = if recorded.is_relative() {
