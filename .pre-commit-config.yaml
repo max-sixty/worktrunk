@@ -81,6 +81,15 @@ repos:
         # picker: skim API's selected.output() is not Command::output()
         # src/testing, tests, benches: test utilities run commands directly
         exclude: '^(src/shell_exec\.rs|src/commands/picker/|src/testing/|tests/|benches/)'
+      - id: demo-tests
+        name: demo-tests
+        description: Unit tests for the demo recording scripts in docs/demos/
+        language: python
+        additional_dependencies: ["pytest==9.2.0"]
+        entry: python -m pytest -q docs/demos/tests
+        pass_filenames: false
+        # The tests read the project config schema as well as docs/demos/.
+        files: '^docs/(demos/|public/schema/project-config\.json$)'
 
 ci:
   # pre-commit.ci doesn't have Rust toolchain, so skip Rust-specific hooks.
