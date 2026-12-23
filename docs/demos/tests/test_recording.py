@@ -1,3 +1,5 @@
+import json
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -185,3 +187,19 @@ def test_mobile_core_demo_has_a_readable_dedicated_recording_contract() -> None:
         "wt remove",
     ]
     assert all(len(command) <= 24 for command in commands)
+
+
+def test_demo_hook_configs_use_names_the_project_schema_accepts() -> None:
+    """A recording that shows `.config/wt.toml` teaches the names it writes."""
+    schema = json.loads(
+        (REPO_ROOT / "docs/public/schema/project-config.json").read_text()
+    )
+    build_source = (DEMOS_DIR / "build").read_text()
+    # Table headers at the start of a line or a string literal, or after a `\n`
+    # escape inside one: the shapes the build writes `.config/wt.toml` in.
+    tables = set(
+        re.findall(r"""(?:["']|\\n|^)\[([a-z][a-z-]*)\]""", build_source, re.MULTILINE)
+    )
+
+    assert tables, "no config tables found; the pattern no longer matches the build"
+    assert tables <= set(schema["properties"]), tables - set(schema["properties"])
