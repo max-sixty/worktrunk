@@ -35,18 +35,15 @@
 //!    `holds_live_git_dir`). One whose held directories can't be read is
 //!    spared too. The rest are reaped repo-agnostically — this is the class
 //!    behind large machine-wide accumulations.
-//! 2. **Resolved, but not a live worktree of this repo** — the socket resolves
-//!    to `<git-dir>/fsmonitor--daemon.ipc` where `<git-dir>` is one this repo's
-//!    worktrees use (the git-common-dir itself, or `<common-dir>/worktrees/<name>`)
-//!    but is not the git-dir of any live (non-prunable, on-disk) worktree. This
-//!    is a worktree that was removed while its git metadata lingered (e.g. a
-//!    not-yet-pruned `prunable` entry). Other git-dirs nested in the common
-//!    dir, such as a submodule's `<common-dir>/modules/<name>`, belong to
-//!    repositories `git worktree list` never reports, so they are spared. Class 2
-//!    requires a trustworthy live-worktree set: if `git worktree list` fails,
-//!    the set is unknowable and class 2 is skipped entirely, so a transient
-//!    git failure can never escalate to reaping a live worktree's daemon.
-//!    Only class 1, which holds regardless of the live set, survives that.
+//! 2. **Resolved, but its linked worktree is gone** — the socket resolves to
+//!    `<common-dir>/worktrees/<name>/fsmonitor--daemon.ipc`, and the worktree
+//!    that registration records is no longer on disk, or the registration
+//!    itself is gone. This is a worktree that was removed while its git
+//!    metadata lingered (e.g. a not-yet-pruned `prunable` entry). Every other
+//!    git-dir is spared: the common dir belongs to the main worktree, and one
+//!    nested elsewhere, such as a submodule's `<common-dir>/modules/<name>`,
+//!    belongs to a repository this one doesn't register. So is a registration
+//!    that can't be read, since its worktree may be live.
 //!
 //! A daemon whose socket resolves to a *live* worktree's git-dir is NEVER
 //! reaped, even if it appears wedged. Killing a live worktree's daemon
@@ -67,12 +64,12 @@
 //! rather than guessing. The public entry point compiles on all platforms so
 //! callers need no `cfg`; the Unix-specific machinery is gated internally.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::Repository;
 #[cfg(doc)]
 use super::WorkingTree;
+use super::repository::registration_worktree_path;
 
 /// Basename of every fsmonitor IPC socket. Also the exact string `lsof`
 /// prints when the socket's directory has been deleted, or when the socket was
@@ -152,21 +149,16 @@ pub fn parse_lsof_socket_path(lsof_stdout: &str) -> Option<PathBuf> {
 }
 
 /// Canonicalize a resolved socket path so its git-dir compares exactly
-/// against the canonicalized live-worktree git-dirs.
+/// against the repository's canonicalized common dir.
 ///
-/// `lsof` prints the socket path verbatim (un-normalized), while
-/// [`WorkingTree::git_dir`] canonicalizes (resolving e.g. macOS
-/// `/var`→`/private/var`). Without aligning the two, a live worktree whose
-/// path contains a symlink would never match the live set and its daemon
-/// would be misclassified as an orphan — a data-safety violation.
+/// `lsof` prints the socket path verbatim, so a path through a symlink (e.g.
+/// macOS `/var`→`/private/var`) would look like another repository's and its
+/// orphan would be left running.
 ///
 /// Canonicalizes the git-dir (the socket's parent) and rejoins the socket
 /// name. The caller only ever passes a resolved socket ending in the IPC
-/// name, so it always has a parent and a file name. Any failure to resolve
-/// the parent (the git-dir is gone — the orphan case) keeps the lexical
-/// path: it still won't match any canonicalized live git-dir (correct: it's
-/// an orphan) and git never relocates a worktree's admin dir, so the
-/// repo-prefix check stays valid.
+/// name, so it always has a parent and a file name. When the git-dir is gone
+/// and can't be resolved, the path is kept as printed.
 #[cfg(unix)]
 fn canonicalize_socket(socket: &Path) -> PathBuf {
     match (
@@ -194,50 +186,46 @@ pub fn socket_path_to_git_dir(socket: &Path) -> Option<PathBuf> {
 /// - its socket is unresolvable (`socket == None`) — the caller has already
 ///   dropped bare-name daemons that hold a live git-dir open (see
 ///   `enumerate_daemons`), so the rest are orphan class 1; or
-/// - `live_git_dirs` is `Some` *and* the socket's git-dir is `repo_common_dir`
-///   or `repo_common_dir/worktrees/<name>` *and* is not in that set (orphan
-///   class 2).
+/// - the socket's git-dir is `repo_common_dir/worktrees/<name>` and that
+///   registration's worktree is gone (orphan class 2, see
+///   `registered_worktree_is_gone`).
 ///
-/// `live_git_dirs` is `None` when the live-worktree set is unknowable (the
-/// `git worktree list` underlying it failed). Class 2 is then **disabled
-/// entirely** — only the provably-safe unresolvable class is reaped. Treating
-/// an unknowable set as empty would reap every resolved-socket daemon under
-/// the repo, including live worktrees', violating the invariant that a daemon
-/// serving a live worktree is never reaped.
-///
-/// A daemon whose git-dir is in the live set is never selected. A daemon whose
-/// resolved git-dir is neither `repo_common_dir` nor a direct child of its
-/// `worktrees/` directory belongs to another repository (elsewhere on disk, or
-/// a submodule nested under `modules/`) and is left for that repository's own
-/// sweep; only the unresolvable class is
-/// reaped repo-agnostically, because it cannot be attributed to — or endanger
-/// — any live worktree.
+/// Any other resolved git-dir is the main worktree's or belongs to another
+/// repository (elsewhere on disk, or a submodule nested under `modules/`), and
+/// is left alone; only the unresolvable class is reaped repo-agnostically,
+/// because it cannot be attributed to — or endanger — any live worktree.
 ///
 /// All path inputs are expected pre-canonicalized by the caller so equality
 /// comparisons are exact.
-pub fn classify_orphans(
-    daemons: &[DaemonProcess],
-    live_git_dirs: Option<&HashSet<PathBuf>>,
-    repo_common_dir: &Path,
-) -> Vec<u32> {
-    let linked_git_dirs = repo_common_dir.join("worktrees");
+pub fn classify_orphans(daemons: &[DaemonProcess], repo_common_dir: &Path) -> Vec<u32> {
+    let registrations = repo_common_dir.join("worktrees");
     daemons
         .iter()
         .filter(|d| match &d.socket {
             None => true,
-            Some(socket) => match (live_git_dirs, socket_path_to_git_dir(socket)) {
-                (Some(live), Some(git_dir)) => {
-                    let owned_by_repo = git_dir == repo_common_dir
-                        || git_dir.parent() == Some(linked_git_dirs.as_path());
-                    owned_by_repo && !live.contains(&git_dir)
-                }
-                // Unknowable live set, or a socket with no parent: never a
-                // class-2 orphan — leave it for a run with a trustworthy set.
-                _ => false,
-            },
+            Some(socket) => socket_path_to_git_dir(socket).is_some_and(|git_dir| {
+                git_dir.parent() == Some(registrations.as_path())
+                    && registered_worktree_is_gone(&git_dir)
+            }),
         })
         .map(|d| d.pid)
         .collect()
+}
+
+/// Whether the worktree recorded by `registration` (`<common>/worktrees/<name>`)
+/// is no longer on disk.
+///
+/// A missing registration counts as gone. One that exists but can't be read
+/// doesn't, so an I/O error spares the daemon.
+///
+/// Reads the registration's `gitdir` file rather than running `git`, because
+/// the sweep follows every `wt remove` and would otherwise start a process per
+/// worktree.
+fn registered_worktree_is_gone(registration: &Path) -> bool {
+    match registration_worktree_path(registration) {
+        Ok(worktree) => matches!(worktree.try_exists(), Ok(false)),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// `SIGTERM` every PID, wait up to [`REAP_KILL_DEADLINE`] for them to exit,
@@ -637,40 +625,6 @@ fn daemon_from_lsof_stdout(pid: u32, stdout: &str) -> Option<DaemonProcess> {
     Some(DaemonProcess { pid, socket })
 }
 
-/// Canonicalized git-dirs of every live (non-prunable, on-disk) worktree in
-/// `repo`, or [`None`] if the worktree list itself could not be obtained.
-///
-/// The `Option` distinguishes "this repo has no qualifying live worktrees"
-/// (empty set — every resolved-socket daemon under the repo is then a class-2
-/// orphan) from "the live set is unknowable" (`None` — `git worktree list`
-/// failed). The caller must NOT treat the unknowable case as an empty set: a
-/// resolved-socket daemon would then be misclassified as an orphan and a live
-/// worktree's daemon could be reaped. `None` disables class-2 reaping entirely
-/// (see [`classify_orphans`]); only the provably-safe unresolvable-socket
-/// class survives an unknowable live set.
-///
-/// `git_dir()` is canonicalized and process-cached, so this is cheap on the
-/// `wt remove` path where the cache is already warm. A worktree whose
-/// `git_dir()` resolution fails individually is dropped from the set, which
-/// leaves a residual risk: that worktree's daemon then looks class-2 and
-/// could be reaped despite being live. This residual is accepted, not
-/// eliminated — per-worktree resolution failure is far rarer than the
-/// whole-list failure that `None` already covers, and the worst case is a
-/// respawnable fsmonitor cache daemon restarting on the next `git status`,
-/// never user data. The whole-list failure, which would endanger every live
-/// worktree at once, is the one elevated to `None`.
-#[cfg(unix)]
-fn live_git_dirs(repo: &Repository) -> Option<HashSet<PathBuf>> {
-    let worktrees = repo.list_worktrees().ok()?;
-    Some(
-        worktrees
-            .iter()
-            .filter(|wt| !wt.is_prunable() && wt.path.exists())
-            .filter_map(|wt| repo.worktree_at(&wt.path).git_dir().ok())
-            .collect(),
-    )
-}
-
 /// Reap orphaned fsmonitor daemons for `repo`.
 ///
 /// Fire-and-forget defense-in-depth: enumerate daemons, classify the provably
@@ -688,11 +642,10 @@ pub fn reap_orphan_fsmonitor_daemons(repo: &Repository) {
             return;
         }
 
-        let live = live_git_dirs(repo);
         let common_dir = dunce::canonicalize(repo.git_common_dir())
             .unwrap_or_else(|_| repo.git_common_dir().to_path_buf());
 
-        let orphans = classify_orphans(&daemons, live.as_ref(), &common_dir);
+        let orphans = classify_orphans(&daemons, &common_dir);
         if orphans.is_empty() {
             return;
         }
@@ -724,7 +677,7 @@ mod tests {
     #[cfg(unix)]
     use std::cell::RefCell;
     #[cfg(unix)]
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn parses_resolved_socket_path() {
@@ -1010,81 +963,51 @@ mod tests {
         assert!(!holds_live_git_dir(&[held(&plain)]));
     }
 
-    fn daemon(pid: u32, socket: Option<&str>) -> DaemonProcess {
-        DaemonProcess {
-            pid,
-            socket: socket.map(PathBuf::from),
-        }
-    }
-
-    #[test]
-    fn live_worktree_daemon_is_never_reaped() {
-        let common = PathBuf::from("/r/.git");
-        let live_git_dir = PathBuf::from("/r/.git/worktrees/r.live");
-        let live: HashSet<PathBuf> = [live_git_dir.clone()].into_iter().collect();
-
-        let daemons = vec![daemon(
-            1,
-            Some("/r/.git/worktrees/r.live/fsmonitor--daemon.ipc"),
-        )];
-        let orphans = classify_orphans(&daemons, Some(&live), &common);
-        assert!(
-            orphans.is_empty(),
-            "a daemon mapping to a live worktree must never be selected"
-        );
-    }
-
-    #[test]
-    fn unknowable_live_set_spares_resolved_socket_daemons() {
-        // `git worktree list` failed → live set is `None`. A resolved-socket
-        // daemon under this repo (which would be a class-2 orphan with a
-        // trustworthy set) must NOT be reaped: we cannot prove it isn't a
-        // live worktree. Only the unresolvable class-1 daemon is reaped.
-        let common = PathBuf::from("/r/.git");
-        let daemons = vec![
-            daemon(10, None),
-            daemon(
-                20,
-                Some("/r/.git/worktrees/r.maybe-live/fsmonitor--daemon.ipc"),
-            ),
-        ];
-        let orphans = classify_orphans(&daemons, None, &common);
-        assert_eq!(
-            orphans,
-            vec![10],
-            "an unknowable live set must spare every resolved-socket daemon"
-        );
-    }
-
     #[test]
     fn classifies_each_orphan_class_and_spares_others() {
-        let common = PathBuf::from("/r/.git");
-        let live: HashSet<PathBuf> = [PathBuf::from("/r/.git/worktrees/r.live")]
-            .into_iter()
-            .collect();
+        let tmp = crate::testing::tempdir().unwrap();
+        let common = tmp.path().join("r/.git");
+        // A registration, with the `gitdir` file naming its worktree's `.git`.
+        let register = |name: &str, on_disk: bool| {
+            let worktree = tmp.path().join(name);
+            if on_disk {
+                std::fs::create_dir(&worktree).unwrap();
+            }
+            let registration = common.join("worktrees").join(name);
+            std::fs::create_dir_all(&registration).unwrap();
+            let gitdir = worktree.join(".git");
+            std::fs::write(
+                registration.join("gitdir"),
+                format!("{}\n", gitdir.display()),
+            )
+            .unwrap();
+        };
+        register("live", true);
+        register("deleted", false);
+        // A registration whose `gitdir` can't be read as a file.
+        std::fs::create_dir_all(common.join("worktrees/unreadable/gitdir")).unwrap();
 
-        let daemons = vec![
-            // class 1: unresolvable socket → reap regardless of repo.
+        let daemon = |pid: u32, git_dir: Option<PathBuf>| DaemonProcess {
+            pid,
+            socket: git_dir.map(|dir| dir.join(IPC_SOCKET_NAME)),
+        };
+        let daemons = [
+            // Class 1: unresolvable socket.
             daemon(10, None),
-            // class 2: resolved, under this repo's common-dir, not live → reap.
-            daemon(20, Some("/r/.git/worktrees/r.gone/fsmonitor--daemon.ipc")),
-            // live worktree → spare.
-            daemon(30, Some("/r/.git/worktrees/r.live/fsmonitor--daemon.ipc")),
-            // resolved but belongs to a different repo → spare (left for
-            // that repo's own sweep).
-            daemon(40, Some("/other/.git/worktrees/o.x/fsmonitor--daemon.ipc")),
-            // submodule git-dirs nest under the common dir but are separate
-            // repositories that `git worktree list` never reports → spare.
-            daemon(50, Some("/r/.git/modules/sub/fsmonitor--daemon.ipc")),
-            daemon(
-                60,
-                Some("/r/.git/modules/sub/worktrees/sub.x/fsmonitor--daemon.ipc"),
-            ),
+            // Class 2: the worktree is gone, or its registration is.
+            daemon(20, Some(common.join("worktrees/deleted"))),
+            daemon(21, Some(common.join("worktrees/pruned"))),
+            // Live, or not provably gone.
+            daemon(30, Some(common.join("worktrees/live"))),
+            daemon(31, Some(common.join("worktrees/unreadable"))),
+            daemon(32, Some(common.clone())),
+            // Another repository's, submodules under the common dir included.
+            daemon(40, Some(tmp.path().join("other/.git/worktrees/gone"))),
+            daemon(50, Some(common.join("modules/sub"))),
+            daemon(60, Some(common.join("modules/sub/worktrees/gone"))),
         ];
 
-        let mut orphans = classify_orphans(&daemons, Some(&live), &common);
-        orphans.sort_unstable();
-        assert_eq!(orphans, vec![10, 20]);
+        assert_eq!(classify_orphans(&daemons, &common), [10, 20, 21]);
     }
 
     /// Programmable signaller: `survives` PIDs stay alive through `SIGTERM`
