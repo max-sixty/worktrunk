@@ -4,6 +4,8 @@ import runpy
 import sys
 from pathlib import Path
 
+import pytest
+
 DEMOS_DIR = Path(__file__).parents[1]
 REPO_ROOT = DEMOS_DIR.parents[1]
 sys.path.insert(0, str(DEMOS_DIR))
@@ -14,7 +16,14 @@ from shared import (  # noqa: E402
     render_tape,
 )
 
+# These tests put shebang scripts on PATH as fake executables, which Windows
+# can't run. The demo tooling itself (VHS, Zellij, ttyd) is Unix-only too.
+fakes_executables = pytest.mark.skipif(
+    sys.platform == "win32", reason="fake executables are shebang scripts"
+)
 
+
+@fakes_executables
 def test_each_theme_records_from_a_fresh_environment(tmp_path: Path) -> None:
     build = runpy.run_path(str(DEMOS_DIR / "build"))
     fake_vhs = tmp_path / "fake-vhs"
@@ -75,6 +84,7 @@ Env HOME "{{DEMO_HOME}}"
     assert str(environments[0]) not in dark_tape
 
 
+@fakes_executables
 def test_text_mode_records_with_the_given_vhs_binary(
     tmp_path: Path, monkeypatch
 ) -> None:

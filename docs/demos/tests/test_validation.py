@@ -9,6 +9,12 @@ sys.path.insert(0, str(DEMOS_DIR))
 
 from shared.validation import extract_frames, ocr_image  # noqa: E402
 
+# These tests put shebang scripts on PATH as fake executables, which Windows
+# can't run. The demo tooling itself (VHS, Zellij, ttyd) is Unix-only too.
+fakes_executables = pytest.mark.skipif(
+    sys.platform == "win32", reason="fake executables are shebang scripts"
+)
+
 
 @pytest.fixture
 def fake_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -28,6 +34,7 @@ Path(sys.argv[-1].replace("%04d", "0001")).write_bytes(b"png")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
 
 
+@fakes_executables
 @pytest.mark.usefixtures("fake_ffmpeg")
 def test_extract_frames_ignores_an_earlier_calls_files(tmp_path: Path) -> None:
     work_dir = tmp_path / "work"
@@ -44,6 +51,7 @@ def test_extract_frames_ignores_an_earlier_calls_files(tmp_path: Path) -> None:
     assert frames[1000] != first[10]
 
 
+@fakes_executables
 @pytest.mark.parametrize("succeeds", [True, False])
 def test_ocr_image_leaves_no_files_behind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, succeeds: bool
