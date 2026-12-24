@@ -445,34 +445,27 @@ header junk
     /// A process that ignores `SIGTERM` is killed once the wait runs out.
     #[test]
     fn reap_pids_kills_a_process_that_ignores_sigterm() {
-        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        use std::os::unix::process::ExitStatusExt;
         use std::process::Command;
 
-        // The shell touches `ready` once its trap is installed, so `SIGTERM`
-        // can't arrive first. It forks `sleep`, which outlives it and would hold
-        // this test's output open, so the group `SIGKILL` below ends that too.
+        // The shell creates `ready` once its trap is installed, so `SIGTERM`
+        // can't arrive first. `sleep` replaces the shell and still ignores
+        // `SIGTERM`.
         let tmp = crate::testing::tempdir().unwrap();
         let ready = tmp.path().join("ready");
         let mut child = Command::new("sh")
-            .arg("-c")
-            .arg(format!(
-                "trap '' TERM; : > {}; sleep 30",
-                ready.to_str().unwrap()
-            ))
-            .process_group(0)
+            .args(["-c", "trap '' TERM; : > ready; exec sleep 30"])
+            .current_dir(tmp.path())
             .spawn()
             .unwrap();
-        let pid = child.id();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !ready.exists() {
             assert!(Instant::now() < deadline, "the trap was never installed");
             std::thread::sleep(Duration::from_millis(10));
         }
 
-        reap_pids(&[pid]);
-        // Before the group `SIGKILL`, which would end the shell as well.
+        reap_pids(&[child.id()]);
         let status = child.wait().unwrap();
-        let _ = kill(Pid::from_raw(-(pid as i32)), Signal::SIGKILL);
 
         assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
     }

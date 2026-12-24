@@ -108,7 +108,7 @@ List running daemons with their IPC socket (identifies which worktree each serve
 
 ```bash
 for pid in $(pgrep -f 'git fsmonitor--daemon'); do
-  sock=$(lsof -p $pid 2>/dev/null | grep 'fsmonitor--daemon.ipc' | awk '{print $NF}' | head -1)
+  sock=$(lsof -p $pid 2>/dev/null | grep -o '[^ ]*fsmonitor--daemon\.ipc' | head -1)
   printf "%6d  %s\n" "$pid" "$sock"
 done
 ```
@@ -116,6 +116,8 @@ done
 A socket listed as bare `fsmonitor--daemon.ipc` has a path too long for the system to store (over 103 bytes on macOS), so it doesn't say which worktree it serves. Its daemon may well be live.
 
 `wt remove` stops the removed worktree's own daemon. Terminate a wedged daemon on a worktree you're keeping manually: kill the daemon whose socket path matches the worktree, or `pkill -9 -f 'git fsmonitor--daemon'` and let the next `wt list` respawn the live ones.
+
+On Linux, deleting a linked worktree's directory by hand leaves its daemon running. Run `git worktree prune`, and the daemon exits within a minute.
 
 ## PowerShell on Windows
 

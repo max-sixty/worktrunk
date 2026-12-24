@@ -196,6 +196,10 @@ pub fn stop_fsmonitor_daemon(worktree: &WorkingTree) {
 /// for *this* worktree: a different worktree's daemon binds a different socket,
 /// and once the daemon exits nothing holds the socket so `lsof` returns no
 /// PID — a dead daemon's reused PID is therefore never reported here.
+///
+/// `lsof` also finds nothing when the socket's path is too long to bind (over
+/// 103 bytes on macOS, 107 on Linux), since Git then binds it by its bare name.
+/// A wedged daemon with such a path is left running.
 #[cfg(unix)]
 fn force_kill_fsmonitor_via_socket(socket: &Path) {
     // No socket means `stop` already reaped a healthy daemon (or one never ran).
