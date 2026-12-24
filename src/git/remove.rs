@@ -146,18 +146,18 @@ const FSMONITOR_LSOF_TIMEOUT: Duration = Duration::from_secs(2);
 ///
 /// This is the single canonical fsmonitor-stop path. It runs **synchronously
 /// while the worktree path still exists** (the socket lives under the
-/// per-worktree git dir and is needed to resolve the owning PID), so its one
-/// caller is [`stage_worktree_removal`], which every removal path runs in the
-/// foreground before the directory is staged or pruned. The detached trash drain
-/// never touches the daemon; keeping daemon management in
-/// the Rust foreground avoids reimplementing socket/PID resolution and signal
-/// escalation as a shell string.
+/// per-worktree git dir and is needed to resolve the owning PID). Every removal
+/// path reaches it through [`stage_worktree_removal`], in the foreground before
+/// the directory is staged or pruned, and `wt step relocate` calls it before
+/// each `git worktree move`. The detached trash drain never touches the daemon;
+/// keeping daemon management in the Rust foreground avoids reimplementing
+/// socket/PID resolution and signal escalation as a shell string.
 ///
 /// Best-effort and fail-open: every step is bounded by a timeout and every
 /// error is logged at debug level and swallowed. A failure here must never
-/// fail or materially slow `wt remove`. The PID is only ever resolved from the
-/// IPC socket *inside the specific worktree being removed*, so a signal can
-/// only ever reach that worktree's own daemon, never another worktree's.
+/// fail or materially slow the caller. The PID is only ever resolved from the
+/// IPC socket *inside `worktree`'s own git dir*, so a signal can only ever reach
+/// that worktree's own daemon, never another worktree's.
 pub fn stop_fsmonitor_daemon(worktree: &WorkingTree) {
     // Graceful path first: a healthy daemon exits cleanly on this IPC request.
     // `worktree` is a `wt`-chosen worktree, so an inherited `GIT_DIR` would

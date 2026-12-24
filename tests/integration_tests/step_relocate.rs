@@ -969,6 +969,68 @@ fn test_relocate_swap(repo: TestRepo) {
     assert_staging_empty(&repo);
 }
 
+/// Every move, the temporary one of a swap included, first stops the fsmonitor
+/// daemon of the worktree it is about to move. On Linux a daemon left running
+/// keeps watching the old path, so `git status` misses later edits and `wt
+/// remove` deletes them as clean.
+///
+/// A `git` shim on `PATH` logs each stop's worktree and each move's source, so
+/// the test doesn't need a Git with an fsmonitor daemon for this platform.
+#[rstest]
+#[cfg(unix)]
+fn test_relocate_stops_fsmonitor_before_each_move(repo: TestRepo) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let parent = worktree_parent(&repo);
+    for (branch, at) in [("alpha", "repo.beta"), ("beta", "repo.alpha")] {
+        let path = parent.join(at);
+        repo.run_git(&["worktree", "add", "-b", branch, path.to_str().unwrap()]);
+    }
+
+    let scratch = crate::common::test_tempdir();
+    let log = scratch.path().join("log");
+    let bin_dir = scratch.path().join("bin");
+    fs::create_dir(&bin_dir).unwrap();
+    let shim = bin_dir.join("git");
+    fs::write(
+        &shim,
+        format!(
+            r#"#!/bin/sh
+case "$1 $2" in
+  'fsmonitor--daemon stop')
+    echo "stop $(basename "$(pwd)")" >> {log}
+    exit 0 ;;
+  'worktree move')
+    echo "move $(basename "$3")" >> {log} ;;
+esac
+exec {real_git} "$@"
+"#,
+            log = shell_escape::unix::escape(log.to_string_lossy()),
+            real_git = shell_escape::unix::escape(which::which("git").unwrap().to_string_lossy()),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut cmd = repo.wt_command();
+    crate::common::prepend_path(&mut cmd, &bin_dir);
+    let output = cmd.args(["step", "relocate"]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "wt step relocate failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    insta::assert_snapshot!(fs::read_to_string(&log).unwrap(), @"
+    stop repo.alpha
+    move repo.alpha
+    stop repo.beta
+    move repo.beta
+    stop 0-beta
+    move 0-beta
+    ");
+}
+
 /// A skipped worktree keeps its directory, so one whose target that
 /// directory is gets skipped too, down a chain: `gamma`'s target is a plain
 /// directory (no `--clobber`), `gamma` sits at `beta`'s target, and `beta` at
