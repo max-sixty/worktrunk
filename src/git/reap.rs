@@ -51,11 +51,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use nix::errno::Errno;
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 
 use crate::shell_exec::Cmd;
 
-use super::fsmonitor::{NixSignaller, REAP_KILL_DEADLINE, escalate_terminate};
+/// How long [`reap_pids`] waits for processes to exit on `SIGTERM` before
+/// `SIGKILL`. Bounded so a process that ignores `SIGTERM` can't stall `wt`.
+const REAP_KILL_DEADLINE: Duration = Duration::from_millis(1500);
 
 /// One process discovered under a worktree: its PID, short command name, and
 /// the working directory reported by the platform's process probe.
@@ -241,13 +247,28 @@ pub fn collect_reapable(worktree_path: &Path) -> Vec<CwdProcess> {
     candidates
 }
 
-/// `SIGTERM`→wait→`SIGKILL` each PID, returning the count confirmed gone.
+/// `SIGTERM` every PID, wait up to `REAP_KILL_DEADLINE` for them to exit, then
+/// `SIGKILL` any survivor. Returns the count confirmed gone.
 ///
-/// Thin wrapper over `escalate_terminate` with the production
-/// `NixSignaller` and the shared `REAP_KILL_DEADLINE`, so `--reap` uses the
-/// same bounded escalation as the fsmonitor sweep.
+/// Serves `--reap` and [`stop_fsmonitor_daemon`](super::remove::stop_fsmonitor_daemon).
 pub fn reap_pids(pids: &[u32]) -> usize {
-    escalate_terminate(&NixSignaller, pids, REAP_KILL_DEADLINE)
+    let send = |pid: u32, signal| kill(Pid::from_raw(pid as i32), signal);
+    // Signal `None` only checks existence; `EPERM` means the process exists.
+    let is_alive = |pid: u32| matches!(send(pid, None), Ok(()) | Err(Errno::EPERM));
+
+    for &pid in pids {
+        let _ = send(pid, Some(Signal::SIGTERM));
+    }
+    let start = Instant::now();
+    while pids.iter().any(|&pid| is_alive(pid)) && start.elapsed() < REAP_KILL_DEADLINE {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for &pid in pids {
+        if is_alive(pid) {
+            let _ = send(pid, Some(Signal::SIGKILL));
+        }
+    }
+    pids.iter().filter(|&&pid| !is_alive(pid)).count()
 }
 
 /// Pluralized noun for a process count (`"process"` / `"processes"`).
@@ -406,7 +427,7 @@ header junk
         // Reap the zombie concurrently: `sleep` is a direct child here, so
         // after SIGTERM it lingers as a zombie (still "alive" to `kill(pid,0)`)
         // until `wait()`. Real reap targets are detached, not `wt`'s children,
-        // so `escalate_terminate` sees them vanish. A thread already blocked in
+        // so `reap_pids` sees them vanish. A thread already blocked in
         // `wait()` reaps the zombie the instant it exits, letting the alive
         // check flip within a poll cycle.
         let reaper = std::thread::spawn(move || child.wait().unwrap());
@@ -419,5 +440,33 @@ header junk
             status.signal(),
             Some(nix::sys::signal::Signal::SIGTERM as i32)
         );
+    }
+
+    /// A process that ignores `SIGTERM` is killed once the wait runs out.
+    #[test]
+    fn reap_pids_kills_a_process_that_ignores_sigterm() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Command;
+
+        // The shell creates `ready` once its trap is installed, so `SIGTERM`
+        // can't arrive first. `sleep` replaces the shell and still ignores
+        // `SIGTERM`.
+        let tmp = crate::testing::tempdir().unwrap();
+        let ready = tmp.path().join("ready");
+        let mut child = Command::new("sh")
+            .args(["-c", "trap '' TERM; : > ready; exec sleep 30"])
+            .current_dir(tmp.path())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "the trap was never installed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        reap_pids(&[child.id()]);
+        let status = child.wait().unwrap();
+
+        assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
     }
 }

@@ -382,10 +382,10 @@ pub(crate) fn reject_reap_off_unix(reap: bool) -> anyhow::Result<()> {
 ///      permissions, Windows file locks), removal falls back to
 ///      `git worktree remove` in the detached process.
 /// 4. **Post-remove hooks** run in the background after dispatch.
-/// 5. **Internal sweep** (fire-and-forget, after primary output): entries
-///    left in `.git/wt/trash/` start another detached drain, and orphaned `git fsmonitor--daemon` processes (worktree gone)
-///    are terminated. Runs last so it never delays the user-visible progress
-///    or success message. See [`super::process::run_internal_sweep`].
+/// 5. **Trash sweep** (fire-and-forget, after primary output): entries left in
+///    `.git/wt/trash/` start another detached drain. Runs last so it never
+///    delays the user-visible progress or success message. See
+///    [`super::process::sweep_trash`].
 pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> {
     let json_mode = args.format == SwitchFormat::Json;
     let verify = args.removal.hooks.resolve();
@@ -544,10 +544,7 @@ pub fn handle_remove_command(args: RemoveArgs, yes: bool) -> anyhow::Result<()> 
         return Err(error);
     }
 
-    // Fire-and-forget repo-wide internal cleanup (stale trash +
-    // orphaned fsmonitor daemons) — runs after primary output so
-    // it never delays the user-visible progress/success messages.
-    super::process::run_internal_sweep(&repo);
+    super::process::sweep_trash(&repo);
 
     if !plans.errors.is_empty() {
         return Err(WorktrunkError::already_displayed(plans.errors));

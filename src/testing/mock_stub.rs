@@ -117,8 +117,7 @@ pub fn maybe_run() {
 /// `<WORKTRUNK_TEST_MOCK_CALL_LOG_DIR>/<command>.calls` so a test can assert
 /// *how many times* and *with what arguments* a command was spawned, not just
 /// what it returned. Needed wherever the spawn count is the behavior under
-/// test — e.g. the fsmonitor sweep resolving every daemon in one batched
-/// `lsof` rather than one call per PID.
+/// test.
 ///
 /// Opt-in, and deliberately NOT written next to the JSON config. Tests
 /// routinely place `WORKTRUNK_TEST_MOCK_CONFIG_DIR` inside the repo under test

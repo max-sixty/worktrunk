@@ -80,10 +80,6 @@ viwe = "viwe"
 ba = "ba"  # Part of commit hashes like e28e0ba
 # Hyphenated prefix in prose ("mis-keyed", "mis-scoped")
 mis = "mis"
-# `lsof -F pn` field spec (PID + name) in the fsmonitor sweep; typos maps the
-# lowercase token `pn` to "on", which silently breaks the field request (`on`
-# is offset+name, dropping the `p<pid>` record opener the parser splits on).
-pn = "pn"
 # Intentional typos in tests for "did you mean?" suggestions
 deplyo = "deplyo"
 comit = "comit"

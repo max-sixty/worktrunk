@@ -180,9 +180,12 @@ pub use integration::{BranchDiffSpec, IntegrationTargets, select_comparison_base
 pub use ref_snapshot::RefSnapshot;
 use temp_dir::{OwnedTempDir, TempDirKind};
 pub(super) use working_tree::path_to_logging_context;
-pub(super) use working_tree::registration_worktree_path;
+use working_tree::registration_worktree_path;
 pub use working_tree::{InProgressOperation, SafetyBackup, TempIndex, WorkingTree};
 pub use worktrees::{StaleWorktreeWork, duplicated_branches};
+
+/// Name of the socket `git fsmonitor--daemon` binds in its worktree's git dir.
+pub(super) const FSMONITOR_SOCKET_NAME: &str = "fsmonitor--daemon.ipc";
 
 // ============================================================================
 // Repository Cache
@@ -1818,7 +1821,7 @@ impl Repository {
     pub fn start_fsmonitor_daemon_at(&self, path: &Path) {
         #[cfg(unix)]
         if let Ok(git_dir) = self.worktree_at(path).git_dir()
-            && socket2::SockAddr::unix(git_dir.join(super::fsmonitor::IPC_SOCKET_NAME))
+            && socket2::SockAddr::unix(git_dir.join(FSMONITOR_SOCKET_NAME))
                 .and_then(|address| {
                     crate::shell_exec::stream_socket(socket2::Domain::UNIX)?.connect(&address)
                 })

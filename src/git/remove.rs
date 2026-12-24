@@ -176,7 +176,7 @@ pub fn stop_fsmonitor_daemon(worktree: &WorkingTree) {
     // linked worktree uses — never hand-construct `<path>/.git`). The daemon
     // binds its IPC socket at `<git-dir>/fsmonitor--daemon.ipc`.
     let socket = match worktree.git_dir() {
-        Ok(git_dir) => git_dir.join(super::fsmonitor::IPC_SOCKET_NAME),
+        Ok(git_dir) => git_dir.join(super::repository::FSMONITOR_SOCKET_NAME),
         Err(e) => {
             tracing::debug!(error = %e, "fsmonitor: could not resolve git dir, skipping force-kill: {e}");
             return;
@@ -196,6 +196,10 @@ pub fn stop_fsmonitor_daemon(worktree: &WorkingTree) {
 /// for *this* worktree: a different worktree's daemon binds a different socket,
 /// and once the daemon exits nothing holds the socket so `lsof` returns no
 /// PID — a dead daemon's reused PID is therefore never reported here.
+///
+/// `lsof` also finds nothing when the socket's path is too long to bind (over
+/// 103 bytes on macOS, 107 on Linux), since Git then binds it by its bare name.
+/// A wedged daemon with such a path is left running.
 #[cfg(unix)]
 fn force_kill_fsmonitor_via_socket(socket: &Path) {
     // No socket means `stop` already reaped a healthy daemon (or one never ran).
@@ -221,11 +225,7 @@ fn force_kill_fsmonitor_via_socket(socket: &Path) {
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
         .collect();
-    super::fsmonitor::escalate_terminate(
-        &super::fsmonitor::NixSignaller,
-        &pids,
-        super::fsmonitor::REAP_KILL_DEADLINE,
-    );
+    super::reap::reap_pids(&pids);
 }
 
 /// Non-Unix: the daemon uses a named pipe rather than a Unix-domain socket, so

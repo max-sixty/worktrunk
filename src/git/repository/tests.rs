@@ -650,7 +650,7 @@ fn start_fsmonitor_daemon_skips_fork_when_daemon_answers() {
         .worktree_at(test.root_path())
         .git_dir()
         .unwrap()
-        .join(super::super::fsmonitor::IPC_SOCKET_NAME);
+        .join(super::FSMONITOR_SOCKET_NAME);
     let listener = UnixListener::bind(&socket).unwrap_or_else(|e| {
         panic!(
             "bind {} ({} bytes; sun_path holds 103 on macOS): {e}",
