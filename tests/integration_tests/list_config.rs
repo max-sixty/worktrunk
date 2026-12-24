@@ -1355,18 +1355,14 @@ json-schema = 2
 columns = ["branch", "ci"]
 "#;
 
-/// TODO(list-columns-env): `WORKTRUNK__LIST__COLUMNS` is not wired up yet. The
-/// env overlay can only deliver a scalar, which the `Vec<String>` field rejects,
-/// so the override is dropped — but with a warning naming the var, not silently
-/// (see `ListConfig::columns`). The default columns still render. When env
-/// support lands, this becomes a working selection (Commit drops, Age stays).
+/// `WORKTRUNK__LIST__COLUMNS` takes the same TOML array as the config file.
 #[rstest]
-fn test_list_config_columns_env_override_not_yet_supported(repo: TestRepo) {
+fn test_list_config_columns_env_override(repo: TestRepo) {
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
         let mut cmd = repo.wt_command();
         cmd.env("COLUMNS", "200");
-        cmd.env("WORKTRUNK__LIST__COLUMNS", "branch,age");
+        cmd.env("WORKTRUNK__LIST__COLUMNS", r#"["branch", "age"]"#);
         cmd.arg("list");
         assert_cmd_snapshot!(cmd);
     });

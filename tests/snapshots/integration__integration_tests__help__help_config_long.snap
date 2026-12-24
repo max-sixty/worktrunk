@@ -639,6 +639,11 @@ For nested config sections, use double underscores to separate levels:
  [2mworktree-path[0m             [2mWORKTRUNK_WORKTREE_PATH[0m               
  [2mcommit.generation.command[0m [2mWORKTRUNK_COMMIT__GENERATION__COMMAND[0m 
  [2mcommit.stage[0m              [2mWORKTRUNK_COMMIT__STAGE[0m               
+ [2mlist.columns[0m              [2mWORKTRUNK_LIST__COLUMNS[0m               
+
+Settings that take only a list are written as a TOML array:
+
+[107m [0m [2m[0m[2m[33mWORKTRUNK_LIST__COLUMNS[0m[2m=[0m[2m[32m'["branch", "ci"]'[0m[2m [0m[2m[34mwt[0m[2m list[0m
 
 [32mExample: CI/testing override[0m
 
