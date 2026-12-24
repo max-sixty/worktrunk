@@ -150,8 +150,8 @@ const FSMONITOR_LSOF_TIMEOUT: Duration = Duration::from_secs(2);
 /// path reaches it through [`stage_worktree_removal`], in the foreground before
 /// the directory is staged or pruned, and `wt step relocate` calls it at the new
 /// path after each `git worktree move`. The detached trash drain never touches
-/// the daemon; keeping daemon management in the Rust foreground avoids reimplementing
-/// socket/PID resolution and signal escalation as a shell string.
+/// the daemon; keeping daemon management in the Rust foreground avoids
+/// reimplementing socket/PID resolution and signal escalation as a shell string.
 ///
 /// Best-effort and fail-open: every step is bounded by a timeout and every
 /// error is logged at debug level and swallowed. A failure here must never
