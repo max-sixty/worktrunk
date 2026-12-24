@@ -653,15 +653,17 @@ impl<'a> RelocationExecutor<'a> {
             .map(std::fs::create_dir_all)
             .transpose()
             .with_context(|| format!("Failed to create the parent of {dest_display}"))?;
-        // On Linux the daemon survives the move still watching the old path, so
-        // `git status` misses edits and `wt remove` discards them as clean. Git
-        // starts another at the new path when one is next needed.
-        stop_fsmonitor_daemon(&self.repo.worktree_at(&self.current[idx]));
         let src = self.current[idx].to_string_lossy();
         self.repo
             .worktree_at(self.repo.repo_path()?)
             .run_command(&["worktree", "move", &src, &dest.to_string_lossy()])
             .context("Failed to move worktree")?;
+        // On Linux the daemon survives the move still watching the old path, so
+        // `git status` misses edits and `wt remove` discards them as clean. Its
+        // socket is in the git dir, which stays put, so it answers a stop from
+        // `dest`. Stopping it before the move would let another `git status` at
+        // the old path start a new one. Git starts another when next needed.
+        stop_fsmonitor_daemon(&self.repo.worktree_at(dest));
         Ok(())
     }
 
