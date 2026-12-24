@@ -969,16 +969,17 @@ fn test_relocate_swap(repo: TestRepo) {
     assert_staging_empty(&repo);
 }
 
-/// Every move, the temporary one of a swap included, first stops the fsmonitor
-/// daemon of the worktree it is about to move. On Linux a daemon left running
-/// keeps watching the old path, so `git status` misses later edits and `wt
-/// remove` deletes them as clean.
+/// Every move, the temporary one of a swap included, is followed by a stop of
+/// the moved worktree's fsmonitor daemon at its new path. On Linux a daemon left
+/// running keeps watching the old path, so `git status` misses later edits and
+/// `wt remove` deletes them as clean. A stop before the move would leave time for
+/// another `git status` to start a daemon at the old path.
 ///
-/// A `git` shim on `PATH` logs each stop's worktree and each move's source, so
-/// the test doesn't need a Git with an fsmonitor daemon for this platform.
+/// A `git` shim on `PATH` logs each move's destination and each stop's worktree,
+/// so the test doesn't need a Git with an fsmonitor daemon for this platform.
 #[rstest]
 #[cfg(unix)]
-fn test_relocate_stops_fsmonitor_before_each_move(repo: TestRepo) {
+fn test_relocate_stops_fsmonitor_after_each_move(repo: TestRepo) {
     use std::os::unix::fs::PermissionsExt;
 
     let parent = worktree_parent(&repo);
@@ -1001,7 +1002,7 @@ case "$1 $2" in
     echo "stop $(basename "$(pwd)")" >> {log}
     exit 0 ;;
   'worktree move')
-    echo "move $(basename "$3")" >> {log} ;;
+    echo "move $(basename "$4")" >> {log} ;;
 esac
 exec {real_git} "$@"
 "#,
@@ -1022,12 +1023,12 @@ exec {real_git} "$@"
     );
 
     insta::assert_snapshot!(fs::read_to_string(&log).unwrap(), @"
-    stop repo.alpha
-    move repo.alpha
-    stop repo.beta
-    move repo.beta
-    stop 0-beta
     move 0-beta
+    stop 0-beta
+    move repo.alpha
+    stop repo.alpha
+    move repo.beta
+    stop repo.beta
     ");
 }
 

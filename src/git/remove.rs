@@ -145,12 +145,12 @@ const FSMONITOR_LSOF_TIMEOUT: Duration = Duration::from_secs(2);
 /// `stop` and, on Unix, kills it by PID (SIGTERM, brief wait, SIGKILL) if not.
 ///
 /// This is the single canonical fsmonitor-stop path. It runs **synchronously
-/// while the worktree path still exists** (the socket lives under the
+/// while the worktree exists at `worktree`'s path** (the socket lives under the
 /// per-worktree git dir and is needed to resolve the owning PID). Every removal
 /// path reaches it through [`stage_worktree_removal`], in the foreground before
-/// the directory is staged or pruned, and `wt step relocate` calls it before
-/// each `git worktree move`. The detached trash drain never touches the daemon;
-/// keeping daemon management in the Rust foreground avoids reimplementing
+/// the directory is staged or pruned, and `wt step relocate` calls it at the new
+/// path after each `git worktree move`. The detached trash drain never touches
+/// the daemon; keeping daemon management in the Rust foreground avoids reimplementing
 /// socket/PID resolution and signal escalation as a shell string.
 ///
 /// Best-effort and fail-open: every step is bounded by a timeout and every
