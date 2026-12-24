@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use color_print::cformat;
 use worktrunk::config::UserConfig;
-use worktrunk::git::{ErrorExt, Repository, WorktreeInfo, format_unresolved_conflicts};
+use worktrunk::git::{
+    ErrorExt, Repository, WorktreeInfo, format_unresolved_conflicts, stop_fsmonitor_daemon,
+};
 use worktrunk::path::{canonicalize_with_parents, format_path_for_display, paths_match};
 use worktrunk::styling::{
     eprintln, format_with_gutter, hint_message, info_message, println, progress_message,
@@ -651,6 +653,10 @@ impl<'a> RelocationExecutor<'a> {
             .map(std::fs::create_dir_all)
             .transpose()
             .with_context(|| format!("Failed to create the parent of {dest_display}"))?;
+        // On Linux the daemon survives the move still watching the old path, so
+        // `git status` misses edits and `wt remove` discards them as clean. Git
+        // starts another at the new path when one is next needed.
+        stop_fsmonitor_daemon(&self.repo.worktree_at(&self.current[idx]));
         let src = self.current[idx].to_string_lossy();
         self.repo
             .worktree_at(self.repo.repo_path()?)

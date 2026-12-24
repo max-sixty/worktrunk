@@ -146,9 +146,10 @@ const FSMONITOR_LSOF_TIMEOUT: Duration = Duration::from_secs(2);
 ///
 /// This is the single canonical fsmonitor-stop path. It runs **synchronously
 /// while the worktree path still exists** (the socket lives under the
-/// per-worktree git dir and is needed to resolve the owning PID), so its one
-/// caller is [`stage_worktree_removal`], which every removal path runs in the
-/// foreground before the directory is staged or pruned. The detached trash drain
+/// per-worktree git dir and is needed to resolve the owning PID). Every removal
+/// path reaches it through [`stage_worktree_removal`], in the foreground before
+/// the directory is staged or pruned, and `wt step relocate` calls it before
+/// each `git worktree move`. The detached trash drain
 /// never touches the daemon; keeping daemon management in
 /// the Rust foreground avoids reimplementing socket/PID resolution and signal
 /// escalation as a shell string.
