@@ -25,14 +25,15 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -40,6 +41,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
 ---
@@ -92,7 +94,7 @@ Worktrunk detects the default branch automatically:
 3. [1mRemote query[0m — If not cached, queries [2mgit ls-remote[0m, giving up after 10s
 4. [1mLocal inference[0m — If no remote, or the query was abandoned, infers from local branches
 
-Once detected, the result is cached in [2mworktrunk.default-branch[0m — except a value inferred after the remote query was abandoned, so an outage can't make a guess permanent. A later change to [2morigin/HEAD[0m isn't picked up automatically: [2mwt config state[0m flags the mismatch, [2mset[0m adopts the new branch, and [2mclear[0m re-detects.
+Once detected, the result is cached in [2mworktrunk.default-branch[0m — except a value inferred after the remote query was abandoned, so an outage can't make a guess permanent. A later change to [2morigin/HEAD[0m isn't picked up automatically: [2mwt config state get[0m flags the mismatch, [2mset[0m adopts the new branch, and [2mclear[0m re-detects.
 
 The local inference fallback uses these heuristics in order:
 - If only one local branch exists, uses it

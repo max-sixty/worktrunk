@@ -2228,7 +2228,7 @@ json-schema = 2    # JSON output schema: 2 (envelope, default) or 1 (bare array)
 
 columns = ["branch", "status", "ci", "path"]   # Columns to show, in order — built-ins or custom headers (omit for the default set)
 
-timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables
+timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 or --full disables
 ```
 
 `columns` selects and orders the columns the `wt list` table and the `wt switch`
@@ -2278,6 +2278,10 @@ priority = 9                     # Optional drop order when the terminal narrows
                                  # lower = kept longer (default: 9, the URL band)
 ```
 
+Built-in columns have priorities 1 to 13, in this order: `branch`, `status`,
+`working-diff`, `ahead-behind`, `ci`, `branch-diff`, `path`, `upstream`, `url`,
+`summary`, `commit`, `age`, `message`.
+
 Templates may reference `{{ branch }}`, `{{ worktree_path }}`,
 `{{ worktree_name }}` (empty for branch-only rows), and two per-branch
 namespaces:
@@ -2317,12 +2321,12 @@ stage = "all"      # What to stage before commit: "all", "tracked", or "none"
 
 ### Merge
 
-Most flags are on by default. Set to false to change default behavior.
+Most flags are on by default. Set to false to change default behavior; the positive flag (`--squash`, `--ff`, `--verify`, …) then turns it back on for one merge.
 
 ```toml
 [merge]
 squash = true      # Squash commits into one (--no-squash to preserve history)
-commit = true      # Commit uncommitted changes first (--no-commit to skip)
+commit = true      # Commit uncommitted changes and squash (--no-commit to skip both)
 rebase = true      # Rebase onto target before merge (--no-rebase to skip)
 remove = true      # Remove worktree after merge (--no-remove to keep)
 verify = true      # Run hooks (--no-hooks to skip)
@@ -2724,7 +2728,7 @@ A `--config-set` that names a project entry is both the highest layer and the mo
 $ wt --config-set 'projects."github.com/owner/repo".worktree-path = "/tmp/scratch"' switch --create feature
 ```
 
-Hooks, aliases and `step.copy-ignored.exclude` accumulate rather than replace, so an env-set hook and a project's hook both run.
+Hooks, aliases and `step.copy-ignored.exclude` from a project entry or project config add to the global ones rather than replace them, so an env-set hook and a project's hook both run.
 
 ## Editor schemas
 

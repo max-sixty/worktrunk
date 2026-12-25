@@ -241,7 +241,7 @@ Persistent flag values for [2mwt list[0m. Override on command line as needed.
 [107m [0m 
 [107m [0m [2mcolumns = [[0m[2m[32m"branch"[0m[2m, [0m[2m[32m"status"[0m[2m, [0m[2m[32m"ci"[0m[2m, [0m[2m[32m"path"[0m[2m]   [0m[2m# Columns to show, in order — built-ins or custom headers (omit for the default set)[0m
 [107m [0m 
-[107m [0m [2mtimeout-ms = [0m[2m[33m0[0m[2m     [0m[2m# Wall-clock budget for the entire collect phase; 0 disables[0m
+[107m [0m [2mtimeout-ms = [0m[2m[33m0[0m[2m     [0m[2m# Wall-clock budget for the entire collect phase; 0 or --full disables[0m
 
 [2mcolumns[0m selects and orders the columns the [2mwt list[0m table and the [2mwt switch[0m
 picker render; [2m--format json[0m ignores it. Omit it
@@ -288,6 +288,10 @@ renders each row's cell.
 [107m [0m [2mpriority = [0m[2m[33m9[0m[2m                     [0m[2m# Optional drop order when the terminal narrows;[0m
 [107m [0m [2m                                 [0m[2m# lower = kept longer (default: 9, the URL band)[0m
 
+Built-in columns have priorities 1 to 13, in this order: [2mbranch[0m, [2mstatus[0m,
+[2mworking-diff[0m, [2mahead-behind[0m, [2mci[0m, [2mbranch-diff[0m, [2mpath[0m, [2mupstream[0m, [2murl[0m,
+[2msummary[0m, [2mcommit[0m, [2mage[0m, [2mmessage[0m.
+
 Templates may reference [2m{{ branch }}[0m, [2m{{ worktree_path }}[0m,
 [2m{{ worktree_name }}[0m (empty for branch-only rows), and two per-branch
 namespaces:
@@ -323,11 +327,11 @@ Shared by [2mwt step commit[0m, [2mwt step squash[0m, and [2mwt merge[0m.
 
 [32mMerge[0m
 
-Most flags are on by default. Set to false to change default behavior.
+Most flags are on by default. Set to false to change default behavior; the positive flag ([2m--squash[0m, [2m--ff[0m, [2m--verify[0m, …) then turns it back on for one merge.
 
 [107m [0m [2m[36m[merge][0m
 [107m [0m [2msquash = [0m[2m[33mtrue[0m[2m      [0m[2m# Squash commits into one (--no-squash to preserve history)[0m
-[107m [0m [2mcommit = [0m[2m[33mtrue[0m[2m      [0m[2m# Commit uncommitted changes first (--no-commit to skip)[0m
+[107m [0m [2mcommit = [0m[2m[33mtrue[0m[2m      [0m[2m# Commit uncommitted changes and squash (--no-commit to skip both)[0m
 [107m [0m [2mrebase = [0m[2m[33mtrue[0m[2m      [0m[2m# Rebase onto target before merge (--no-rebase to skip)[0m
 [107m [0m [2mremove = [0m[2m[33mtrue[0m[2m      [0m[2m# Remove worktree after merge (--no-remove to keep)[0m
 [107m [0m [2mverify = [0m[2m[33mtrue[0m[2m      [0m[2m# Run hooks (--no-hooks to skip)[0m
@@ -682,7 +686,7 @@ A [2m--config-set[0m that names a project entry is both the highest layer and 
 
 [107m [0m [2m[0m[2m[34mwt[0m[2m [0m[2m[36m--config-set[0m[2m [0m[2m[32m'projects."github.com/owner/repo".worktree-path = "/tmp/scratch"'[0m[2m switch [0m[2m[36m--create[0m[2m feature[0m
 
-Hooks, aliases and [2mstep.copy-ignored.exclude[0m accumulate rather than replace, so an env-set hook and a project's hook both run.
+Hooks, aliases and [2mstep.copy-ignored.exclude[0m from a project entry or project config add to the global ones rather than replace them, so an env-set hook and a project's hook both run.
 
 [1m[32mEditor schemas[0m
 

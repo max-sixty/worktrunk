@@ -609,6 +609,16 @@ fn test_doc_example_truncated_worktree_path(repo: TestRepo) {
 }
 
 #[rstest]
+fn test_doc_example_hyphenated_var(repo: TestRepo) {
+    // From docs/src/content/docs/config.md, "wt config state vars"
+    repo.run_git(&["config", "worktrunk.state.main.vars.my-key", "hello"]);
+    assert_eq!(
+        expand_on_branch(&repo, "main", "{{ vars['my-key'] }}"),
+        "hello"
+    );
+}
+
+#[rstest]
 fn test_doc_example_vars_tojson(repo: TestRepo) {
     // From docs/src/content/docs/hook.md, "Template variables":
     // seed = "curl -X POST localhost:3000/seed -d {{ vars.config | tojson }}"

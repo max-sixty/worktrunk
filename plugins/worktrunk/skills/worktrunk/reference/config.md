@@ -201,7 +201,7 @@ json-schema = 2    # JSON output schema: 2 (envelope, default) or 1 (bare array)
 
 columns = ["branch", "status", "ci", "path"]   # Columns to show, in order — built-ins or custom headers (omit for the default set)
 
-timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 disables
+timeout-ms = 0     # Wall-clock budget for the entire collect phase; 0 or --full disables
 ```
 
 `columns` selects and orders the columns the `wt list` table and the `wt switch`
@@ -251,6 +251,10 @@ priority = 9                     # Optional drop order when the terminal narrows
                                  # lower = kept longer (default: 9, the URL band)
 ```
 
+Built-in columns have priorities 1 to 13, in this order: `branch`, `status`,
+`working-diff`, `ahead-behind`, `ci`, `branch-diff`, `path`, `upstream`, `url`,
+`summary`, `commit`, `age`, `message`.
+
 Templates may reference `{{ branch }}`, `{{ worktree_path }}`,
 `{{ worktree_name }}` (empty for branch-only rows), and two per-branch
 namespaces:
@@ -290,12 +294,12 @@ stage = "all"      # What to stage before commit: "all", "tracked", or "none"
 
 ### Merge
 
-Most flags are on by default. Set to false to change default behavior.
+Most flags are on by default. Set to false to change default behavior; the positive flag (`--squash`, `--ff`, `--verify`, …) then turns it back on for one merge.
 
 ```toml
 [merge]
 squash = true      # Squash commits into one (--no-squash to preserve history)
-commit = true      # Commit uncommitted changes first (--no-commit to skip)
+commit = true      # Commit uncommitted changes and squash (--no-commit to skip both)
 rebase = true      # Rebase onto target before merge (--no-rebase to skip)
 remove = true      # Remove worktree after merge (--no-remove to keep)
 verify = true      # Run hooks (--no-hooks to skip)
@@ -697,7 +701,7 @@ A `--config-set` that names a project entry is both the highest layer and the mo
 $ wt --config-set 'projects."github.com/owner/repo".worktree-path = "/tmp/scratch"' switch --create feature
 ```
 
-Hooks, aliases and `step.copy-ignored.exclude` accumulate rather than replace, so an env-set hook and a project's hook both run.
+Hooks, aliases and `step.copy-ignored.exclude` from a project entry or project config add to the global ones rather than replace them, so an env-set hook and a project's hook both run.
 
 ## Editor schemas
 
@@ -1083,7 +1087,7 @@ $ wt config approvals list --format=json | jq -r .state
 
 ### How approvals work
 
-Approved commands are saved to `~/.config/worktrunk/approvals.toml`. Re-approval is required when the command template changes or the project moves.
+Approved commands are saved to `~/.config/worktrunk/approvals.toml`. Re-approval is required when the command template or the remote URL (without a remote, the path) changes.
 
 `--yes` approves project commands for the current run without saving approval. `wt config approvals add --yes` saves approvals for future runs.
 
@@ -1309,7 +1313,7 @@ Worktrunk detects the default branch automatically:
 3. **Remote query** — If not cached, queries `git ls-remote`, giving up after 10s
 4. **Local inference** — If no remote, or the query was abandoned, infers from local branches
 
-Once detected, the result is cached in `worktrunk.default-branch` — except a value inferred after the remote query was abandoned, so an outage can't make a guess permanent. A later change to `origin/HEAD` isn't picked up automatically: `wt config state` flags the mismatch, `set` adopts the new branch, and `clear` re-detects.
+Once detected, the result is cached in `worktrunk.default-branch` — except a value inferred after the remote query was abandoned, so an outage can't make a guess permanent. A later change to `origin/HEAD` isn't picked up automatically: `wt config state get` flags the mismatch, `set` adopts the new branch, and `clear` re-detects.
 
 The local inference fallback uses these heuristics in order:
 - If only one local branch exists, uses it
@@ -1370,7 +1374,7 @@ Hook output lives in per-branch subtrees under `.git/wt/logs/{branch}/`:
 | Background hooks | `{branch}/{source}/{hook-type}/{name}.log` |
 | Background removal | `{branch}/internal/remove.log` |
 
-All `post-*` hooks (post-start, post-switch, post-commit, post-merge, post-remove) run in the background and produce log files. Source is `user` or `project`. Branch and hook names are sanitized for filesystem safety. Same operation on same branch overwrites the previous log. Removing a branch clears its subtree; orphans from deleted branches can be swept with `wt config state logs clear`.
+All `post-*` hooks (post-start, post-switch, post-commit, post-merge, post-remove) run in the background and produce log files. Source is `user` or `project`. Branch and hook names are sanitized for filesystem safety. Same operation on same branch overwrites the previous log. Logs outlive their branch until `wt config state logs clear`.
 
 #### Diagnostic files
 
@@ -1400,7 +1404,7 @@ $ wt config state logs
 
 Query the command log:
 ```console
-$ tail -5 .git/wt/logs/commands.jsonl | jq .
+$ tail -5 "$(git rev-parse --git-common-dir)/wt/logs/commands.jsonl" | jq .
 ```
 
 Path to one hook log (e.g. the `post-start` `server` hook for the current branch):
@@ -1530,7 +1534,7 @@ $ wt config state vars set env=production --branch=main
 
 ### Template access
 
-Variables are available in [hook templates](https://worktrunk.dev/hook/#template-variables) as `{{ vars.<key> }}`. Use the `default` filter for keys that may not be set:
+Variables are available in [hook templates](https://worktrunk.dev/hook/#template-variables) as `{{ vars.<key> }}`, or `{{ vars['<key>'] }}` for a key with a hyphen. Use the `default` filter for keys that may not be set:
 
 ```toml
 # .config/wt.toml

@@ -899,7 +899,7 @@ $ wt config approvals list --format=json | jq -r .state
 
 ## How approvals work
 
-Approved commands are saved to `~/.config/worktrunk/approvals.toml`. Re-approval is required when the command template changes or the project moves.
+Approved commands are saved to `~/.config/worktrunk/approvals.toml`. Re-approval is required when the command template or the remote URL (without a remote, the path) changes.
 
 `--yes` approves project commands for the current run without saving approval. `wt config approvals add --yes` saves approvals for future runs.
 
@@ -1160,7 +1160,7 @@ Worktrunk detects the default branch automatically:
 3. **Remote query** — If not cached, queries `git ls-remote`, giving up after 10s
 4. **Local inference** — If no remote, or the query was abandoned, infers from local branches
 
-Once detected, the result is cached in `worktrunk.default-branch` — except a value inferred after the remote query was abandoned, so an outage can't make a guess permanent. A later change to `origin/HEAD` isn't picked up automatically: `wt config state` flags the mismatch, `set` adopts the new branch, and `clear` re-detects.
+Once detected, the result is cached in `worktrunk.default-branch` — except a value inferred after the remote query was abandoned, so an outage can't make a guess permanent. A later change to `origin/HEAD` isn't picked up automatically: `wt config state get` flags the mismatch, `set` adopts the new branch, and `clear` re-detects.
 
 The local inference fallback uses these heuristics in order:
 - If only one local branch exists, uses it
@@ -1226,7 +1226,7 @@ Hook output lives in per-branch subtrees under `.git/wt/logs/{branch}/`:
 | Background hooks | `{branch}/{source}/{hook-type}/{name}.log` |
 | Background removal | `{branch}/internal/remove.log` |
 
-All `post-*` hooks (post-start, post-switch, post-commit, post-merge, post-remove) run in the background and produce log files. Source is `user` or `project`. Branch and hook names are sanitized for filesystem safety. Same operation on same branch overwrites the previous log. Removing a branch clears its subtree; orphans from deleted branches can be swept with `wt config state logs clear`.
+All `post-*` hooks (post-start, post-switch, post-commit, post-merge, post-remove) run in the background and produce log files. Source is `user` or `project`. Branch and hook names are sanitized for filesystem safety. Same operation on same branch overwrites the previous log. Logs outlive their branch until `wt config state logs clear`.
 
 ### Diagnostic files
 
@@ -1256,7 +1256,7 @@ $ wt config state logs
 
 Query the command log:
 ```console
-$ tail -5 .git/wt/logs/commands.jsonl | jq .
+$ tail -5 "$(git rev-parse --git-common-dir)/wt/logs/commands.jsonl" | jq .
 ```
 
 Path to one hook log (e.g. the `post-start` `server` hook for the current branch):
@@ -1400,7 +1400,7 @@ $ wt config state vars set env=production --branch=main
 
 ## Template access
 
-Variables are available in [hook templates](/hook/#template-variables) as `{{ vars.<key> }}`. Use the `default` filter for keys that may not be set:
+Variables are available in [hook templates](/hook/#template-variables) as `{{ vars.<key> }}`, or `{{ vars['<key>'] }}` for a key with a hyphen. Use the `default` filter for keys that may not be set:
 
 ```toml
 # .config/wt.toml
