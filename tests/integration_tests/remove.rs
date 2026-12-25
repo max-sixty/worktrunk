@@ -5100,6 +5100,44 @@ fn test_remove_warns_about_local_submodule_commits(mut repo: TestRepo) {
     assert!(!worktree_path.exists());
 }
 
+/// The `--force` backup holds a submodule only as its checked-out commit, so
+/// removal says when files inside one go without a copy.
+#[rstest]
+#[case::edited("sub.txt", true)]
+#[case::untracked("new.txt", true)]
+#[case::new_pin("", false)]
+fn test_remove_force_names_submodules_the_backup_leaves_out(
+    mut repo: TestRepo,
+    #[case] written: &str,
+    #[case] warns: bool,
+) {
+    let worktree_path = add_worktree_with_submodule(&mut repo, "feature-submod-dirty");
+    let submodule = worktree_path.join("submod");
+    if written.is_empty() {
+        repo.run_git_in(&submodule, &["commit", "--allow-empty", "-m", "new pin"]);
+    } else {
+        std::fs::write(submodule.join(written), "uncommitted").unwrap();
+    }
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--force", "--foreground", "feature-submod-dirty"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Backup created"), "{stderr}");
+    assert_eq!(
+        stderr.contains("Backup leaves out the uncommitted changes inside submodule submod"),
+        warns,
+        "{stderr}"
+    );
+    assert!(!worktree_path.exists());
+}
+
 /// Add a `submod` submodule cloned from a local source repository, then create
 /// a worktree for `branch` with that submodule initialized.
 fn add_worktree_with_submodule(repo: &mut TestRepo, branch: &str) -> PathBuf {

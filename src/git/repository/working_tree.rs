@@ -1234,6 +1234,33 @@ impl<'a> WorkingTree<'a> {
         Ok(output.lines().map(String::from).collect())
     }
 
+    /// Submodules holding modified or untracked files, by path. Nothing recorded
+    /// in this worktree's index can hold those: a submodule is staged as the
+    /// commit it has checked out.
+    pub fn submodules_with_uncommitted_changes(&self) -> anyhow::Result<Vec<String>> {
+        let output = self.run_command(&[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-renames",
+            "--untracked-files=no",
+            "--ignore-submodules=none",
+        ])?;
+        // `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>`, where `<sub>` is `N...`,
+        // or `S<c><m><u>` for a submodule. Without renames, only an unmerged
+        // entry (`u`) differs, with two more fields.
+        Ok(output
+            .split('\0')
+            .filter_map(|entry| {
+                let fields = if entry.starts_with('u') { 11 } else { 9 };
+                let mut fields = entry.splitn(fields, ' ');
+                let submodule = fields.nth(2)?.strip_prefix('S')?;
+                submodule.contains(['M', 'U']).then(|| fields.last())?
+            })
+            .map(String::from)
+            .collect())
+    }
+
     /// Back up the index, as a squash is about to commit it, to `refs/wt-backup/<branch>`.
     ///
     /// Writes the index as a commit whose parent is `HEAD`, so one commit holds
@@ -1272,8 +1299,8 @@ impl<'a> WorkingTree<'a> {
     ///
     /// Like [`Self::create_safety_backup`], but the snapshot is what `git add
     /// -A` would stage — staged, unstaged and untracked files — written through
-    /// a [`TempIndex`] so the real index is untouched. Ignored files are not
-    /// captured. The parent is `HEAD`, or none on an unborn branch, so the
+    /// a [`TempIndex`] so the real index is untouched. Ignored files and changes
+    /// inside submodules are not captured. The parent is `HEAD`, or none on an unborn branch, so the
     /// backup also retains the branch tip after the branch is deleted.
     pub fn create_removal_backup(&self, message: &str) -> anyhow::Result<SafetyBackup> {
         let index = self.temp_index()?;
