@@ -69,6 +69,30 @@ fn snapshot_switch(test_name: &str, repo: &TestRepo, args: &[&str]) {
     });
 }
 
+/// `pre-switch` runs in the worktree root from a subdirectory too, as every
+/// other hook does.
+#[rstest]
+fn test_pre_switch_runs_in_worktree_root(repo: TestRepo) {
+    repo.write_test_config(r#"pre-switch = "echo ran > pre_switch.txt; echo {{ cwd }} > cwd.txt""#);
+    let subdir = repo.root_path().join("sub");
+    fs::create_dir_all(&subdir).unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["switch", "--create", "feature", "--no-cd"])
+        .current_dir(&subdir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(repo.root_path().join("pre_switch.txt").exists());
+    assert_eq!(
+        fs::read_to_string(repo.root_path().join("cwd.txt"))
+            .unwrap()
+            .trim(),
+        worktrunk::path::to_posix_path(&repo.root_path().to_string_lossy())
+    );
+}
+
 #[rstest]
 fn test_user_pre_start_hook_executes(repo: TestRepo) {
     // Write user config with pre-start hook (no project config)
