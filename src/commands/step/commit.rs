@@ -10,6 +10,7 @@ use super::super::commit::{CommitOptions, HookGate, StageMode};
 use super::super::context::CommandEnv;
 use super::super::hooks::HookAnnouncer;
 use super::shared::print_dry_run;
+use crate::llm::TemplateType;
 use crate::output::{CommandFailure, finish_output};
 
 /// Handle `wt step commit` command
@@ -90,7 +91,8 @@ fn preview_commit(
     let wt = env.repo.worktree_at(&env.worktree_path);
 
     let ctx = env.context(yes);
-    let project_append = resolve_template_for_preview(&ctx, &commit_config, dry_run)?;
+    let project_append =
+        resolve_template_for_preview(&ctx, &commit_config, TemplateType::Commit, dry_run)?;
 
     // For --dry-run, stage to a copy of the index so the preview reflects what a real
     // run would send. --show-prompt skips this — it's the cheap "what's already staged"

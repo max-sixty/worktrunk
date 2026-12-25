@@ -782,6 +782,52 @@ command = "tee {prompt_capture_str} > /dev/null && echo 'feat: decline guidance'
     );
 }
 
+/// A template without `project_guidance` never sends the project's append, so
+/// there is nothing to approve. Each command asks about the template it renders.
+#[rstest]
+fn test_commit_template_append_unused_is_not_prompted(mut repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    repo.write_project_config(
+        r#"
+[commit.generation]
+template-append = "Reference the issue ID"
+"#,
+    );
+    repo.commit("Add project commit append");
+    repo.write_test_config(
+        r#"
+[commit.generation]
+command = "cat > /dev/null && echo 'feat: no guidance'"
+template = "Describe {{ git_diff }}"
+"#,
+    );
+    let feature_wt = repo.add_worktree("feature-guidance-unused");
+    let env_vars = test_env_vars_with_shell(&repo);
+
+    for commit in ["one", "two"] {
+        std::fs::write(feature_wt.join(commit), commit).unwrap();
+        let cmd = build_pty_command(
+            wt_bin().to_str().unwrap(),
+            &["step", "commit"],
+            &feature_wt,
+            &env_vars,
+            None,
+        );
+        let (output, exit_code) = exec_cmd_in_pty(cmd, "");
+        assert_eq!(exit_code, 0, "Output:\n{output}");
+        assert!(!output.contains("[y/N"), "Output:\n{output}");
+    }
+
+    // The squash template is still the default, which has a place for it.
+    let (output, exit_code) =
+        exec_wt_in_pty_cwd(&feature_wt, &["step", "squash"], &env_vars, "n\n");
+    assert_eq!(exit_code, 0, "Output:\n{output}");
+    assert!(
+        output.contains("Project commit guidance declined"),
+        "Output:\n{output}"
+    );
+}
+
 /// `wt merge` gates project hooks and the commit append as two independent
 /// approvals: the hook batch first, then the append. Approving both lets the
 /// hook run and the append reach the LLM.

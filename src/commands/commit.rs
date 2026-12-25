@@ -294,7 +294,10 @@ impl CommitOptions<'_> {
         let project_append = match self.guidance {
             PreApprovedGuidance::Resolved(value) => value,
             PreApprovedGuidance::RunOwnGate if effective_config.is_configured() => {
-                super::command_approval::approve_commit_template_append(self.ctx)?
+                super::command_approval::approve_commit_template_append(
+                    self.ctx,
+                    &[crate::llm::TemplateType::Commit],
+                )?
             }
             PreApprovedGuidance::RunOwnGate => None,
         };
