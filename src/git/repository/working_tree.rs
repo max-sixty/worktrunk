@@ -1246,7 +1246,7 @@ impl<'a> WorkingTree<'a> {
     /// create` honors `submodule.<name>.ignore=all` and sees nothing in a staged
     /// gitlink bump. The backup commit is never signed.
     ///
-    /// To recover, `git reflog show refs/wt-backup/<branch>` lists the backups;
+    /// To recover, `git reflog show <ref>` lists the backups;
     /// `git read-tree <sha>` restores that index, `git checkout <sha> -- .` also
     /// restores the files, and `<sha>^` is the branch tip before the squash.
     ///
@@ -1310,16 +1310,27 @@ impl<'a> WorkingTree<'a> {
         // Slashes are valid in ref names, so use the branch as-is —
         // flattening `/` to `-` would collide e.g. `a/b` with `a-b`.
         // --create-reflog creates the reflog without adding to the stash list.
-        let ref_name = format!("refs/wt-backup/{}", branch);
-        self.run_command(&[
-            "update-ref",
-            "--create-reflog",
-            "-m",
-            message,
-            &ref_name,
-            &backup_sha,
-        ])
-        .context("Failed to create backup ref")?;
+        let mut ref_name = format!("refs/wt-backup/{branch}");
+        let record = |ref_name: &str| {
+            self.run_command(&[
+                "update-ref",
+                "--create-reflog",
+                "-m",
+                message,
+                ref_name,
+                &backup_sha,
+            ])
+        };
+        if let Err(error) = record(&ref_name) {
+            #[cfg(unix)]
+            crate::signal_forwarder::check_cancelled()?;
+            // Git can't hold both `feature` and `feature/login`, and an old
+            // backup outlives its branch. A name with no `/` avoids that.
+            ref_name = format!("refs/wt-backup/{}+", branch.replace('/', "+"));
+            if record(&ref_name).is_err() {
+                return Err(error.context("Failed to create backup ref"));
+            }
+        }
 
         Ok(SafetyBackup {
             sha: backup_sha,
@@ -1854,6 +1865,33 @@ mod tests {
             vec!["refs/wt-backup/a-b", "refs/wt-backup/a/b"],
             "expected distinct backup refs for `a/b` and `a-b`, got: {refs}"
         );
+    }
+
+    /// Git can't store `refs/wt-backup/feature` beside
+    /// `refs/wt-backup/feature/login`, and an old backup outlives its branch.
+    #[rstest::rstest]
+    #[case("feature", "feature/login", "feature+login+")]
+    #[case("feature/login", "feature", "feature+")]
+    #[case("a", "a/{b}/c", "a+{b}+c+")]
+    fn create_safety_backup_beside_a_conflicting_backup(
+        #[case] old: &str,
+        #[case] new: &str,
+        #[case] fallback: &str,
+    ) {
+        let test = TestRepo::with_initial_commit();
+        let repo = Repository::at(test.root_path()).unwrap();
+        let wt = repo.worktree_at(test.root_path());
+        for (branch, ref_name) in [(old, old), (new, fallback)] {
+            test.run_git(&["switch", "-c", branch]);
+            let backup = wt.create_safety_backup(branch).unwrap();
+            assert_eq!(backup.ref_name, format!("refs/wt-backup/{ref_name}"));
+            assert_eq!(
+                test.git_output(&["rev-parse", &backup.ref_name]),
+                backup.sha
+            );
+            test.run_git(&["switch", "main"]);
+            test.run_git(&["branch", "-D", branch]);
+        }
     }
 
     #[test]
