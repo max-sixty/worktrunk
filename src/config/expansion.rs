@@ -12,6 +12,7 @@
 //!
 //! See `wt hook --help` for available filters and functions.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -24,7 +25,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::template_analysis::TemplateVars;
+use super::template_analysis::{TemplateVars, literal_reads};
 use crate::git::{Diagnostic, HookType, Repository};
 use crate::path::to_posix_path;
 use crate::shell_exec::{ShellEscapeMode, shell_escape_for, shell_join};
@@ -537,38 +538,17 @@ impl Object for ShellArgs {
     }
 }
 
-/// Stands in for the `vars` map in a preview, rendering each reference back as
-/// the `{{ vars.<path> }}` that produced it.
-///
-/// A preview shows what a command *will* run, and `vars.*` values are read from
-/// git config when the step runs — after any earlier step in the pipeline has
-/// written them. Resolving one at preview time would show a value the run may
-/// not use, so the reference stands for itself while everything around it
-/// expands normally.
-///
-/// Each key access returns another `LiteralVars` carrying the path so far, so
-/// nested access (`{{ vars.config.port }}`) round-trips too. The formatter
-/// installed by `expand_template` writes it through unescaped, as it does
-/// `ShellArgs`.
-#[derive(Debug)]
-struct LiteralVars(String);
-
-impl Object for LiteralVars {
-    fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
-        Some(Value::from_object(LiteralVars(format!("{}.{key}", self.0))))
-    }
-
-    fn render(self: &Arc<Self>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{{{{ {} }}}}", self.0)
-    }
-}
-
 /// How template expansion resolves `{{ vars.<key> }}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VarsMode {
     /// Read values from git config — what a command runs with.
     Resolve,
-    /// Render each reference back as `{{ vars.<key> }}`, for a preview.
+    /// Leave each part that reads `vars` as written, for a preview.
+    ///
+    /// A preview shows what a command *will* run, and `vars.*` values are read
+    /// when the step runs, after any earlier step in the pipeline has written
+    /// them. A value resolved at preview time could differ from that one, and
+    /// so could anything computed from it, or a branch chosen by it.
     Literal,
 }
 
@@ -1258,7 +1238,7 @@ pub fn template_renders(
 
 /// [`expand_template`], with control over how `{{ vars.<key> }}` resolves.
 ///
-/// Previews pass [`VarsMode::Literal`] so a `vars.*` reference renders back as
+/// Previews pass [`VarsMode::Literal`] so an expression reading `vars` renders back as
 /// itself while every other variable expands; execution passes
 /// [`VarsMode::Resolve`].
 pub fn expand_template_with(
@@ -1365,11 +1345,7 @@ fn render_template(
             // output avoids re-escaping the whole joined string as one
             // opaque token. Iteration and indexing yield plain string
             // values that still flow through the generic escape branch.
-            // `LiteralVars` renders the `{{ vars.<key> }}` reference itself,
-            // which must reach the preview unquoted.
-            if value.downcast_object_ref::<ShellArgs>().is_some()
-                || value.downcast_object_ref::<LiteralVars>().is_some()
-            {
+            if value.downcast_object_ref::<ShellArgs>().is_some() {
                 write!(out, "{value}")?;
                 return Ok(());
             }
@@ -1379,9 +1355,19 @@ fn render_template(
         });
     }
 
+    let source = match vars_mode {
+        VarsMode::Literal if template_references_var(template, "vars") => {
+            match literal_reads(template, "vars") {
+                Some(literal) => Cow::Owned(literal),
+                None => return Ok(template.to_string()),
+            }
+        }
+        VarsMode::Literal | VarsMode::Resolve => Cow::Borrowed(template),
+    };
+
     // Parse errors are always SyntaxError, never UndefinedError — no need for available_vars
     let tmpl = env
-        .template_from_named_str(name, template)
+        .template_from_named_str(name, &source)
         .map_err(|e| build_template_error(&e, template, name, Vec::new()))?;
 
     // Inject vars data as a nested object: {{ vars.env }}, {{ vars["env"] }},
@@ -1390,31 +1376,17 @@ fn render_template(
     // Only look up vars data if the parsed template references the top-level
     // `vars` object (avoids a git process spawn per expansion while supporting
     // every MiniJinja access form without false positives from literal text).
-    // A preview injects `LiteralVars` instead, which needs no branch and no
-    // git config read.
     if tmpl.undeclared_variables(false).contains("vars") {
-        match vars_mode {
-            VarsMode::Literal => {
-                context.insert(
-                    "vars".to_string(),
-                    Value::from_object(LiteralVars("vars".to_string())),
-                );
-            }
-            VarsMode::Resolve => {
-                // A detached worktree leaves `branch` unset, and per-branch
-                // vars are keyed by branch — so there are none. Insert the
-                // empty map rather than nothing, so `{{ vars.key |
-                // default(…) }}` still renders under SemiStrict instead of
-                // erroring on an undefined `vars` (same reason
-                // `list::custom_columns` injects an empty map for a
-                // branchless row).
-                let entries = vars
-                    .get("branch")
-                    .map(|branch| repo.vars_entries(branch))
-                    .unwrap_or_default();
-                context.insert("vars".to_string(), vars_map_to_value(&entries));
-            }
-        }
+        // A detached worktree leaves `branch` unset, and per-branch vars are
+        // keyed by branch — so there are none. Insert the empty map rather
+        // than nothing, so `{{ vars.key | default(…) }}` still renders under
+        // SemiStrict instead of erroring on an undefined `vars` (same reason
+        // `list::custom_columns` injects an empty map for a branchless row).
+        let entries = vars
+            .get("branch")
+            .map(|branch| repo.vars_entries(branch))
+            .unwrap_or_default();
+        context.insert("vars".to_string(), vars_map_to_value(&entries));
     }
 
     tmpl.render(Value::from_object(context)).map_err(|e| {
@@ -1422,7 +1394,7 @@ fn render_template(
         keys.sort();
         if e.kind() == ErrorKind::UndefinedError
             && let Some(range) = e.range()
-            && let Some(analysis) = TemplateVars::of(template)
+            && let Some(analysis) = TemplateVars::of(&source)
             && let Some(var) = analysis.output_at(range)
             && !vars.contains_key(var)
             && var != "vars"

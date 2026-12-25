@@ -474,7 +474,7 @@ fn resolve_command_str(
 /// Render a template for dry-run / preview display.
 ///
 /// Everything renders against `context` as it would at execution time, except
-/// `{{ vars.<key> }}`, which renders back as itself: those values are read from
+/// what reads `vars`, which stays as written: those values are read from
 /// git config when the step runs, possibly written by an earlier step, so a
 /// value resolved now could differ from the one the run uses. Expansion is
 /// side-effect-free, so previewing never perturbs the real run.
