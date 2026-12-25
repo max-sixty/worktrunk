@@ -5882,6 +5882,33 @@ fn test_merge_json(repo: TestRepo) {
     "#);
 }
 
+/// Uncommitted changes on a branch with no commits are committed, with nothing
+/// to squash. The JSON says so, as the progress line does, whether or not
+/// squashing is enabled.
+#[rstest]
+#[case::squash(&[])]
+#[case::no_squash(&["--no-squash"])]
+fn test_merge_json_reports_commit_without_squash(mut repo: TestRepo, #[case] args: &[&str]) {
+    let feature_wt = repo.add_worktree("feature");
+    fs::write(feature_wt.join("new.txt"), "new").unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["merge", "--format=json", "--no-hooks"])
+        .args(args)
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Committed changes"), "{stderr}");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["committed"], true, "{json}");
+    assert_eq!(json["squashed"], false, "{json}");
+}
+
 /// Regression: post-merge integration check uses the LOCAL target ref, not the
 /// upstream. When local `main` and `origin/main` have diverged, the merge just
 /// performed lands in local `main` only — checking against `origin/main` would
