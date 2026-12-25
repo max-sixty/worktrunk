@@ -353,7 +353,9 @@ pub fn validate_candidates(
                     // Stage all changes. `stage` refuses an unmerged index first —
                     // `git add -A` over an unresolved conflict would otherwise
                     // commit the `<<<<<<<` markers.
+                    let before = worktree.temp_index()?;
                     worktree.stage(StageMode::All)?;
+                    let staged = worktree.staged_for_commit(Some(before))?;
                     // Commit using shared pipeline
                     let project_id = repo.project_identifier().ok();
                     let commit_config = config.commit_generation(project_id.as_ref());
@@ -363,6 +365,7 @@ pub fn validate_candidates(
                             false, // show_progress - already showing "Committing changes in..."
                             false, // show_no_squash_note
                             StageMode::All, // resolved staging mode applied above
+                            staged,
                         );
                     let (outcome, error) = match committed {
                         Ok(outcome) => (Some(outcome), None),

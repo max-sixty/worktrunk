@@ -1133,6 +1133,9 @@ impl<'a> WorkingTree<'a> {
             let mut temp_file =
                 std::fs::File::create_new(&temp).context("Failed to create temporary index")?;
             std::io::copy(real_index_file, &mut temp_file).context("Failed to copy index file")?;
+            // Git compares the index's own time with a file's to tell whether
+            // the recorded stat data can be trusted.
+            temp_file.set_modified(real_index_file.metadata()?.modified()?)?;
         }
         // No real index means an empty index; let Git create it when needed.
 
@@ -1144,6 +1147,24 @@ impl<'a> WorkingTree<'a> {
             object_store_environment: self.repo.object_store_environment().map(
                 |(directory, alternates)| (directory.to_path_buf(), alternates.to_os_string()),
             ),
+        })
+    }
+
+    /// Guard the index `wt` has just staged a commit into. `before` is
+    /// [`Self::temp_index`] from before the staging, or `None` when `wt` staged
+    /// nothing itself.
+    pub fn staged_for_commit(
+        &self,
+        before: Option<TempIndex>,
+    ) -> anyhow::Result<StagedForCommit<'_>> {
+        let tree = match before {
+            Some(_) => self.write_index_tree()?,
+            None => String::new(),
+        };
+        Ok(StagedForCommit {
+            worktree: self,
+            before,
+            tree,
         })
     }
 
@@ -1325,6 +1346,68 @@ impl<'a> WorkingTree<'a> {
             sha: backup_sha,
             ref_name,
         })
+    }
+}
+
+/// Puts the index back as it was before `wt` staged a commit, unless
+/// [`Self::keep`] says nothing failed.
+///
+/// `git commit --all` does the same: a commit that fails leaves alone what the
+/// user had staged and what they hadn't.
+///
+/// Created once the `pre-commit` hooks have passed, so a failed hook leaves the
+/// changes staged for the user to look at (#4520), and what a hook staged goes
+/// with what `wt` did. A signal that ends `wt` skips the restore.
+#[must_use]
+pub struct StagedForCommit<'a> {
+    worktree: &'a WorkingTree<'a>,
+    before: Option<TempIndex>,
+    /// What the index held once staged.
+    tree: String,
+}
+
+impl StagedForCommit<'_> {
+    /// Keep the index as it is: the commit exists, or there was none to make.
+    pub fn keep(mut self) {
+        self.before = None;
+    }
+
+    /// Replace the index under Git's own lock. An index that no longer holds
+    /// what `wt` staged has changes from someone else, and stays.
+    fn restore(&self, before: &TempIndex) -> anyhow::Result<()> {
+        let index = self.worktree.git_dir()?.join("index");
+        let lock = index.with_file_name("index.lock");
+        let mut lock_file = std::fs::File::create_new(&lock).context("Failed to lock the index")?;
+        let replaced = (|| {
+            if self.worktree.write_index_tree()? != self.tree {
+                bail!("the index has changed since");
+            }
+            if !before.path().exists() {
+                return std::fs::remove_file(&index).context("Failed to remove the index");
+            }
+            // Staging can expire the shared file a split index refers to.
+            before.run_command(["ls-files", "--unmerged"])?;
+            let mut saved = std::fs::File::open(before.path())?;
+            std::io::copy(&mut saved, &mut lock_file)?;
+            lock_file.set_modified(saved.metadata()?.modified()?)?;
+            lock_file.set_permissions(std::fs::metadata(&index)?.permissions())?;
+            std::fs::rename(&lock, &index).context("Failed to replace the index")
+        })();
+        // After the rename, a lock at that path is another process's.
+        if replaced.is_err() || !before.path().exists() {
+            let _ = std::fs::remove_file(&lock);
+        }
+        replaced
+    }
+}
+
+impl Drop for StagedForCommit<'_> {
+    fn drop(&mut self) {
+        if let Some(before) = self.before.take()
+            && let Err(error) = self.restore(&before)
+        {
+            tracing::debug!("Left the index as staged: {error:#}");
+        }
     }
 }
 

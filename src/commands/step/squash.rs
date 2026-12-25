@@ -168,10 +168,15 @@ pub fn handle_squash_in(
 
     // Stage on both sides of the pre-commit hooks (user first, then project);
     // `auto_stage` says why.
+    let before = (stage_mode != StageMode::None)
+        .then(|| wt.temp_index())
+        .transpose()?;
     auto_stage(&wt, stage_mode)?;
     if hooks.run() && execute_hook(&ctx, HookType::PreCommit, &template_vars.as_extra_vars())? {
         auto_stage(&wt, stage_mode)?;
     }
+    // Puts the index back if the squash fails.
+    let staged = wt.staged_for_commit(before)?;
 
     // Resolve HEAD once, so the span, the message's commit list, and the
     // compare-and-swap that finally moves the branch all describe one tip.
@@ -191,6 +196,7 @@ pub fn handle_squash_in(
     // Handle different scenarios
     if commit_count == 0 && !has_staged {
         // No commits and no staged changes - nothing to squash
+        staged.keep();
         return Ok(SquashResult::NoCommitsAhead {
             target: span_target,
         });
@@ -198,6 +204,7 @@ pub fn handle_squash_in(
 
     if commit_count == 1 && !has_staged {
         // Single commit, no staged changes - already squashed
+        staged.keep();
         return Ok(SquashResult::AlreadySingleCommit);
     }
 
@@ -212,7 +219,7 @@ pub fn handle_squash_in(
             message,
             stage_mode,
         } = generator
-            .commit_staged_changes(&wt, true, true, stage_mode)
+            .commit_staged_changes(&wt, true, true, stage_mode, staged)
             .map_err(|failure| {
                 failure.map_result(|outcome| SquashResult::Squashed {
                     sha: outcome.sha,
@@ -346,6 +353,7 @@ pub fn handle_squash_in(
         // branch moves to the merge base, where `wt merge` finds nothing left
         // to integrate.
         move_branch(&merge_base, "wt squash: no net changes")?;
+        staged.keep();
         eprintln!(
             "{}",
             info_message(format!(
@@ -388,6 +396,7 @@ pub fn handle_squash_in(
     if let Err(err) = move_branch(&commit_sha, &format!("wt squash: {subject}")) {
         return Err(reattach_after_failure(&wt, &branch_ref, err).into());
     }
+    staged.keep();
     let result = SquashResult::Squashed {
         sha: commit_sha.clone(),
         message: commit_message,

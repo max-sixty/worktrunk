@@ -2,7 +2,7 @@ use anyhow::Context;
 use color_print::cformat;
 use worktrunk::HookType;
 use worktrunk::config::CommitGenerationConfig;
-use worktrunk::git::ErrorCategory;
+use worktrunk::git::{ErrorCategory, StagedForCommit};
 use worktrunk::styling::{
     eprintln, format_with_gutter, hint_message, info_message, progress_message, success_message,
 };
@@ -153,12 +153,15 @@ impl<'a> CommitGenerator<'a> {
     /// When `show_progress` is true, displays a progress message with diff stats
     /// before committing. Set to false for bulk operations where each worktree
     /// is handled individually (e.g., `step relocate --commit`).
+    ///
+    /// `staged` puts the index back if the commit doesn't happen.
     pub fn commit_staged_changes(
         &self,
         wt: &worktrunk::git::WorkingTree<'_>,
         show_progress: bool,
         show_no_squash_note: bool,
         stage_mode: StageMode,
+        staged: StagedForCommit<'_>,
     ) -> crate::output::CommandResult<CommitOutcome> {
         // Fail early if nothing is staged (avoids confusing LLM prompt with empty diff)
         if !wt.has_staged_changes()? {
@@ -214,6 +217,7 @@ impl<'a> CommitGenerator<'a> {
 
         wt.run_command(&["commit", "-m", &commit_message])
             .context("Failed to commit")?;
+        staged.keep();
 
         let commit_sha = wt.run_command(&["rev-parse", "HEAD"])?.trim().to_string();
         let outcome = CommitOutcome {
@@ -276,6 +280,9 @@ impl CommitOptions<'_> {
         // Stage on both sides of the pre-commit hooks (user first, then
         // project); `auto_stage` says why. Each stage re-checks for unmerged
         // paths, since a hook is free to leave them behind.
+        let before = (self.stage_mode != StageMode::None)
+            .then(|| wt.temp_index())
+            .transpose()?;
         auto_stage(&wt, self.stage_mode)?;
         if self.hooks.run()
             && execute_hook(
@@ -286,6 +293,8 @@ impl CommitOptions<'_> {
         {
             auto_stage(&wt, self.stage_mode)?;
         }
+
+        let staged = wt.staged_for_commit(before)?;
 
         let effective_config = self.ctx.commit_generation();
         // Skip the approval gate when the LLM isn't configured — the fallback
@@ -304,6 +313,7 @@ impl CommitOptions<'_> {
                 true, // show_progress
                 self.show_no_squash_note,
                 self.stage_mode,
+                staged,
             )?;
 
         // Register post-commit hooks onto the caller's announcer (respects --no-hooks).
