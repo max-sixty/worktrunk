@@ -140,6 +140,53 @@ fn test_relocate_locked_worktree(repo: TestRepo) {
     );
 }
 
+/// Git refuses to move a worktree with a populated submodule. Trying anyway
+/// left the other half of a swap in staging, and stopped every later move.
+#[rstest]
+fn test_relocate_skips_worktree_with_submodule(
+    repo: TestRepo,
+    #[values(false, true)] keeps_own_git_dir: bool,
+) {
+    let parent = worktree_parent(&repo);
+    let source = parent.join("sub-source");
+    fs::create_dir(&source).unwrap();
+    repo.run_git_in(&source, &["init", "-b", "main"]);
+    repo.run_git_in(&source, &["commit", "--allow-empty", "-m", "sub init"]);
+    let allow_file = "protocol.file.allow=always";
+    let source = source.to_str().unwrap();
+    repo.run_git(&["-c", allow_file, "submodule", "add", source, "submod"]);
+    repo.run_git(&["commit", "-m", "add submodule"]);
+
+    // `alpha` and `beta` stand at each other's path; only `alpha` has its
+    // submodule checked out.
+    let alpha = parent.join("repo.beta");
+    let beta = parent.join("repo.alpha");
+    let gamma = parent.join("wrong-location");
+    for (branch, path) in [("alpha", &alpha), ("beta", &beta), ("gamma", &gamma)] {
+        repo.run_git(&["worktree", "add", "-b", branch, path.to_str().unwrap()]);
+    }
+    if keeps_own_git_dir {
+        repo.run_git_in(&alpha, &["clone", source, "submod"]);
+    } else {
+        repo.run_git_in(&alpha, &["-c", allow_file, "submodule", "update", "--init"]);
+    }
+
+    assert_cmd_snapshot!(
+        "relocate_skips_worktree_with_submodule",
+        make_snapshot_cmd(&repo, "step", &["relocate"], None)
+    );
+
+    assert_eq!(
+        repo.git_output(&["-C", alpha.to_str().unwrap(), "branch", "--show-current"]),
+        "alpha"
+    );
+    assert_eq!(
+        repo.git_output(&["-C", beta.to_str().unwrap(), "branch", "--show-current"]),
+        "beta"
+    );
+    assert!(parent.join("repo.gamma").exists());
+}
+
 /// Test mixed success and skip (covers "Relocated X, skipped Y" output)
 #[rstest]
 fn test_relocate_mixed_success_and_skip(repo: TestRepo) {

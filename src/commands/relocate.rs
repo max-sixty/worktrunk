@@ -21,7 +21,8 @@ use anyhow::{Context, bail};
 use color_print::cformat;
 use worktrunk::config::UserConfig;
 use worktrunk::git::{
-    ErrorExt, Repository, WorktreeInfo, format_unresolved_conflicts, stop_fsmonitor_daemon,
+    ErrorExt, Repository, WorkingTree, WorktreeInfo, format_unresolved_conflicts,
+    stop_fsmonitor_daemon,
 };
 use worktrunk::path::{canonicalize_with_parents, format_path_for_display, paths_match};
 use worktrunk::styling::{
@@ -267,6 +268,22 @@ pub struct RelocationCommit {
     pub outcome: CommitOutcome,
 }
 
+/// Whether `git worktree move` refuses `worktree` for its submodules, by git's
+/// own two tests: a directory for their repositories, which `git submodule
+/// deinit` leaves behind, or a populated one that keeps its repository inside.
+fn has_submodules(worktree: &WorkingTree<'_>) -> anyhow::Result<bool> {
+    if worktree.git_dir()?.join("modules").is_dir() {
+        return Ok(true);
+    }
+    let root = worktree.root()?;
+    let index = worktree.run_command(&["ls-files", "--stage", "-z"])?;
+    Ok(index
+        .split('\0')
+        .filter(|entry| entry.starts_with("160000 "))
+        .filter_map(|entry| entry.split_once('\t'))
+        .any(|(_, path)| root.join(path).join(".git").exists()))
+}
+
 /// Check each candidate for locked/dirty state and optionally auto-commit.
 ///
 /// Returns validated candidates ready for relocation. `project_append` is
@@ -311,6 +328,25 @@ pub fn validate_candidates(
 
             let is_main = paths_match(&candidate.wt.path, repo_path);
 
+            // `git worktree move` refuses a worktree with a populated
+            // submodule. Finding out at the move would stop the run, with the
+            // other half of a swap already parked in staging. The main worktree
+            // isn't moved that way.
+            let worktree = repo.worktree_at(&candidate.wt.path);
+            if !is_main && has_submodules(&worktree)? {
+                eprintln!(
+                    "{}",
+                    warning_message(cformat!(
+                        "Skipping <bold>{branch}</> (git can't move a worktree with submodules)"
+                    ))
+                );
+                skipped.push(SkippedEntry {
+                    branch: branch.to_string(),
+                    reason: "submodules",
+                });
+                continue;
+            }
+
             // Check dirty.
             //
             // `git worktree move` carries modified-tracked and untracked files
@@ -320,7 +356,6 @@ pub fn validate_candidates(
             // `git switch <default-branch>` which refuses to switch over
             // uncommitted changes — so we still skip dirty main worktrees unless
             // `--commit` was passed.
-            let worktree = repo.worktree_at(&candidate.wt.path);
             if worktree.is_dirty()? && (auto_commit || is_main) {
                 if auto_commit {
                     // An unresolved conflict can't be committed by anyone until

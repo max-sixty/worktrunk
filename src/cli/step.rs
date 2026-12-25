@@ -761,6 +761,7 @@ refuses), unless `--commit` is passed.
 
 - **Dirty main worktree** (without `--commit`) — use `--commit` to auto-commit first
 - **Locked** — unlock with `git worktree unlock`
+- **Submodules checked out**, even if since deinitialized — `git worktree move` refuses them
 - **Target blocked** (without `--clobber`) — use `--clobber` to backup blocker
 - **Target is a worktree outside this relocation** — relocate or remove that worktree first
 - **Target contains a worktree** (even with `--clobber`) — relocate or remove that worktree first
