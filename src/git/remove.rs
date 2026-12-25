@@ -1335,11 +1335,18 @@ mod tests {
     #[case::detached("detached")]
     #[case::on_another_branch("other branch")]
     #[case::locked_and_absent("absent")]
+    #[case::in_the_main_worktree("main worktree")]
     fn safe_delete_retains_branch_being_bisected(#[case] state: &str) {
         let test = TestRepo::with_initial_commit();
-        let checkout = test.home_path().join("repo.feature-bisect");
-        let path = checkout.to_str().unwrap();
-        test.run_git(&["worktree", "add", "-b", "feature", path]);
+        let checkout = if state == "main worktree" {
+            test.run_git(&["checkout", "-b", "feature"]);
+            test.root_path().to_path_buf()
+        } else {
+            let checkout = test.home_path().join("repo.feature-bisect");
+            let path = checkout.to_str().unwrap();
+            test.run_git(&["worktree", "add", "-b", "feature", path]);
+            checkout
+        };
         test.run_git_in(&checkout, &["bisect", "start"]);
         if state == "other branch" {
             test.run_git_in(&checkout, &["checkout", "-b", "other"]);
@@ -1348,7 +1355,7 @@ mod tests {
         }
         let away = test.home_path().join("away");
         if state == "absent" {
-            test.run_git(&["worktree", "lock", path]);
+            test.run_git(&["worktree", "lock", checkout.to_str().unwrap()]);
             std::fs::rename(&checkout, &away).unwrap();
         }
         let repo = Repository::at(test.root_path()).unwrap();
@@ -1357,7 +1364,7 @@ mod tests {
 
         assert!(matches!(
             result.outcome,
-            BranchDeletionOutcome::RetainedCheckedOut { .. }
+            BranchDeletionOutcome::RetainedCheckedOut { path } if path.ends_with(checkout.file_name().unwrap())
         ));
         if state == "absent" {
             std::fs::rename(&away, &checkout).unwrap();
