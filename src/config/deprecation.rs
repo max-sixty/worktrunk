@@ -1229,6 +1229,7 @@ fn decor_prefix_is_blank(decor: &toml_edit::Decor) -> bool {
 /// When the new key is already present it takes precedence: the deprecated
 /// key is removed without inverting it into a value. A non-bool old value is
 /// left in place for the unknown-field warning rather than silently dropped.
+/// The comments above and beside the old key move to the new one.
 ///
 /// Returns true if a migration was performed.
 fn migrate_negated_bool(table: &mut toml_edit::Table, old_key: &str, new_key: &str) -> bool {
@@ -1239,11 +1240,23 @@ fn migrate_negated_bool(table: &mut toml_edit::Table, old_key: &str, new_key: &s
     else {
         return false;
     };
-    table.remove(old_key);
-    if !table.contains_key(new_key) {
-        table.insert(new_key, toml_edit::value(!old_val));
+    if let Some((key, mut item)) = table.remove_entry(old_key)
+        && !table.contains_key(new_key)
+    {
+        if let Some(value) = item.as_value_mut() {
+            replace_value(value, !old_val);
+        }
+        let renamed = toml_edit::Key::new(new_key).with_leaf_decor(key.leaf_decor().clone());
+        table.insert_formatted(&renamed, item);
     }
     true
+}
+
+/// Replace `value`, keeping the whitespace and comment beside it.
+fn replace_value(value: &mut toml_edit::Value, new: impl Into<toml_edit::Value>) {
+    let decor = value.decor().clone();
+    *value = new.into();
+    *value.decor_mut() = decor;
 }
 
 /// The inline-table counterpart of [`migrate_negated_bool`], for a section
@@ -1258,9 +1271,12 @@ fn migrate_negated_bool_inline(
     let Some(old_val) = table.get(old_key).and_then(|v| v.as_bool()) else {
         return false;
     };
-    table.remove(old_key);
-    if !table.contains_key(new_key) {
-        table.insert(new_key, toml_edit::Value::from(!old_val));
+    if let Some((key, mut value)) = table.remove_entry(old_key)
+        && !table.contains_key(new_key)
+    {
+        replace_value(&mut value, !old_val);
+        let renamed = toml_edit::Key::new(new_key).with_leaf_decor(key.leaf_decor().clone());
+        table.insert_formatted(&renamed, value);
     }
     true
 }
@@ -1481,9 +1497,53 @@ fn merge_args_into_command(table: &mut toml_edit::Table) {
         } else {
             format!("{cmd} {joined}")
         };
-        *command = toml_edit::Value::from(merged);
+        replace_value(command, merged);
     }
-    table.remove("args");
+    let Some((args_key, args)) = table.remove_entry("args") else {
+        return;
+    };
+    // The comments on `args` are about what is now part of `command`.
+    let above = |decor: &toml_edit::Decor| {
+        let prefix = decor.prefix().and_then(|raw| raw.as_str());
+        prefix
+            .unwrap_or_default()
+            .trim_start_matches('\n')
+            .to_string()
+    };
+    let beside = |value: &toml_edit::Value| {
+        let suffix = value.decor().suffix().and_then(|raw| raw.as_str());
+        suffix.unwrap_or_default().trim().to_string()
+    };
+    let mut moved = above(args_key.leaf_decor());
+    let args_beside = args.as_value().map(beside).unwrap_or_default();
+    if let Some(command) = table.get_mut("command").and_then(|c| c.as_value_mut())
+        && !args_beside.is_empty()
+    {
+        if beside(command).is_empty() {
+            command.decor_mut().set_suffix(format!(" {args_beside}"));
+        } else {
+            moved.push_str(&format!("{args_beside}\n"));
+        }
+    }
+    if !moved.trim().is_empty()
+        && let Some(mut key) = table.key_mut("command")
+    {
+        let decor = key.leaf_decor_mut();
+        let own = decor
+            .prefix()
+            .and_then(|raw| raw.as_str())
+            .unwrap_or_default();
+        // The last line of the prefix is the key's own indentation.
+        let split = own.rfind('\n').map_or(0, |newline| newline + 1);
+        let (lines, indent) = own.split_at(split);
+        let moved: String = moved
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| format!("{indent}{}\n", line.trim_start()))
+            .collect();
+        let prefix = format!("{lines}{moved}{indent}");
+        decor.set_prefix(prefix);
+    }
 }
 
 /// Information about deprecated config patterns that were found.
@@ -3626,6 +3686,63 @@ no-ff = true
             result.contains("ff = false"),
             "merge.no-ff should have migrated to merge.ff = false; got:\n{result}"
         );
+    }
+
+    /// `wt config update` writes this result over the user's file, so the
+    /// comments on a line whose key is inverted, or whose value absorbs `args`,
+    /// belong to the line that replaces it.
+    #[test]
+    fn test_rewritten_values_keep_their_comments() {
+        let content = r#"[merge]
+# audit needs the branch history
+no-ff = true  # always a merge commit
+
+[switch]
+# the prompt breaks on cd
+no-cd = true # tmux
+
+[commit-generation]
+# work account
+command = "llm" # see the wiki
+# cheap enough
+args = ["-m", "haiku"] # not sonnet
+"#;
+        insta::assert_snapshot!(migrate_content(content), @r#"
+        [merge]
+        # audit needs the branch history
+        ff = false  # always a merge commit
+
+        [switch]
+        # the prompt breaks on cd
+        cd = false # tmux
+
+        [commit.generation]
+        # work account
+        # cheap enough
+        # not sonnet
+        command = "llm -m haiku" # see the wiki
+        "#);
+
+        let content = r#"merge = {
+  # audit needs the branch history
+  no-ff = true
+}
+
+[commit-generation]
+  command = "llm"
+  # cheap enough
+  args = ["-m", "haiku"] # not sonnet
+"#;
+        insta::assert_snapshot!(migrate_content(content), @r#"
+        merge = {
+          # audit needs the branch history
+          ff = false
+        }
+
+        [commit.generation]
+          # cheap enough
+          command = "llm -m haiku" # not sonnet
+        "#);
     }
 
     /// Same shape for [select]: a malformed select value next to a valid
