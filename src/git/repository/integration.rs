@@ -442,38 +442,26 @@ impl Repository {
     ) -> anyhow::Result<Option<bool>> {
         const UNION: &str = "merge.union.driver";
         // Read where the merge runs: a linked worktree can have its own config.
-        let config_args = [
-            "config",
-            "--name-only",
-            "-z",
-            "--get-regexp",
-            r"^merge\..*\.driver$",
-        ];
-        let output = self.run_command_output(&config_args)?;
-        let keys = match output.status.code() {
-            Some(0) => String::from_utf8_lossy(&output.stdout).into_owned(),
-            Some(1) => String::new(),
-            _ => {
-                return Err(crate::git::CommandError::from_failed_output(
-                    "git",
-                    &config_args,
-                    &output,
-                )
-                .into());
-            }
-        };
+        let config = self.run_command(&["config", "--list", "--name-only", "-z"])?;
+        let keys: Vec<&str> = config
+            .split_terminator('\0')
+            .filter(|key| {
+                key.strip_prefix("merge.")
+                    .is_some_and(|name| name.ends_with(".driver"))
+            })
+            .collect();
         // `-c` can't name a key that contains `=`, so leave it to the patch-ids.
-        if keys.contains('=') {
+        if keys.iter().any(|key| key.contains('=')) {
             return Ok(None);
         }
         // `union` is built in, and a configured driver of the same name wins.
         // Exit 1 is a conflict; `merge-file` counts them, or exits 255 on a
         // binary file, which git would take for a broken driver.
         let drivers: Vec<String> = keys
-            .split_terminator('\0')
+            .iter()
             .map(|key| format!("{key}=git merge-file -q %A %O %B || exit 1"))
             .chain(
-                (!keys.split_terminator('\0').any(|key| key == UNION)).then(|| {
+                (!keys.contains(&UNION)).then(|| {
                     format!(
                         r#"{UNION}=git diff --no-index --numstat %O %B | {{ read -r added deleted path; case $deleted in 0) git merge-file -q --union %A %O %B ;; *) git merge-file -q %A %O %B ;; esac; }} || exit 1"#
                     )
@@ -1418,6 +1406,30 @@ mod patch_id_tests {
             check_integration(&signals),
             landed.then_some(IntegrationReason::MergeAddsNothing)
         );
+    }
+
+    /// A merge that git can't do, here for a missing object, says nothing about
+    /// the branch, unlike a conflict.
+    #[test]
+    fn failed_text_merge_is_an_error() {
+        let test = TestRepo::with_initial_commit();
+        let commit = |content: &str| {
+            std::fs::write(test.path().join("a.txt"), content).unwrap();
+            test.run_git(&["add", "."]);
+            test.run_git(&["commit", "-m", content]);
+        };
+        commit("base");
+        test.run_git(&["checkout", "-b", "feature"]);
+        commit("feature");
+        test.run_git(&["checkout", "main"]);
+        commit("main");
+        let blob = test.git_output(&["rev-parse", "feature:a.txt"]);
+        let (dir, file) = blob.split_at(2);
+        std::fs::remove_file(test.path().join(".git/objects").join(dir).join(file)).unwrap();
+
+        let repo = Repository::at(test.path()).unwrap();
+        repo.text_merge_adds_to_target("feature", "main")
+            .unwrap_err();
     }
 
     /// Under `merge=union`, as changelogs often have, a landed entry stays landed
