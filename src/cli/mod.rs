@@ -11,7 +11,7 @@ pub(crate) use config::{
     GlobalFormatFlag, HintsAction, LogsAction, MarkerAction, PreviousBranchAction, StateCommand,
     StateWrite, VarsAction,
 };
-pub(crate) use hook::{HOOK_TYPE_NAMES, HookCommand, HookOptions, parse_hook_type};
+pub(crate) use hook::{HOOK_TYPE_NAMES, HookCommand, HookOptions, hoist_globals, parse_hook_type};
 pub(crate) use list::ListSubcommand;
 pub(crate) use step::StepCommand;
 

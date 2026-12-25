@@ -747,6 +747,7 @@ fn init_rayon_thread_pool() {
 }
 
 fn parse_cli() -> Cli {
+    let args = hoist_hook_globals(std::env::args_os().collect());
     // Apply -C / --config before help handling so `wt -C other --help`
     // and `wt --config custom.toml step --help` resolve aliases against the
     // requested repo and user config (not the process cwd / default config).
@@ -762,7 +763,7 @@ fn parse_cli() -> Cli {
         subcommand,
         passthrough_index,
         ..
-    } = parse_early_globals(std::env::args_os());
+    } = parse_early_globals(args.clone());
     apply_global_options(directory, config, config_overrides);
 
     // Handle --help with pager before clap processes it.
@@ -774,11 +775,9 @@ fn parse_cli() -> Cli {
     );
 
     let cmd = cli::build_command();
-    let matches = cmd
-        .try_get_matches_from(std::env::args_os())
-        .unwrap_or_else(|e| {
-            enhance_and_exit_error(e);
-        });
+    let matches = cmd.try_get_matches_from(args).unwrap_or_else(|e| {
+        enhance_and_exit_error(e);
+    });
     Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
 }
 
@@ -801,6 +800,42 @@ fn apply_global_options(
     if !config_overrides.is_empty() {
         set_config_overrides(config_overrides);
     }
+}
+
+/// Apply [`cli::hoist_globals`] to `wt hook <type>`.
+fn hoist_hook_globals(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    if !args.iter().any(|arg| arg == "hook") {
+        return args;
+    }
+    let mut cmd = cli::build_command()
+        .ignore_errors(true)
+        .disable_help_flag(true);
+    let type_index = cmd
+        .try_get_matches_from_mut(&args)
+        .ok()
+        .and_then(|matches| {
+            external_index(
+                cmd.find_subcommand("hook")?,
+                matches.subcommand_matches("hook")?,
+                args.len(),
+            )
+        });
+    match type_index {
+        Some(index) => cli::hoist_globals(args, index),
+        None => args,
+    }
+}
+
+/// Where an external subcommand of `cmd` sits in an argv of `len` words.
+fn external_index(cmd: &clap::Command, matches: &clap::ArgMatches, len: usize) -> Option<usize> {
+    let (name, sub) = matches.subcommand()?;
+    if cmd.find_subcommand(name).is_some() {
+        return None;
+    }
+    // Clap leaves every word after an external command unparsed, so its raw
+    // tail locates the name without scanning global flags ourselves.
+    let tail_len = sub.get_raw("").map_or(0, |args| args.len());
+    len.checked_sub(tail_len + 1)
 }
 
 /// What the pre-clap pass reads off the real argv.
@@ -847,23 +882,13 @@ fn parse_early_globals(args: impl IntoIterator<Item = std::ffi::OsString>) -> Ea
     let Ok(matches) = cmd.try_get_matches_from_mut(&args) else {
         return EarlyGlobals::default();
     };
-    let external_index = |cmd: &clap::Command, matches: &clap::ArgMatches| {
-        matches.subcommand().and_then(|(name, sub)| {
-            if cmd.find_subcommand(name).is_some() {
-                return None;
-            }
-            // Clap leaves every word after an external command unparsed, so its
-            // raw tail locates the name without scanning global flags ourselves.
-            let tail_len = sub.get_raw("").map_or(0, |args| args.len());
-            args.len().checked_sub(tail_len + 1)
-        })
-    };
-    let external_subcommand_index = external_index(&cmd, &matches);
+    let external_subcommand_index = external_index(&cmd, &matches, args.len());
     // `wt step <alias>` arrives through step's own external-subcommand arm.
     let passthrough_index = external_subcommand_index.or_else(|| {
         external_index(
             cmd.find_subcommand("step")?,
             matches.subcommand_matches("step")?,
+            args.len(),
         )
     });
     let directory = matches.get_one::<std::path::PathBuf>("directory").cloned();

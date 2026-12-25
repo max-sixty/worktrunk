@@ -181,6 +181,45 @@ pub fn parse_hook_type(name: &str) -> anyhow::Result<HookType> {
     }
 }
 
+/// Move the global options that follow the hook type, at `type_index` in
+/// `args`, ahead of it, where clap reads them. [`HookCommand::Run`] leaves
+/// everything after the type to [`HookOptions::parse`], which would take `-v`
+/// for a filter name.
+///
+/// An option without its value stays, for the parser to refuse: ahead of the
+/// type, it would take the type as the value.
+///
+/// `--config=<path>` stays: it sets `{{ config }}`, as any `--KEY=VALUE` does.
+pub fn hoist_globals(mut args: Vec<OsString>, type_index: usize) -> Vec<OsString> {
+    let mut tail = args.split_off(type_index).into_iter().peekable();
+    let mut kept: Vec<OsString> = tail.next().into_iter().collect();
+    while let Some(arg) = tail.next() {
+        let text = arg.to_str().unwrap_or_default();
+        let is_verbose = text == "--verbose"
+            || text.strip_prefix('-').is_some_and(|flags| {
+                flags.contains('v') && flags.chars().all(|flag| matches!(flag, 'v' | 'y'))
+            });
+        let has_value = tail.peek().is_some_and(|next| next != "--");
+        if text == "--" {
+            kept.push(arg);
+            kept.extend(tail);
+            break;
+        } else if is_verbose
+            || text.starts_with("--config-set=")
+            || (text.starts_with("-C") && text != "-C")
+        {
+            args.push(arg);
+        } else if has_value && matches!(text, "-C" | "--config" | "--config-set") {
+            args.push(arg);
+            args.extend(tail.next());
+        } else {
+            kept.push(arg);
+        }
+    }
+    args.extend(kept);
+    args
+}
+
 impl HookOptions {
     /// Parse `args` as `<hook-type> [FLAGS...] [NAME...] [--KEY=VALUE...] [-- TOKENS...]`.
     ///
@@ -270,8 +309,8 @@ impl HookOptions {
                 i += 1;
                 continue;
             }
-            if arg.starts_with("--") {
-                // Unknown bare flag (`--foo` with no `=`) — refuse rather
+            if arg.starts_with('-') {
+                // Unknown bare flag (`-x`, or `--foo` with no `=`) — refuse rather
                 // than absorb as a filter name, since that would silently
                 // accept typos like `--dryrun` intended as `--dry-run`.
                 bail!(
