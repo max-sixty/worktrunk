@@ -330,31 +330,31 @@ fn test_complete_list_command(repo: TestRepo) {
     });
 }
 
+/// The manual fish setup only sources the init script, so that script registers
+/// completions itself, with the line `wt config shell completions fish` emits.
 #[rstest]
-fn test_init_fish_no_inline_completions() {
-    // Test that fish init does NOT have inline completions (they're in a separate file)
-    let mut cmd = wt_command();
-    let output = cmd
-        .arg("config")
-        .arg("shell")
-        .arg("init")
-        .arg("fish")
-        .output()
-        .unwrap();
+fn test_init_fish_registers_completions() {
+    let stdout = |args: &[&str]| {
+        let output = wt_command()
+            .args(["config", "shell"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let registration = |script: String| {
+        script
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| line.starts_with("complete "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
 
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    // Verify completions are NOT inline - they go to ~/.config/fish/completions/wt.fish
-    assert!(
-        !stdout.contains("complete --keep-order --exclusive --command wt --arguments"),
-        "Fish init should NOT have inline completions (they go to separate file)"
-    );
-    // But should reference where completions are
-    assert!(
-        stdout.contains("Completions are in"),
-        "Fish init should mention where completions are"
-    );
+    let init = registration(stdout(&["init", "fish"]));
+    assert_eq!(init.len(), 1);
+    assert_eq!(init, registration(stdout(&["completions", "fish"])));
 }
 
 #[rstest]

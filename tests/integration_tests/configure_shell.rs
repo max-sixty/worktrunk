@@ -1544,6 +1544,47 @@ fn test_uninstall_shell_fish(repo: TestRepo, temp_home: TempDir) {
     assert!(!fish_config.exists());
 }
 
+/// The documented manual setup is a line in `config.fish`, which uninstall takes
+/// out like the line in any other shell's config file.
+#[rstest]
+fn test_uninstall_shell_fish_manual_setup(repo: TestRepo, temp_home: TempDir) {
+    let fish_dir = temp_home.path().join(".config/fish");
+    fs::create_dir_all(&fish_dir).unwrap();
+    let config = fish_dir.join("config.fish");
+    fs::write(
+        &config,
+        "set -g theme dark\nwt config shell init fish | source\nset -g editor vi\n",
+    )
+    .unwrap();
+
+    let settings = setup_home_snapshot_settings(&temp_home);
+    settings.bind(|| {
+        let mut cmd = wt_command();
+        repo.configure_wt_cmd(&mut cmd);
+        set_temp_home_env(&mut cmd, temp_home.path());
+        cmd.env("SHELL", "/bin/fish");
+        cmd.args(["config", "shell", "uninstall", "fish", "--yes"])
+            .current_dir(repo.root_path());
+        assert_cmd_snapshot!(cmd, @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+
+        ----- stderr -----
+        [32m✓[39m [32mRemoved shell extension for [1mfish[22m @ [1m~/.config/fish/config.fish[22m[39m
+        [107m [0m [2m[0m[2m[34mwt[0m[2m config shell init fish [0m[2m[36m|[0m[2m [0m[2m[34msource[0m
+
+        [32m✓[39m [32mRemoved integration from 1 shell[39m
+        [2m↳[22m [2mRestart shell to complete uninstall[22m
+        ");
+    });
+
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        "set -g theme dark\nset -g editor vi\n"
+    );
+}
+
 #[rstest]
 fn test_install_uninstall_roundtrip(repo: TestRepo, temp_home: TempDir) {
     // Create initial config file
