@@ -303,7 +303,7 @@ fn collect_reads(
                 )
             }
             ast::Stmt::ForLoop(node) => (
-                expr_reads(&node.iter) || node.filter_expr.as_ref().is_some_and(&expr_reads),
+                expr_reads(&node.iter) || node.filter_expr.as_ref().is_some_and(expr_reads),
                 vec![&node.body, &node.else_body],
                 node.span(),
             ),
