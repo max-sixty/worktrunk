@@ -1030,12 +1030,7 @@ pub fn handle_state_clear(key: &str, branch: Option<String>, all: bool) -> anyho
 
                 // `SessionEnd` hooks call this; see the lock wait in `set` above.
                 let config_key = format!("worktrunk.state.{branch_name}.marker");
-                let mut cleared = false;
-                super::plugins::retry_on_config_lock(|| {
-                    cleared = repo.unset_config(&config_key)?;
-                    Ok(())
-                })?;
-                if cleared {
+                if unset_config_waiting(&repo, &config_key)? {
                     eprintln!(
                         "{}",
                         success_message(cformat!("Cleared marker for <bold>{branch_name}</>"))
@@ -1754,8 +1749,10 @@ pub fn handle_vars_set(key: &str, value: &str, branch: Option<String>) -> anyhow
     let branch_name =
         repo.require_selected_branch(branch.as_deref().unwrap_or("@"), "set variable")?;
 
+    // Hooks set variables, and hooks of worktrees created at once share the
+    // repository's `config.lock`.
     let config_key = format!("worktrunk.state.{branch_name}.vars.{key}");
-    repo.set_config(&config_key, value)?;
+    super::plugins::retry_on_config_lock(|| repo.set_config(&config_key, value))?;
 
     eprintln!(
         "{}",
@@ -1791,6 +1788,17 @@ pub fn handle_vars_list(branch: Option<String>, format: SwitchFormat) -> anyhow:
     Ok(())
 }
 
+/// Remove a key from the repository's config, waiting while another writer
+/// holds `config.lock`. Returns whether the key was set.
+fn unset_config_waiting(repo: &Repository, key: &str) -> anyhow::Result<bool> {
+    let mut cleared = false;
+    super::plugins::retry_on_config_lock(|| {
+        cleared = repo.unset_config(key)?;
+        Ok(())
+    })?;
+    Ok(cleared)
+}
+
 /// Handle vars clear
 pub fn handle_vars_clear(
     key: Option<&str>,
@@ -1816,7 +1824,7 @@ pub fn handle_vars_clear(
                 let count = entries.len();
                 for (key, _) in entries {
                     let config_key = format!("worktrunk.state.{branch_name}.vars.{key}");
-                    repo.unset_config(&config_key)?;
+                    unset_config_waiting(&repo, &config_key)?;
                 }
                 eprintln!(
                     "{}",
@@ -1830,7 +1838,7 @@ pub fn handle_vars_clear(
         (false, Some(key)) => {
             validate_vars_key(key)?;
             let config_key = format!("worktrunk.state.{branch_name}.vars.{key}");
-            if repo.unset_config(&config_key)? {
+            if unset_config_waiting(&repo, &config_key)? {
                 eprintln!(
                     "{}",
                     success_message(cformat!(

@@ -391,7 +391,8 @@ pub(super) fn set_marker(dir: &Path, marker: Option<&str>) -> bool {
 ///
 /// Every agent integration's marker write goes through this: Claude Code's and
 /// Antigravity's via [`set_marker`], and the Codex, Copilot CLI, OpenCode, Pi
-/// and oh-my-pi hooks via `wt config state marker set` / `clear`.
+/// and oh-my-pi hooks via `wt config state marker set` / `clear`. So do
+/// `wt config state vars set` / `clear`, which hooks run in parallel worktrees.
 pub(super) fn retry_on_config_lock(
     write: impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
