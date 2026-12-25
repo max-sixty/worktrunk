@@ -127,6 +127,25 @@ fn has_initialized_submodules_from_status(status: &str) -> bool {
     })
 }
 
+/// Refuse `action` over a non-empty [`WorkingTree::dirty_files`] listing.
+fn refuse_dirty(
+    dirty_files: Vec<String>,
+    action: &str,
+    branch: Option<&str>,
+    force_hint: bool,
+) -> anyhow::Result<()> {
+    if dirty_files.is_empty() {
+        return Ok(());
+    }
+    Err(GitError::UncommittedChanges {
+        action: Some(action.into()),
+        branch: branch.map(String::from),
+        force_hint,
+        dirty_files,
+    }
+    .into())
+}
+
 /// A git operation a worktree is partway through, detected from the state files
 /// git writes under its git dir (`MERGE_HEAD`, `rebase-merge/`, `BISECT_LOG`, …).
 ///
@@ -692,12 +711,35 @@ impl<'a> WorkingTree<'a> {
     /// [`GitError::UncommittedChanges`] in [`Self::ensure_clean`]. The same
     /// caveats as [`Self::is_dirty`] apply (skip-worktree files are invisible).
     pub fn dirty_files(&self) -> anyhow::Result<Vec<String>> {
-        let stdout = self.run_command(&[
+        self.status_lines(&[])
+    }
+
+    /// [`Self::dirty_files`] of a worktree about to be removed.
+    ///
+    /// `git status` also saves the refreshed index, and fails when the disk is
+    /// too full for that. The listing itself needs no write, and a full disk is
+    /// when worktrees most need removing, so a failure is retried without it.
+    pub(crate) fn dirty_files_before_removal(&self) -> anyhow::Result<Vec<String>> {
+        self.dirty_files().or_else(|error| {
+            // A signal says nothing about the disk.
+            if CommandError::find_in(&error).is_none_or(|error| error.signal.is_some()) {
+                return Err(error);
+            }
+            #[cfg(unix)]
+            crate::signal_forwarder::check_cancelled()?;
+            self.status_lines(&["--no-optional-locks"])
+        })
+    }
+
+    fn status_lines(&self, git_options: &[&str]) -> anyhow::Result<Vec<String>> {
+        let mut args = git_options.to_vec();
+        args.extend([
             "status",
             "--porcelain",
             "--untracked-files=normal",
             "--ignore-submodules=none",
-        ])?;
+        ]);
+        let stdout = self.run_command(&args)?;
         Ok(stdout.lines().map(str::to_owned).collect())
     }
 
@@ -1014,18 +1056,19 @@ impl<'a> WorkingTree<'a> {
         branch: Option<&str>,
         force_hint: bool,
     ) -> anyhow::Result<()> {
-        let dirty_files = self.dirty_files()?;
-        if !dirty_files.is_empty() {
-            return Err(GitError::UncommittedChanges {
-                action: Some(action.into()),
-                branch: branch.map(String::from),
-                force_hint,
-                dirty_files,
-            }
-            .into());
-        }
+        refuse_dirty(self.dirty_files()?, action, branch, force_hint)
+    }
 
-        Ok(())
+    /// [`Self::ensure_clean`] for a worktree about to be removed, which also
+    /// works on a full disk.
+    pub fn ensure_clean_before_removal(
+        &self,
+        action: &str,
+        branch: Option<&str>,
+        force_hint: bool,
+    ) -> anyhow::Result<()> {
+        let dirty_files = self.dirty_files_before_removal()?;
+        refuse_dirty(dirty_files, action, branch, force_hint)
     }
 
     /// Get line diff statistics for working tree changes (unstaged + staged).

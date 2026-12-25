@@ -142,7 +142,11 @@ pub fn finish_after_merge(
         false
     } else {
         let current_wt = repo.current_worktree();
-        current_wt.ensure_clean("remove worktree after merge", Some(current_branch), false)?;
+        current_wt.ensure_clean_before_removal(
+            "remove worktree after merge",
+            Some(current_branch),
+            false,
+        )?;
 
         let worktree_root = current_wt.root()?;
 

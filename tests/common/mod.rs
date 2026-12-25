@@ -31,6 +31,27 @@ use worktrunk::path::to_posix_path;
 #[cfg(unix)]
 pub const FOREGROUND_TRACE_FILTER: &str = "worktrunk::wt_trace=debug,worktrunk::trace::emit=debug";
 
+/// `wt` with every write to a file failing, as on a full disk: with SIGXFSZ
+/// ignored, a zero file-size limit returns an error instead of a signal.
+#[cfg(unix)]
+pub fn full_disk_wt_command(repo: &TestRepo) -> std::process::Command {
+    let mut cmd = std::process::Command::new("sh");
+    repo.configure_wt_cmd(&mut cmd);
+    cmd.args(["-c", r#"trap '' XFSZ; ulimit -f 0; exec "$0" "$@""#])
+        .arg(wt_bin())
+        .current_dir(repo.root_path());
+    cmd
+}
+
+/// Give a tracked file a new mtime and the same content, so that `git status`
+/// has an index entry to refresh and tries to save the index.
+#[cfg(unix)]
+pub fn make_index_stale(tracked: &std::path::Path) {
+    let file = std::fs::File::options().write(true).open(tracked).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+}
+
 /// Shell wait loop for a hook or alias fixture that a test interrupts with
 /// Ctrl-C, so its `trap ... INT` runs promptly under both `/bin/sh`
 /// implementations: dash on Linux, bash 3.2 on macOS.
