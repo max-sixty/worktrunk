@@ -47,8 +47,9 @@ use std::sync::LazyLock;
 use anyhow::{Context, bail};
 use color_print::cformat;
 use worktrunk::config::{
-    ALIAS_ARGS_KEY, CommandConfig, ProjectConfig, UserConfig, VarScope, alias_context_filter,
-    binds_cli_var, format_alias_variables, referenced_vars_for_config,
+    ALIAS_ARGS_KEY, CommandConfig, ProjectConfig, TemplateExpandError, UserConfig, ValidationScope,
+    VarScope, alias_context_filter, binds_cli_var, format_alias_variables,
+    referenced_vars_for_config, vars_available_in,
 };
 use worktrunk::git::{CommandError, Repository, WorktrunkError};
 use worktrunk::styling::{
@@ -749,7 +750,16 @@ fn run_alias(
         )
     };
 
-    execute_pipeline_foreground(&foreground_steps, repo, &wt_path)
+    execute_pipeline_foreground(&foreground_steps, repo, &wt_path).map_err(|error| {
+        match error.downcast::<TemplateExpandError>() {
+            Ok(error) => {
+                let vars = vars_available_in(ValidationScope::Alias);
+                let skipped = vars.into_iter().filter(|var| !referenced.contains(*var));
+                error.with_skipped_vars(skipped).into()
+            }
+            Err(error) => error,
+        }
+    })
 }
 
 /// Which help page is being augmented. Controls the "shadowed by built-in"

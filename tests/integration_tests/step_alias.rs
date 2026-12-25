@@ -53,6 +53,26 @@ deploy = "echo {{ nope }}"
     });
 }
 
+/// A typo names the variable it misspells, though the alias context holds only
+/// the variables the body references.
+#[rstest]
+fn test_alias_typo_suggests_unreferenced_variable(repo: TestRepo) {
+    repo.write_test_config(
+        r#"
+[aliases]
+since = "git log {{ defualt_branch }}..HEAD"
+"#,
+    );
+    let output = repo.wt_command().arg("since").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    insta::assert_snapshot!(String::from_utf8_lossy(&output.stderr).ansi_strip(), @"
+    ✗ Failed to expand since: undefined variable defualt_branch @ line 1
+      git log {{ defualt_branch }}..HEAD
+    ↳ Did you mean default_branch?
+    ↳ Available variables: args, branch, commit, cwd, default_branch, owner, primary_worktree_path, remote, remote_repo, remote_url, repo, repo_path, short_commit, upstream, worktree_name, worktree_path
+    ");
+}
+
 /// `wt config alias dry-run <name>` shows the expanded command without running it
 /// (no approval needed — preview never executes project commands).
 #[rstest]
