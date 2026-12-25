@@ -7,6 +7,47 @@ use crate::common::{
 };
 use rstest::rstest;
 
+/// `wt config shell init fish | source` is the whole manual setup, so it brings
+/// completions with it. Beside an installed completion file it registers nothing:
+/// fish would run the completer once per registration.
+#[rstest]
+fn test_fish_init_registers_completions_once(repo: TestRepo) {
+    repo.run_git(&["branch", "completable-branch"]);
+    let installed = repo.home_path().join("installed");
+    std::fs::create_dir(&installed).unwrap();
+    std::fs::write(installed.join("wt.fish"), "").unwrap();
+
+    for (setup, registrations) in [
+        (String::new(), 1),
+        (
+            format!("set -p fish_complete_path '{}'", installed.display()),
+            0,
+        ),
+    ] {
+        let script = format!(
+            r#"
+            {}
+            {setup}
+            {}
+            echo "registrations: "(complete | string match --entire WORKTRUNK_BIN | count)
+            complete --do-complete "wt switch comp"
+            "#,
+            path_export_syntax("fish", &wt_bin_dir()),
+            generate_init_code(&repo, "fish"),
+        );
+        let output = execute_shell_script(&repo, "fish", &script);
+        assert!(
+            output.contains(&format!("registrations: {registrations}")),
+            "{output}"
+        );
+        assert_eq!(
+            output.contains("completable-branch"),
+            registrations == 1,
+            "{output}"
+        );
+    }
+}
+
 #[rstest]
 // Test with bash (baseline) and fish (alternate syntax)
 #[case("bash")]
