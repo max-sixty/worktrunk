@@ -595,6 +595,47 @@ command = "cat >/dev/null && echo 'feat: test commit message'"
     assert_no_spurious_no_hooks(&output);
 }
 
+/// Declining a project's `pre-switch` hook declines the switch's other hooks
+/// too: no second prompt, and no `pre-start`, whether the user's or the project's.
+#[rstest]
+fn test_approval_prompt_pre_switch_decline_skips_later_hooks(repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    let marker = repo.root_path().join("hook-ran.txt");
+    let marker_str = marker.display().to_string();
+    repo.write_project_config(&format!(
+        r#"pre-switch = "echo project-pre-switch >> {marker_str}"
+pre-start = "echo project-pre-start >> {marker_str}"
+"#
+    ));
+    repo.commit("Add project hooks");
+    repo.write_test_config(&format!(
+        r#"pre-start = "echo user-pre-start >> {marker_str}""#
+    ));
+
+    let env_vars = test_env_vars_with_shell(&repo);
+    let (output, exit_code) = exec_wt_in_pty(
+        &repo,
+        &["switch", "--create", "feature-decline", "--no-cd"],
+        &env_vars,
+        "n\n",
+    );
+
+    assert_eq!(
+        exit_code, 0,
+        "the switch should go ahead. Output:\n{output}"
+    );
+    assert!(
+        output.contains("Commands declined, switching without hooks"),
+        "Output:\n{output}"
+    );
+    assert_eq!(output.matches("[y/N").count(), 1, "Output:\n{output}");
+    assert!(
+        !marker.exists(),
+        "no hook should have run: {:?}",
+        std::fs::read_to_string(&marker)
+    );
+}
+
 /// Project commit-message append must be approved before the LLM sees it.
 ///
 /// Accept → the fragment is included in the prompt the LLM receives.
