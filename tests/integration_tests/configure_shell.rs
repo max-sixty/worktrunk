@@ -1233,6 +1233,56 @@ fn test_configure_shell_no_files(repo: TestRepo, temp_home: TempDir) {
     });
 }
 
+/// Install skips a shell with no config file, and for the shell in use it names
+/// the command that creates one, whether or not another shell was configured.
+#[rstest]
+#[case::no_config_file(false, &[])]
+#[case::other_shell_configured(true, &[])]
+#[case::other_command(false, &["--cmd", "git-wt"])]
+fn test_configure_shell_skipped_current_shell_suggests_working_command(
+    repo: TestRepo,
+    temp_home: TempDir,
+    #[case] has_bashrc: bool,
+    #[case] args: &[&str],
+) {
+    if has_bashrc {
+        fs::write(temp_home.path().join(".bashrc"), "").unwrap();
+    }
+    let run = |args: &[&str]| {
+        let mut cmd = wt_command();
+        repo.configure_wt_cmd(&mut cmd);
+        set_temp_home_env(&mut cmd, temp_home.path());
+        cmd.env("SHELL", "/bin/zsh");
+        cmd.env("WORKTRUNK_TEST_ZSH_INSTALLED", "1");
+        cmd.env("WORKTRUNK_TEST_FISH_INSTALLED", "1");
+        cmd.args(args).current_dir(repo.root_path());
+        cmd.output().unwrap()
+    };
+
+    let output = run(&[&["config", "shell", "install", "--yes"], args].concat());
+    assert_eq!(output.status.success(), has_bashrc, "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    let suggestions: Vec<_> = stderr
+        .lines()
+        .filter_map(|line| line.split_once("; to create it, run wt "))
+        .collect();
+    let [(skipped, suggested)] = suggestions[..] else {
+        panic!("expected one suggestion: {stderr}");
+    };
+    assert_eq!(skipped, "↳ Skipped zsh; ~/.zshrc not found");
+
+    let output = run(&[&suggested.split(' ').collect::<Vec<_>>()[..], &["--yes"]].concat());
+    assert!(output.status.success(), "{output:?}");
+    let zshrc = fs::read_to_string(temp_home.path().join(".zshrc")).unwrap();
+    let command = args.last().unwrap_or(&"wt");
+    assert!(
+        zshrc.contains(&format!("command {command} config shell init zsh")),
+        "{zshrc}"
+    );
+}
+
 #[rstest]
 fn test_configure_shell_multiple_configs(repo: TestRepo, temp_home: TempDir) {
     // Create multiple shell config files
