@@ -63,7 +63,7 @@ exit_code: 0
 
 ----- stderr -----
 [36m◎[39m [36mCreating worktree for [1mfeature-progress[22m...[39m
-Preparing worktree (new branch 'feature-progress')
+Preparing worktree (checking out 'feature-progress')
 HEAD is now at 05a4a45 Initial commit
 [32m✓[39m [32mCreated branch [1mfeature-progress[22m from [1mmain[22m and worktree @ [1m_REPO_.feature-progress[22m[39m
 [2m↳[22m [2mTo customize worktree locations, run [4mwt config create[24m[22m

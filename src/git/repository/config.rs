@@ -1,7 +1,7 @@
 //! Git config, hints, marker, and default branch operations for Repository.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use color_print::cformat;
@@ -12,6 +12,48 @@ use crate::git::CommandError;
 use crate::path::format_path_for_display;
 
 use super::{DefaultBranchName, GitError, Repository, Selector};
+
+/// Runs a `git config` write, retrying while another writer holds
+/// `config.lock`. Git exits with -1 when it cannot take the lock (255 on Unix).
+///
+/// Git 2.56 waits for the lock itself, for `core.configLockTimeout` (1s by
+/// default); older Gits fail at once. Retrying until the same 1s deadline gives
+/// older Gits Git's own default and adds no wait on top of a newer Git's.
+///
+/// For writes that parallel worktrees run into each other with: agents' activity
+/// markers, `vars`, a new branch's upstream, and the config of a deleted branch.
+pub fn retry_on_config_lock(write: impl FnMut() -> anyhow::Result<()>) -> anyhow::Result<()> {
+    retry_on_exit_code(CONFIG_LOCK_EXIT_CODES, CONFIG_LOCK_BUDGET, write)
+}
+
+const CONFIG_LOCK_EXIT_CODES: &[i32] = &[255, -1];
+pub const CONFIG_LOCK_BUDGET: Duration = Duration::from_secs(1);
+
+/// Runs `write` again while its git command exits with one of `exit_codes`,
+/// until `budget` has passed.
+pub fn retry_on_exit_code(
+    exit_codes: &[i32],
+    budget: Duration,
+    mut write: impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    const DELAY: Duration = Duration::from_millis(25);
+    let deadline = Instant::now() + budget;
+    loop {
+        match write() {
+            Err(err)
+                if Instant::now() < deadline
+                    && err
+                        .chain()
+                        .find_map(|e| e.downcast_ref::<CommandError>())
+                        .and_then(|e| e.exit_code)
+                        .is_some_and(|code| exit_codes.contains(&code)) =>
+            {
+                std::thread::sleep(DELAY);
+            }
+            result => return result,
+        }
+    }
+}
 
 /// How long `git ls-remote` may run before default-branch detection gives up.
 ///
@@ -195,7 +237,8 @@ impl Repository {
         if self.branch_marker(branch).is_none() {
             return;
         }
-        if let Err(e) = self.unset_config(&format!("worktrunk.state.{branch}.marker")) {
+        let key = format!("worktrunk.state.{branch}.marker");
+        if let Err(e) = retry_on_config_lock(|| self.unset_config(&key).map(|_| ())) {
             tracing::debug!(error = %e, "Failed to clear marker for branch {branch}: {e}");
         }
     }
@@ -209,7 +252,8 @@ impl Repository {
         // Also fails when the branch has no section, as one never pushed
         // usually doesn't.
         let section = format!("branch.{branch}");
-        if let Err(e) = self.run_command(&["config", "--remove-section", &section]) {
+        let args = ["config", "--remove-section", &section];
+        if let Err(e) = retry_on_config_lock(|| self.run_command(&args).map(|_| ())) {
             tracing::debug!(error = %e, "No config section removed for branch {branch}: {e}");
         }
     }
@@ -1519,5 +1563,86 @@ mod tests {
         assert_eq!(snapshot["feature/bar"]["jira"], "PROJ-3");
         // `branch.sort` is git's own key, not a per-branch entry.
         assert!(!snapshot.contains_key("sort"));
+    }
+}
+
+#[cfg(test)]
+mod config_lock_tests {
+    use super::*;
+
+    fn git_failure(exit_code: i32) -> anyhow::Error {
+        anyhow::Error::from(CommandError {
+            program: "git".into(),
+            args: vec!["config".into()],
+            stderr: String::new(),
+            stdout: String::new(),
+            exit_code: Some(exit_code),
+            signal: None,
+        })
+        .context("Failed to set config")
+    }
+
+    #[test]
+    fn retries_a_locked_write_until_it_succeeds() {
+        let mut attempts = 0;
+        let result = retry_on_exit_code(CONFIG_LOCK_EXIT_CODES, Duration::from_secs(10), || {
+            attempts += 1;
+            if attempts < 3 {
+                Err(git_failure(255))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn retries_windows_lock_exit_code() {
+        let mut attempts = 0;
+        let result = retry_on_exit_code(CONFIG_LOCK_EXIT_CODES, Duration::from_secs(10), || {
+            attempts += 1;
+            if attempts < 2 {
+                Err(git_failure(-1))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn returns_other_failures_at_once() {
+        let failures: [fn() -> anyhow::Error; 2] =
+            [|| git_failure(1), || anyhow::anyhow!("not a git failure")];
+        for err in failures {
+            let mut attempts = 0;
+            let result =
+                retry_on_exit_code(CONFIG_LOCK_EXIT_CODES, Duration::from_secs(10), || {
+                    attempts += 1;
+                    Err(err())
+                });
+            assert!(result.is_err());
+            assert_eq!(attempts, 1);
+        }
+    }
+
+    #[test]
+    fn gives_up_at_the_deadline() {
+        let budget = Duration::from_millis(100);
+        let start = Instant::now();
+        let mut attempts = 0;
+        let result = retry_on_exit_code(CONFIG_LOCK_EXIT_CODES, budget, || {
+            attempts += 1;
+            Err(git_failure(255))
+        });
+        let err = result.unwrap_err();
+        assert_eq!(
+            CommandError::find_in(&err).and_then(|e| e.exit_code),
+            Some(255)
+        );
+        assert!(attempts > 1, "attempts: {attempts}");
+        assert!(start.elapsed() >= budget);
     }
 }

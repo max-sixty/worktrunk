@@ -175,6 +175,7 @@ mod worktrees;
 // Re-export WorkingTree, Branch, IntegrationTargets, and RefSnapshot
 pub use branch::Branch;
 pub use branch::is_valid_branch_name;
+pub use config::{CONFIG_LOCK_BUDGET, retry_on_config_lock, retry_on_exit_code};
 pub use diff::{CommitMessageDetail, PreparedDiff};
 pub use integration::{BranchDiffSpec, IntegrationTargets, select_comparison_base};
 pub use ref_snapshot::RefSnapshot;

@@ -1,3 +1,4 @@
+use crate::common::output_with_config_lock_held;
 #[cfg(unix)]
 use crate::common::temp_home;
 use crate::common::{
@@ -5037,6 +5038,22 @@ fn test_remove_foreground_succeeds_with_stuck_directory_detached(mut repo: TestR
         fs::read_dir(&trash_dir).unwrap().next().is_none(),
         "the read-only directory should be deleted with the rest of the worktree"
     );
+}
+
+/// A deleted branch's config goes even when another process holds
+/// `config.lock`. Left behind, a later branch of the name would track the old
+/// upstream.
+#[rstest]
+fn test_remove_waits_for_config_lock_to_drop_upstream(mut repo: TestRepo) {
+    repo.add_worktree("feature");
+    repo.run_git(&["config", "branch.feature.remote", "origin"]);
+    repo.run_git(&["config", "worktrunk.default-branch", "main"]);
+    let mut cmd = repo.wt_command();
+    cmd.args(["remove", "--foreground", "feature"]);
+    let output = output_with_config_lock_held(&repo, cmd, b"");
+    assert!(output.status.success(), "{output:?}");
+    let config = repo.git_output(&["config", "--list"]);
+    assert!(!config.contains("branch.feature."), "{config}");
 }
 
 /// Worktrees with initialized git submodules should be removable.

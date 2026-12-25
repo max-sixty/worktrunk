@@ -1567,7 +1567,8 @@ pub fn shell_exit_code(status: &std::process::ExitStatus) -> Option<i32> {
 }
 
 /// Runs `cmd` with `stdin` while `repo`'s `config.lock` is held, releasing the
-/// lock only after `wt` has failed a `git config` write against it.
+/// lock only after `wt` has failed a `git config` or `git branch` write against
+/// it.
 ///
 /// A lock released on a timer lets a `wt` that reaches its write late never
 /// meet it; holding it until the failed write shows up on stderr
@@ -1607,7 +1608,9 @@ pub fn output_with_config_lock_held(
     for line in std::io::BufReader::new(child.stderr.take().unwrap()).split(b'\n') {
         let line = line.unwrap();
         let text = String::from_utf8_lossy(&line).ansi_strip().into_owned();
-        if !released && text.contains("✗ git config ") && !text.contains(" --get") {
+        let failed_write = (text.contains("✗ git config ") && !text.contains(" --get"))
+            || text.contains("✗ git -c branch.autoSetupMerge=simple branch ");
+        if !released && failed_write {
             std::fs::remove_file(&lock).unwrap();
             released = true;
         }

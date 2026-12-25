@@ -942,7 +942,7 @@ pub fn handle_state_set(key: &str, value: String, branch: Option<String>) -> any
             // worktrees share the repository's `config.lock`.
             let config_key = format!("worktrunk.state.{branch_name}.marker");
             let stored = json.to_string();
-            super::plugins::retry_on_config_lock(|| repo.set_config(&config_key, &stored))?;
+            worktrunk::git::retry_on_config_lock(|| repo.set_config(&config_key, &stored))?;
 
             eprintln!(
                 "{}",
@@ -1752,7 +1752,7 @@ pub fn handle_vars_set(key: &str, value: &str, branch: Option<String>) -> anyhow
     // Hooks set variables, and hooks of worktrees created at once share the
     // repository's `config.lock`.
     let config_key = format!("worktrunk.state.{branch_name}.vars.{key}");
-    super::plugins::retry_on_config_lock(|| repo.set_config(&config_key, value))?;
+    worktrunk::git::retry_on_config_lock(|| repo.set_config(&config_key, value))?;
 
     eprintln!(
         "{}",
@@ -1792,7 +1792,7 @@ pub fn handle_vars_list(branch: Option<String>, format: SwitchFormat) -> anyhow:
 /// holds `config.lock`. Returns whether the key was set.
 fn unset_config_waiting(repo: &Repository, key: &str) -> anyhow::Result<bool> {
     let mut cleared = false;
-    super::plugins::retry_on_config_lock(|| {
+    worktrunk::git::retry_on_config_lock(|| {
         cleared = repo.unset_config(key)?;
         Ok(())
     })?;

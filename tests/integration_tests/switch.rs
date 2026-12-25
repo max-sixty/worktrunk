@@ -1,8 +1,9 @@
 use crate::common::{
     SLEEP_FOR_ABSENCE_CHECK, TestRepo, add_force_duplicate, configure_directive_file,
-    directive_file, make_snapshot_cmd, make_snapshot_cmd_with_global_flags, repo, repo_with_remote,
-    set_temp_home_env, setup_home_snapshot_settings, setup_snapshot_settings, temp_home,
-    wait_for_file_content, wt_command,
+    directive_file, make_snapshot_cmd, make_snapshot_cmd_with_global_flags,
+    output_with_config_lock_held, repo, repo_with_remote, set_temp_home_env,
+    setup_home_snapshot_settings, setup_snapshot_settings, temp_home, wait_for_file_content,
+    wt_command,
 };
 use ansi_str::AnsiStr;
 use insta_cmd::assert_cmd_snapshot;
@@ -2243,6 +2244,39 @@ fn test_switch_error_path_occupied_different_branch(repo: TestRepo) {
         "switch_error_path_occupied_different_branch",
         &repo,
         &["feature"],
+    );
+}
+
+/// Git creates a branch, then writes its upstream. When another process held
+/// `config.lock` in between, the switch failed and left the branch behind, and
+/// switching again made a worktree without the upstream.
+#[rstest]
+#[case::remote_branch(&["switch", "shared"], false)]
+#[case::create_same_name(&["switch", "--create", "shared", "--base", "origin/shared"], false)]
+#[case::default_remote(&["switch", "shared"], true)]
+fn test_switch_waits_for_config_lock_to_track_remote(
+    #[from(repo_with_remote)] repo: TestRepo,
+    #[case] args: &[&str],
+    #[case] second_remote: bool,
+) {
+    repo.run_git(&["push", "origin", "main:shared"]);
+    repo.run_git(&["fetch", "origin"]);
+    if second_remote {
+        let url = repo.git_output(&["config", "remote.origin.url"]);
+        repo.run_git(&["remote", "add", "fork", &url]);
+        repo.run_git(&["fetch", "fork"]);
+        repo.run_git(&["config", "checkout.defaultRemote", "origin"]);
+    }
+    // Cache the default branch, or detecting it would meet the lock first.
+    repo.run_git(&["config", "worktrunk.default-branch", "main"]);
+
+    let mut cmd = repo.wt_command();
+    cmd.args(args);
+    let output = output_with_config_lock_held(&repo, cmd, b"");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        repo.git_output(&["rev-parse", "--abbrev-ref", "shared@{upstream}"]),
+        "origin/shared"
     );
 }
 

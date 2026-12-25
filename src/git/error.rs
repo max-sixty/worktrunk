@@ -567,7 +567,7 @@ pub enum GitError {
         error: String,
         /// The git command that failed, shown separately from git output
         command: Option<FailedCommand>,
-        /// `git worktree add -b <branch>` created the ref and then failed, so
+        /// Git created the branch and then failed to add the worktree, so
         /// the branch is present with nothing checked out on it. Adds a hint
         /// naming the leftover; see `failed_add_left_branch` in
         /// `commands/worktree/switch.rs` for why nothing deletes it.
@@ -1381,7 +1381,7 @@ impl GitError {
                 if !*leftover_branch {
                     return Ok(());
                 }
-                // `git worktree add -b` writes the ref before it populates the
+                // Git writes the ref before it populates the
                 // worktree, so the branch outlives a failure in between. Naming
                 // it here is what keeps the next `--create` run's `Branch …
                 // already exists` from reading as a fresh name collision.

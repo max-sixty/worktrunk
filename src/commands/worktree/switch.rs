@@ -20,9 +20,10 @@ use worktrunk::config::{
 };
 use worktrunk::git::remote_ref::{self, RemoteRefInfo, parse_ref_url};
 use worktrunk::git::{
-    ErrorCategory, ForgeKind, GitError, GitRemoteUrl, RefType, Repository, ResolvedWorktree,
-    Selector, SwitchSuggestionCtx, WorktreeId, add_hook_retry_hint, branch_tracks_ref,
-    current_or_recover, resolve_input_path,
+    CONFIG_LOCK_BUDGET, ErrorCategory, ForgeKind, GitError, GitRemoteUrl, RefType, Repository,
+    ResolvedWorktree, Selector, SwitchSuggestionCtx, WorktreeId, add_hook_retry_hint,
+    branch_tracks_ref, current_or_recover, resolve_input_path, retry_on_config_lock,
+    retry_on_exit_code,
 };
 use worktrunk::path::{canonicalize_with_parents, format_path_for_display};
 use worktrunk::shell_exec::{ShellEscapeMode, shell_cwd};
@@ -893,6 +894,39 @@ fn validate_worktree_creation(
     .into())
 }
 
+/// Create `branch` at `start_point`, tracking the remote branch of the same name
+/// it starts from, if any. `execute_switch` says why `simple` is the rule.
+///
+/// Git writes the ref first and the upstream second. When another process holds
+/// `config.lock`, the second write fails and `git branch` exits 1, with the
+/// branch in place; every failure before the ref exists exits 128. So an exit
+/// of 1 says that git's rule gives this branch an upstream and that only the
+/// upstream is missing. The retry sets that alone: the branch is visible by
+/// now, and creating it again could move it off a commit it has since gained.
+fn create_branch_with_upstream(
+    repo: &Repository,
+    branch: &str,
+    start_point: &str,
+) -> anyhow::Result<()> {
+    let upstream = format!("--set-upstream-to={start_point}");
+    let mut created = false;
+    retry_on_exit_code(&[1], CONFIG_LOCK_BUDGET, || {
+        let args: &[&str] = if created {
+            &["branch", &upstream, "--", branch]
+        } else {
+            let simple = "branch.autoSetupMerge=simple";
+            &["-c", simple, "branch", "--", branch, start_point]
+        };
+        created = true;
+        repo.run_command(args).map(|_| ())
+    })
+}
+
+/// Set a config value for a new branch's upstream, waiting for `config.lock`.
+fn set_branch_config(repo: &Repository, key: &str, value: &str) -> anyhow::Result<()> {
+    retry_on_config_lock(|| repo.set_config(key, value))
+}
+
 /// Set up a local branch and its worktree for a fork PR or MR.
 ///
 /// One `git worktree add -b <branch> -- <path> FETCH_HEAD` creates the branch
@@ -977,15 +1011,15 @@ fn configure_fork_branch(
     let branch_merge_key = format!("branch.{}.merge", branch);
     let merge_ref = format!("refs/{}", remote_ref);
 
-    repo.set_config(&branch_remote_key, remote)
+    set_branch_config(repo, &branch_remote_key, remote)
         .with_context(|| format!("Failed to configure branch.{}.remote", branch))?;
-    repo.set_config(&branch_merge_key, &merge_ref)
+    set_branch_config(repo, &branch_merge_key, &merge_ref)
         .with_context(|| format!("Failed to configure branch.{}.merge", branch))?;
 
     // Only configure pushRemote if we have a fork URL (not using prefixed branch)
     if let Some(url) = fork_push_url {
         let branch_push_remote_key = format!("branch.{}.pushRemote", branch);
-        repo.set_config(&branch_push_remote_key, url)
+        set_branch_config(repo, &branch_push_remote_key, url)
             .with_context(|| format!("Failed to configure branch.{}.pushRemote", branch))?;
     }
 
@@ -1293,26 +1327,53 @@ fn execute_switch(
                     // create from the tracking ref in that case.
                     let tracking_ref;
 
+                    // A new branch that starts from a named ref is created on its
+                    // own first, as git does inside `worktree add -b`, so that
+                    // a held `config.lock` can be waited out.
+                    let mut start_point: Option<&str> = None;
+
                     let trailing_ref: Option<&str> = if *create_branch {
-                        args.push("-b");
-                        args.push(&branch);
-                        base_branch.as_deref()
+                        start_point = base_branch.as_deref();
+                        if start_point.is_some() {
+                            Some(branch.as_str())
+                        } else {
+                            args.extend(["-b", &branch]);
+                            None
+                        }
                     } else if !local_branch_existed {
-                        // Explicit -b when there's exactly one remote tracking ref.
+                        // Explicit start point when there's exactly one remote tracking ref.
                         // Git's DWIM relies on the fetch refspec including this branch,
                         // which may not hold in single-branch clones or bare repos.
+                        // Of several, `checkout.defaultRemote` picks, as in git.
                         let remotes = branch_handle.remotes().unwrap_or_default();
-                        if remotes.len() == 1 {
-                            tracking_ref = format!("{}/{}", remotes[0], branch);
-                            args.extend(["-b", &branch]);
-                            Some(tracking_ref.as_str())
+                        let default_remote = repo.config_value("checkout.defaultRemote")?;
+                        let remote = match remotes.as_slice() {
+                            [remote] => Some(remote),
+                            _ => remotes.iter().find(|r| Some(*r) == default_remote.as_ref()),
+                        };
+                        if let Some(remote) = remote {
+                            tracking_ref = format!("{remote}/{branch}");
+                            start_point = Some(tracking_ref.as_str());
+                            Some(branch.as_str())
                         } else {
-                            // Multiple or zero remotes: let git's DWIM handle (or error)
+                            // No remote to pick: let git's DWIM handle (or error)
                             Some(branch.as_str())
                         }
                     } else {
                         Some(branch.as_str())
                     };
+
+                    if let Some(start_point) = start_point {
+                        create_branch_with_upstream(repo, &branch, start_point).map_err(|e| {
+                            worktree_creation_error(
+                                repo,
+                                e,
+                                branch.clone(),
+                                base_branch.clone(),
+                                *create_branch,
+                            )
+                        })?;
+                    }
 
                     args.push("--");
                     args.push(worktree_path_str.as_ref());
@@ -1428,8 +1489,13 @@ fn execute_switch(
                         if *create_branch
                             && let Some((upstream_remote, upstream_branch)) = base_pr_upstream
                         {
-                            repo.set_config(&format!("branch.{branch}.remote"), upstream_remote)?;
-                            repo.set_config(
+                            set_branch_config(
+                                repo,
+                                &format!("branch.{branch}.remote"),
+                                upstream_remote,
+                            )?;
+                            set_branch_config(
+                                repo,
                                 &format!("branch.{branch}.merge"),
                                 &format!("refs/heads/{upstream_branch}"),
                             )?;
@@ -1583,7 +1649,7 @@ fn worktree_creation_error(
     .into()
 }
 
-/// Whether a failed `git worktree add -b <branch>` left the branch behind.
+/// Whether failing to create a worktree left its new branch behind.
 ///
 /// Git writes the ref before it populates the worktree and unwinds only what it
 /// registered, so a failure in between — an index it can't write, a path whose
