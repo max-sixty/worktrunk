@@ -25,9 +25,17 @@ use super::shared::print_dry_run;
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SquashResult {
-    /// Squash or commit occurred. Carries the resulting commit's SHA, message,
-    /// and resolved stage mode so callers can render structured output.
+    /// Squash occurred. Carries the resulting commit's SHA, message, and
+    /// resolved stage mode so callers can render structured output.
     Squashed {
+        #[serde(rename = "commit")]
+        sha: String,
+        message: String,
+        stage_mode: StageMode,
+    },
+    /// Staged changes were committed on a branch with no commits to squash them
+    /// with. Same fields as `Squashed`.
+    Committed {
         #[serde(rename = "commit")]
         sha: String,
         message: String,
@@ -214,13 +222,13 @@ pub fn handle_squash_in(
         } = generator
             .commit_staged_changes(&wt, true, true, stage_mode)
             .map_err(|failure| {
-                failure.map_result(|outcome| SquashResult::Squashed {
+                failure.map_result(|outcome| SquashResult::Committed {
                     sha: outcome.sha,
                     message: outcome.message,
                     stage_mode: outcome.stage_mode,
                 })
             })?;
-        let result = SquashResult::Squashed {
+        let result = SquashResult::Committed {
             sha,
             message,
             stage_mode,
