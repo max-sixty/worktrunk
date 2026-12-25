@@ -69,7 +69,7 @@ wt switch feature  # Now uses the dev build with shell integration
 
 **Meaning**: `git wt` (git alias) was used instead of `wt`. Git runs worktrunk as a subprocess, bypassing the shell wrapper.
 
-**Fix**: Use `wt` directly instead of `git wt` when directory switching is needed.
+**Fix**: Use `wt` (or `git-wt`, where that is the installed name) directly instead of `git wt` when directory switching is needed.
 
 ### "Alias bypasses shell integration"
 
@@ -177,6 +177,7 @@ command wt switch feature
 cat $WORKTRUNK_DIRECTIVE_CD_FILE     # Should contain: /path/to/worktree (raw path)
 cd -- "$(<$WORKTRUNK_DIRECTIVE_CD_FILE)"  # Should cd you there
 rm -f $WORKTRUNK_DIRECTIVE_CD_FILE
+unset WORKTRUNK_DIRECTIVE_CD_FILE
 ```
 
 ## Common issues
