@@ -1904,7 +1904,7 @@ Hash any string, including concatenations:
 # .config/wt.toml
 # Unique port per repo+branch combination
 [post-start]
-dev = "npm run dev --port {{ (repo ~ '-' ~ branch) | hash_port }}"
+dev = "npm run dev -- --port {{ (repo ~ '-' ~ branch) | hash_port }}"
 ```
 
 Variables are shell-escaped automatically — quotes around `{{ ... }}` are unnecessary and can cause issues with special characters.
