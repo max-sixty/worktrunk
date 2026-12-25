@@ -242,9 +242,9 @@ Each worktree can have its own isolated database. A pipeline sets up names and p
 # .config/wt.toml
 [[post-start]]
 set-vars = """
-wt config state vars set container='{{ repo }}-{{ branch | sanitize }}-postgres' &&
-wt config state vars set port='{{ ('db-' ~ branch) | hash_port }}' &&
-wt config state vars set db-url='postgres://postgres:dev@localhost:{{ ('db-' ~ branch) | hash_port }}/{{ branch | sanitize_db }}'
+wt config state vars set container=postgres-{{ (repo ~ '-' ~ branch) | sanitize_db }} &&
+wt config state vars set port={{ ('db-' ~ branch) | hash_port }} &&
+wt config state vars set db-url=postgres://postgres:dev@localhost:{{ ('db-' ~ branch) | hash_port }}/{{ branch | sanitize_db }}
 """
 
 [[post-start]]
@@ -338,13 +338,17 @@ proxy = """
   curl -sf http://localhost:2019/config/apps/http/servers/wt || \
     curl -sfX PUT http://localhost:2019/config/apps/http/servers/wt -H 'Content-Type: application/json' \
       -d '{"listen":[":8080"],"automatic_https":{"disable":true},"routes":[]}'
-  curl -sf -X DELETE http://localhost:2019/id/wt:{{ repo }}:{{ branch | sanitize }} || true
+  curl -sf -X DELETE http://localhost:2019/id/wt:{{ (repo ~ '-' ~ branch) | sanitize_db }} || true
   curl -sfX PUT http://localhost:2019/config/apps/http/servers/wt/routes/0 -H 'Content-Type: application/json' \
-    -d '{"@id":"wt:{{ repo }}:{{ branch | sanitize }}","match":[{"host":["{{ branch | sanitize }}.{{ repo }}.localhost"]}],"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"127.0.0.1:{{ branch | hash_port }}"}]}]}'
+    -d {{ {
+      '@id': 'wt:' ~ ((repo ~ '-' ~ branch) | sanitize_db),
+      'match': [{'host': [(branch | sanitize) ~ '.' ~ repo ~ '.localhost']}],
+      'handle': [{'handler': 'reverse_proxy', 'upstreams': [{'dial': '127.0.0.1:' ~ (branch | hash_port)}]}]
+    } | tojson }}
 """
 
 [pre-remove]
-proxy = "curl -sf -X DELETE http://localhost:2019/id/wt:{{ repo }}:{{ branch | sanitize }} || true"
+proxy = "curl -sf -X DELETE http://localhost:2019/id/wt:{{ (repo ~ '-' ~ branch) | sanitize_db }} || true"
 
 [list]
 url = "http://{{ branch | sanitize }}.{{ repo }}.localhost:8080"
@@ -412,7 +416,7 @@ cmux = "cmux new-workspace --name {{ repo | sanitize }}/{{ branch | sanitize }} 
 [pre-switch]
 cmux = """
 WS=$(cmux --json list-workspaces 2>/dev/null \\
-  | jq -r --arg t '{{ repo | sanitize }}/{{ branch | sanitize }}' \\
+  | jq -r --arg t {{ (repo | sanitize) ~ '/' ~ (branch | sanitize) }} \\
       '.workspaces[] | select(.title == $t) | .ref' | head -1)
 [ -n "$WS" ] && cmux select-workspace --workspace "$WS" || true
 """
@@ -420,7 +424,7 @@ WS=$(cmux --json list-workspaces 2>/dev/null \\
 [pre-remove]
 cmux = """
 WS=$(cmux --json list-workspaces 2>/dev/null \\
-  | jq -r --arg t '{{ repo | sanitize }}/{{ branch | sanitize }}' \\
+  | jq -r --arg t {{ (repo | sanitize) ~ '/' ~ (branch | sanitize) }} \\
       '.workspaces[] | select(.title == $t) | .ref' | head -1)
 [ -n "$WS" ] && cmux close-workspace --workspace "$WS" || true
 """
