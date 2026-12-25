@@ -1028,6 +1028,126 @@ impl<'a> WorkingTree<'a> {
         Ok(())
     }
 
+    /// Ensure that removing this worktree doesn't lose the commits on a detached
+    /// HEAD. A worktree on a branch passes: the branch holds them.
+    ///
+    /// Returns [`GitError::UnreferencedCommits`] when one of
+    /// [`Self::detached_tips`] has commits that no ref holds, unless their
+    /// content is in the default branch, the same rule that decides whether a
+    /// branch is safe to delete. Commits that only HEAD's reflog still holds,
+    /// left behind by an earlier checkout, aren't looked for.
+    pub fn ensure_commits_kept(&self) -> anyhow::Result<()> {
+        // Some refs don't count as holding a commit. Git keeps the bisect,
+        // rewritten and worktree refs per worktree, so they go too. The stash
+        // goes when it is popped, and the next backup moves a wt-backup ref on.
+        const NOT_HELD: [&str; 7] = [
+            "--not",
+            "--exclude=refs/bisect/*",
+            "--exclude=refs/rewritten/*",
+            "--exclude=refs/stash",
+            "--exclude=refs/worktree/*",
+            "--exclude=refs/wt-backup/*",
+            "--glob=refs/*",
+        ];
+        let count = |tips: &[&str]| -> anyhow::Result<usize> {
+            self.run_command(&[&["rev-list", "--count"], tips, &NOT_HELD].concat())?
+                .trim()
+                .parse()
+                .context("Failed to parse commit count")
+        };
+
+        let mut tips = Vec::new();
+        for tip in self.detached_tips()? {
+            if count(&[&tip])? > 0 && !self.is_integrated(&tip)? {
+                tips.push(tip);
+            }
+        }
+        let refs: Vec<&str> = tips.iter().map(String::as_str).collect();
+        let Some(first) = refs.first() else {
+            return Ok(());
+        };
+
+        const SHOWN: usize = 10;
+        let total = count(&refs)?;
+        let limit = format!("-{SHOWN}");
+        let log = [
+            "log",
+            "--oneline",
+            "--no-decorate",
+            "--no-show-signature",
+            "--color=never",
+            &limit,
+        ];
+        let mut commits = self
+            .run_command(&[&log, &refs[..], &NOT_HELD].concat())?
+            .trim_end()
+            .to_string();
+        if total > SHOWN {
+            commits.push_str(&format!("\n… and {} more", total - SHOWN));
+        }
+        let at_head = self.head_sha()?.as_deref() == Some(*first);
+        Err(GitError::UnreferencedCommits {
+            path: self.path.clone(),
+            count: total,
+            commits,
+            tip: (!at_head).then(|| self.repo.short_sha(first)).transpose()?,
+            tips,
+        }
+        .into())
+    }
+
+    /// The commits this worktree is at while HEAD is detached: HEAD, and where a
+    /// rebase or bisect in progress began, which it returns to when aborted.
+    /// Empty on a branch, and for a tip whose commit is missing.
+    ///
+    /// HEAD itself is asked, not the worktree list: during a rebase that list
+    /// names the branch being rebased, which holds none of the new commits.
+    pub fn detached_tips(&self) -> anyhow::Result<Vec<String>> {
+        let on_branch = self.run_command_output(&["symbolic-ref", "--quiet", "HEAD"])?;
+        if on_branch.status.success() {
+            return Ok(Vec::new());
+        }
+        let git_dir = self.git_dir()?;
+        let starts = [
+            "rebase-merge/orig-head",
+            "rebase-apply/orig-head",
+            "BISECT_START",
+        ]
+        .into_iter()
+        .filter_map(|file| std::fs::read_to_string(git_dir.join(file)).ok())
+        .map(|start| start.trim().to_string());
+        let mut tips: Vec<String> = Vec::new();
+        for revision in std::iter::once("HEAD".to_string()).chain(starts) {
+            let revision = format!("{revision}^{{commit}}");
+            let output = self.run_command_output(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &revision,
+            ])?;
+            let tip = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if output.status.success() && !tips.contains(&tip) {
+                tips.push(tip);
+            }
+        }
+        Ok(tips)
+    }
+
+    /// Whether the default branch has the content of `commit`. No verdict, as
+    /// when the default branch is gone, reads as no.
+    fn is_integrated(&self, commit: &str) -> anyhow::Result<bool> {
+        let Some(default_branch) = self.repo.default_branch() else {
+            return Ok(false);
+        };
+        let snapshot = self.repo.capture_refs()?;
+        Ok(matches!(
+            self.repo
+                .integration_reason(&snapshot, commit, &default_branch),
+            Ok((_, Some(_)))
+        ))
+    }
+
     /// Get line diff statistics for working tree changes (unstaged + staged).
     pub fn working_tree_diff_stats(&self) -> anyhow::Result<LineDiff> {
         let stdout = self.run_command(&PlumbingDiff::Index.args(&[
@@ -1283,6 +1403,15 @@ impl<'a> WorkingTree<'a> {
         self.record_backup(&tree, parent.as_deref(), message)
     }
 
+    /// Keep `commit`, as `wt remove --force` is about to discard the worktree.
+    pub fn create_commit_backup(
+        &self,
+        commit: &str,
+        message: &str,
+    ) -> anyhow::Result<SafetyBackup> {
+        self.record_backup_ref(commit.to_string(), message)
+    }
+
     /// Commit `tree` with `parent` and record it in the reflog of
     /// `refs/wt-backup/<branch>`.
     fn record_backup(
@@ -1301,7 +1430,11 @@ impl<'a> WorkingTree<'a> {
             .context("Failed to create backup commit")?
             .trim()
             .to_string();
+        self.record_backup_ref(backup_sha, message)
+    }
 
+    /// Point `refs/wt-backup/<branch>` at `backup_sha`, with a reflog entry.
+    fn record_backup_ref(&self, backup_sha: String, message: &str) -> anyhow::Result<SafetyBackup> {
         // Read fresh rather than through the cached `branch()`: HEAD can have
         // moved since it was cached. Detached HEAD backs up to
         // `refs/wt-backup/HEAD`.

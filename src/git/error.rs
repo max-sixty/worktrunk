@@ -476,6 +476,18 @@ pub enum GitError {
         /// Empty vec is allowed (nothing extra rendered).
         dirty_files: Vec<String>,
     },
+    /// A detached worktree's commits that removing it would leave on no ref.
+    /// Built by [`WorkingTree::ensure_commits_kept`](super::WorkingTree::ensure_commits_kept).
+    UnreferencedCommits {
+        path: PathBuf,
+        count: usize,
+        /// The newest of them, one `git log --oneline` line each.
+        commits: String,
+        /// The commits that keeping would hold them all, HEAD first if it is one.
+        tips: Vec<String>,
+        /// The first tip, abbreviated, unless it is HEAD.
+        tip: Option<String>,
+    },
     BranchAlreadyExists {
         branch: String,
     },
@@ -795,6 +807,14 @@ fn operation_noun(operation: InProgressOperation) -> &'static str {
     }
 }
 
+/// "2 commits are on no branch or tag", for the refusal and the `--force` notice.
+pub(crate) fn unreferenced_commits_phrase(count: usize) -> String {
+    match count {
+        1 => "1 commit is on no branch or tag".to_string(),
+        _ => format!("{count} commits are on no branch or tag"),
+    }
+}
+
 impl GitError {
     /// [`GitError::WorktreeMissing`] for the worktree registered at `path`,
     /// recording whether its directory remains for the hint to offer repair.
@@ -852,6 +872,11 @@ impl GitError {
                 (None, Some(b)) => cformat!("<bold>{b}</> has uncommitted changes"),
                 (None, None) => "Working tree has uncommitted changes".to_string(),
             },
+
+            GitError::UnreferencedCommits { count, .. } => format!(
+                "Cannot remove worktree: {}",
+                unreferenced_commits_phrase(*count)
+            ),
 
             GitError::BranchAlreadyExists { branch } => {
                 cformat!("Branch <bold>{branch}</> already exists")
@@ -1165,6 +1190,27 @@ impl GitError {
                     write!(f, "\n{}", format_with_gutter(&joined, None))?;
                 }
                 write!(f, "\n{}", hint_message(hint))
+            }
+
+            GitError::UnreferencedCommits {
+                path,
+                count,
+                commits,
+                tip,
+                ..
+            } => {
+                let path = format_path_for_display(path);
+                let start = tip.as_deref().map(|t| format!(" {t}")).unwrap_or_default();
+                let them = if *count == 1 { "it" } else { "them" };
+                write!(
+                    f,
+                    "{}\n{}\n{}",
+                    error_message(self.title()),
+                    format_with_gutter(commits, None),
+                    hint_message(cformat!(
+                        "To keep {them}, run <underline>git -C {path} branch NAME{start}</>; to discard {them}, run <underline>wt remove --force {path}</>"
+                    ))
+                )
             }
 
             GitError::BranchAlreadyExists { branch } => {
