@@ -347,7 +347,8 @@ proxy = """
 proxy = "curl -sf -X DELETE http://localhost:2019/id/wt:{{ repo }}:{{ branch | sanitize }} || true"
 
 [list]
-url = "http://{{ branch | sanitize }}.{{ repo }}.localhost:8080"
+# Write the repository's directory name here: `{{ branch }}` is the only variable a URL has
+url = "http://{{ branch | sanitize }}.myproject.localhost:8080"
 ```
 
 **How it works:**
