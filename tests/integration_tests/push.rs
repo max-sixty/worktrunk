@@ -366,6 +366,30 @@ fn test_push_error_not_fast_forward(#[from(repo_with_remote)] mut repo: TestRepo
     );
 }
 
+/// Git refuses to list the target's new commits when `log.date` is misspelled.
+/// The push then reports git's complaint, which names what to fix, and leaves
+/// the target alone.
+#[rstest]
+fn test_push_not_fast_forward_reports_git_log_failure(mut repo: TestRepo) {
+    let feature_wt = repo.add_worktree("feature");
+    repo.commit_in_worktree(&feature_wt, "feature.txt", "feature content", "ours");
+    repo.commit("landed first");
+    let target = repo.git_output(&["rev-parse", "main"]);
+    repo.run_git(&["config", "log.date", "isoo"]);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "push", "main"])
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("unknown date format isoo"), "{stderr}");
+    assert_eq!(repo.git_output(&["rev-parse", "main"]), target);
+}
+
 #[rstest]
 fn test_push_with_merge_commits(mut repo: TestRepo) {
     // Create feature branch with initial commit
