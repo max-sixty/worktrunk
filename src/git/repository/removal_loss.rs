@@ -130,17 +130,22 @@ impl WorkingTree<'_> {
     /// [`Repository::ensure_nested_work_kept`] covers. Both keep their git dir in
     /// this repository's.
     pub fn ensure_nested_clones_kept(&self, branch: Option<&str>) -> anyhow::Result<()> {
-        // Git lists an untracked repository as its directory, and a tracked one
-        // with the mode of a commit.
-        let entries =
-            self.run_command_output(&["ls-files", "--others", "--exclude-standard", "-z", "-s"])?;
-        for entry in entries.stdout.split(|byte| *byte == 0) {
-            let path = match entry.iter().position(|byte| *byte == b'\t') {
-                Some(tab) if entry.starts_with(b"160000 ") => &entry[tab + 1..],
-                _ if entry.ends_with(b"/") => entry,
-                _ => continue,
-            };
-            let path = self.path().join(git_path_from_bytes(path)?);
+        // Git lists a repository that isn't in the index as its directory. A
+        // missing index lists the tracked ones too, and works where the
+        // worktree's own can't be read, which `--force` removes all the same.
+        let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let output = self
+            .git_command(&args)
+            .env("GIT_INDEX_FILE", self.git_dir()?.join("wt-no-index"))
+            .run()?;
+        if !output.status.success() {
+            return Err(crate::git::CommandError::from_failed_output("git", &args, &output).into());
+        }
+        for entry in output.stdout.split(|byte| *byte == 0) {
+            if !entry.ends_with(b"/") {
+                continue;
+            }
+            let path = self.path().join(git_path_from_bytes(entry)?);
             if !path.join(".git").exists() {
                 continue;
             }

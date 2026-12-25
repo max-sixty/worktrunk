@@ -434,7 +434,7 @@ impl<'a> WorkingTree<'a> {
     }
 
     /// The `git` command [`Self::run_command_output`] runs, unexecuted.
-    fn git_command(&self, args: &[&str]) -> Cmd {
+    pub(super) fn git_command(&self, args: &[&str]) -> Cmd {
         self.repo.with_object_store_env(
             Cmd::new("git")
                 .args(args.iter().copied())

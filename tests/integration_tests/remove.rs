@@ -1417,6 +1417,7 @@ fn test_remove_ctrl_c_caught_by_hook_stops_batch(mut repo: TestRepo, #[case] hoo
 #[rstest]
 #[case::status("status", &[])]
 #[case::force_over_commits("rev-list", &["--force"])]
+#[case::force_over_nested_clone("ls-files", &["--force"])]
 #[case::detached_commit("HEAD^{commit}", &[])]
 #[case::force_over_detached_commit("HEAD^{commit}", &["--force"])]
 fn test_remove_killed_git_child_fails_its_target(
@@ -1427,7 +1428,12 @@ fn test_remove_killed_git_child_fails_its_target(
     use std::os::unix::fs::PermissionsExt;
 
     let target = repo.add_worktree("target");
-    if killed != "status" {
+    if killed == "ls-files" {
+        let clone = target.join("clone");
+        let source = repo.root_path().to_str().unwrap();
+        repo.run_git(&["clone", "--quiet", source, clone.to_str().unwrap()]);
+        fs::write(clone.join("work.txt"), "only copy").unwrap();
+    } else if killed != "status" {
         repo.detach_head_in_worktree("target");
     }
     let later = repo.add_worktree("later");
@@ -1859,6 +1865,7 @@ fn test_remove_force_with_untracked_files(mut repo: TestRepo) {
 #[case::detached("detached", true)]
 #[case::staged_in_outer("staged", true)]
 #[case::committed_in_outer("committed", true)]
+#[case::beside_an_unreadable_index("corrupt index", true)]
 #[case::pristine("pristine", false)]
 #[case::cloned_at_a_tag("at tag", false)]
 #[case::cloned_beside_a_file_named_head("file HEAD", true)]
@@ -1918,6 +1925,13 @@ fn test_remove_force_with_nested_clone(
     }
     if state == "committed" {
         repo.run_git_in(&worktree_path, &["commit", "-m", "Add vendor-lib"]);
+    }
+    if state == "corrupt index" {
+        let index = repo
+            .root_path()
+            .join(".git/worktrees/repo.feature-clone/index");
+        assert!(index.exists());
+        fs::write(index, "bad").unwrap();
     }
 
     let output = repo
