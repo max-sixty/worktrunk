@@ -2172,7 +2172,16 @@ pub fn warn_unknown_fields<C: WorktrunkConfig>(
     path: &Path,
     kind: ConfigFileKind,
 ) {
-    let label = kind.label();
+    warn_unknown_fields_from::<C>(raw_contents, path, kind.label());
+}
+
+/// [`warn_unknown_fields`] for config that isn't in a file. `source` stands
+/// for its path.
+pub(super) fn warn_unknown_fields_from<C: WorktrunkConfig>(
+    raw_contents: &str,
+    source: &Path,
+    label: &str,
+) {
     if warnings_suppressed() {
         return;
     }
@@ -2183,7 +2192,9 @@ pub fn warn_unknown_fields<C: WorktrunkConfig>(
     }
 
     // Deduplicate warnings per path per process
-    let canonical_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let canonical_path = source
+        .canonicalize()
+        .unwrap_or_else(|_| source.to_path_buf());
     {
         let mut guard = WARNED_UNKNOWN_PATHS.lock().unwrap();
         if guard.contains(&canonical_path) {
@@ -2206,6 +2217,12 @@ fn format_load_warning(label: &str, warning: &crate::config::UnknownWarning) -> 
         UnknownWarning::TopLevelUnknown { key } => {
             cformat!("{label} has unknown field <bold>{key}</> (will be ignored)")
         }
+        UnknownWarning::TopLevelSuperseded {
+            key,
+            canonical_display,
+        } => cformat!(
+            "{label} has deprecated section <bold>[{key}]</> as well as <bold>{canonical_display}</>, which replaces it (the deprecated section will be ignored)"
+        ),
         UnknownWarning::TopLevelWrongConfig {
             key,
             other_description,

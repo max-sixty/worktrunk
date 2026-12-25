@@ -809,6 +809,12 @@ fn format_show_warning(warning: &worktrunk::config::UnknownWarning) -> String {
         UnknownWarning::TopLevelUnknown { key } => {
             cformat!("Unknown key <bold>{key}</> will be ignored")
         }
+        UnknownWarning::TopLevelSuperseded {
+            key,
+            canonical_display,
+        } => cformat!(
+            "Deprecated section <bold>[{key}]</> will be ignored; <bold>{canonical_display}</> replaces it"
+        ),
         UnknownWarning::TopLevelWrongConfig {
             key,
             other_description,

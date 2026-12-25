@@ -118,6 +118,13 @@ where
 pub enum UnknownWarning {
     /// A top-level key that's not in any schema. Fully unknown.
     TopLevelUnknown { key: String },
+    /// A deprecated top-level section left in place because its replacement is
+    /// also set, and wins (e.g., `[commit-generation]` beside
+    /// `[commit.generation]`).
+    TopLevelSuperseded {
+        key: String,
+        canonical_display: &'static str,
+    },
     /// A top-level key that's valid in the *other* config type (e.g.,
     /// `forge` appearing in user config).
     TopLevelWrongConfig {
@@ -236,7 +243,13 @@ pub fn collect_unknown_warnings<C: WorktrunkConfig>(raw_contents: &str) -> Vec<U
         use crate::config::UnknownKeyKind;
         let warning = match crate::config::classify_unknown_key::<C>(key) {
             UnknownKeyKind::DeprecatedHandled if deprecated_key_declined(&migrated_root, key) => {
-                UnknownWarning::TopLevelUnknown { key: key.clone() }
+                match superseding_section(&migrated_root, key) {
+                    Some(canonical_display) => UnknownWarning::TopLevelSuperseded {
+                        key: key.clone(),
+                        canonical_display,
+                    },
+                    None => UnknownWarning::TopLevelUnknown { key: key.clone() },
+                }
             }
             UnknownKeyKind::DeprecatedHandled => continue,
             UnknownKeyKind::DeprecatedWrongConfig {
@@ -264,6 +277,21 @@ pub fn collect_unknown_warnings<C: WorktrunkConfig>(raw_contents: &str) -> Vec<U
         walk_nested::<C>(sub, key, other_root.descend(key), &mut out);
     }
     out
+}
+
+/// The table that replaces the deprecated section `key`, when `migrated` sets
+/// both.
+fn superseding_section(migrated: &toml::Table, key: &str) -> Option<&'static str> {
+    let section = crate::config::DEPRECATED_SECTION_KEYS
+        .iter()
+        .find(|section| section.key == key)?;
+    let is_table = |table: &toml::Table, key: &str| table.get(key).is_some_and(|v| v.is_table());
+    let path = section.canonical_display.trim_matches(['[', ']']);
+    let replaced = match path.split_once('.') {
+        Some((parent, child)) => is_table(migrated.get(parent)?.as_table()?, child),
+        None => is_table(migrated, path),
+    };
+    (replaced && is_table(migrated, key)).then_some(section.canonical_display)
 }
 
 /// Whether `key` — a registered deprecated section — still carries config

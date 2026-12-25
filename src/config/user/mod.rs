@@ -914,6 +914,14 @@ impl UserConfig {
             return;
         }
 
+        for raw in overrides {
+            super::deprecation::warn_unknown_fields_from::<UserConfig>(
+                raw,
+                std::path::Path::new(raw),
+                "--config-set",
+            );
+        }
+
         *merged_table = candidate;
     }
 
