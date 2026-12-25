@@ -148,6 +148,21 @@ pub(crate) fn suggest_nested_subcommand(cmd: &Command, unknown: &str) -> Option<
 fn apply_help_template_recursive(mut cmd: Command, path: &str) -> Command {
     cmd = cmd.help_template(HELP_TEMPLATE).display_name(path);
 
+    // `wt config state` parents share their `--format` with every action. The
+    // writes refuse it (`guard_format_on_write`), so their help leaves it out.
+    // Clap copies a global argument only to subcommands without one of that id.
+    let global_format = cmd
+        .get_arguments()
+        .find(|arg| arg.get_id() == "format" && arg.is_global_set())
+        .cloned();
+    if let Some(format) = global_format {
+        for sub in cmd.get_subcommands_mut() {
+            if matches!(sub.get_name(), "set" | "clear") {
+                *sub = std::mem::take(sub).arg(format.clone().hide(true));
+            }
+        }
+    }
+
     for sub in cmd.get_subcommands_mut() {
         let sub_cmd = std::mem::take(sub);
         let sub_path = format!("{} {}", path, sub_cmd.get_name());
