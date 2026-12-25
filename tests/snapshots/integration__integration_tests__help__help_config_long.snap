@@ -162,6 +162,8 @@ Inside the repository ([2m~/code/myproject/.worktrees/feature-auth[0m):
 
 [107m [0m [2mworktree-path = [0m[2m[32m"{{ repo_path }}/.worktrees/{{ branch | sanitize }}"[0m
 
+Add [2m.worktrees/[0m to the repository's [2m.gitignore[0m or [2m.git/info/exclude[0m. Otherwise [2mwt step commit[0m and [2mwt merge[0m, run in the primary worktree, commit each worktree there as an embedded repository.
+
 Friendly branch-derived names ([2m~/code/myproject.malleable-opah[0m):
 
 [107m [0m [2mworktree-path = [0m[2m[32m"{{ repo_path }}/../{{ repo }}.{{ branch | codename(2) }}"[0m

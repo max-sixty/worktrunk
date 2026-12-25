@@ -2124,6 +2124,8 @@ Inside the repository (`~/code/myproject/.worktrees/feature-auth`):
 worktree-path = "{{ repo_path }}/.worktrees/{{ branch | sanitize }}"
 ```
 
+Add `.worktrees/` to the repository's `.gitignore` or `.git/info/exclude`. Otherwise `wt step commit` and `wt merge`, run in the primary worktree, commit each worktree there as an embedded repository.
+
 Friendly branch-derived names (`~/code/myproject.malleable-opah`):
 
 ```toml
