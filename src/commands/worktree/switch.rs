@@ -853,6 +853,13 @@ fn validate_worktree_creation(
             branch: branch.to_string(),
             path: path.to_path_buf(),
             occupant,
+            creates_branch: matches!(
+                method,
+                CreationMethod::Regular {
+                    create_branch: true,
+                    ..
+                } | CreationMethod::ForkRef { .. }
+            ),
         }
         .into());
     }
