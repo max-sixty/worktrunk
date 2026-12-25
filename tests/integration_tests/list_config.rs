@@ -159,6 +159,10 @@ fn test_list_url_template_error(mut repo: TestRepo) {
     ▲ URL column is empty: Failed to expand list.url: unknown filter: filter hash_prt is unknown @ line 1
       http://localhost:{{ branch | hash_prt }}
     ");
+    insta::assert_snapshot!(list("http://localhost:{{ branch | }}", &[]).1, @"
+    ▲ URL column is empty: Failed to expand list.url: syntax error: unexpected end of variable block, expected identifier @ line 1
+      http://localhost:{{ branch | }}
+    ");
     // With an unset var as well, the var isn't blamed.
     insta::assert_snapshot!(list("http://localhost:{{ vars.port | hash_prt }}", &[]).1, @"
     ▲ URL column is empty: Failed to expand list.url: unknown filter: filter hash_prt is unknown @ line 1
