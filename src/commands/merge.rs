@@ -25,6 +25,7 @@ use super::worktree::{
     FinishAfterMergeArgs, MergeOperations, PushKind, finish_after_merge, handle_no_ff_merge,
     handle_push,
 };
+use crate::llm::TemplateType;
 
 /// Tri-state CLI overrides for the six `wt merge` boolean flags. `None` =
 /// fall through to effective config; `Some(b)` = user explicitly chose.
@@ -377,7 +378,13 @@ fn merge_in(
         .commit_generation(Some(&project_id))
         .is_configured();
     let project_append = if commit && will_create_commit && llm_configured {
-        approve_commit_template_append(&env.context(yes))?
+        // A squash of uncommitted changes alone uses the commit template.
+        let templates: &[TemplateType] = if squash_enabled {
+            &[TemplateType::Squash, TemplateType::Commit]
+        } else {
+            &[TemplateType::Commit]
+        };
+        approve_commit_template_append(&env.context(yes), templates)?
     } else {
         None
     };

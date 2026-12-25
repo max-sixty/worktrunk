@@ -20,6 +20,7 @@ use super::super::hooks::{HookAnnouncer, execute_hook};
 use super::super::repository_ext::auto_stage;
 use super::super::template_vars::TemplateVars;
 use super::shared::print_dry_run;
+use crate::llm::TemplateType;
 
 /// Result of a squash operation
 #[derive(Debug, Clone, serde::Serialize)]
@@ -110,11 +111,11 @@ pub fn handle_squash_in(
     // caller pre-approved via an upstream batch (e.g. `wt merge`), use that
     // value directly to avoid a second prompt mid-flow.
     let llm_configured = resolved.commit_generation.is_configured();
-    let approve_guidance = || -> anyhow::Result<Option<String>> {
+    let approve_guidance = |template: TemplateType| -> anyhow::Result<Option<String>> {
         match &pre_approved_guidance {
             PreApprovedGuidance::Resolved(value) => Ok(value.clone()),
             PreApprovedGuidance::RunOwnGate if llm_configured => {
-                approve_commit_template_append(&ctx)
+                approve_commit_template_append(&ctx, &[template])
             }
             PreApprovedGuidance::RunOwnGate => Ok(None),
         }
@@ -202,7 +203,12 @@ pub fn handle_squash_in(
     }
 
     // From here on, an LLM call may happen — gate the project append.
-    let project_append = approve_guidance()?;
+    let template = if commit_count == 0 {
+        TemplateType::Commit
+    } else {
+        TemplateType::Squash
+    };
+    let project_append = approve_guidance(template)?;
     let generator = CommitGenerator::new(&resolved.commit_generation, project_append.as_deref());
 
     let mut register_post_commit = || -> anyhow::Result<()> {
@@ -507,7 +513,8 @@ fn preview_squash(
     let repo_name = crate::llm::prompt_repo_name(repo)?;
 
     let ctx = env.context(yes);
-    let project_append = resolve_template_for_preview(&ctx, &commit_config, dry_run)?;
+    let project_append =
+        resolve_template_for_preview(&ctx, &commit_config, TemplateType::Squash, dry_run)?;
 
     // `--dry-run` stages into a copy of the index so the previewed prompt spans
     // what a real squash would commit: `handle_squash` stages before generating

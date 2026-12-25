@@ -83,7 +83,7 @@ pub fn step_relocate(
         let commit_config = config.commit_generation(project_id.as_ref());
         if commit_config.is_configured() {
             let ctx = CommandContext::new(&repo, &config, None, &repo_path, false);
-            approve_commit_template_append(&ctx)?
+            approve_commit_template_append(&ctx, &[crate::llm::TemplateType::Commit])?
         } else {
             None
         }

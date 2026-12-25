@@ -552,9 +552,24 @@ pub(crate) fn execute_llm_command(command: &str, prompt: &str) -> anyhow::Result
 }
 
 /// Template type for selecting the appropriate template source
-enum TemplateType {
+#[derive(Clone, Copy)]
+pub(crate) enum TemplateType {
     Commit,
     Squash,
+}
+
+impl TemplateType {
+    /// Whether the prompt has a place for the project's `template-append`. The
+    /// default templates do; a custom one may leave out `project_guidance`.
+    pub(crate) fn uses_project_guidance(self, config: &CommitGenerationConfig) -> bool {
+        let custom = match self {
+            Self::Commit => config.template.as_deref(),
+            Self::Squash => config.squash_template.as_deref(),
+        };
+        // A text match, because `undeclared_variables` leaves out a name the
+        // template also assigns: `{% set project_guidance = project_guidance | trim %}`.
+        custom.is_none_or(|template| template.contains("project_guidance"))
+    }
 }
 
 /// Build prompt from template using minijinja
@@ -2205,5 +2220,18 @@ index abc..def 100644
         // Shell metacharacters — needs wrapping
         let result = format_reproduction_command("git diff", "cmd1 && cmd2");
         assert_snapshot!(result, @"git diff | sh -c 'cmd1 && cmd2'");
+    }
+
+    #[test]
+    fn test_uses_project_guidance() {
+        let config = |template: &str| CommitGenerationConfig {
+            template: Some(template.to_string()),
+            ..Default::default()
+        };
+        let trimmed = "{% set project_guidance = project_guidance | trim %}{{ project_guidance }}";
+        assert!(TemplateType::Commit.uses_project_guidance(&config(trimmed)));
+        assert!(!TemplateType::Commit.uses_project_guidance(&config("{{ git_diff }}")));
+        // The squash template is unset, so the default applies.
+        assert!(TemplateType::Squash.uses_project_guidance(&config("{{ git_diff }}")));
     }
 }

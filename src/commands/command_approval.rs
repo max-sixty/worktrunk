@@ -35,6 +35,8 @@ use worktrunk::styling::{
 };
 
 use super::hook_filter::ParsedFilter;
+use crate::llm::TemplateType;
+
 use super::project_config::{ApprovableCommand, Phase, collect_commands_for_hooks};
 use worktrunk::config::HookSource;
 
@@ -319,10 +321,11 @@ pub fn approve_or_skip(
 pub fn resolve_template_for_preview(
     ctx: &super::command_executor::CommandContext<'_>,
     commit_config: &worktrunk::config::CommitGenerationConfig,
+    template: TemplateType,
     dry_run: bool,
 ) -> anyhow::Result<Option<String>> {
     if dry_run && commit_config.is_configured() {
-        approve_commit_template_append(ctx)
+        approve_commit_template_append(ctx, &[template])
     } else {
         Ok(ctx
             .repo
@@ -335,7 +338,8 @@ pub fn resolve_template_for_preview(
 /// Approve the project-level commit append fragment before sending it to the LLM.
 ///
 /// Returns `Ok(Some(fragment))` when approved (or already approved), `Ok(None)`
-/// when no fragment is configured or the user declined. Declining is non-fatal:
+/// when no fragment is configured, none of the `templates` the caller may render
+/// has a place for it, or the user declined. Declining is non-fatal:
 /// the LLM still runs, just without the project append, mirroring the
 /// "commands declined, continuing without hooks" pattern. The user-level
 /// `template-append` is not gated here — it's the developer's own config.
@@ -346,6 +350,7 @@ pub fn resolve_template_for_preview(
 /// the fragment is a preview, not a send.
 pub fn approve_commit_template_append(
     ctx: &super::command_executor::CommandContext<'_>,
+    templates: &[TemplateType],
 ) -> anyhow::Result<Option<String>> {
     let Some(project_config) = ctx.repo.load_project_config()? else {
         return Ok(None);
@@ -353,6 +358,13 @@ pub fn approve_commit_template_append(
     let Some(fragment) = project_config.commit_template_append() else {
         return Ok(None);
     };
+    let config = ctx.commit_generation();
+    if !templates
+        .iter()
+        .any(|template| template.uses_project_guidance(&config))
+    {
+        return Ok(None);
+    }
 
     let project_id = ctx.repo.project_identifier()?;
     let owned = fragment.to_string();
