@@ -55,6 +55,14 @@ impl WorkingTree<'_> {
     /// whether a branch is safe to delete. Commits that only HEAD's reflog still
     /// holds, left behind by an earlier checkout, aren't looked for.
     pub fn unreferenced_commits(&self) -> anyhow::Result<Option<UnreferencedCommits>> {
+        self.unreferenced_among(self.detached_tips()?)
+    }
+
+    /// [`Self::unreferenced_commits`], for tips the caller has already read.
+    pub fn unreferenced_among(
+        &self,
+        detached_tips: Vec<String>,
+    ) -> anyhow::Result<Option<UnreferencedCommits>> {
         // Some refs don't count as holding a commit. Git keeps the bisect,
         // rewritten and worktree refs per worktree, so they go too. The stash
         // goes when it is popped, and the next backup moves a wt-backup ref on.
@@ -75,7 +83,7 @@ impl WorkingTree<'_> {
         };
 
         let mut tips = Vec::new();
-        for tip in self.detached_tips()? {
+        for tip in detached_tips {
             let commits = count(&[&tip])?;
             if commits > 0 {
                 tips.push((tip, commits));
@@ -124,7 +132,9 @@ impl WorkingTree<'_> {
     }
 
     /// The commits this worktree is at while HEAD is detached: HEAD, and where a
-    /// rebase or bisect in progress began, which it returns to when aborted.
+    /// rebase or bisect in progress began, which it returns to when aborted. A
+    /// bisect records only the name of the branch it began on, which can be gone,
+    /// so the commit it searches back from counts too.
     /// Empty on a branch, and for a tip whose commit is missing.
     ///
     /// HEAD itself is asked, not the worktree list: during a rebase that list
@@ -142,7 +152,8 @@ impl WorkingTree<'_> {
         ]
         .into_iter()
         .filter_map(|file| std::fs::read_to_string(git_dir.join(file)).ok())
-        .map(|start| start.trim().to_string());
+        .map(|start| start.trim().to_string())
+        .chain(["refs/bisect/bad".to_string()]);
         let mut tips: Vec<String> = Vec::new();
         for revision in std::iter::once("HEAD".to_string()).chain(starts) {
             let revision = format!("{revision}^{{commit}}");
@@ -161,7 +172,7 @@ impl WorkingTree<'_> {
                         tips.push(tip);
                     }
                 }
-                // Exit 1: the commit is missing.
+                // Exit 1: no such ref, or its commit is missing.
                 Some(1) => {}
                 _ => {
                     return Err(crate::git::CommandError::from_failed_output(

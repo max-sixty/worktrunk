@@ -4305,6 +4305,36 @@ fn test_remove_refuses_commits_an_operation_began_at(
     assert!(backups.contains(&tip), "{backups}");
 }
 
+/// A bisect begun on a branch records only its name. Git won't delete a branch
+/// that is being bisected, but `git update-ref` does. The bisect's own refs are
+/// then all that hold its commits, and they go with the worktree.
+#[rstest]
+fn test_remove_refuses_commits_of_a_branch_deleted_during_a_bisect(mut repo: TestRepo) {
+    let path = repo.add_worktree("feature");
+    for i in 1..=4 {
+        repo.commit_in_worktree(&path, "a.txt", &i.to_string(), &format!("feature work {i}"));
+    }
+    let tip = repo.git_output(&["rev-parse", "feature"]);
+    repo.run_git_in(&path, &["bisect", "start", "feature", "main"]);
+    repo.run_git(&["update-ref", "-d", "refs/heads/feature"]);
+    let remove = |args: &[&str]| {
+        repo.wt_command()
+            .args(["remove", path.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let output = remove(&[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("feature work 4"), "{stderr}");
+    let force = remove(&["--force"]);
+    assert!(force.status.success(), "{force:?}");
+    let backups = repo.git_output(&["reflog", "show", "--format=%H", "refs/wt-backup/HEAD"]);
+    assert!(backups.contains(&tip), "{backups}");
+}
+
 /// A stash holds its worktree's commits only until it is popped.
 #[rstest]
 fn test_remove_refuses_commits_held_by_a_stash(mut repo: TestRepo) {

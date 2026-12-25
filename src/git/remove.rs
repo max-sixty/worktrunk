@@ -568,21 +568,16 @@ fn back_up_unreferenced_commits(
     worktree: &WorkingTree<'_>,
     name: &str,
 ) -> anyhow::Result<()> {
-    let (tips, reason) = match worktree.unreferenced_commits() {
+    let tips = worktree.detached_tips()?;
+    let (tips, reason) = match worktree.unreferenced_among(tips.clone()) {
         Ok(None) => return Ok(()),
         Ok(Some(commits)) => {
             let reason = commits.description();
             (commits.tips, reason)
         }
         Err(error) if killed_by_signal(&error) => return Err(error),
-        Err(_) => (
-            worktree.detached_tips()?,
-            "may have commits on no branch or tag".to_string(),
-        ),
+        Err(_) => (tips, "may have commits on no branch or tag".to_string()),
     };
-    if tips.is_empty() {
-        return Ok(());
-    }
     // HEAD comes first, so it is backed up last and the ref ends up on it. The
     // ref's reflog holds the others.
     let backups = tips
