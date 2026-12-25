@@ -168,6 +168,7 @@ impl Repository {
     /// Read a user-defined marker from `worktrunk.state.<branch>.marker` in git config.
     ///
     /// Markers are stored as JSON: `{"marker": "text", "set_at": unix_timestamp}`.
+    /// The Claude Code hooks add a `prompts` key, which only they read.
     pub fn branch_marker(&self, branch: &str) -> Option<String> {
         #[derive(serde::Deserialize)]
         struct MarkerValue {

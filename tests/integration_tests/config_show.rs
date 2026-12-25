@@ -6015,6 +6015,7 @@ fn test_plugin_layout_is_consolidated() {
             "Interrupt",
             "Notification",
             "PermissionRequest",
+            "PostToolBatch",
             "PreToolUse",
             "SessionEnd",
             "Stop",
@@ -6036,6 +6037,7 @@ fn test_plugin_layout_is_consolidated() {
             "UserPromptSubmit"
                 | "Notification"
                 | "PreToolUse"
+                | "PostToolBatch"
                 | "Stop"
                 | "StopFailure"
                 | "Interrupt"
