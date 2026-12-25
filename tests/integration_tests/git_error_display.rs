@@ -500,7 +500,7 @@ fn command_errors_render() {
             "remote-only branch",
             GitError::RemoteOnlyBranch {
                 branch: "feature".into(),
-                remote: "origin".into(),
+                remotes: vec!["origin".into()],
             }
             .render(),
         ),

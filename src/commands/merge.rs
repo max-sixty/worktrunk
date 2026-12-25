@@ -261,7 +261,7 @@ fn merge_in(
         let target_sha = repo.rev_parse_commit(&format!("refs/heads/{target_branch}"))?;
         let upstream_sha = repo.rev_parse_commit(&upstream)?;
         if repo.is_ancestor_by_sha(&target_sha, &upstream_sha)? {
-            let carried = repo.count_commits(&target_branch, &upstream)?;
+            let carried = repo.count_commits(&target_sha, &upstream_sha)?;
             let (commit_text, pronoun) = if carried == 1 {
                 ("commit", "it")
             } else {

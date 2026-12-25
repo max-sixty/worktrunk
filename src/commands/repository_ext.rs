@@ -177,11 +177,7 @@ impl RepositoryCliExt for Repository {
                 if !branch_handle.exists_locally()? {
                     let remotes = branch_handle.remotes()?;
                     if !remotes.is_empty() {
-                        return Err(GitError::RemoteOnlyBranch {
-                            branch,
-                            remote: remotes[0].clone(),
-                        }
-                        .into());
+                        return Err(GitError::RemoteOnlyBranch { branch, remotes }.into());
                     }
                     return Err(GitError::BranchNotFound {
                         branch,
@@ -519,7 +515,7 @@ impl RepositoryCliExt for Repository {
                 "rev-parse",
                 "--verify",
                 "--end-of-options",
-                &format!("{target}^{{commit}}"),
+                &format!("{}^{{commit}}", self.unambiguous_ref(target)?),
             ])?
             .trim()
             .to_string();
@@ -534,7 +530,7 @@ impl RepositoryCliExt for Repository {
                 "rev-list",
                 "--merges",
                 "--end-of-options",
-                &format!("{target}..{head}"),
+                &format!("{target_sha}..{head}"),
             ])?
             .trim()
             .to_string();

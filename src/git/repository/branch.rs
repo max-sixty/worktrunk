@@ -86,7 +86,7 @@ impl<'a> Branch<'a> {
 
     /// Check if this branch exists locally.
     pub fn exists_locally(&self) -> anyhow::Result<bool> {
-        self.repo.ref_exists(&format!("refs/heads/{}", self.name))
+        self.repo.names_commit(&format!("refs/heads/{}", self.name))
     }
 
     /// Check if this branch exists (local or remote).
@@ -104,7 +104,7 @@ impl<'a> Branch<'a> {
 
     /// Find which remotes have this branch.
     ///
-    /// Returns a list of remote names that have this branch (e.g., `["origin"]`).
+    /// Returns the names of the remotes that have this branch (e.g., `["origin"]`), sorted.
     /// Returns an empty list if no remotes have this branch.
     ///
     /// Filters the repository's remote-branch inventory (see
@@ -113,13 +113,36 @@ impl<'a> Branch<'a> {
     ///
     /// [`Repository::remote_branches`]: super::Repository::remote_branches
     pub fn remotes(&self) -> anyhow::Result<Vec<String>> {
-        Ok(self
+        let mut remotes: Vec<_> = self
             .repo
             .remote_branches()?
             .iter()
             .filter(|r| r.local_name == self.name)
             .map(|r| r.remote_name.clone())
-            .collect())
+            .collect();
+        remotes.sort();
+        Ok(remotes)
+    }
+
+    /// The remote whose copy a bare name means when no local branch has it.
+    ///
+    /// `None` when no remote has the branch. When several do, git's own
+    /// `checkout.defaultRemote` chooses, and without it the name is ambiguous.
+    pub fn source_remote(&self) -> anyhow::Result<Option<String>> {
+        let mut remotes = self.remotes()?;
+        if remotes.len() < 2 {
+            return Ok(remotes.pop());
+        }
+        if let Some(default) = self.repo.config_last("checkout.defaultRemote")?
+            && remotes.contains(&default)
+        {
+            return Ok(Some(default));
+        }
+        Err(GitError::BranchOnSeveralRemotes {
+            branch: self.name.clone(),
+            remotes,
+        }
+        .into())
     }
 
     /// Get the upstream tracking branch for this branch.

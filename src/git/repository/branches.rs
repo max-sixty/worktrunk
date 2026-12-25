@@ -86,11 +86,17 @@ const REMOTE_BRANCH_FORMAT: &str =
     "--format=%(refname:lstrip=2)%00%(objectname)%00%(committerdate:unix)";
 
 impl Repository {
-    /// Check if a git reference exists (branch, tag, commit SHA, HEAD, etc.).
+    /// Check if a name means a commit (branch, tag, commit SHA, HEAD, etc.), by
+    /// [`Self::unambiguous_ref`]'s rule.
     ///
     /// Accepts any valid commit-ish: branch names, tags, HEAD, commit SHAs,
     /// and relative refs like HEAD~2.
     pub fn ref_exists(&self, reference: &str) -> anyhow::Result<bool> {
+        Ok(self.branch(reference).exists_locally()? || self.names_commit(reference)?)
+    }
+
+    /// Whether git resolves `reference` to a commit.
+    pub(super) fn names_commit(&self, reference: &str) -> anyhow::Result<bool> {
         // Quiet verification uses status 1 for a missing commit-ish. Other
         // failures, including native interruption, are not evidence of absence.
         self.run_command_check(&[
@@ -100,6 +106,20 @@ impl Repository {
             "--end-of-options",
             &format!("{reference}^{{commit}}"),
         ])
+    }
+
+    /// The ref a branch, tag or commit name means, spelled so git reads it the
+    /// same way.
+    ///
+    /// A local branch comes first, as in [`RefSnapshot`](super::RefSnapshot),
+    /// and is spelled in full, since git's own lookup prefers a tag. Any other
+    /// name is returned as it is.
+    pub fn unambiguous_ref(&self, name: &str) -> anyhow::Result<String> {
+        Ok(if self.branch(name).exists_locally()? {
+            format!("refs/heads/{name}")
+        } else {
+            name.to_string()
+        })
     }
 
     /// Access the local-branch inventory, scanning on first call.

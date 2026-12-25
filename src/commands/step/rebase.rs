@@ -61,7 +61,7 @@ pub fn handle_rebase(repo: &Repository, target: Option<&str>) -> anyhow::Result<
         "rebase",
         "--no-update-refs",
         "--end-of-options",
-        &integration_target,
+        &repo.unambiguous_ref(&integration_target)?,
     ]);
 
     // If rebase failed, classify the failure (stopped partway vs other).

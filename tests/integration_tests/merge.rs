@@ -6525,6 +6525,128 @@ fn test_step_rebase_targets_upstream_when_local_main_stale(
     );
 }
 
+/// Create branch `v1` with a commit of its own, a tag `v1` on `main`, and a
+/// `feature` worktree with two commits on `main`.
+fn setup_branch_and_tag_named_v1(repo: &TestRepo) -> PathBuf {
+    let v1 = repo.root_path().parent().unwrap().join("repo.v1");
+    repo.run_git(&["worktree", "add", "-b", "v1", v1.to_str().unwrap()]);
+    repo.commit_in_worktree(&v1, "release.txt", "release", "release: only on v1");
+    repo.run_git(&["tag", "v1", "main"]);
+    add_feature_worktree(repo, "main", &[("a.txt", "one"), ("b.txt", "two")])
+}
+
+/// A target names the branch, though git reads a tag of the same name first.
+#[rstest]
+fn test_merge_into_branch_sharing_a_tags_name(repo: TestRepo) {
+    let feature_wt = setup_branch_and_tag_named_v1(&repo);
+
+    let output = repo
+        .wt_command()
+        .args(["merge", "v1", "--yes", "--no-hooks", "--no-remove"])
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "refs/heads/v1"]),
+        repo.git_output(&["rev-parse", "feature"])
+    );
+    assert_eq!(
+        repo.git_output(&["rev-list", "--count", "refs/tags/v1..refs/heads/v1"]),
+        "2"
+    );
+}
+
+/// `wt step diff` measures from the same branch `wt step rebase` replays onto.
+#[rstest]
+fn test_steps_read_a_target_sharing_a_tags_name_as_the_branch(repo: TestRepo) {
+    let feature_wt = setup_branch_and_tag_named_v1(&repo);
+    let step = |args: &[&str]| {
+        let output = repo
+            .wt_command()
+            .arg("step")
+            .args(args)
+            .current_dir(&feature_wt)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    step(&["rebase", "v1"]);
+    assert_eq!(
+        repo.git_output(&["merge-base", "refs/heads/v1", "feature"]),
+        repo.git_output(&["rev-parse", "refs/heads/v1"])
+    );
+    let diff = step(&["diff", "v1"]);
+    assert!(
+        diff.contains("a.txt") && !diff.contains("release.txt"),
+        "{diff}"
+    );
+}
+
+/// `wt merge` and `wt step push` move the target, so one only on a remote is
+/// refused before the branch is rewritten.
+#[rstest]
+#[case::merge(&["merge", "shared", "--yes", "--no-hooks"])]
+#[case::push(&["step", "push", "shared"])]
+fn test_target_to_move_must_be_local(
+    #[from(repo_with_remote)] repo: TestRepo,
+    #[case] args: &[&str],
+) {
+    let theirs = repo.git_output(&["commit-tree", "-p", "main", "-m", "theirs", "main^{tree}"]);
+    repo.run_git(&["update-ref", "refs/remotes/fork/shared", &theirs]);
+    repo.run_git(&["remote", "add", "fork", "unused"]);
+    repo.run_git(&["push", "origin", "main:shared"]);
+    let feature_wt = add_feature_worktree(&repo, "main", &[("a.txt", "one"), ("b.txt", "two")]);
+    let before = repo.git_output(&["rev-parse", "feature"]);
+
+    let output = repo
+        .wt_command()
+        .args(args)
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(!output.status.success());
+    for expected in ["exists only on remotes (", "wt switch fork/shared"] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert_eq!(repo.git_output(&["rev-parse", "feature"]), before);
+}
+
+/// A target only on a remote means that remote's branch, as `--base` does.
+#[rstest]
+fn test_step_rebase_onto_branch_only_on_remote(#[from(repo_with_remote)] repo: TestRepo) {
+    let theirs = repo.git_output(&["commit-tree", "-p", "main", "-m", "theirs", "main^{tree}"]);
+    repo.run_git(&["push", "origin", &format!("{theirs}:refs/heads/shared")]);
+    repo.run_git(&["fetch", "origin"]);
+    let feature_wt = add_feature_worktree(&repo, "main", &[("a.txt", "one")]);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "rebase", "shared"])
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(repo.git_output(&["rev-parse", "feature~1"]), theirs);
+}
+
 /// #3519: a local target that has *diverged* from its upstream — its own
 /// commits and behind — can never fast-forward to a branch based on the
 /// upstream. The merge refuses up front, mutating nothing.

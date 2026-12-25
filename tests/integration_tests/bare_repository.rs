@@ -1533,6 +1533,15 @@ fn test_bare_repo_config_show_reflects_object_store_fallback() {
         String::from_utf8_lossy(&output.stderr)
     );
 
+    // A tag of the default branch's name, on a commit without the config,
+    // doesn't stand in for the branch.
+    let output = test
+        .git_command(&other_worktree)
+        .args(["tag", "main", "other"])
+        .run()
+        .unwrap();
+    assert!(output.status.success());
+
     // JSON: `path`/`exists`/`config` must agree with the object-store source.
     let mut cmd = test.wt_command();
     cmd.args(["config", "show", "--format=json"])

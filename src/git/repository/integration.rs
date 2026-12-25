@@ -912,13 +912,14 @@ impl Repository {
         }
     }
 
-    /// Resolve a ref to its commit SHA, skipping git when the input already
-    /// looks like a full hex SHA (SHA-1 or SHA-256).
+    /// Resolve a name to its commit SHA by [`Self::unambiguous_ref`]'s rule,
+    /// skipping git when the input already looks like a full hex SHA (SHA-1 or
+    /// SHA-256).
     pub(super) fn resolve_to_commit_sha(&self, r: &str) -> anyhow::Result<String> {
         if is_hex_commit_sha(r) {
             return Ok(r.to_string());
         }
-        self.rev_parse_commit(r)
+        self.rev_parse_commit(&self.unambiguous_ref(r)?)
     }
 
     /// The target's upstream, when the current branch's history extends past

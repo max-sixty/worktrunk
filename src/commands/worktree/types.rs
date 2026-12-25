@@ -72,6 +72,10 @@ pub enum CreationMethod {
         /// configure tracking explicitly after `git worktree add` succeeds.
         /// `None` for any other base resolution.
         base_pr_upstream: Option<(String, String)>,
+        /// The remote to check out a branch from when no local branch has the
+        /// name: the one the argument named, by `<remote>/<branch>` or by a
+        /// same-repo PR/MR, else the one a bare name means.
+        source_remote: Option<String>,
     },
     /// Fork PR/MR: fetch from refs/pull/N/head or refs/merge-requests/N/head,
     /// create branch, configure pushRemote.

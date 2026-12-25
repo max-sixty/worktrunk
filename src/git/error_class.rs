@@ -181,6 +181,7 @@ impl GitError {
             | GitError::WorktreeMissing { .. }
             | GitError::StaleWorktreeHoldsWork { .. }
             | GitError::RemoteOnlyBranch { .. }
+            | GitError::BranchOnSeveralRemotes { .. }
             | GitError::WorktreePathExists { .. }
             | GitError::BranchNamespaceConflict { .. }
             | GitError::CannotRemoveMainWorktree

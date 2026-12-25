@@ -562,9 +562,15 @@ pub enum GitError {
         removed_worktree: Option<PathBuf>,
         error: anyhow::Error,
     },
+    /// A command that acts on a local branch was given one that only remotes have.
     RemoteOnlyBranch {
         branch: String,
-        remote: String,
+        remotes: Vec<String>,
+    },
+    /// A bare branch name that several remotes have and no local branch does.
+    BranchOnSeveralRemotes {
+        branch: String,
+        remotes: Vec<String>,
     },
     WorktreePathOccupied {
         branch: String,
@@ -946,8 +952,24 @@ impl GitError {
                 None => cformat!("Failed to delete branch <bold>{branch}</>"),
             },
 
-            GitError::RemoteOnlyBranch { branch, remote } => {
-                cformat!("Branch <bold>{branch}</> exists only on remote ({remote}/{branch})")
+            GitError::RemoteOnlyBranch { branch, remotes } => {
+                let on = if remotes.len() == 1 {
+                    "remote"
+                } else {
+                    "remotes"
+                };
+                let copies = remotes.iter().map(|remote| format!("{remote}/{branch}"));
+                cformat!(
+                    "Branch <bold>{branch}</> exists only on {on} ({})",
+                    copies.collect::<Vec<_>>().join(", ")
+                )
+            }
+
+            GitError::BranchOnSeveralRemotes { branch, remotes } => {
+                cformat!(
+                    "Branch <bold>{branch}</> is on several remotes ({})",
+                    remotes.join(", ")
+                )
             }
 
             GitError::WorktreePathOccupied {
@@ -1364,15 +1386,33 @@ impl GitError {
                 )
             }
 
-            GitError::RemoteOnlyBranch { branch, .. } => {
+            GitError::RemoteOnlyBranch { branch, remotes } => {
                 let title = self.title();
-                let cmd = suggest_command("switch", &[branch], &[]);
+                // With several, the bare name is ambiguous.
+                let name = match &remotes[..] {
+                    [first, _, ..] => format!("{first}/{branch}"),
+                    _ => branch.clone(),
+                };
+                let cmd = suggest_command("switch", &[&name], &[]);
                 write!(
                     f,
                     "{}\n{}",
                     error_message(&title),
                     hint_message(cformat!(
                         "To create a local worktree, run <underline>{cmd}</>"
+                    ))
+                )
+            }
+
+            GitError::BranchOnSeveralRemotes { branch, remotes } => {
+                let remote = &remotes[0];
+                write!(
+                    f,
+                    "{}\n{}",
+                    error_message(self.title()),
+                    hint_message(cformat!(
+                        "To choose one, name it as in <underline>{remote}/{branch}</>; to prefer one remote for every branch, run <underline>git config checkout.defaultRemote {}</>",
+                        escape(Cow::Borrowed(remote.as_str()))
                     ))
                 )
             }
