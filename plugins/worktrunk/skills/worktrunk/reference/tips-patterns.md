@@ -16,7 +16,7 @@ wsc feature -- 'Fix GH #322'          # Runs `claude 'Fix GH #322'`
 
 ### Shortcuts
 
-Special arguments work across all commands—see [`wt switch`](https://worktrunk.dev/switch/#shortcuts) for the full list.
+`^`, `@`, and `-` work across all commands; [`wt switch`](https://worktrunk.dev/switch/#shortcuts) also takes PRs and MRs.
 
 ```bash
 wt switch --create hotfix --base=@       # Branch from current HEAD
@@ -317,7 +317,7 @@ All gitignored files are copied by default. To limit what gets copied, create `.
 
 <!-- Hand-tested 2026-03-07 -->
 
-Clean URLs like `http://feature-auth.myproject.localhost` without port numbers. Useful for cookies, CORS, and matching production URL structure.
+Clean URLs like `http://feature-auth.myproject.localhost:8080`, on one port for every worktree. Useful for cookies, CORS, and matching production URL structure.
 
 **Prerequisites:** [Caddy](https://caddyserver.com/docs/install) (`brew install caddy`)
 
@@ -339,7 +339,7 @@ proxy = """
 proxy = "curl -sf -X DELETE http://localhost:2019/id/wt:{{ repo }}:{{ branch | sanitize }} || true"
 
 [list]
-url = "http://{{ branch | sanitize }}.{{ repo }}.localhost:8080"
+url = "http://{{ branch | sanitize }}.myproject.localhost:8080"  # myproject: the repository's directory name
 ```
 
 **How it works:**
