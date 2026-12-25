@@ -534,3 +534,30 @@ fn format_entries(action: &str, entries: &[(PathBuf, bool)], source: &Path) -> S
         format_with_gutter(&items.join("\n"), None)
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A build can delete a source directory during the copy, which leaves
+    /// nothing to look through. Any other failure stops the copy, since it can
+    /// hide a tracked file.
+    #[test]
+    fn collect_below_fails_unless_the_source_is_gone() {
+        let dir = worktrunk::testing::test_tempdir();
+        fs::create_dir(dir.path().join("dest")).unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        let tracked = TrackedPaths {
+            paths: HashSet::new(),
+            ignore_case: false,
+        };
+        let collect = |src: &Path| {
+            tracked.collect_below(src, dir.path(), Path::new("dest"), &mut BTreeSet::new())
+        };
+
+        collect(&dir.path().join("gone")).unwrap();
+        let error = collect(&file).unwrap_err();
+        assert!(error.to_string().starts_with("reading directory "));
+    }
+}
