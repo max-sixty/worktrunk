@@ -1293,6 +1293,15 @@ impl<'a> WorkingTree<'a> {
         self.record_backup(&tree, parent.as_deref(), message)
     }
 
+    /// Keep `commit`, as `wt remove --force` is about to discard the worktree.
+    pub fn create_commit_backup(
+        &self,
+        commit: &str,
+        message: &str,
+    ) -> anyhow::Result<SafetyBackup> {
+        self.record_backup_ref(commit.to_string(), message)
+    }
+
     /// Commit `tree` with `parent` and record it in the reflog of
     /// `refs/wt-backup/<branch>`.
     fn record_backup(
@@ -1311,7 +1320,11 @@ impl<'a> WorkingTree<'a> {
             .context("Failed to create backup commit")?
             .trim()
             .to_string();
+        self.record_backup_ref(backup_sha, message)
+    }
 
+    /// Point `refs/wt-backup/<branch>` at `backup_sha`, with a reflog entry.
+    fn record_backup_ref(&self, backup_sha: String, message: &str) -> anyhow::Result<SafetyBackup> {
         // Read fresh rather than through the cached `branch()`: HEAD can have
         // moved since it was cached. Detached HEAD backs up to
         // `refs/wt-backup/HEAD`.
