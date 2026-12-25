@@ -1408,9 +1408,7 @@ pub fn step_prune(
                             // lines below still print — they were discovered
                             // before that.
                             if abort_ref.load(Ordering::Relaxed) {
-                                if done_tx.send((candidate, None)).is_err() {
-                                    return;
-                                }
+                                let _ = done_tx.send((candidate, None));
                                 continue;
                             }
                             let result = try_remove(&candidate, *plan, removal_ctx_ref);

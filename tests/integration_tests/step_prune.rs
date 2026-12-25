@@ -3336,10 +3336,13 @@ fn test_prune_goes_on_past_a_failed_removal(repo: TestRepo) {
 }
 
 /// Ctrl-C while the first of three hooks runs. Prune starts nothing more, and
-/// names every worktree it left.
+/// names every worktree it left, the current one included.
 #[cfg(unix)]
 #[rstest]
-fn test_prune_interrupt_names_what_was_left(mut repo: TestRepo) {
+fn test_prune_interrupt_names_what_was_left(
+    mut repo: TestRepo,
+    #[values(false, true)] current: bool,
+) {
     use std::os::unix::process::ExitStatusExt;
 
     repo.commit("initial");
@@ -3350,9 +3353,15 @@ fn test_prune_interrupt_names_what_was_left(mut repo: TestRepo) {
         r#"pre-remove = "if [ {{ branch }} = merged-a ]; then kill -INT $PPID; sleep 0.2; exit 1; fi""#,
     );
 
+    let cwd = if current {
+        &repo.worktrees["merged-c"]
+    } else {
+        repo.root_path()
+    };
     let output = repo
         .wt_command()
         .args(["step", "prune", "--yes", "--min-age=0s"])
+        .current_dir(cwd)
         .env("RAYON_NUM_THREADS", "1")
         .output()
         .unwrap();
