@@ -35,7 +35,7 @@ fn bench_first_output(c: &mut Criterion) {
     //
     // Cold matters here: `prepare_worktree_removal` calls
     // `compute_integration_lazy`, which populates
-    // `.git/wt/cache/{is-ancestor,has-added-changes,merge-add-probe}` on the
+    // `.git/wt/cache/{is-ancestor,has-added-changes,integration-probe}` on the
     // first invocation. Without per-iteration invalidation the reported
     // timing would be warm cache, not the first-invocation TTFO a user sees.
     group.bench_function("remove", |b| {

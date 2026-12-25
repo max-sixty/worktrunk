@@ -353,8 +353,9 @@ fn compute_has_file_changes(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
 /// Delegates to [`Repository::merge_integration_probe_by_sha()`], which runs:
 ///
 /// 1. `merge-tree --write-tree` — simulates merging branch into target. If the
-///    result tree equals target's tree, the branch is integrated (`MergeAddsNothing`).
-/// 2. `patch-id` fallback — only when merge-tree conflicts (returns `None`).
+///    result tree equals target's tree, and still does without the user's merge
+///    drivers, the branch is integrated (`MergeAddsNothing`).
+/// 2. `patch-id` fallback — only when one of those merges conflicts (returns `None`).
 ///    Computes the branch's entire diff as a single patch-id and checks if any
 ///    target commit matches (`PatchIdMatch`). Detects squash merges where target
 ///    later modified the same files.
