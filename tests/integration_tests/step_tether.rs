@@ -75,11 +75,14 @@ fn spawn_tether(repo: &TestRepo, cwd: &Path, pidfile: &Path, tail: &str) -> (Chi
 
 /// Both ways a worktree disappears tear the whole group down: outright
 /// deletion (`rm -rf` / `git worktree remove`) and rename into trash
-/// (worktrunk's own removal). The supervisor's existence poll sees both.
+/// (worktrunk's own removal). A server that is still running can write to its
+/// old absolute path right after the rename, as Vite does with its `.vite`
+/// cache, so a directory that is back at the path is not the worktree. The
+/// supervisor's existence poll sees all three.
 #[cfg(unix)]
 #[rstest]
 fn test_tether_kills_process_group_when_worktree_removed(mut repo: TestRepo) {
-    for mechanism in ["delete", "rename"] {
+    for mechanism in ["delete", "rename", "rename-recreate"] {
         let worktree = repo.add_worktree(&format!("server-{mechanism}"));
         let pidfile = repo.home_path().join(format!("tether-{mechanism}.pgid"));
 
@@ -92,6 +95,10 @@ fn test_tether_kills_process_group_when_worktree_removed(mut repo: TestRepo) {
         match mechanism {
             "delete" => std::fs::remove_dir_all(&worktree).unwrap(),
             "rename" => std::fs::rename(&worktree, repo.home_path().join("trash")).unwrap(),
+            "rename-recreate" => {
+                std::fs::rename(&worktree, repo.home_path().join("trash")).unwrap();
+                std::fs::create_dir_all(worktree.join(".vite")).unwrap();
+            }
             _ => unreachable!(),
         }
 
