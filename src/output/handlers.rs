@@ -2119,7 +2119,7 @@ fn handle_removed_worktree_output(
         ctx.execution,
         RemovalExecution::Background(BackgroundFallbackMode::SynchronousForNonCurrent)
     );
-    if !ctx.force_worktree && (has_pre_remove || !batched) {
+    if has_pre_remove || !batched {
         repo.ensure_nested_work_kept(ctx.worktree_path, ctx.branch_name)?;
     }
 

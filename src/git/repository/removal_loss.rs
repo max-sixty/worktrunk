@@ -2,12 +2,15 @@
 //!
 //! `wt remove`, `wt merge` and `wt step prune` ask here twice, while planning
 //! and again once their hooks have run, so a new kind of loss is added here
-//! rather than beside one of them. `--force` waives both checks that cover it:
+//! rather than beside one of them. Two checks cover it:
 //!
 //! - [`WorkingTree::ensure_own_work_kept`]: what the worktree itself holds.
-//!   [`stage_worktree_removal`] backs up what it can first.
+//!   `--force` waives this one, and [`stage_worktree_removal`] backs up what it
+//!   can first.
 //! - [`Repository::ensure_nested_work_kept`]: what a worktree inside its
-//!   directory holds.
+//!   directory holds. `--force` doesn't waive this one. It waives the changes of
+//!   the worktree it names, and an untracked nested worktree makes it necessary
+//!   even when nothing is at risk.
 //!
 //! [`stage_worktree_removal`]: crate::git::stage_worktree_removal
 

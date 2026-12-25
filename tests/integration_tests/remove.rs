@@ -1465,8 +1465,9 @@ exec {real_git} "$@"
 }
 
 /// Removing a worktree deletes any worktree inside its directory. One that is
-/// clean goes with it; one holding work that would be lost refuses, unless
-/// `--force` is given.
+/// clean goes with it; one holding work that would be lost refuses, `--force`
+/// included: `--force` waives the named worktree's changes, and an untracked
+/// nested worktree makes it necessary even when nothing is at risk.
 #[rstest]
 #[case::uncommitted("uncommitted", "has uncommitted changes")]
 #[case::locked("locked", "is locked (local database)")]
@@ -1519,7 +1520,7 @@ fn test_remove_worktree_containing_worktree(
     let stderr = String::from_utf8_lossy(&output.stderr)
         .ansi_strip()
         .into_owned();
-    let refused = !refusal.is_empty() && !force;
+    let refused = !refusal.is_empty();
     assert_eq!(output.status.success(), !refused, "{stderr}");
     assert_eq!(nested.join("file.txt").exists(), refused, "{stderr}");
     if refused {
