@@ -429,6 +429,7 @@ use color_print::cformat;
 use crossbeam_channel as chan;
 use once_cell::sync::OnceCell;
 use rayon::prelude::*;
+use worktrunk::config::list_url_error;
 use worktrunk::git::{
     ErrorExt, LocalBranch, RemoteBranch, Repository, WorktreeId, WorktreeInfo, WorktreeRef,
 };
@@ -1469,6 +1470,26 @@ pub fn collect(
         ci: tasks.contains(&TaskKind::CiStatus),
         summary: tasks.contains(&TaskKind::SummaryGenerate),
     };
+
+    // A row whose URL can't expand shows an empty cell. When that is every row,
+    // say why. Unlike a broken custom column, which is the user's own config,
+    // it doesn't abort: the project config is shared with teammates, and the
+    // other columns still work.
+    if tasks.contains(&TaskKind::UrlStatus)
+        && let Some(template) = &url_template
+        && let Some(e) = list_url_error(
+            template,
+            // Only a worktree's row has a URL.
+            all_items
+                .iter()
+                .filter(|item| item.worktree_data().is_some_and(|data| !data.is_prunable()))
+                .filter_map(ListItem::branch),
+            repo,
+        )
+    {
+        let headline = warning_message(format!("URL column is empty: {e}")).to_string();
+        emit_warning(e.render_under(&headline));
+    }
 
     // Nothing to list. Only a bare repo with no linked worktrees reaches this —
     // any other shape has at least a main worktree — and then only when no

@@ -827,7 +827,15 @@ impl std::fmt::Display for TemplateExpandError {
 
 impl Diagnostic for TemplateExpandError {
     fn render(&self) -> String {
-        let mut parts = vec![error_message(&self.message).to_string()];
+        self.render_under(&error_message(&self.message).to_string())
+    }
+}
+
+impl TemplateExpandError {
+    /// The failing line and the hints, below a `headline` that carries
+    /// [`Self::message`].
+    pub fn render_under(&self, headline: &str) -> String {
+        let mut parts = vec![headline.to_string()];
         if let Some(ref line) = self.source_line {
             parts.push(format_with_gutter(line, None));
         }
@@ -1418,20 +1426,32 @@ fn render_template(
     }
 
     tmpl.render(Value::from_object(context)).map_err(|e| {
-        let mut keys = vars.keys().map(|key| key.to_string()).collect::<Vec<_>>();
-        keys.sort();
-        if e.kind() == ErrorKind::UndefinedError
-            && let Some(range) = e.range()
-            && let Some(analysis) = TemplateVars::of(template)
-            && let Some(var) = analysis.output_at(range)
-            && !vars.contains_key(var)
-            && var != "vars"
-            && env.globals().all(|(key, _)| key != var)
-        {
-            return build_undefined_vars_error(name, &[var.to_string()], keys, template, e.line());
-        }
-        build_template_error(&e, template, name, keys)
+        let vars: Vec<&str> = vars.keys().copied().collect();
+        template_render_error(&e, &env, template, name, &vars)
     })
+}
+
+/// Describe a render of `template` in `env` that failed, naming the undefined
+/// variable when there is one. `vars` are the names the context supplied.
+pub fn template_render_error(
+    e: &minijinja::Error,
+    env: &Environment,
+    template: &str,
+    name: &str,
+    vars: &[&str],
+) -> TemplateExpandError {
+    let available = sorted_available_vars(vars);
+    if e.kind() == ErrorKind::UndefinedError
+        && let Some(range) = e.range()
+        && let Some(analysis) = TemplateVars::of(template)
+        && let Some(var) = analysis.output_at(range)
+        && !vars.contains(&var)
+        && var != "vars"
+        && env.globals().all(|(key, _)| key != var)
+    {
+        return build_undefined_vars_error(name, &[var.to_string()], available, template, e.line());
+    }
+    build_template_error(e, template, name, available)
 }
 
 /// Convert raw vars entries into a minijinja object value.
@@ -1453,11 +1473,61 @@ pub fn vars_map_to_value(entries: &std::collections::BTreeMap<String, String>) -
     Value::from(vars_map)
 }
 
+/// Why the `[list] url` `template` gives no URL for any of `branches`.
+///
+/// The template expands with real branches, as one that parses the branch name
+/// can fail for some and work for others. A var that no branch has set isn't an
+/// error, so the reason comes from a render where every var has a value.
+pub fn list_url_error<'a>(
+    template: &str,
+    branches: impl IntoIterator<Item = &'a str>,
+    repo: &Repository,
+) -> Option<TemplateExpandError> {
+    let name = "list.url";
+    let env = template_environment(repo);
+    let tmpl = match env.template_from_named_str(name, template) {
+        Ok(tmpl) => tmpl,
+        Err(e) => return Some(build_template_error(&e, template, name, Vec::new())),
+    };
+    let reads = tmpl.undeclared_variables(false);
+    let reads_vars = reads.contains("vars");
+    let all_supplied = reads.iter().all(|var| {
+        matches!(var.as_str(), "branch" | "vars") || env.globals().any(|(global, _)| global == var)
+    });
+    let mut error = None;
+    for branch in branches {
+        let render = |vars: Value| tmpl.render(minijinja::context! { branch, vars });
+        let entries = if reads_vars {
+            repo.vars_entries(branch)
+        } else {
+            Default::default()
+        };
+        if render(vars_map_to_value(&entries)).is_ok() {
+            return None;
+        }
+        if let Err(e) = render(Value::from_object(AnyKeyVars))
+            // A key below a var, as in `vars.app.port`, still has no value, and
+            // sums with one fail as an invalid operation.
+            && !(reads_vars
+                && all_supplied
+                && matches!(
+                    e.kind(),
+                    ErrorKind::UndefinedError | ErrorKind::InvalidOperation
+                ))
+        {
+            error.get_or_insert_with(|| {
+                template_render_error(&e, &env, template, name, &["branch"])
+            });
+        }
+    }
+    error
+}
+
 /// A stand-in for the `vars` / `git.branch` maps that answers every key
 /// with a placeholder string.
 ///
-/// Used only by [`validate_list_column_template`]'s trial render: list
-/// columns lean on `{{ vars.key }}` / `{{ git.branch.key }}` for keys that
+/// Used by [`validate_list_column_template`]'s trial render, and by
+/// [`list_url_error`]: list columns lean on `{{ vars.key }}` / `{{ git.branch.key }}` for keys that
 /// only some branches set, so validating against an empty map (as
 /// [`validate_template`] does) would wrongly reject the dominant pattern.
 /// Answering every key keeps the trial render exercising filters without
