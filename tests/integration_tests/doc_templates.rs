@@ -765,3 +765,49 @@ fn test_worktree_path_of_branch_shell_escape(repo: TestRepo) {
         worktree_path.to_str().unwrap(),
     ]);
 }
+
+// =============================================================================
+// Examples read from the published pages
+// =============================================================================
+
+fn doc_page(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/src/content/docs")
+        .join(name);
+    std::fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+}
+
+/// The first TOML fence on the page that contains `needle`.
+fn doc_toml(page: &str, needle: &str) -> String {
+    doc_page(page)
+        .split("```toml\n")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("\n```").map(|(block, _)| block))
+        .find(|block| block.contains(needle))
+        .unwrap_or_else(|| panic!("no TOML example containing {needle:?} in {page}"))
+        .to_owned()
+}
+
+/// From docs: the `default` filter covers missing keys, nested ones included.
+#[rstest]
+fn test_doc_nested_vars_default(repo: TestRepo) {
+    let repository = Repository::at(repo.root_path()).unwrap();
+    let config: toml::Table = doc_toml("hook.md", "vars.config").parse().unwrap();
+    let template = config["post-start"]["dev"].as_str().unwrap();
+    let vars = HashMap::from([("branch", "main")]);
+    assert_eq!(
+        expand_template(template, &vars, ShellEscapeMode::Posix, &repository, "test").unwrap(),
+        "ENV=development npm start -- --port 3000"
+    );
+
+    repo.run_git(&[
+        "config",
+        "worktrunk.state.main.vars.config",
+        r#"{"port": 8080}"#,
+    ]);
+    let repository = Repository::at(repo.root_path()).unwrap();
+    assert_eq!(
+        expand_template(template, &vars, ShellEscapeMode::Posix, &repository, "test").unwrap(),
+        "ENV=development npm start -- --port 8080"
+    );
+}
