@@ -811,3 +811,26 @@ fn test_doc_nested_vars_default(repo: TestRepo) {
         "ENV=development npm start -- --port 8080"
     );
 }
+
+/// `[list] url` expands with `branch` alone, and `wt list` shows an empty cell
+/// for a template that needs anything else.
+#[rstest]
+fn test_doc_list_url_examples(repo: TestRepo) {
+    let repository = Repository::at(repo.root_path()).unwrap();
+    let page = doc_page("tips-patterns.md");
+    let urls: Vec<&str> = page
+        .lines()
+        .filter_map(|line| line.strip_prefix("url = \"")?.strip_suffix('"'))
+        .collect();
+    assert!(!urls.is_empty());
+    for url in urls {
+        expand_template(
+            url,
+            &HashMap::from([("branch", "feature/auth")]),
+            ShellEscapeMode::Literal,
+            &repository,
+            "test",
+        )
+        .unwrap_or_else(|err| panic!("{url}: {err}"));
+    }
+}
