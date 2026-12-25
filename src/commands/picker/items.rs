@@ -7,8 +7,9 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
+use ansi_str::AnsiStr;
 use ansi_to_tui::IntoText;
 use anstyle::Reset;
 use color_print::{cformat, cstr};
@@ -31,6 +32,14 @@ use super::preview_cache;
 use super::preview_notify::PreviewNotifier;
 use super::preview_orchestrator::{PreviewDemand, SpawnGeneration};
 
+/// Whether [`NO_COLOR`](https://no-color.org) is set. The picker draws through
+/// skim, so its output misses the check the `anstream` macros make.
+pub(super) fn no_color() -> bool {
+    static NO_COLOR: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()));
+    *NO_COLOR
+}
+
 /// Parse a pre-rendered ANSI string into a single ratatui `Line` for skim's
 /// item list. skim's `DisplayContext::to_line` only applies match-highlight
 /// styling to plain text, so the picker — whose rows already carry SGR color
@@ -43,6 +52,8 @@ use super::preview_orchestrator::{PreviewDemand, SpawnGeneration};
 /// than a light-on-light default on dark themes. Backgrounds are cleared too:
 /// the rows are foreground-only, and a span background would leave holes in the
 /// selected row's gray highlight (`current_bg`).
+///
+/// Under `NO_COLOR` the foregrounds go too, leaving bold and dim.
 pub(super) fn ansi_to_line(s: &str) -> Line<'static> {
     match s.into_text() {
         Ok(text) => Line::from(
@@ -51,6 +62,9 @@ pub(super) fn ansi_to_line(s: &str) -> Line<'static> {
                 .flat_map(|line| line.spans)
                 .map(|mut span| {
                     span.style.bg = None;
+                    if no_color() {
+                        span.style.fg = None;
+                    }
                     span
                 })
                 .collect::<Vec<Span<'static>>>(),
@@ -665,7 +679,12 @@ impl SkimItem for PickerRow {
                 local.spawn_gen.clone(),
             );
         }
-        ItemPreview::AnsiText(self.render_preview(mode, width, context.height))
+        let preview = self.render_preview(mode, width, context.height);
+        if no_color() {
+            ItemPreview::Text(preview.ansi_strip().into_owned())
+        } else {
+            ItemPreview::AnsiText(preview)
+        }
     }
 }
 

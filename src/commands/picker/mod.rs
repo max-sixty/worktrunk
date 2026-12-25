@@ -2134,7 +2134,13 @@ pub fn handle_picker(
         // - On dark terminals: light gray highlight stands out clearly
         // - On light terminals: light gray is subtle but visible
         // - Dark text (237) ensures readability regardless of terminal theme
-        .color("fg:-1,bg:-1,header:-1,matched:108,current:237,current_bg:251,current_match:108")
+        //
+        // Under NO_COLOR, `bw` marks the current row in reverse video.
+        .color(if items::no_color() {
+            "bw"
+        } else {
+            "fg:-1,bg:-1,header:-1,matched:108,current:237,current_bg:251,current_match:108"
+        })
         .cmd_collector(Rc::new(RefCell::new(collector)) as Rc<RefCell<dyn CommandCollector>>)
         .bind(vec![
             // Preview-tab switching (alt-1..alt-8 jump to a tab; tab / shift-tab
