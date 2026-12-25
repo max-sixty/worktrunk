@@ -23,14 +23,15 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -38,6 +39,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
 ---
@@ -57,7 +59,7 @@ Usage: [1m[36mwt switch[0m [36m[OPTIONS][0m [36m[BRANCH][0m [1m[36m[--
   [1m[36m-b[0m, [1m[36m--base[0m[36m [0m[36m<BASE>[0m        Base branch
       [1m[36m--path[0m[36m [0m[36m<PATH>[0m        Worktree directory for a new worktree [experimental]
   [1m[36m-x[0m, [1m[36m--execute[0m[36m [0m[36m<EXECUTE>[0m  Program to run after switch
-      [1m[36m--clobber[0m            Remove stale paths at target
+      [1m[36m--clobber[0m            Back up stale paths at target
       [1m[36m--no-cd[0m              Skip directory change after switching
   [1m[36m-h[0m, [1m[36m--help[0m               Print help (see more with '--help')
 

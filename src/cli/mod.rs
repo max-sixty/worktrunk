@@ -468,7 +468,7 @@ pub(crate) struct SwitchArgs {
     #[arg(last = true, requires = "execute")]
     pub(crate) execute_args: Vec<String>,
 
-    /// Remove stale paths at target
+    /// Back up stale paths at target
     #[arg(long, requires = "branch")]
     pub(crate) clobber: bool,
 
@@ -500,6 +500,10 @@ pub(crate) struct SwitchArgs {
     /// canceling the interactive picker produce no result.
     /// Background hooks run independently of the result.
     /// Designed for tool integration (e.g., Claude Code WorktreeCreate hooks).
+    ///
+    /// Fields: action (created, existing, or already_at), branch, path, and for
+    /// a created worktree created_branch, base_branch, and from_remote. A field
+    /// with no value is absent.
     #[arg(long, default_value = "text", help_heading = "Automation")]
     pub(crate) format: SwitchFormat,
 }
@@ -683,7 +687,7 @@ The `--create` flag creates a new branch from `--base` — the default branch un
 
 To complete branches from a specific remote, type its prefix before pressing Tab (e.g., `wt switch origin/`).
 
-A new branch tracks the remote branch it starts from only when the two share a name: `--create release --base origin/release` tracks `origin/release`, while `--create feature --base origin/release` gets no upstream. Publish such a branch with `git push --set-upstream origin <branch>`, or set git's `push.autoSetupRemote = true` once.
+A new branch tracks the remote branch it starts from only when the two share a name (or `--base` is a same-repo PR/MR): `--create release --base origin/release` tracks `origin/release`, while `--create feature --base origin/release` gets no upstream. Publish such a branch with `git push --set-upstream origin <branch>`, or set git's `push.autoSetupRemote = true` once.
 
 ## Creating worktrees
 
@@ -691,8 +695,8 @@ If the branch already has a worktree, `wt switch` changes directories to it. Oth
 
 1. Runs [pre-switch hooks](/hook/#hook-types), blocking until complete
 2. Creates worktree at configured path (or at `--path`)
-3. Switches to new directory
-4. Runs [pre-start hooks](/hook/#hook-types), blocking until complete
+3. Runs [pre-start hooks](/hook/#hook-types), blocking until complete
+4. Switches to new directory
 5. Spawns [post-start](/hook/#hook-types) and [post-switch hooks](/hook/#hook-types) in the background
 
 ```console
@@ -803,7 +807,7 @@ $ wt switch https://gitlab.com/owner/repo/-/merge_requests/101  # ...the same MR
 $ wt switch --prs                                   # Browse open PRs/MRs in the picker
 ```
 
-Both work anywhere a branch is accepted, including `--base`. The `--create` flag cannot be used with a PR/MR reference since the branch already exists.
+Both also work with `--base`. The `--create` flag cannot be used with a PR/MR reference since the branch already exists.
 
 If the PR or MR is on a fork, the local branch uses its branch name directly, so `git push` works normally. If a local branch with that name already exists for a different ref, Worktrunk uses a prefixed branch instead. The prefixed branch can fetch the PR or MR but cannot push to the fork.
 
@@ -815,7 +819,7 @@ Requires `gh` (GitHub), `glab` (GitLab), or an equivalent CLI installed and auth
 
 - **Branch doesn't exist** — Use `--create`, or check `wt list --branches`
 - **Path occupied** — Another worktree is at the target path; switch to it or remove it
-- **Stale directory** — Use `--clobber` to remove a non-worktree directory at the target path
+- **Stale directory** — Use `--clobber` to back up a non-worktree directory at the target path
 
 To change which branch a worktree is on, use `git switch` inside that worktree.
 

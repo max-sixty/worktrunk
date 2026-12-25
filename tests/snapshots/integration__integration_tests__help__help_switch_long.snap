@@ -23,14 +23,15 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -38,6 +39,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
 ---
@@ -98,7 +100,7 @@ Usage: [1m[36mwt switch[0m [36m[OPTIONS][0m [36m[BRANCH][0m [1m[36m[--
           Template example: [1m-x code -- '{{ worktree_path }}'[0m opens VS Code at the worktree, [1m-x tmux -- new -s '{{ branch | sanitize }}'[0m starts a tmux session named after the branch.[0m
 
       [1m[36m--clobber[0m
-          Remove stale paths at target
+          Back up stale paths at target
 
       [1m[36m--no-cd[0m
           Skip directory change after switching[0m
@@ -127,6 +129,8 @@ Usage: [1m[36mwt switch[0m [36m[OPTIONS][0m [36m[BRANCH][0m [1m[36m[--
           
           JSON prints one structured result to stdout once the switch, including any --execute command, completes. A worktree created before a later failure remains in place and is included in the result. Read stdout even when the exit status is nonzero. Errors, diagnostics, and --execute output go to stderr. Failure before a result exists and canceling the interactive picker produce no result. Background hooks run independently of the result. Designed for tool integration (e.g., Claude Code 
           WorktreeCreate hooks).[0m
+          
+          Fields: action (created, existing, or already_at), branch, path, and for a created worktree created_branch, base_branch, and from_remote. A field with no value is absent.[0m
           
           [default: text]
           [possible values: text, json]
@@ -164,7 +168,7 @@ The [2m--create[0m flag creates a new branch from [2m--base[0m — the defau
 
 To complete branches from a specific remote, type its prefix before pressing Tab (e.g., [2mwt switch origin/[0m).
 
-A new branch tracks the remote branch it starts from only when the two share a name: [2m--create release --base origin/release[0m tracks [2morigin/release[0m, while [2m--create feature --base origin/release[0m gets no upstream. Publish such a branch with [2mgit push --set-upstream origin <branch>[0m, or set git's [2mpush.autoSetupRemote = true[0m once.
+A new branch tracks the remote branch it starts from only when the two share a name (or [2m--base[0m is a same-repo PR/MR): [2m--create release --base origin/release[0m tracks [2morigin/release[0m, while [2m--create feature --base origin/release[0m gets no upstream. Publish such a branch with [2mgit push --set-upstream origin <branch>[0m, or set git's [2mpush.autoSetupRemote = true[0m once.
 
 [1m[32mCreating worktrees[0m
 
@@ -172,8 +176,8 @@ If the branch already has a worktree, [2mwt switch[0m changes directories to i
 
 1. Runs pre-switch hooks, blocking until complete
 2. Creates worktree at configured path (or at [2m--path[0m)
-3. Switches to new directory
-4. Runs pre-start hooks, blocking until complete
+3. Runs pre-start hooks, blocking until complete
+4. Switches to new directory
 5. Spawns post-start and post-switch hooks in the background
 
 [107m [0m [2m[0m[2m[34mwt[0m[2m switch feature                        # Existing branch → creates worktree[0m
@@ -273,7 +277,7 @@ The [2mpr:<number>[0m / [2mmr:<number>[0m shortcut and the PR/MR's web URL b
 [107m [0m [2m[0m[2m[34mwt[0m[2m switch https://gitlab.com/owner/repo/-/merge_requests/101  # ...the same MR, by URL[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m switch [0m[2m[36m--prs[0m[2m                                   # Browse open PRs/MRs in the picker[0m
 
-Both work anywhere a branch is accepted, including [2m--base[0m. The [2m--create[0m flag cannot be used with a PR/MR reference since the branch already exists.
+Both also work with [2m--base[0m. The [2m--create[0m flag cannot be used with a PR/MR reference since the branch already exists.
 
 If the PR or MR is on a fork, the local branch uses its branch name directly, so [2mgit push[0m works normally. If a local branch with that name already exists for a different ref, Worktrunk uses a prefixed branch instead. The prefixed branch can fetch the PR or MR but cannot push to the fork.
 
@@ -285,7 +289,7 @@ Requires [2mgh[0m (GitHub), [2mglab[0m (GitLab), or an equivalent CLI instal
 
 - [1mBranch doesn't exist[0m — Use [2m--create[0m, or check [2mwt list --branches[0m
 - [1mPath occupied[0m — Another worktree is at the target path; switch to it or remove it
-- [1mStale directory[0m — Use [2m--clobber[0m to remove a non-worktree directory at the target path
+- [1mStale directory[0m — Use [2m--clobber[0m to back up a non-worktree directory at the target path
 
 To change which branch a worktree is on, use [2mgit switch[0m inside that worktree.
 
