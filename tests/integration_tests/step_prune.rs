@@ -1035,6 +1035,73 @@ fn test_prune_during_rebase(mut repo: TestRepo) {
     ));
 }
 
+/// A clean worktree partway through a git operation can sit on an integrated
+/// commit: a rebase paused before its first pick is at the default branch's
+/// tip, and a bisect checks out ancestors of it. Prune keeps both, since
+/// removing them takes the rebase's todo list or the bisect log along.
+#[rstest]
+fn test_prune_skips_operation_in_progress(mut repo: TestRepo) {
+    let good = repo.git_output(&["rev-parse", "HEAD"]);
+    repo.commit("middle");
+    repo.commit("latest");
+
+    let rebasing = repo.add_worktree_with_commit("rebasing", "r.txt", "v1", "unmerged");
+    let rebase = repo
+        .git_command()
+        .args(["rebase", "-i", "main"])
+        .current_dir(&rebasing)
+        .env("GIT_SEQUENCE_EDITOR", "echo break >")
+        .run()
+        .unwrap();
+    assert!(
+        rebase.status.success(),
+        "the rebase should pause at `break`"
+    );
+    let bisecting = repo.add_worktree_with_commit("bisecting", "b.txt", "v1", "unmerged");
+    repo.run_git_in(&bisecting, &["bisect", "start", "main", &good]);
+    let merged = repo.add_worktree("merged");
+
+    let tip = repo.git_output(&["rev-parse", "main"]);
+    for path in [&rebasing, &bisecting] {
+        let head = repo
+            .git_command()
+            .args(["rev-list", "--count", "HEAD", &format!("^{tip}")])
+            .current_dir(path)
+            .run()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&head.stdout).trim(),
+            "0",
+            "HEAD should look integrated in {}",
+            path.display()
+        );
+    }
+
+    let output = repo
+        .wt_command()
+        .args([
+            "step",
+            "prune",
+            "--yes",
+            "--min-age=0s",
+            "--format=json",
+            "--foreground",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "prune failed\nstderr:\n{stderr}");
+
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let branches: Vec<_> = items.iter().map(|item| item["branch"].as_str()).collect();
+    assert_eq!(branches, [Some("merged")], "stderr:\n{stderr}");
+    assert!(rebasing.exists(), "the paused rebase should stay");
+    assert!(bisecting.exists(), "the bisect should stay");
+    assert!(!merged.exists());
+}
+
 /// Stale candidate + young worktrees: shows both the candidate and skipped count.
 ///
 /// A stale worktree (directory deleted) bypasses the age check because it goes

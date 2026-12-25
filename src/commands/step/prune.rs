@@ -402,8 +402,8 @@ struct CheckOutcome {
     /// Planning is pure (a stale entry's prune rides the plan as
     /// `prune_entry`; execution performs it), which is what lets this scan
     /// double as `--dry-run` and plan every source. `None` means not
-    /// removable (dirty, locked, primary — filtered silently, never reported
-    /// as "younger than") — except detached stale entries, which need no
+    /// removable (dirty, locked, primary, or partway through a git operation —
+    /// filtered silently, never reported as "younger than") — except detached stale entries, which need no
     /// plan: `try_remove` prunes them directly.
     plan: Option<RemovalPlan>,
     /// Whether the item passed the removability gate (see `plan`).
@@ -489,6 +489,18 @@ fn check_one(
             }
         }
         .ok()
+    };
+    // A paused rebase or a bisect can leave a clean worktree on an integrated
+    // commit while its branch isn't merged, or its bisect isn't finished: HEAD
+    // says nothing about the work. Removing the worktree would destroy the
+    // operation's state, so keep it, as a stale entry holding one is kept
+    // (`Repository::stale_worktree_work`). A check that fails keeps the item.
+    let plan = match &item.source {
+        CheckSource::Linked { wt_idx } => plan.filter(|_| {
+            let wt = repo.worktree_at(&worktrees[*wt_idx].path);
+            matches!(wt.operation_in_progress(), Ok(None))
+        }),
+        CheckSource::Prunable { .. } | CheckSource::Orphan => plan,
     };
     // Prune picks its own targets, so it leaves one whose directory holds
     // another worktree: removing it would take along a worktree prune didn't
