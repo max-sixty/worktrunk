@@ -27,17 +27,18 @@
 //!
 //! ## Environment Isolation
 //!
-//! No `git` the suite runs reads the developer's `~/.gitconfig`. The
-//! guarantee is `shell_exec::HERMETIC_TEST_GIT_ENV` — the deny pair pointing
+//! No `git` the suite runs reads the developer's `~/.gitconfig`, or their
+//! `~/.config/git/ignore` and `~/.config/git/attributes`. The guarantee is
+//! `shell_exec::HERMETIC_TEST_GIT_ENV` — the deny pair pointing
 //! `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` at a path that does not exist,
-//! plus `user.useConfigOnly` through `GIT_CONFIG_COUNT` so a git with no
-//! identity fails rather than guessing one from the host — applied to every
-//! child at its spawn site. For the git that *production* code spawns while a
-//! test drives it in-process, the spawn site is `Cmd`, and the harness has no
-//! per-command hook there; instead the fixture constructors latch
-//! `shell_exec::enable_hermetic_test_env`, and `Cmd` applies the floor to
-//! every child while the latch is set. (A test cannot set its own process
-//! environment instead — under `cargo test` tests are parallel threads, and
+//! plus settings through `GIT_CONFIG_COUNT`, such as `user.useConfigOnly` so a
+//! git with no identity fails rather than guessing one from the host — applied
+//! to every child at its spawn site. For the git that *production* code spawns
+//! while a test drives it in-process, the spawn site is `Cmd`, and the harness
+//! has no per-command hook there; instead the fixture constructors latch
+//! `shell_exec::enable_hermetic_test_env`, and `Cmd` applies the floor to every
+//! child while the latch is set. (A test cannot set its own process environment
+//! instead — under `cargo test` tests are parallel threads, and
 //! `std::env::set_var` beside them is the race that makes it `unsafe`; the
 //! atomic latch is sound from any thread.)
 //!
@@ -1117,7 +1118,7 @@ pub fn configure_cli_command(cmd: &mut Command) {
 /// consume it, so the three spellings cannot drift.
 ///
 /// The identity is here rather than in the hermetic floor because the floor
-/// carries only the denial and the two `-c` settings; identity already has
+/// carries only the denial and its `-c` settings; identity already has
 /// this per-command home, and a second copy in the floor could only drift
 /// from it. A harness-built `git` needs one because it commits into repos it
 /// has just created, before `LOCAL_TEST_CONFIG` reaches their local config.
@@ -3998,6 +3999,8 @@ mod tests {
         insta::assert_snapshot!(from_env.join("\n"), @r"
         user.useconfigonly=true
         rerere.enabled=false
+        core.excludesfile=/nonexistent/wt/gitignore
+        core.attributesfile=/nonexistent/wt/gitattributes
         ");
 
         // Nothing outside the fixture contributes. The only scopes a resolved
@@ -4025,6 +4028,34 @@ mod tests {
             .run_command(&["log", "-1", "--format=%an <%ae>"])
             .unwrap();
         insta::assert_snapshot!(author.trim(), @"Test User <test@example.com>");
+    }
+
+    /// Git reads these by default, whatever `GIT_CONFIG_GLOBAL` says, so a
+    /// developer who ignores `.worktrees/` everywhere would see other results.
+    #[test]
+    fn git_reads_no_ignore_or_attributes_file_of_the_host() {
+        let repo = TestRepo::with_initial_commit();
+        let home = tempdir().unwrap();
+        std::fs::create_dir(home.path().join("git")).unwrap();
+        std::fs::write(home.path().join("git/ignore"), "new.txt\n").unwrap();
+        std::fs::write(home.path().join("git/attributes"), "*.txt binary\n").unwrap();
+        std::fs::write(repo.path().join("new.txt"), "new").unwrap();
+
+        let run = |args: &[&str]| {
+            let output = configure_git_env(Cmd::new("git"))
+                .env("XDG_CONFIG_HOME", home.path())
+                .args(args.iter().copied())
+                .current_dir(repo.path())
+                .run()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+
+        assert_eq!(run(&["status", "--porcelain"]), "?? new.txt\n");
+        assert_eq!(
+            run(&["check-attr", "binary", "new.txt"]),
+            "new.txt: binary: unspecified\n"
+        );
     }
 
     #[test]

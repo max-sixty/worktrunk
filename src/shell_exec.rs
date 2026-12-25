@@ -716,18 +716,24 @@ fn apply_cd_directive_env(cmd: &mut std::process::Command, cd_file: &std::path::
 /// The hermetic git-config floor for test processes: the deny pair points
 /// global and system config at a path that does not exist (git reads a
 /// missing config file as empty), and `GIT_CONFIG_COUNT` with its numbered
-/// keys and values — git's environment spelling of `-c` — supplies the two
-/// settings the suite needs in the denied config's place. What each entry is
-/// for, and why `-c` precedence keeps this list short: `tests/AGENTS.md` →
-/// Git Config Isolation.
-pub const HERMETIC_TEST_GIT_ENV: [(&str, &str); 7] = [
+/// keys and values — git's environment spelling of `-c` — supplies the
+/// settings the suite needs in the denied config's place. The ignore and
+/// attributes files need settings of their own: with no config naming them, git
+/// reads `~/.config/git/ignore` and `~/.config/git/attributes` by default. What
+/// each entry is for, and why `-c` precedence keeps this list short:
+/// `tests/AGENTS.md` → Git Config Isolation.
+pub const HERMETIC_TEST_GIT_ENV: [(&str, &str); 11] = [
     ("GIT_CONFIG_GLOBAL", "/nonexistent/wt/gitconfig"),
     ("GIT_CONFIG_SYSTEM", "/nonexistent/wt/gitconfig"),
-    ("GIT_CONFIG_COUNT", "2"),
+    ("GIT_CONFIG_COUNT", "4"),
     ("GIT_CONFIG_KEY_0", "user.useConfigOnly"),
     ("GIT_CONFIG_VALUE_0", "true"),
     ("GIT_CONFIG_KEY_1", "rerere.enabled"),
     ("GIT_CONFIG_VALUE_1", "false"),
+    ("GIT_CONFIG_KEY_2", "core.excludesFile"),
+    ("GIT_CONFIG_VALUE_2", "/nonexistent/wt/gitignore"),
+    ("GIT_CONFIG_KEY_3", "core.attributesFile"),
+    ("GIT_CONFIG_VALUE_3", "/nonexistent/wt/gitattributes"),
 ];
 
 /// When latched, every child spawned through [`Cmd`] gets
