@@ -555,44 +555,40 @@ fn handle_config_shell_command(action: ConfigShellCommand, yes: bool) -> anyhow:
         } => {
             // Auto-write to shell config files and completions
             let cmd = cmd.unwrap_or_else(binary_name);
-            handle_configure_shell(shell, yes, dry_run, cmd.clone())
-                .map_err(|e| anyhow::anyhow!("{e}"))
-                .and_then(|scan_result| {
-                    // Exit with error if no shells configured
-                    // Show skipped shells first so user knows what was tried
-                    if scan_result.configured.is_empty() {
-                        crate::output::print_skipped_shells(&scan_result.skipped, &cmd);
-                        if scan_result.failures.is_empty() {
-                            return Err(worktrunk::git::GitError::Other {
-                                message: "No shell config files found".into(),
-                            }
-                            .into());
+            handle_configure_shell(shell, yes, dry_run, cmd.clone()).and_then(|scan_result| {
+                // Exit with error if no shells configured
+                // Show skipped shells first so user knows what was tried
+                if scan_result.configured.is_empty() {
+                    crate::output::print_skipped_shells(&scan_result.skipped, &cmd);
+                    if scan_result.failures.is_empty() {
+                        return Err(worktrunk::git::GitError::Other {
+                            message: "No shell config files found".into(),
                         }
-                    } else if !dry_run {
-                        // For --dry-run, preview was already shown by handler.
-                        crate::output::print_shell_install_result(&scan_result, &cmd);
+                        .into());
                     }
-                    if !scan_result.failures.is_empty() {
-                        for failure in &scan_result.failures {
-                            eprintln!("{}", warning_message(failure));
-                        }
-                        return Err(anyhow::anyhow!(
-                            "Could not configure {} shell(s)",
-                            scan_result.failures.len()
-                        ));
+                } else if !dry_run {
+                    // For --dry-run, preview was already shown by handler.
+                    crate::output::print_shell_install_result(&scan_result, &cmd);
+                }
+                if !scan_result.failures.is_empty() {
+                    for failure in &scan_result.failures {
+                        eprintln!("{}", warning_message(failure));
                     }
-                    Ok(())
-                })
+                    return Err(anyhow::anyhow!(
+                        "Could not configure {} shell(s)",
+                        scan_result.failures.len()
+                    ));
+                }
+                Ok(())
+            })
         }
         ConfigShellCommand::Uninstall { shell, dry_run } => {
             let explicit_shell = shell.is_some();
-            handle_unconfigure_shell(shell, yes, dry_run)
-                .map_err(|e| anyhow::anyhow!("{e}"))
-                .map(|result| {
-                    if !dry_run {
-                        crate::output::print_shell_uninstall_result(&result, explicit_shell);
-                    }
-                })
+            handle_unconfigure_shell(shell, yes, dry_run).map(|result| {
+                if !dry_run {
+                    crate::output::print_shell_uninstall_result(&result, explicit_shell);
+                }
+            })
         }
         ConfigShellCommand::ShowTheme => {
             handle_show_theme();

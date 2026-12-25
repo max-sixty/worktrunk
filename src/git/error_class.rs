@@ -177,6 +177,7 @@ impl GitError {
             | GitError::StaleDefaultBranch { .. }
             | GitError::UnbornDefaultBranch { .. }
             | GitError::InteractivePickerRequiresTerminal
+            | GitError::PromptUnanswered
             | GitError::WorktreeMissing { .. }
             | GitError::StaleWorktreeHoldsWork { .. }
             | GitError::RemoteOnlyBranch { .. }

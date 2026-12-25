@@ -130,13 +130,13 @@ fn test_copilot_install_honors_copilot_home_and_empty_override(temp_home: TempDi
 }
 
 #[rstest]
-fn test_copilot_prompt_declined_and_uninstall(temp_home: TempDir) {
-    // Non-TTY prompt declines install without --yes.
+fn test_copilot_prompt_unanswered_and_uninstall(temp_home: TempDir) {
+    // Without --yes and with nothing on stdin, install fails.
     let mut cmd = wt_command();
     set_temp_home_env(&mut cmd, temp_home.path());
     cmd.args(["config", "plugins", "copilot", "install"]);
-    let declined = cmd.output().expect("declined install should run");
-    assert!(declined.status.success(), "{declined:?}");
+    let unanswered = cmd.output().expect("unanswered install should run");
+    assert_eq!(unanswered.status.code(), Some(2), "{unanswered:?}");
     let hooks_path = temp_home.path().join(".copilot/hooks/worktrunk.json");
     assert!(!hooks_path.exists());
 
@@ -147,7 +147,7 @@ fn test_copilot_prompt_declined_and_uninstall(temp_home: TempDir) {
     let missing = cmd.output().expect("missing uninstall should run");
     assert!(missing.status.success(), "{missing:?}");
 
-    // Install, decline uninstall, then uninstall --yes.
+    // Install, leave uninstall unanswered, then uninstall --yes.
     let mut cmd = wt_command();
     set_temp_home_env(&mut cmd, temp_home.path());
     cmd.args(["config", "plugins", "copilot", "install", "--yes"]);
@@ -157,8 +157,8 @@ fn test_copilot_prompt_declined_and_uninstall(temp_home: TempDir) {
     let mut cmd = wt_command();
     set_temp_home_env(&mut cmd, temp_home.path());
     cmd.args(["config", "plugins", "copilot", "uninstall"]);
-    let decline_remove = cmd.output().expect("declined uninstall should run");
-    assert!(decline_remove.status.success(), "{decline_remove:?}");
+    let unanswered = cmd.output().expect("unanswered uninstall should run");
+    assert_eq!(unanswered.status.code(), Some(2), "{unanswered:?}");
     assert!(hooks_path.exists());
 
     let mut cmd = wt_command();

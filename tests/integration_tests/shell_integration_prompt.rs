@@ -472,6 +472,35 @@ mod pty_tests {
         });
     }
 
+    /// Ctrl-D answers nothing: the switch the offer followed still succeeds, and
+    /// the offer isn't recorded as declined.
+    #[rstest]
+    fn test_offer_survives_end_of_input(repo: TestRepo) {
+        let temp_home = worktrunk::testing::tempdir().unwrap();
+        let bashrc = temp_home.path().join(".bashrc");
+        fs::write(&bashrc, "# empty bashrc\n").unwrap();
+        let mut env_vars = repo.test_env_vars();
+        env_vars.push(("SHELL".to_string(), "/bin/bash".to_string()));
+
+        let cmd = build_pty_command(
+            wt_bin().to_str().unwrap(),
+            &["switch", "--create", "feature"],
+            repo.root_path(),
+            &env_vars,
+            Some(temp_home.path()),
+        );
+        let (output, exit_code) = exec_cmd_in_pty_prompted(cmd, &["\x04"], "[y/N");
+
+        assert_eq!(exit_code, 0, "{output}");
+        assert!(output.contains("Install shell integration"), "{output}");
+        let config = fs::read_to_string(repo.test_config_path()).unwrap_or_default();
+        assert!(
+            !config.contains("skip-shell-integration-prompt"),
+            "{config}"
+        );
+        assert_eq!(fs::read_to_string(&bashrc).unwrap(), "# empty bashrc\n");
+    }
+
     /// On a terminal, the install offer scans every shell's config, which asks
     /// `pwsh` for its profile. A query that fails leaves the offer in place.
     #[rstest]

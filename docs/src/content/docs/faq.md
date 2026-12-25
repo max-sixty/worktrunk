@@ -284,7 +284,7 @@ A script can tell why `wt` failed from its exit status:
 |---|---|
 | 0 | Success |
 | 1 | Any other failure |
-| 2 | Invalid input: an argument or the repository's state doesn't allow the request, such as an unknown flag, a branch that already exists, uncommitted changes, or a rebase that stops on conflicts |
+| 2 | Invalid input: an argument or the repository's state doesn't allow the request, such as an unknown flag, a branch that already exists, uncommitted changes, a rebase that stops on conflicts, or a prompt with no input left to answer it |
 | 3 | Approval required: project commands need approval and there's no terminal to ask at |
 | 4 | A hook, a `wt step for-each` command, or the commit-message LLM command failed or couldn't start |
 | 5 | Git or another tool Worktrunk runs, such as `gh`, failed |

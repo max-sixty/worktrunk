@@ -126,6 +126,30 @@ fn test_approval_prompt_accepts_yes(repo: TestRepo) {
     assert!(marker.exists(), "approved hook should run: {output}");
 }
 
+/// Ctrl-D is no answer. Declining runs the command without its hooks, so taking
+/// end of input for a refusal would go ahead with something nobody chose.
+#[rstest]
+fn test_approval_prompt_end_of_input(repo: TestRepo) {
+    repo.run_git(&["remote", "remove", "origin"]);
+    repo.write_project_config(r#"pre-start = "echo 'test command'""#);
+    repo.commit("Add config");
+
+    let env_vars = test_env_vars_with_shell(&repo);
+    let (output, exit_code) = exec_wt_in_pty(
+        &repo,
+        &["switch", "--create", "unanswered"],
+        &env_vars,
+        "\x04",
+    );
+
+    assert_eq!(exit_code, 2, "{output}");
+    assert!(output.contains("Input ended before an answer"), "{output}");
+    assert!(
+        repo.git_output(&["branch", "--list", "unanswered"])
+            .is_empty()
+    );
+}
+
 #[rstest]
 fn test_approval_prompt_decline(repo: TestRepo) {
     // Remove origin so worktrunk uses directory name as project identifier

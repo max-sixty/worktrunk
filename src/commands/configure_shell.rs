@@ -362,12 +362,14 @@ pub fn handle_configure_shell(
     skip_confirmation: bool,
     dry_run: bool,
     cmd: String,
-) -> Result<ScanResult, String> {
-    shell::validate_shell_command_name(&cmd)?;
+) -> anyhow::Result<ScanResult> {
+    let error = anyhow::Error::msg::<String>;
+    shell::validate_shell_command_name(&cmd).map_err(error)?;
 
     // First, do a dry-run to see what would be changed
-    let mut preview = scan_shell_configs_inner(shell_filter, true, &cmd, true)?;
-    preview.completion_results = preview_shell_completions(&preview.configured, &cmd)?;
+    let mut preview = scan_shell_configs_inner(shell_filter, true, &cmd, true).map_err(error)?;
+    preview.completion_results =
+        preview_shell_completions(&preview.configured, &cmd).map_err(error)?;
 
     // If nothing to do, return early
     if preview.configured.is_empty() {
@@ -415,10 +417,10 @@ pub fn handle_configure_shell(
             prompt,
         )?
     {
-        return Err("Cancelled by user".to_string());
+        anyhow::bail!("Cancelled by user");
     }
 
-    apply_confirmed_shell_config(preview, shell_filter, &cmd)
+    apply_confirmed_shell_config(preview, shell_filter, &cmd).map_err(error)
 }
 
 fn install_changes_needed(scan: &ScanResult) -> bool {
@@ -1125,7 +1127,7 @@ pub fn prompt_for_install(
     legacy_cleanups: &[(Shell, PathBuf)],
     cmd: &str,
     prompt_text: &str,
-) -> Result<bool, String> {
+) -> anyhow::Result<bool> {
     let response = prompt_yes_no_preview(prompt_text, || {
         // Mid-prompt re-preview is narration, so it goes to stderr (the trailing
         // blank separates it from the re-prompt). See /writing-user-outputs.
@@ -1133,8 +1135,7 @@ pub fn prompt_for_install(
             "{}\n",
             show_install_preview(results, completion_results, legacy_cleanups, cmd)
         );
-    })
-    .map_err(|e| e.to_string())?;
+    })?;
 
     Ok(response == PromptResponse::Accepted)
 }
@@ -1274,8 +1275,8 @@ pub fn handle_unconfigure_shell(
     shell_filter: Option<Shell>,
     skip_confirmation: bool,
     dry_run: bool,
-) -> Result<UninstallScanResult, String> {
-    let preview = scan_for_uninstall(shell_filter)?;
+) -> anyhow::Result<UninstallScanResult> {
+    let preview = scan_for_uninstall(shell_filter).map_err(anyhow::Error::msg)?;
 
     // If nothing to do, return early
     if preview.results.is_empty() && preview.completion_results.is_empty() {
@@ -1300,12 +1301,12 @@ pub fn handle_unconfigure_shell(
     if !skip_confirmation
         && !prompt_for_uninstall_confirmation(&preview.results, &preview.completion_results)?
     {
-        return Err("Cancelled by user".to_string());
+        anyhow::bail!("Cancelled by user");
     }
 
     // User confirmed (or --yes flag was used), so apply exactly the paths and
     // rc-line multiplicities represented by the preview above.
-    preview.apply()
+    preview.apply().map_err(anyhow::Error::msg)
 }
 
 /// Uninstall scans the shell-owned directories and removes every worktrunk-managed
@@ -1578,13 +1579,13 @@ fn uninstall_previewed_lines(
 fn prompt_for_uninstall_confirmation(
     results: &[UninstallResult],
     completion_results: &[UninstallResult],
-) -> Result<bool, String> {
+) -> anyhow::Result<bool> {
     eprintln!("{}", show_uninstall_preview(results, completion_results));
 
     // Separate the prompt from the preview above; the prompt emits no leading
     // blank of its own.
     eprintln!();
-    crate::output::prompt::prompt_yes_no("Proceed?").map_err(|e| e.to_string())
+    crate::output::prompt::prompt_yes_no("Proceed?")
 }
 
 /// Show samples of all output message types

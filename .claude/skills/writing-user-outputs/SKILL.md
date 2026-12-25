@@ -576,7 +576,8 @@ degrade to a hint or be skipped silently — never error.
 
 | Type | Example | `--yes` | Non-TTY behavior |
 |------|---------|---------|------------------|
-| Workflow prompt | Hook approval, config update | Bypasses | Error (`NotInteractive`) |
+| Workflow prompt | Hook approval | Bypasses | Error (`NotInteractive`) |
+| Workflow prompt | Config update, plugin install | Bypasses | Reads a piped answer; error at end of input (`PromptUnanswered`) |
 | Setup prompt | LLM config, shell integration | No effect | Hint or silent skip |
 
 **Non-TTY degradation patterns:**
@@ -586,9 +587,10 @@ degrade to a hint or be skipped silently — never error.
 - **Silent skip** — when a hint would be noise. Commit generation setup prompt
   skips silently because a separate fallback hint (`emit_hint_if_needed`)
   already covers the unconfigured case on every commit.
-- **Error** — only for workflow prompts where proceeding without consent is
-  unsafe (hook approval). The error includes a hint for the fix:
-  `↳ To skip prompts in CI/CD, add --yes`
+- **Error** — only for workflow prompts, where there is no consent to proceed
+  and doing nothing must not read as success. The error includes a hint for the
+  fix: `↳ To skip prompts in CI/CD, add --yes`. Ask through `output::prompt`,
+  which makes end of input an error rather than a "no".
 
 **Key invariants:**
 
@@ -654,12 +656,11 @@ at the top of `wt step commit`, has nothing to separate from and starts flush.
 line between the hint and warning above signals "config setup is done, now we're
 doing the main command workflow."
 
-**Interactive prompts** must flush stderr before blocking on stdin:
+**Interactive prompts** go through `crate::output::prompt`, which flushes stderr
+before blocking on stdin and fails at end of input:
 
 ```rust
-eprint!("❯ Allow and remember? [y/N] ");
-stderr().flush()?;
-io::stdin().read_line(&mut response)?;
+let allowed = prompt_yes_no("Allow and remember?")?;
 ```
 
 ## Temporal Locality: Output Should Be Close to Operations
