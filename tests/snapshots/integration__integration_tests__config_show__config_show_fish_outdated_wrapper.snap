@@ -61,6 +61,7 @@ exit_code: 0
 ----- stdout -----
 [36mUSER CONFIG[39m @ ~/.config/worktrunk/config.toml
 [2m○[22m Empty file (using defaults)
+[2m○[22m Optional system config not found @ [2m/etc/xdg/worktrunk/config.toml[22m
 
 [36mPROJECT CONFIG[39m @ _REPO_/.config/wt.toml
 [2m○[22m Identifier: [1m../origin[22m

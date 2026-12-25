@@ -987,7 +987,7 @@ Usage: wt config show [OPTIONS]
 
 Options:
       --full
-          Run diagnostic checks (CI tools, commit generation, version)
+          Run diagnostic checks (CI tools, commit generation, version); text output only
 
   -h, --help
           Print help (see a summary with '-h')
