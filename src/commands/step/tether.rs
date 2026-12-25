@@ -10,10 +10,16 @@
 //! every descendant reachable for one teardown call.
 //!
 //! Removal detection is a poll, not a kqueue/inotify watch: a `symlink_metadata`
-//! of one path is portable, has no arm-time race, behaves identically on every
+//! of two paths is portable, has no arm-time race, behaves identically on every
 //! platform, and registers no filesystem watcher — the proliferation of which
 //! is the very problem this command exists to avoid. The 250ms interval bounds
 //! teardown latency for an already-orphaned server, which no one observes.
+//!
+//! The directory alone is not proof that the worktree is there. Removal renames
+//! it away while the server still runs, and a server that writes a cache by
+//! absolute path (Vite's `.vite`) recreates the directory before the next poll.
+//! So the poll also watches the worktree's `.git`, which a server doesn't
+//! recreate.
 //!
 //! Fire and forget: no stop command, no rendezvous file, no `pre-remove` hook.
 //! State lives only in this supervisor process, which dies with CMD.
@@ -26,7 +32,7 @@
 //! server runs" case), but a child that detaches *after* CMD self-exits can
 //! outlive it — Windows neither reparents to a single init nor offers a pgid.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -51,12 +57,14 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// when the worktree is removed.
 pub(crate) fn step_tether(command: &[String], working_dir: Option<&Path>) -> Result<()> {
     // post-start hooks run with cwd at the worktree root; capture it now so
-    // the reaper can notice the worktree being removed. `None` (cwd
+    // the reaper can notice the worktree being removed. No paths (cwd
     // unavailable) degrades to "tear down only on the command's own exit",
     // never a false teardown. Captured before applying `-C` to the child so
     // the reaper watches the worktree root even when the command runs in a
     // subdirectory.
-    let worktree = std::env::current_dir().ok();
+    let watched = std::env::current_dir()
+        .map(|dir| watched_paths(&dir))
+        .unwrap_or_default();
 
     // Direct exec, no implicit shell, same as `wt step for-each`.
     let mut cmd = Cmd::new(&command[0]).args(&command[1..]);
@@ -92,10 +100,10 @@ pub(crate) fn step_tether(command: &[String], working_dir: Option<&Path>) -> Res
     // the teardown first, so the status of a command it killed is not
     // mistaken for the command failing.
     let torn_down = Arc::new(AtomicBool::new(false));
-    if worktree.is_some() || cfg!(unix) {
+    if !watched.is_empty() || cfg!(unix) {
         let torn_down = Arc::clone(&torn_down);
         std::thread::spawn(move || {
-            while !worktree.as_deref().is_some_and(worktree_gone) && !interrupted() {
+            while !watched.iter().any(|path| path_gone(path)) && !interrupted() {
                 std::thread::sleep(POLL_INTERVAL);
             }
             torn_down.store(true, Ordering::SeqCst);
@@ -144,12 +152,25 @@ fn interrupted() -> bool {
     false
 }
 
-/// The worktree path no longer resolves. Only `NotFound` counts as gone; a
+/// The paths whose disappearance means the worktree was removed: the directory
+/// `tether` started in and the `.git` of the worktree holding it. Outside a
+/// repository, the directory alone.
+fn watched_paths(dir: &Path) -> Vec<PathBuf> {
+    let git_entry = dir
+        .ancestors()
+        .map(|ancestor| ancestor.join(".git"))
+        .find(|path| path.symlink_metadata().is_ok());
+    std::iter::once(dir.to_path_buf())
+        .chain(git_entry)
+        .collect()
+}
+
+/// The path no longer resolves. Only `NotFound` counts as gone; a
 /// transient stat error (`EACCES`, `EIO`) is not a removal, so the reaper
 /// keeps waiting rather than tearing down a live server.
-fn worktree_gone(worktree: &Path) -> bool {
+fn path_gone(path: &Path) -> bool {
     matches!(
-        std::fs::symlink_metadata(worktree),
+        std::fs::symlink_metadata(path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound
     )
 }
