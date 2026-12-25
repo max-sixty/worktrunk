@@ -888,6 +888,36 @@ fn test_switch_picker_abort_with_escape(repo: TestRepo) {
     });
 }
 
+/// `NO_COLOR` reaches the picker, where the current row is in reverse video.
+#[rstest]
+fn test_switch_picker_no_color(mut repo: TestRepo) {
+    let feature = repo.add_worktree_with_commit("feature", "new.txt", "new\n", "Add new");
+    std::fs::write(feature.join("dirty.txt"), "dirty\n").unwrap();
+    let mut env_vars = repo.test_env_vars();
+    env_vars.retain(|(key, _)| key != "CLICOLOR_FORCE");
+    env_vars.push(("NO_COLOR".to_string(), "1".to_string()));
+    let result = exec_in_pty_capture_before_abort(
+        wt_bin().to_str().unwrap(),
+        &["switch"],
+        repo.root_path(),
+        &env_vars,
+        &[("feature", Some("+dirty"))],
+    );
+    assert_valid_abort_exit_code(result.exit_code);
+
+    let screen = result.parser.screen();
+    let mut reversed = false;
+    for row in 0..TERM_ROWS {
+        for col in 0..TERM_COLS {
+            let cell = screen.cell(row, col).unwrap();
+            assert_eq!(cell.fgcolor(), vt100::Color::Default, "{row}:{col}");
+            assert_eq!(cell.bgcolor(), vt100::Color::Default, "{row}:{col}");
+            reversed |= cell.inverse();
+        }
+    }
+    assert!(reversed, "{}", result.screen());
+}
+
 /// A branch name containing `/` (`feature/auth`) must keep its place in collect
 /// order on the empty-query view — it must not sink below plainer names. skim's
 /// empty-query engine scores every row `(score=0, begin=0)`, so a `PathName`

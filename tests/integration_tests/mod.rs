@@ -34,6 +34,7 @@ pub mod for_each;
 pub mod foreground_jobs;
 pub mod git_error_display;
 pub mod help;
+pub mod hints;
 pub mod hook_show;
 pub mod init;
 pub mod list;
