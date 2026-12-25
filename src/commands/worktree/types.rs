@@ -72,6 +72,9 @@ pub enum CreationMethod {
         /// configure tracking explicitly after `git worktree add` succeeds.
         /// `None` for any other base resolution.
         base_pr_upstream: Option<(String, String)>,
+        /// The remote the switch argument named (`origin/feature`), which picks
+        /// the branch to create from when several remotes have it.
+        remote: Option<String>,
     },
     /// Fork PR/MR: fetch from refs/pull/N/head or refs/merge-requests/N/head,
     /// create branch, configure pushRemote.

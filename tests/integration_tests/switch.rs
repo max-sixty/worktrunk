@@ -492,6 +492,33 @@ fn test_switch_dwim_ambiguous_remotes(#[from(repo_with_remote)] mut repo: TestRe
     });
 }
 
+/// A name that includes the remote says which of several remotes to use.
+#[rstest]
+fn test_switch_remote_qualified_name_picks_among_remotes(
+    #[from(repo_with_remote)] mut repo: TestRepo,
+) {
+    repo.setup_custom_remote("upstream", "main");
+    repo.run_git(&["branch", "shared-feature"]);
+    repo.run_git(&["push", "origin", "shared-feature"]);
+    repo.run_git(&["push", "upstream", "shared-feature"]);
+    repo.run_git(&["branch", "-D", "shared-feature"]);
+
+    let output = repo
+        .wt_command()
+        .args(["switch", "upstream/shared-feature"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "switch should succeed; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "--abbrev-ref", "shared-feature@{upstream}"]),
+        "upstream/shared-feature"
+    );
+}
+
 /// `--base <branch>` should accept a branch that exists only as a remote-tracking ref
 /// (e.g., `origin/releases/4.x.x`) when the user passes the bare name. Without this,
 /// `wt switch -c new --base releases/4.x.x` fails the pre-validation in
