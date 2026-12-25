@@ -3989,6 +3989,114 @@ squash-template = "Squashing {{ commits | length }} commits from {{ branch }}"
 // --dry-run tests
 // =============================================================================
 
+/// A commit that fails leaves what was staged, and what wasn't, as `git commit
+/// --all` does, whether the message or the commit itself fails.
+#[rstest]
+fn test_failed_commit_restores_index(
+    mut repo: TestRepo,
+    #[values(&["step", "commit"], &["step", "squash"], &["merge"])] args: &[&str],
+    #[values(true, false)] message_fails: bool,
+) {
+    let command = if message_fails {
+        "exit 1"
+    } else {
+        "echo message"
+    };
+    repo.write_test_config(&format!(
+        "[commit.generation]\ncommand = \"cat >/dev/null; {command}\"\n"
+    ));
+    let feature = repo.add_worktree_with_commit("feature", "feature.txt", "one\n", "Add feature");
+    if !message_fails {
+        write_failing_commit_msg_hook(&repo);
+    }
+    fs::write(feature.join("feature.txt"), "two\n").unwrap();
+    repo.run_git_in(&feature, &["add", "feature.txt"]);
+    fs::write(feature.join("feature.txt"), "three\n").unwrap();
+    fs::write(feature.join("new.txt"), "new\n").unwrap();
+    let git = |args: &[&str]| {
+        let output = repo.git_command().args(args).current_dir(&feature).run();
+        String::from_utf8(output.unwrap().stdout).unwrap()
+    };
+    let state = || (git(&["status", "--porcelain"]), git(&["diff", "--cached"]));
+    let before = state();
+    assert_eq!(before.0, "MM feature.txt\n?? new.txt\n");
+    let head = git(&["rev-parse", "HEAD"]);
+
+    let output = repo
+        .wt_command()
+        .args(args)
+        .current_dir(&feature)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert_eq!(state(), before, "{stderr}");
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&["branch", "--show-current"]), "feature\n");
+}
+
+fn write_failing_commit_msg_hook(repo: &TestRepo) {
+    let hook = repo.root_path().join(".git/hooks/commit-msg");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// A staged edit undone in the working tree leaves nothing to commit, which
+/// isn't a failure: the merge goes on to remove the worktree as clean.
+#[rstest]
+fn test_merge_with_undone_staged_edit(mut repo: TestRepo) {
+    let feature = repo.add_worktree_with_commit("feature", "feature.txt", "one\n", "Add feature");
+    fs::write(feature.join("feature.txt"), "two\n").unwrap();
+    repo.run_git_in(&feature, &["add", "feature.txt"]);
+    fs::write(feature.join("feature.txt"), "one\n").unwrap();
+
+    let output = repo
+        .wt_command()
+        .arg("merge")
+        .current_dir(&feature)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The restored index keeps the time Git compares file times with. A newer one
+/// would hide an edit made in the instant after `git add`.
+#[rstest]
+fn test_failed_commit_restores_index_time(repo: TestRepo) {
+    repo.write_test_config("[commit.generation]\ncommand = \"cat >/dev/null; exit 1\"\n");
+    let index = repo.root_path().join(".git/index");
+    fs::write(repo.root_path().join("new.txt"), "new").unwrap();
+    let modified = || fs::metadata(&index).unwrap().modified().unwrap();
+    let before = modified();
+    let output = repo.wt_command().args(["step", "commit"]).output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(modified(), before);
+}
+
+/// Something staged while the message was being written isn't thrown away.
+#[rstest]
+fn test_failed_commit_keeps_concurrent_staging(repo: TestRepo) {
+    repo.write_test_config(
+        "[commit.generation]\ncommand = \"cat >/dev/null; echo late > late.txt; git add late.txt; exit 1\"\n",
+    );
+    fs::write(repo.root_path().join("new.txt"), "new").unwrap();
+    let output = repo.wt_command().args(["step", "commit"]).output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        repo.git_output(&["status", "--porcelain"]),
+        "A  late.txt\nA  new.txt"
+    );
+}
+
 #[rstest]
 fn test_step_commit_dry_run(repo: TestRepo) {
     // Stage a change so the prompt has a diff to describe
