@@ -12,7 +12,8 @@
 //! 2. Open a [`Repository`] from the worktree path in the spec.
 //! 3. Walk steps in order. For each step, expand templates and spawn shell
 //!    children (see Execution model). Abort on the first serial step failure.
-//! 4. Exit. Log files in `.git/wt/logs/` are the only artifacts.
+//! 4. Exit. Log files in `.git/wt/logs/` are the only artifacts: each command's
+//!    output, and a `commands.jsonl` line with its exit code and duration.
 //!
 //! ## Execution model
 //!
@@ -63,11 +64,13 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
+use std::time::Instant;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use worktrunk::HookType;
+use worktrunk::command_log::{log_command, set_attribution};
 use worktrunk::git::{Repository, WorktrunkError};
 use worktrunk::shell_exec::Cmd;
 use worktrunk::trace::CommandTrace;
@@ -91,6 +94,8 @@ pub(super) struct PipelineSpec {
     pub hook_type: HookType,
     pub source: HookSource,
     pub steps: Vec<PreparedStep>,
+    /// The `wt` command line that spawned the pipeline, for the command log.
+    pub wt_command: Option<String>,
 }
 
 /// Run a serialized pipeline from stdin.
@@ -116,6 +121,9 @@ pub fn run_pipeline() -> anyhow::Result<()> {
         Repository::at(&spec.worktree_path).context("failed to open repository for pipeline")?;
 
     let log_dir = repo.wt_logs_dir();
+    if let Some(wt_command) = &spec.wt_command {
+        set_attribution(wt_command.clone());
+    }
 
     let error_wrapper = hook_error_wrapper(spec.hook_type, spec.source, true);
     let mut cmd_index = 0usize;
@@ -128,10 +136,9 @@ pub fn run_pipeline() -> anyhow::Result<()> {
                     create_command_log(&spec, &log_dir, &log_name, cmd.hook_head.as_deref())?;
                 let expanded =
                     expand_shell_template(&cmd.template, &cmd.context, &repo, &cmd.template_name)?;
-                let (mut child, mut trace) =
-                    spawn_shell_command(&expanded, &spec.worktree_path, log_file)
-                        .map_err(|error| error_wrapper(cmd, error))?;
-                let status = wait_resolving(&mut child, &mut trace, &expanded)?;
+                let running = spawn_shell_command(&expanded, &spec.worktree_path, log_file)
+                    .map_err(|error| error_wrapper(cmd, error))?;
+                let status = wait_resolving(running, &expanded, &log_dir, spec.hook_type, cmd)?;
                 if !status.success() {
                     return Err(error_wrapper(
                         cmd,
@@ -149,11 +156,18 @@ pub fn run_pipeline() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A pipeline command that has started, for [`wait_resolving`] to finish.
+struct RunningCommand {
+    child: Child,
+    trace: CommandTrace,
+    started: Instant,
+}
+
 /// Spawn a shell command with its output redirected to a log file.
 ///
 /// Runs through [`Cmd::shell`] (Git Bash on Windows, `sh` on Unix).
 /// stdout/stderr are redirected to `log_file` so each command gets its own
-/// log. Returns the `Child` so the caller controls when to wait.
+/// log. Returns the running child so the caller controls when to wait.
 ///
 /// Stdin is closed: a detached step has no terminal, so a read returns EOF
 /// rather than blocking on one that isn't there.
@@ -161,7 +175,7 @@ fn spawn_shell_command(
     expanded: &str,
     worktree_path: &Path,
     log_file: fs::File,
-) -> anyhow::Result<(Child, CommandTrace)> {
+) -> anyhow::Result<RunningCommand> {
     let log_err = log_file
         .try_clone()
         .context("failed to clone log file handle")?;
@@ -179,6 +193,7 @@ fn spawn_shell_command(
     // Start the trace just before spawning; the caller resolves it once the
     // child is waited on (see `wait_resolving`).
     let mut trace = CommandTrace::new(None, expanded);
+    let started = Instant::now();
     let child = match worktrunk::shell_exec::spawn(&mut command) {
         Ok(child) => child,
         Err(e) => {
@@ -187,20 +202,43 @@ fn spawn_shell_command(
         }
     };
 
-    Ok((child, trace))
+    Ok(RunningCommand {
+        child,
+        trace,
+        started,
+    })
 }
 
-/// Wait for a pipeline child, resolving its [`CommandTrace`], and surface a
-/// wait-IO failure with context. Returns the child's exit status; the caller
-/// decides whether a non-zero status is a pipeline failure.
+/// Wait for a pipeline child, resolving its [`CommandTrace`] and recording it in
+/// the command log, and surface a wait-IO failure with context. Returns the
+/// child's exit status; the caller decides whether a non-zero status is a
+/// pipeline failure.
 fn wait_resolving(
-    child: &mut Child,
-    trace: &mut CommandTrace,
+    mut running: RunningCommand,
     expanded: &str,
+    log_dir: &Path,
+    hook_type: HookType,
+    cmd: &PreparedCommand,
 ) -> anyhow::Result<ExitStatus> {
-    match child.wait() {
+    let trace = &mut running.trace;
+    match running.child.wait() {
         Ok(status) => {
             trace.complete(status.success());
+            // Logging would recreate the directory of a repository that was
+            // deleted while the command ran.
+            if log_dir.is_dir() {
+                let exit_code = if status.success() {
+                    Some(0)
+                } else {
+                    WorktrunkError::from_child_status(&status, None).exit_code()
+                };
+                log_command(
+                    &format!("{hook_type} {}", cmd.label),
+                    expanded,
+                    exit_code,
+                    Some(running.started.elapsed()),
+                );
+            }
             Ok(status)
         }
         Err(e) => {
@@ -247,8 +285,7 @@ fn run_concurrent_group(
             *cmd_index += 1;
 
             if serial {
-                let (mut child, mut trace) = spawned?;
-                let status = wait_resolving(&mut child, &mut trace, &expanded)?;
+                let status = wait_resolving(spawned?, &expanded, log_dir, spec.hook_type, cmd)?;
                 if !status.success() {
                     return Err(error_wrapper(
                         cmd,
@@ -264,30 +301,39 @@ fn run_concurrent_group(
 
     if let Err(e) = spawn_result {
         for (_, _, spawned) in children {
-            if let Ok((mut child, mut trace)) = spawned {
-                let _ = child.kill();
-                let _ = child.wait();
-                trace.complete(false);
+            if let Ok(mut running) = spawned {
+                let _ = running.child.kill();
+                let _ = running.child.wait();
+                running.trace.complete(false);
             }
         }
         return Err(e);
     }
 
-    wait_first_error(
-        children
+    // A thread each, so that a failure is logged when it happens and not once
+    // the commands spawned before it have ended too.
+    std::thread::scope(|scope| {
+        let waits: Vec<_> = children
             .into_iter()
-            .map(|(cmd, expanded, spawned)| -> anyhow::Result<()> {
-                let (mut child, mut trace) = spawned?;
-                let status = wait_resolving(&mut child, &mut trace, &expanded)?;
-                if !status.success() {
-                    return Err(error_wrapper(
-                        cmd,
-                        WorktrunkError::from_child_status(&status, None).into(),
-                    ));
-                }
-                Ok(())
-            }),
-    )
+            .map(|(cmd, expanded, spawned)| {
+                let error_wrapper = &error_wrapper;
+                scope.spawn(move || -> anyhow::Result<()> {
+                    let status = wait_resolving(spawned?, &expanded, log_dir, spec.hook_type, cmd)?;
+                    if !status.success() {
+                        return Err(error_wrapper(
+                            cmd,
+                            WorktrunkError::from_child_status(&status, None).into(),
+                        ));
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        wait_first_error(waits.into_iter().map(|wait| {
+            wait.join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        }))
+    })
 }
 
 /// Derive the log file name for a command.

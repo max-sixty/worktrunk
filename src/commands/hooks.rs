@@ -469,6 +469,7 @@ fn spawn_hook_pipeline_quiet(repo: &Repository, pipeline: PendingPipeline) -> an
         hook_type,
         source,
         steps: pipeline.steps.into_iter().map(|step| step.step).collect(),
+        wt_command: worktrunk::command_log::attribution(),
     };
 
     let spec_json = serde_json::to_vec(&spec).context("failed to serialize pipeline spec")?;

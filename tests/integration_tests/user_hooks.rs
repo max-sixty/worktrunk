@@ -8,8 +8,8 @@
 
 use crate::common::{
     SLEEP_FOR_ABSENCE_CHECK, TestRepo, make_snapshot_cmd, make_snapshot_cmd_with_global_flags,
-    repo, repo_with_remote, resolve_git_common_dir, setup_snapshot_settings, wait_for_file,
-    wait_for_file_content, wait_for_file_count, wait_for_worktree_removed,
+    repo, repo_with_remote, resolve_git_common_dir, setup_snapshot_settings, wait_for,
+    wait_for_file, wait_for_file_content, wait_for_file_count, wait_for_worktree_removed,
 };
 use ansi_str::AnsiStr;
 use insta::assert_snapshot;
@@ -54,6 +54,93 @@ second = 'true'
         labels,
         ["pre-start project:first", "pre-start project:second"]
     );
+}
+
+/// A background pipeline outlives the `wt` that spawned it, so its runner logs
+/// how each command ended, one that stops the pipeline included. A command in a
+/// concurrent group is logged when it ends, whatever an earlier one is doing.
+#[rstest]
+#[cfg(unix)]
+fn test_background_hooks_log_their_outcome(repo: TestRepo) {
+    repo.write_test_config(
+        r#"post-commit = ["kill -TERM $$", "echo unreached"]
+post-start = [{ first = "until [ -f go ]; do sleep 0.05; done", second = "exit 7" }]
+"#,
+    );
+    for hook_type in ["post-commit", "post-start"] {
+        let output = repo
+            .wt_command()
+            .args(["hook", hook_type])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    let log_path = repo.root_path().join(".git/wt/logs/commands.jsonl");
+    // The entry for each spawn has no exit code.
+    let outcomes = || -> Vec<(String, i64)> {
+        let mut outcomes: Vec<_> = fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|entry| {
+                let exit = entry["exit"].as_i64()?;
+                assert!(entry["dur_ms"].is_u64(), "{entry}");
+                let label = entry["label"].as_str().unwrap();
+                let hook_type = label.split(' ').next().unwrap();
+                let wt_command = entry["wt"].as_str().unwrap();
+                assert!(
+                    wt_command.ends_with(&format!("hook {hook_type}")),
+                    "{entry}"
+                );
+                Some((label.to_owned(), exit))
+            })
+            .collect();
+        outcomes.sort();
+        outcomes
+    };
+    let ended = ("post-commit user".to_owned(), 143);
+    let first = ("post-start user:first".to_owned(), 0);
+    let second = ("post-start user:second".to_owned(), 7);
+
+    wait_for("the commands that end by themselves to be logged", || {
+        outcomes() == [ended.clone(), second.clone()]
+    });
+    fs::write(repo.root_path().join("go"), "").unwrap();
+    wait_for("the command that waited to be logged", || {
+        outcomes() == [ended.clone(), first.clone(), second.clone()]
+    });
+}
+
+/// A repository deleted while a hook ran stays deleted: its log isn't recreated.
+#[rstest]
+#[cfg(unix)]
+fn test_background_hook_leaves_a_deleted_repo_deleted(repo: TestRepo) {
+    let clone = repo.home_path().join("doomed");
+    let gate = repo.home_path().join("gate");
+    let started = repo.home_path().join("started");
+    let ran = repo.home_path().join("ran");
+    repo.run_git(&["clone", ".", clone.to_str().unwrap()]);
+    repo.write_test_config(&format!(
+        r#"post-start = "touch {started}; until [ -f {gate} ]; do sleep 0.05; done; touch {ran}""#,
+        started = started.display(),
+        gate = gate.display(),
+        ran = ran.display(),
+    ));
+    let output = repo
+        .wt_command()
+        .args(["hook", "post-start"])
+        .current_dir(&clone)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    wait_for_file(&started);
+
+    fs::remove_dir_all(&clone).unwrap();
+    fs::write(&gate, "").unwrap();
+    wait_for_file(&ran);
+    thread::sleep(SLEEP_FOR_ABSENCE_CHECK);
+    assert!(!clone.exists(), "the runner recreated {}", clone.display());
 }
 
 // ============================================================================

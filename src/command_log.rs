@@ -106,12 +106,27 @@ pub fn init(log_dir: &Path, wt_command: &str) {
     let _ = COMMAND_LOG.set(Mutex::new(logger));
 }
 
+/// The `wt` command line that entries are attributed to, once initialized.
+pub fn attribution() -> Option<String> {
+    let logger = COMMAND_LOG.get()?.lock().ok()?;
+    Some(logger.wt_command.clone())
+}
+
+/// Attribute later entries to `wt_command`, as a background pipeline's runner
+/// does to name the command that spawned it.
+pub fn set_attribution(wt_command: String) {
+    if let Some(Ok(mut logger)) = COMMAND_LOG.get().map(Mutex::lock) {
+        logger.wt_command = wt_command;
+    }
+}
+
 /// Log an external command execution.
 ///
 /// - `label`: identifies what triggered this command (e.g., "pre-merge user:lint", "commit.generation")
 /// - `command`: the shell command that was executed (truncated to 2000 chars)
-/// - `exit_code`: `None` for background commands where outcome is unknown
-/// - `duration`: `None` for background commands
+/// - `exit_code`: `None` where the outcome is unknown, as when spawning a
+///   background pipeline; its runner logs each command as it finishes
+/// - `duration`: `None` where the outcome is unknown
 pub fn log_command(label: &str, command: &str, exit_code: Option<i32>, duration: Option<Duration>) {
     let mutex = match COMMAND_LOG.get() {
         Some(m) => m,

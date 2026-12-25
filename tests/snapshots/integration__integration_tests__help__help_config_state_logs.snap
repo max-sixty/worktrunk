@@ -89,14 +89,14 @@ Three kinds of logs live in [2m.git/wt/logs/[0m:
 
 All hook executions and LLM commands are recorded automatically — one JSON object per line. Rotates to [2mcommands.jsonl.old[0m at 1MB (~2MB total). Fields:
 
- Field                             Description                             
- ────── ────────────────────────────────────────────────────────────────── 
- [2mts[0m     ISO 8601 timestamp                                                 
- [2mwt[0m     The [2mwt[0m command that triggered this (e.g., [2mwt hook pre-merge --yes[0m) 
- [2mlabel[0m  What ran (e.g., [2mpre-merge user:lint[0m, [2mcommit.generation[0m)            
- [2mcmd[0m    Shell command executed                                             
- [2mexit[0m   Exit code ([2mnull[0m for background commands)                           
- [2mdur_ms[0m Duration in milliseconds ([2mnull[0m for background commands)            
+ Field                                Description                               
+ ────── ─────────────────────────────────────────────────────────────────────── 
+ [2mts[0m     ISO 8601 timestamp                                                      
+ [2mwt[0m     The [2mwt[0m command that triggered this (e.g., [2mwt hook pre-merge --yes[0m)      
+ [2mlabel[0m  What ran (e.g., [2mpre-merge user:lint[0m, [2mcommit.generation[0m)                 
+ [2mcmd[0m    Shell command executed                                                  
+ [2mexit[0m   Exit code ([2mnull[0m for the launch of a background pipeline)                
+ [2mdur_ms[0m Duration in milliseconds ([2mnull[0m for the launch of a background pipeline) 
 
 The command log appends entries and is not branch-specific — it records all activity across all worktrees.
 

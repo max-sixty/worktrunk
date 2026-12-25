@@ -1364,8 +1364,8 @@ All hook executions and LLM commands are recorded automatically — one JSON obj
 | `wt` | The `wt` command that triggered this (e.g., `wt hook pre-merge --yes`) |
 | `label` | What ran (e.g., `pre-merge user:lint`, `commit.generation`) |
 | `cmd` | Shell command executed |
-| `exit` | Exit code (`null` for background commands) |
-| `dur_ms` | Duration in milliseconds (`null` for background commands) |
+| `exit` | Exit code (`null` for the launch of a background pipeline) |
+| `dur_ms` | Duration in milliseconds (`null` for the launch of a background pipeline) |
 
 The command log appends entries and is not branch-specific — it records all activity across all worktrees.
 
