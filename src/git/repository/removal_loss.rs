@@ -134,7 +134,7 @@ impl WorkingTree<'_> {
     /// The commits this worktree is at while HEAD is detached: HEAD, and where a
     /// rebase or bisect in progress began, which it returns to when aborted. A
     /// bisect records only the name of the branch it began on, which can be gone,
-    /// so the commit it searches back from counts too.
+    /// so the commits it has marked count too.
     /// Empty on a branch, and for a tip whose commit is missing.
     ///
     /// HEAD itself is asked, not the worktree list: during a rebase that list
@@ -145,7 +145,7 @@ impl WorkingTree<'_> {
             return Ok(Vec::new());
         }
         let git_dir = self.git_dir()?;
-        let starts = [
+        let starts: Vec<String> = [
             "rebase-merge/orig-head",
             "rebase-apply/orig-head",
             "BISECT_START",
@@ -153,36 +153,13 @@ impl WorkingTree<'_> {
         .into_iter()
         .filter_map(|file| std::fs::read_to_string(git_dir.join(file)).ok())
         .map(|start| start.trim().to_string())
-        .chain(["refs/bisect/bad".to_string()]);
-        let mut tips: Vec<String> = Vec::new();
-        for revision in std::iter::once("HEAD".to_string()).chain(starts) {
-            let revision = format!("{revision}^{{commit}}");
-            let args = [
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "--end-of-options",
-                &revision,
-            ];
-            let output = self.run_command_output(&args)?;
-            match output.status.code() {
-                Some(0) => {
-                    let tip = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !tips.contains(&tip) {
-                        tips.push(tip);
-                    }
-                }
-                // Exit 1: no such ref, or its commit is missing.
-                Some(1) => {}
-                _ => {
-                    return Err(crate::git::CommandError::from_failed_output(
-                        "git", &args, &output,
-                    )
-                    .into());
-                }
-            }
-        }
-        Ok(tips)
+        .collect();
+        // In the order given and without repeats.
+        let mut args = vec!["rev-list", "--no-walk=unsorted", "--ignore-missing", "HEAD"];
+        args.extend(starts.iter().map(String::as_str));
+        args.extend(["--glob=refs/bisect/*", "--"]);
+        let tips = self.run_command(&args)?;
+        Ok(tips.lines().map(str::to_string).collect())
     }
 
     /// Whether the default branch has the content of `commit`. No verdict, as
