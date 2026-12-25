@@ -65,4 +65,15 @@ function {{ cmd }}
     return $exit_code
 end
 
-# Completions are in ~/.config/fish/completions/{{ cmd }}.fish (installed by `{{ cmd }} config shell install`)
+# Register completions, for a config.fish that only sources this script. Where
+# fish has a completions/{{ cmd }}.fish to load, as `{{ cmd }} config shell install`
+# writes, a second registration would run the completer twice per Tab.
+set -l completion_file
+for dir in $fish_complete_path
+    test -e $dir/{{ cmd }}.fish; and set completion_file $dir/{{ cmd }}.fish
+end
+if test -z "$completion_file"
+    # Loading the config again adds no second registration.
+    complete --erase --command {{ cmd }}
+    complete --keep-order --exclusive --command {{ cmd }} --arguments "(test -n \"\$WORKTRUNK_BIN\"; or set -l WORKTRUNK_BIN (type -P {{ cmd }} 2>/dev/null); and COMPLETE=fish \$WORKTRUNK_BIN -- (commandline --current-process --tokenize --cut-at-cursor) (commandline --current-token))"
+end
