@@ -261,7 +261,9 @@ fn handle_step_command(
                     && let Ok(result) = &outcome
                 {
                     match result {
-                        SquashResult::Squashed { .. } | SquashResult::NoNetChanges => {}
+                        SquashResult::Squashed { .. }
+                        | SquashResult::Committed { .. }
+                        | SquashResult::NoNetChanges => {}
                         SquashResult::NoCommitsAhead { target } => {
                             eprintln!(
                                 "{}",
