@@ -260,15 +260,25 @@ fn compute_shell_warning_reason_inner(
 }
 
 /// Print skipped shells (config file not found).
-pub fn print_skipped_shells(skipped: &[(worktrunk::shell::Shell, std::path::PathBuf)]) {
+///
+/// Naming a shell makes install create its file, so the line for the shell in
+/// use ends with that command. `cmd` is the command being integrated.
+pub fn print_skipped_shells(skipped: &[(worktrunk::shell::Shell, std::path::PathBuf)], cmd: &str) {
     for (shell, path) in skipped {
         let path = format_path_for_display(path);
-        eprintln!(
-            "{}",
-            hint_message(cformat!(
-                "Skipped <underline>{shell}</>; <underline>{path}</> not found"
-            ))
-        );
+        let mut message = cformat!("Skipped <underline>{shell}</>; <underline>{path}</> not found");
+        if current_shell() == Some(*shell) {
+            let binary = crate::invocation::binary_name();
+            let cmd_flag = if cmd == binary {
+                String::new()
+            } else {
+                format!(" --cmd {cmd}")
+            };
+            message.push_str(&cformat!(
+                "; to create it, run <underline>{binary} config shell install {shell}{cmd_flag}</>"
+            ));
+        }
+        eprintln!("{}", hint_message(message));
     }
 }
 
@@ -382,7 +392,7 @@ pub fn print_shell_install_result(
     }
 
     // Show skipped shells
-    print_skipped_shells(&scan_result.skipped);
+    print_skipped_shells(&scan_result.skipped, cmd);
 
     // Summary
     if shells_configured_count > 0 {

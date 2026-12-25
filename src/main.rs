@@ -561,7 +561,7 @@ fn handle_config_shell_command(action: ConfigShellCommand, yes: bool) -> anyhow:
                     // Exit with error if no shells configured
                     // Show skipped shells first so user knows what was tried
                     if scan_result.configured.is_empty() {
-                        crate::output::print_skipped_shells(&scan_result.skipped);
+                        crate::output::print_skipped_shells(&scan_result.skipped, &cmd);
                         if scan_result.failures.is_empty() {
                             return Err(worktrunk::git::GitError::Other {
                                 message: "No shell config files found".into(),
