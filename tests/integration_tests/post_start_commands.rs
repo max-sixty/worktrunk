@@ -3,6 +3,7 @@ use crate::common::{
     repo, repo_with_remote, resolve_git_common_dir, set_temp_home_env, setup_snapshot_settings,
     wait_for_file, wait_for_file_content, wait_for_file_count, wait_for_file_lines,
 };
+use ansi_str::AnsiStr;
 use insta::assert_snapshot;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
@@ -270,6 +271,29 @@ approved-commands = [
         set_temp_home_env(&mut cmd, temp_home.path());
         assert_cmd_snapshot!("post_start_verbose_template_expansion", cmd);
     });
+}
+
+/// `-vv` adds to what `-v` shows, the template detail included.
+#[rstest]
+fn test_double_verbose_keeps_template_expansion(repo: TestRepo) {
+    repo.write_test_config(r#"pre-start = "echo {{ branch }}""#);
+    for flag in ["-v", "-vv"] {
+        let output = repo
+            .wt_command()
+            .args([flag, "hook", "pre-start"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr)
+            .ansi_strip()
+            .into_owned();
+        for detail in [
+            "pre-start user hook source\n  echo {{ branch }}",
+            "pre-start user hook result\n  echo main",
+            "pre-start template variables:",
+        ] {
+            assert!(stderr.contains(detail), "{flag}: no {detail:?} in {stderr}");
+        }
+    }
 }
 
 #[rstest]
