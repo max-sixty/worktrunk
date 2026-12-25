@@ -25,6 +25,7 @@ use color_print::cformat;
 use worktrunk::HookType;
 use worktrunk::config::UserConfig;
 use worktrunk::git::{BranchDeletionMode, Repository};
+use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{eprintln, info_message};
 
 use super::types::{RemovalPlan, SharedBranchCheckout};
@@ -141,8 +142,20 @@ pub fn finish_after_merge(
         // like the guards above rather than failing after the fact.
         eprintln!("{}", info_message("Worktree preserved (default branch)"));
         false
-    } else if let Some(nested) = Repository::at(repo.discovery_path())?
+    } else if let Some((nested, work)) =
         // Listed afresh: the merge's own hooks may have added one.
+        Repository::at(repo.discovery_path())?.nested_work(&env.worktree_path)?
+    {
+        eprintln!(
+            "{}",
+            info_message(cformat!(
+                "Worktree preserved (worktree inside it @ <bold>{}</> {})",
+                format_path_for_display(&nested),
+                work.description()
+            ))
+        );
+        false
+    } else if let Some(nested) = Repository::at(repo.discovery_path())?
         .worktree_at(&env.worktree_path)
         .untracked_nested_worktrees()?
         .into_iter()

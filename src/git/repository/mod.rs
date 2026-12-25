@@ -179,7 +179,7 @@ pub use branch::is_valid_branch_name;
 pub use diff::{CommitMessageDetail, PreparedDiff};
 pub use integration::{BranchDiffSpec, IntegrationTargets, select_comparison_base};
 pub use ref_snapshot::RefSnapshot;
-pub use removal_loss::UnreferencedCommits;
+pub use removal_loss::{LostWork, UnreferencedCommits};
 use temp_dir::{OwnedTempDir, TempDirKind};
 pub(super) use working_tree::path_to_logging_context;
 use working_tree::registration_worktree_path;

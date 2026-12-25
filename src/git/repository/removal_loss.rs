@@ -1,9 +1,33 @@
-//! What removing a worktree would lose besides its uncommitted changes.
+//! What removing a worktree would lose: the one list every removal gate reads.
+//!
+//! `wt remove`, `wt merge` and `wt step prune` ask here twice, while planning
+//! and again once their hooks have run, so a new kind of loss is added here
+//! rather than beside one of them. `--force` waives both checks that cover it:
+//!
+//! - [`WorkingTree::ensure_own_work_kept`]: what the worktree itself holds.
+//!   [`stage_worktree_removal`] backs up what it can first.
+//! - [`Repository::ensure_nested_work_kept`]: what a worktree inside its
+//!   directory holds.
+//!
+//! [`stage_worktree_removal`]: crate::git::stage_worktree_removal
+
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
-use super::{GitError, RefSnapshot, WorkingTree};
+use super::{GitError, RefSnapshot, Repository, WorkingTree};
 use crate::git::path_dir_name;
+
+/// Something a worktree holds that deleting its directory would lose.
+#[derive(Debug, Clone)]
+pub enum LostWork {
+    /// `git worktree lock`, with its reason if one was given.
+    Locked(Option<String>),
+    /// `git status --porcelain` lines.
+    UncommittedChanges(Vec<String>),
+    /// Commits of a detached worktree that no ref holds.
+    Commits(Box<UnreferencedCommits>),
+}
 
 /// A detached worktree's commits that are on no branch or tag, nor integrated.
 #[derive(Debug, Clone)]
@@ -17,6 +41,18 @@ pub struct UnreferencedCommits {
     pub start: Option<String>,
 }
 
+impl LostWork {
+    /// What the worktree "has" or "is", to follow its name in a message.
+    pub fn description(&self) -> String {
+        match self {
+            Self::Locked(Some(reason)) => format!("is locked ({reason})"),
+            Self::Locked(None) => "is locked".to_string(),
+            Self::UncommittedChanges(_) => "has uncommitted changes".to_string(),
+            Self::Commits(commits) => commits.description(),
+        }
+    }
+}
+
 impl UnreferencedCommits {
     /// What the worktree "has", to follow its name in a message.
     pub fn description(&self) -> String {
@@ -26,25 +62,67 @@ impl UnreferencedCommits {
     }
 }
 
-impl WorkingTree<'_> {
-    /// Refuse to remove this worktree, on `branch`, over uncommitted changes or
-    /// commits that would go with it. `--force` waives this, and
-    /// [`stage_worktree_removal`] backs up what it can first.
-    ///
-    /// [`stage_worktree_removal`]: crate::git::stage_worktree_removal
-    pub fn ensure_own_work_kept(&self, branch: Option<&str>) -> anyhow::Result<()> {
-        self.ensure_clean("remove worktree", branch, true)?;
-        match self.unreferenced_commits()? {
-            Some(commits) => Err(GitError::UnreferencedCommits {
-                name: branch
-                    .unwrap_or_else(|| path_dir_name(self.path()))
-                    .to_string(),
-                path: self.path().to_path_buf(),
-                commits: Box::new(commits),
+impl Repository {
+    /// A worktree inside `path` that is locked or holds work deleting it would
+    /// lose, with what is lost.
+    pub fn nested_work(&self, path: &Path) -> anyhow::Result<Option<(PathBuf, LostWork)>> {
+        for nested in self.worktrees_nested_in(path)? {
+            // With its `.git` gone, git would answer for the enclosing worktree.
+            if nested.join(".git").exists()
+                && let Some(work) = self.worktree_at(&nested).work_lost_with_directory()?
+            {
+                return Ok(Some((nested, work)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Refuse to remove the worktree at `path`, on `branch`, over any
+    /// [`Self::nested_work`]. Other nested worktrees are deleted along with
+    /// `path`, as `git worktree remove` does.
+    pub fn ensure_nested_work_kept(&self, path: &Path, branch: Option<&str>) -> anyhow::Result<()> {
+        match self.nested_work(path)? {
+            Some((nested, work)) => Err(GitError::RemovalLosesWork {
+                name: branch.unwrap_or_else(|| path_dir_name(path)).to_string(),
+                path: path.to_path_buf(),
+                nested: Some(nested),
+                work,
             }
             .into()),
             None => Ok(()),
         }
+    }
+}
+
+impl WorkingTree<'_> {
+    /// Refuse to remove this worktree, on `branch`, over work of its own.
+    pub fn ensure_own_work_kept(&self, branch: Option<&str>) -> anyhow::Result<()> {
+        self.ensure_clean("remove worktree", branch, true)?;
+        match self.unreferenced_commits()? {
+            Some(commits) => Err(GitError::RemovalLosesWork {
+                name: branch
+                    .unwrap_or_else(|| path_dir_name(self.path()))
+                    .to_string(),
+                path: self.path().to_path_buf(),
+                nested: None,
+                work: LostWork::Commits(Box::new(commits)),
+            }
+            .into()),
+            None => Ok(()),
+        }
+    }
+
+    fn work_lost_with_directory(&self) -> anyhow::Result<Option<LostWork>> {
+        if let Some(reason) = self.lock_reason()? {
+            return Ok(Some(LostWork::Locked(reason)));
+        }
+        let dirty_files = self.dirty_files()?;
+        if !dirty_files.is_empty() {
+            return Ok(Some(LostWork::UncommittedChanges(dirty_files)));
+        }
+        Ok(self
+            .unreferenced_commits()?
+            .map(|commits| LostWork::Commits(Box::new(commits))))
     }
 
     /// The commits of a detached HEAD that go with this worktree. A branch holds

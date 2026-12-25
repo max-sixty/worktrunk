@@ -1464,6 +1464,94 @@ exec {real_git} "$@"
     assert!(!later.exists(), "{stderr}");
 }
 
+/// Removing a worktree deletes any worktree inside its directory. One that is
+/// clean goes with it; one holding work that would be lost refuses, unless
+/// `--force` is given.
+#[rstest]
+#[case::uncommitted("uncommitted", "has uncommitted changes")]
+#[case::locked("locked", "is locked (local database)")]
+#[case::locked_without_reason("locked", "is locked")]
+#[case::commits("commits", "has 1 commit on no branch or tag")]
+#[case::commits_marked_by_bisect("bisect", "has 1 commit on no branch or tag")]
+#[case::clean("clean", "")]
+fn test_remove_worktree_containing_worktree(
+    mut repo: TestRepo,
+    #[case] state: &str,
+    #[case] refusal: &str,
+    #[values(false, true)] force: bool,
+    #[values(false, true)] foreground: bool,
+) {
+    // Ignored, so the outer worktree's own status is clean.
+    fs::write(repo.root_path().join(".git/info/exclude"), "nested/\n").unwrap();
+    let outer = repo.add_worktree("outer");
+    let nested = repo.add_worktree_at_path("inner", &outer.join("nested/inner"));
+    match state {
+        "uncommitted" => fs::write(nested.join("work.txt"), "only copy").unwrap(),
+        "locked" => {
+            repo.run_git(&["worktree", "lock", nested.to_str().unwrap()]);
+            if refusal.contains("local database") {
+                let lock = repo.root_path().join(".git/worktrees/inner/locked");
+                fs::write(lock, "local database").unwrap();
+            }
+        }
+        "commits" | "bisect" => {
+            repo.run_git_in(&nested, &["checkout", "--detach"]);
+            fs::write(nested.join("work.txt"), "only copy").unwrap();
+            repo.run_git_in(&nested, &["add", "work.txt"]);
+            repo.run_git_in(&nested, &["commit", "-m", "Only here"]);
+        }
+        _ => {}
+    }
+    let mut cmd = repo.wt_command();
+    if state == "bisect" {
+        // Its `refs/bisect/bad` reaches the commit, but goes with the worktree.
+        repo.run_git_in(&nested, &["bisect", "start", "HEAD"]);
+        cmd.current_dir(&nested);
+    }
+
+    let output = cmd
+        .args(["remove", "outer"])
+        .args(force.then_some("--force"))
+        .args(foreground.then_some("--foreground"))
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    let refused = !refusal.is_empty() && !force;
+    assert_eq!(output.status.success(), !refused, "{stderr}");
+    assert_eq!(nested.join("file.txt").exists(), refused, "{stderr}");
+    if refused {
+        assert!(
+            stderr.contains("Cannot remove outer; worktree inside it @")
+                && stderr.contains(&format!("outer/nested/inner {refusal}")),
+            "{stderr}"
+        );
+    }
+}
+
+/// A `pre-remove` hook can leave work in a nested worktree after planning
+/// found none, so the check runs again.
+#[rstest]
+fn test_remove_rechecks_nested_worktree_after_pre_remove_hook(mut repo: TestRepo) {
+    fs::write(repo.root_path().join(".git/info/exclude"), "nested/\n").unwrap();
+    repo.write_project_config(r#"pre-remove = "echo late > nested/inner/late.txt""#);
+    repo.commit("Add config");
+    let outer = repo.add_worktree("outer");
+    let nested = repo.add_worktree_at_path("inner", &outer.join("nested/inner"));
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--yes", "outer"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(nested.join("late.txt").exists(), "{stderr}");
+}
+
 /// The repository itself can be inside one of its worktrees, where removing the
 /// directory would delete every branch.
 #[rstest]

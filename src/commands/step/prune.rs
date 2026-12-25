@@ -40,8 +40,8 @@ use rayon::prelude::*;
 use worktrunk::HookType;
 use worktrunk::config::{Approvals, ProjectConfig, ProjectId, UserConfig};
 use worktrunk::git::{
-    BranchDeletionMode, ErrorExt, IntegrationReason, RefSnapshot, Repository, WorktreeInfo,
-    WorktrunkError,
+    BranchDeletionMode, ErrorExt, GitError, IntegrationReason, RefSnapshot, Repository,
+    WorktreeInfo, WorktrunkError,
 };
 use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{
@@ -513,10 +513,10 @@ fn check_one(
         }
         _ => None,
     };
-    let plan = if stale_detached.is_some() {
+    let planned = if stale_detached.is_some() {
         None
     } else {
-        match &item.source {
+        Some(match &item.source {
             CheckSource::Orphan => repo.prepare_worktree_removal(
                 RemoveTarget::BranchOnly(item.integration_ref.clone()),
                 deletion_mode,
@@ -543,8 +543,7 @@ fn check_one(
                     Some(snapshot),
                 )
             }
-        }
-        .ok()
+        })
     };
     // A paused rebase or a bisect can leave a clean worktree on an integrated
     // commit while its branch isn't merged, or its bisect isn't finished: HEAD
@@ -560,16 +559,25 @@ fn check_one(
     };
     // Prune picks its own targets, so it leaves one whose directory holds
     // another worktree: removing it would take along a worktree prune didn't
-    // pick. `wt remove` and `wt merge` remove such a worktree when named. A
-    // lookup that fails keeps the item, like a plan that fails.
-    let nested = plan
-        .as_ref()
-        .and_then(RemovalPlan::removed_worktree_path)
-        .map(|path| repo.worktree_nested_in(path));
-    let (plan, contains_worktree) = match nested {
-        _ if mid_operation => (None, None),
-        None | Some(Ok(None)) => (plan, None),
-        Some(found) => (None, found.ok().flatten()),
+    // pick. `wt remove` and `wt merge` remove such a worktree when named, if
+    // the nested one holds no work; planning refuses it otherwise. A lookup
+    // that fails keeps the item, like a plan that fails.
+    let (plan, contains_worktree) = match planned {
+        None => (None, None),
+        Some(Ok(_)) if mid_operation => (None, None),
+        Some(Ok(plan)) => {
+            let nested = plan
+                .removed_worktree_path()
+                .map(|path| repo.worktree_nested_in(path));
+            match nested {
+                None | Some(Ok(None)) => (Some(plan), None),
+                Some(found) => (None, found.ok().flatten()),
+            }
+        }
+        Some(Err(error)) => match error.downcast_ref::<GitError>() {
+            Some(GitError::RemovalLosesWork { nested, .. }) => (None, nested.clone()),
+            _ => (None, None),
+        },
     };
     let removable = match stale_detached {
         Some(wt) => matches!(repo.stale_worktree_work(&wt.path), Ok(None)),

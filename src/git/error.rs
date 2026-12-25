@@ -22,7 +22,7 @@
 //!   emits its rendered output.
 
 use super::error_class::{ErrorCategory, ErrorClass};
-use super::repository::UnreferencedCommits;
+use super::repository::LostWork;
 use crate::config::HookSource;
 use crate::config::TemplateExpandError;
 use std::borrow::Cow;
@@ -619,12 +619,15 @@ pub enum GitError {
         path: PathBuf,
         reason: Option<String>,
     },
-    /// Removing a detached worktree would lose commits that no ref holds.
-    UnreferencedCommits {
-        /// The worktree's branch, or its directory name.
+    /// Removing a worktree would lose work it holds, or that one inside its
+    /// directory holds.
+    RemovalLosesWork {
+        /// The worktree to remove: its branch, or its directory if detached.
         name: String,
         path: PathBuf,
-        commits: Box<UnreferencedCommits>,
+        /// The worktree inside `path` that holds the work, when it isn't `path`.
+        nested: Option<PathBuf>,
+        work: LostWork,
     },
     WorktreeContainsWorktree {
         /// The path `--clobber` would back up, formatted for display.
@@ -1006,9 +1009,18 @@ impl GitError {
                 cformat!("Cannot remove <bold>{branch}</>, worktree is locked{reason_text}")
             }
 
-            GitError::UnreferencedCommits { name, commits, .. } => {
-                let has_commits = commits.description();
-                cformat!("Cannot remove <bold>{name}</>; it {has_commits}")
+            GitError::RemovalLosesWork {
+                name, nested, work, ..
+            } => {
+                let holder = match nested {
+                    Some(nested) => {
+                        let nested = format_path_for_display(nested);
+                        cformat!("worktree inside it @ <bold>{nested}</>")
+                    }
+                    None => "it".to_string(),
+                };
+                let work = work.description();
+                cformat!("Cannot remove <bold>{name}</>; {holder} {work}")
             }
 
             GitError::WorktreeContainsWorktree { name, nested } => {
@@ -1546,22 +1558,35 @@ impl GitError {
                 )
             }
 
-            GitError::UnreferencedCommits { path, commits, .. } => {
-                let path = format_path_for_display(path);
-                let start = match &commits.start {
-                    Some(start) => format!(" {start}"),
-                    None => String::new(),
+            GitError::RemovalLosesWork {
+                path, nested, work, ..
+            } => {
+                write!(f, "{}", error_message(self.title()))?;
+                let holder = format_path_for_display(nested.as_ref().unwrap_or(path));
+                let hint = match work {
+                    LostWork::Locked(_) => {
+                        cformat!("To unlock, run <underline>git worktree unlock {holder}</>")
+                    }
+                    LostWork::UncommittedChanges(files) => {
+                        write!(f, "\n{}", format_with_gutter(&files.join("\n"), None))?;
+                        cformat!(
+                            "Commit or stash them there, or to lose them, run <underline>wt remove --force {holder}</> first"
+                        )
+                    }
+                    LostWork::Commits(commits) => {
+                        write!(f, "\n{}", format_with_gutter(&commits.log, None))?;
+                        let start = match &commits.start {
+                            Some(start) => format!(" {start}"),
+                            None => String::new(),
+                        };
+                        let them = if commits.count == 1 { "it" } else { "them" };
+                        let first = if nested.is_some() { " first" } else { "" };
+                        cformat!(
+                            "To keep {them}, run <underline>git -C {holder} branch NAME{start}</>; to discard {them}, run <underline>wt remove --force {holder}</>{first}"
+                        )
+                    }
                 };
-                let them = if commits.count == 1 { "it" } else { "them" };
-                write!(
-                    f,
-                    "{}\n{}\n{}",
-                    error_message(self.title()),
-                    format_with_gutter(&commits.log, None),
-                    hint_message(cformat!(
-                        "To keep {them}, run <underline>git -C {path} branch NAME{start}</>; to discard {them}, run <underline>wt remove --force {path}</>"
-                    ))
-                )
+                write!(f, "\n{}", hint_message(hint))
             }
 
             GitError::WorktreeContainsWorktree { nested, .. } => {
