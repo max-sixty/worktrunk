@@ -30,9 +30,8 @@ pub fn step_relocate(
     format: crate::cli::SwitchFormat,
 ) -> anyhow::Result<()> {
     use super::super::relocate::{
-        GatherResult, RelocatedEntry, RelocationExecutor, ValidationResult, gather_candidates,
-        show_all_skipped, show_dry_run_preview, show_no_relocations_needed, show_summary,
-        validate_candidates,
+        GatherResult, RelocationExecutor, ValidationResult, gather_candidates, show_all_skipped,
+        show_dry_run_preview, show_no_relocations_needed, show_summary, validate_candidates,
     };
 
     let json_mode = format == crate::cli::SwitchFormat::Json;
@@ -72,30 +71,12 @@ pub fn step_relocate(
         return Ok(());
     }
 
-    // Dry run: show preview and exit
-    if dry_run {
-        if json_mode {
-            let planned: Vec<_> = candidates
-                .iter()
-                .map(|c| RelocatedEntry {
-                    branch: c.branch().to_string(),
-                    from: c.wt.path.clone(),
-                    to: c.expected_path.clone(),
-                })
-                .collect();
-            return print_relocations(&planned, &template_skips, &[], true);
-        } else {
-            show_dry_run_preview(&candidates);
-        }
-        return Ok(());
-    }
-
     // Phase 2: Validate candidates (check locked/dirty, optionally auto-commit)
     // Approve the project commit append once for the whole batch so per-worktree
     // commits share a single approval prompt rather than one per worktree.
     // Skip approval when the LLM isn't configured for this project — the
     // fallback message generator doesn't render the prompt template.
-    let project_append = if commit {
+    let project_append = if commit && !dry_run {
         use super::super::command_approval::approve_commit_template_append;
         use super::super::command_executor::CommandContext;
         let project_id = repo.project_identifier().ok();
@@ -120,6 +101,7 @@ pub fn step_relocate(
         commit,
         &repo_path,
         project_append.as_deref(),
+        dry_run,
     ) {
         Ok(validation) => validation,
         Err(failure) => {
@@ -128,7 +110,7 @@ pub fn step_relocate(
                     &[],
                     template_skips.iter().chain(&validation.skipped),
                     &validation.commits,
-                    false,
+                    dry_run,
                 )?;
             }
             return Err(failure.error);
@@ -141,7 +123,7 @@ pub fn step_relocate(
                 &[],
                 template_skips.iter().chain(&validation_skipped),
                 &commits,
-                false,
+                dry_run,
             );
         } else {
             // Include template-error branches — the JSON path folds them into
@@ -152,7 +134,7 @@ pub fn step_relocate(
     }
 
     // Phase 3 & 4: Create executor (classifies targets) and execute relocations
-    let mut executor = match RelocationExecutor::new(&repo, validated, clobber) {
+    let mut executor = match RelocationExecutor::new(&repo, validated, clobber, dry_run) {
         Ok(executor) => executor,
         Err(error) => {
             if json_mode {
@@ -160,12 +142,31 @@ pub fn step_relocate(
                     &[],
                     template_skips.iter().chain(&validation_skipped),
                     &commits,
-                    false,
+                    dry_run,
                 )?;
             }
             return Err(error);
         }
     };
+
+    // Dry run: the checks above have named what a real run would skip, so the
+    // rest is what it would move.
+    if dry_run {
+        let planned = executor.planned();
+        let skipped = template_skips
+            .iter()
+            .chain(&validation_skipped)
+            .chain(&executor.skipped_entries);
+        if json_mode {
+            return print_relocations(&planned, skipped, &commits, true);
+        } else if planned.is_empty() {
+            show_all_skipped(skipped.count());
+        } else {
+            show_dry_run_preview(&planned);
+        }
+        return Ok(());
+    }
+
     // Where the user's shell stands — inherited from the parent `wt` when this
     // runs inside an alias or hook body, whose process cwd is the worktree
     // root (#3723).
