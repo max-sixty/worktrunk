@@ -5276,6 +5276,122 @@ fn test_switch_pr_fork_existing_same_pr(#[from(repo_with_remote)] repo: TestRepo
     });
 }
 
+/// Where a PR opened a second time stands against the local branch the first
+/// time left behind.
+enum PrHistory {
+    /// The author pushed another commit.
+    Advanced,
+    /// The author pushed another commit, and the branch still has its worktree.
+    AdvancedWhileCheckedOut,
+    /// The author replaced the commit the branch holds.
+    ForcePushed,
+    /// The reviewer committed on top of the PR.
+    LocalCommit,
+}
+
+/// `wt remove` keeps an unmerged PR's branch, so opening the PR again starts
+/// from an old commit. The branch is brought up to date where that loses and
+/// moves nothing; otherwise the switch says it is behind.
+#[rstest]
+#[case::advanced(PrHistory::Advanced, "Fast-forwarded patch-1 to PR #42 (1 commit)")]
+#[case::checked_out(
+    PrHistory::AdvancedWhileCheckedOut,
+    "Branch patch-1 is 1 commit behind PR #42"
+)]
+#[case::force_pushed(
+    PrHistory::ForcePushed,
+    "Branch patch-1 has diverged from PR #42 (1 ahead, 1 behind)"
+)]
+#[case::local_commit(
+    PrHistory::LocalCommit,
+    "Branch patch-1 has 1 commit that PR #42 doesn't"
+)]
+fn test_switch_pr_again_after_update(
+    #[from(repo_with_remote)] repo: TestRepo,
+    #[case] history: PrHistory,
+    #[case] message: &str,
+    #[values(true, false)] fork: bool,
+) {
+    let child = |parent: &str, message: &str| {
+        repo.git_output(&["commit-tree", "-p", parent, "-m", message, "main^{tree}"])
+    };
+    let first = child("main", "PR v1");
+    let second = child(&first, "PR v2");
+    let rewritten = child("main", "PR rewritten");
+    let local = child(&first, "reviewer's own");
+    let (held, pr_head, expected) = match history {
+        PrHistory::Advanced => (&first, &second, &second),
+        PrHistory::AdvancedWhileCheckedOut => (&first, &second, &first),
+        PrHistory::ForcePushed => (&first, &rewritten, &first),
+        PrHistory::LocalCommit => (&local, &first, &local),
+    };
+
+    let remote_ref = if fork {
+        "refs/pull/42/head"
+    } else {
+        "refs/heads/patch-1"
+    };
+    repo.run_git(&["push", "origin", &format!("{pr_head}:{remote_ref}")]);
+    let bare_url = repo.git_output(&["config", "remote.origin.url"]);
+    let github_url = "https://github.com/owner/test-repo.git";
+    repo.run_git(&["remote", "set-url", "origin", github_url]);
+    repo.run_git(&["config", &format!("url.{bare_url}.insteadOf"), github_url]);
+
+    repo.run_git(&["branch", "patch-1", held]);
+    repo.run_git(&["config", "branch.patch-1.remote", "origin"]);
+    repo.run_git(&["config", "branch.patch-1.merge", remote_ref]);
+    let worktree = repo.root_path().parent().unwrap().join("repo.patch-1");
+    if matches!(history, PrHistory::AdvancedWhileCheckedOut) {
+        repo.run_git(&["worktree", "add", worktree.to_str().unwrap(), "patch-1"]);
+    }
+
+    // The fast-forward names a SHA, which pruning would take for a gone branch.
+    repo.run_git(&["config", "fetch.prune", "true"]);
+
+    let gh_response = format!(
+        r#"{{
+        "title": "Fix typo",
+        "author": {{"login": "alice"}},
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "patch-1",
+        "headRepository": {{"name": "test-repo"}},
+        "headRepositoryOwner": {{"login": "{}"}},
+        "isCrossRepository": {fork},
+        "url": "https://github.com/owner/test-repo/pull/42"
+    }}"#,
+        if fork { "alice" } else { "owner" }
+    );
+    let mock_bin = setup_mock_gh_for_pr(&repo, &gh_response);
+    let mut cmd = repo.wt_command();
+    cmd.args(["switch", "pr:42"]);
+    configure_mock_cli_env(&mut cmd, &mock_bin);
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+
+    assert!(stderr.contains(message), "{stderr}");
+    // The shell may still be in another worktree, where the command would move
+    // the wrong branch.
+    let command = match history {
+        PrHistory::AdvancedWhileCheckedOut => Some("merge --ff-only"),
+        PrHistory::ForcePushed => Some("reset --keep"),
+        PrHistory::Advanced | PrHistory::LocalCommit => None,
+    };
+    let hint = stderr.lines().find(|line| line.contains("git -C"));
+    match command {
+        Some(command) => {
+            let hint = hint.unwrap_or_else(|| panic!("{stderr}"));
+            assert!(hint.contains(&format!("repo.patch-1 {command}")), "{hint}");
+        }
+        None => assert_eq!(hint, None),
+    }
+    let head = repo.git_output(&["-C", worktree.to_str().unwrap(), "rev-parse", "HEAD"]);
+    assert_eq!(&head, expected);
+}
+
 /// Test fork PR where branch already exists but tracks different PR
 /// Uses prefixed branch name `contributor/feature-fix` to avoid conflict
 #[rstest]
@@ -9920,4 +10036,44 @@ fn switch_existing_without_cd(mut repo: TestRepo, #[case] configured: bool) {
         assert!(fs::read_to_string(&cd_path).unwrap().is_empty());
     });
     assert!(feature.is_dir());
+}
+
+/// A switch that is refused leaves the PR's branch where it was.
+#[rstest]
+fn test_switch_pr_refused_does_not_move_branch(#[from(repo_with_remote)] repo: TestRepo) {
+    let ahead = repo.git_output(&["commit-tree", "-p", "main", "-m", "PR v2", "main^{tree}"]);
+    repo.run_git(&["push", "origin", &format!("{ahead}:refs/heads/patch-1")]);
+    let bare_url = repo.git_output(&["config", "remote.origin.url"]);
+    let github_url = "https://github.com/owner/test-repo.git";
+    repo.run_git(&["remote", "set-url", "origin", github_url]);
+    repo.run_git(&["config", &format!("url.{bare_url}.insteadOf"), github_url]);
+    repo.run_git(&["branch", "patch-1", "main"]);
+    let blocked = repo.root_path().parent().unwrap().join("repo.patch-1");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("mine.txt"), "mine").unwrap();
+
+    let gh_response = r#"{
+        "title": "Fix typo",
+        "author": {"login": "alice"},
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "patch-1",
+        "headRepository": {"name": "test-repo"},
+        "headRepositoryOwner": {"login": "owner"},
+        "isCrossRepository": false,
+        "url": "https://github.com/owner/test-repo/pull/42"
+    }"#;
+    let mock_bin = setup_mock_gh_for_pr(&repo, gh_response);
+    let mut cmd = repo.wt_command();
+    cmd.args(["switch", "pr:42"]);
+    configure_mock_cli_env(&mut cmd, &mock_bin);
+    let output = cmd.output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Directory already exists"), "{stderr}");
+    assert!(!output.status.success());
+    assert_eq!(
+        repo.git_output(&["rev-parse", "patch-1"]),
+        repo.git_output(&["rev-parse", "main"])
+    );
 }
