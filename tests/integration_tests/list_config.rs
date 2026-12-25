@@ -1,6 +1,7 @@
 //! Tests for `wt list` command with user config
 
 use crate::common::{TestRepo, repo, setup_snapshot_settings};
+use ansi_str::AnsiStr;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 use std::fs;
@@ -124,6 +125,70 @@ url = "http://localhost:{{ branch | hash_port }}"
 
         assert_cmd_snapshot!(cmd);
     });
+}
+
+/// A `[list] url` template that gives no row a URL is named, once, and the rest
+/// of the table still shows.
+#[rstest]
+fn test_list_url_template_error(mut repo: TestRepo) {
+    repo.add_worktree("7-login");
+    let list = |url: &str, args: &[&str]| {
+        repo.write_project_config(&format!("[list]\nurl = \"{url}\"\n"));
+        let mut cmd = repo.wt_command();
+        let output = cmd.arg("list").args(args).output().unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout)
+            .ansi_strip()
+            .into_owned();
+        assert!(stdout.contains("main"), "{stdout}");
+        let stderr = String::from_utf8_lossy(&output.stderr)
+            .ansi_strip()
+            .into_owned();
+        let warning = stderr.split("\n\n").next().unwrap().to_owned();
+        (stdout, warning)
+    };
+
+    let typo = "http://{{ brnch | sanitize }}.localhost";
+    insta::assert_snapshot!(list(typo, &[]).1, @"
+    ▲ URL column is empty: Failed to expand list.url: undefined variable brnch @ line 1
+      http://{{ brnch | sanitize }}.localhost
+    ↳ Did you mean branch?
+    ↳ Available variables: branch
+    ");
+    insta::assert_snapshot!(list("http://localhost:{{ branch | hash_prt }}", &[]).1, @"
+    ▲ URL column is empty: Failed to expand list.url: unknown filter: filter hash_prt is unknown @ line 1
+      http://localhost:{{ branch | hash_prt }}
+    ");
+    // With an unset var as well, the var isn't blamed.
+    insta::assert_snapshot!(list("http://localhost:{{ vars.port | hash_prt }}", &[]).1, @"
+    ▲ URL column is empty: Failed to expand list.url: unknown filter: filter hash_prt is unknown @ line 1
+      http://localhost:{{ vars.port | hash_prt }}
+    ");
+    insta::assert_snapshot!(list("http://localhost:{{ vars.port }}/{{ repo }}", &[]).1, @"
+    ▲ URL column is empty: Failed to expand list.url: undefined variable repo @ line 1
+      http://localhost:{{ vars.port }}/{{ repo }}
+    ↳ Available variables: branch
+    ");
+    // Nothing to say when the column wasn't asked for.
+    assert!(!list(typo, &["--minimal"]).1.contains('▲'));
+
+    // A template that suits some branches, a guarded name, and a var that no
+    // branch sets are not broken.
+    let (stdout, warning) = list(
+        "http://localhost:{{ 3000 + (branch | split('-') | first | int) }}",
+        &[],
+    );
+    assert!(stdout.contains(":3007"), "{stdout}");
+    assert!(!warning.contains('▲'), "{warning}");
+    for url in [
+        "http://{{ host | default('localhost') }}:3000",
+        "http://localhost:{{ vars.port }}",
+        "http://localhost:{{ vars.app.port + 1 }}",
+        "http://localhost:{{ vars.port + 1 }}",
+    ] {
+        let (_, warning) = list(url, &[]);
+        assert!(!warning.contains('▲'), "{warning}");
+    }
 }
 
 #[rstest]
