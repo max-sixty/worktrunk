@@ -137,6 +137,11 @@ pub struct MergeProbeResult {
 /// tuning.
 const PATCH_ID_SCAN_MAX_COMMITS: usize = 500;
 
+/// The merge-tree cache key for `tree_sha` as a commit on `branch_head_sha`.
+fn worktree_merge_key(branch_head_sha: &str, tree_sha: &str) -> String {
+    format!("{branch_head_sha}+{tree_sha}")
+}
+
 impl Repository {
     /// Check if `base_sha` is an ancestor of `head_sha`, taking commit SHAs
     /// directly. Hits the persistent SHA-keyed cache without resolving any
@@ -248,17 +253,50 @@ impl Repository {
         branch_head_sha: &str,
         tree_sha: &str,
     ) -> anyhow::Result<bool> {
-        let key = format!("{branch_head_sha}+{tree_sha}");
+        let key = worktree_merge_key(branch_head_sha, tree_sha);
         if let Some(cached) = super::sha_cache::merge_tree(self, base_sha, &key) {
             return Ok(matches!(cached, MergeTreeOutcome::Conflict));
         }
+        Ok(matches!(
+            self.probe_worktree_merge(base_sha, branch_head_sha, tree_sha)?,
+            MergeTreeOutcome::Conflict
+        ))
+    }
+
+    /// The tree left by merging a worktree into `base_sha`, or `None` when the
+    /// two conflict. The worktree is `tree_sha` as a commit on
+    /// `branch_head_sha`. Always probes, since a recorded outcome's tree may no
+    /// longer exist.
+    pub fn merged_worktree_tree(
+        &self,
+        base_sha: &str,
+        branch_head_sha: &str,
+        tree_sha: &str,
+    ) -> anyhow::Result<Option<String>> {
+        Ok(
+            match self.probe_worktree_merge(base_sha, branch_head_sha, tree_sha)? {
+                MergeTreeOutcome::Clean { tree, .. } => Some(tree),
+                MergeTreeOutcome::Conflict => None,
+            },
+        )
+    }
+
+    /// Run the merge-tree probe for `tree_sha` as a commit on
+    /// `branch_head_sha`, recorded under the composite key
+    /// [`Self::has_merge_conflicts_by_tree_with_base_sha`] reads.
+    fn probe_worktree_merge(
+        &self,
+        base_sha: &str,
+        branch_head_sha: &str,
+        tree_sha: &str,
+    ) -> anyhow::Result<MergeTreeOutcome> {
         // The ephemeral commit's only parent is the branch HEAD, so the two
         // share a merge-base with `base_sha`.
         if self.merge_base_by_sha(base_sha, branch_head_sha)?.is_none() {
-            return Ok(true);
+            return Ok(MergeTreeOutcome::Conflict);
         }
 
-        // Cache miss — create an ephemeral commit so merge-tree can resolve
+        // Create an ephemeral commit so merge-tree can resolve
         // the merge-base. The commit is unreferenced and will be GC'd, so its
         // identity is a fixed placeholder: `commit-tree` otherwise fails in a
         // repo with no `user.name`/`user.email` it can find or auto-detect.
@@ -277,10 +315,8 @@ impl Repository {
 
         // No other caller passes the ephemeral commit, so this probe skips the
         // in-memory memo.
-        Ok(matches!(
-            self.compute_merge_tree_outcome(base_sha, head_commit.trim(), Some(&key))?,
-            MergeTreeOutcome::Conflict
-        ))
+        let key = worktree_merge_key(branch_head_sha, tree_sha);
+        self.compute_merge_tree_outcome(base_sha, head_commit.trim(), Some(&key))
     }
 
     /// The outcome of `git merge-tree --write-tree <a> <b>`: one a probe

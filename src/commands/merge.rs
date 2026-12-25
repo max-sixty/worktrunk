@@ -22,8 +22,8 @@ use super::hook_plan::{ApprovedHookPlan, HookPlanBuilder, execute_planned_hook};
 use super::hooks::HookAnnouncer;
 use super::template_vars::TemplateVars;
 use super::worktree::{
-    FinishAfterMergeArgs, MergeOperations, PushKind, finish_after_merge, handle_no_ff_merge,
-    handle_push,
+    FinishAfterMergeArgs, MergeOperations, PushKind, ensure_target_accepts_merge,
+    finish_after_merge, handle_no_ff_merge, handle_push,
 };
 
 /// Tri-state CLI overrides for the six `wt merge` boolean flags. `None` =
@@ -298,6 +298,12 @@ fn merge_in(
     // pre-remove/post-remove hooks in the batch approval prompt.
     let on_target = current_branch == target_branch;
     let remove_requested = remove && !on_target;
+    // Ahead of the approval prompts and every rewrite of the source branch.
+    if let Some(target_worktree) = &target_worktree_path
+        && !on_target
+    {
+        ensure_target_accepts_merge(repo, &target_branch, target_worktree, stage_mode)?;
+    }
     // Freeze the commit decision before approval so every later gate agrees
     // with the hooks shown to the user. Squash owns its commit decision and
     // staging, so it does not need this extra index simulation.

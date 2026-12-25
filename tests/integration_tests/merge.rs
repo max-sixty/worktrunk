@@ -3565,6 +3565,141 @@ fn test_merge_error_conflicting_changes_in_target(mut repo_with_alternate_primar
     ));
 }
 
+/// A merge the target worktree's state will refuse is refused before the source
+/// branch is committed, squashed or rebased.
+#[rstest]
+fn test_merge_blocked_by_target_leaves_source_alone(mut repo: TestRepo) {
+    let main_wt = repo.root_path().to_path_buf();
+    let feature_wt = repo.add_worktree_with_commit("feature", "a.txt", "one", "First");
+    repo.commit_in_worktree(&feature_wt, "a.txt", "two", "Second");
+    fs::write(feature_wt.join("wip.txt"), "feature wip").unwrap();
+    // The target has moved on, so merging would also rebase.
+    repo.commit_in_worktree(&main_wt, "other.txt", "other", "Advance main");
+
+    let git = |args: &[&str]| {
+        let output = repo
+            .git_command()
+            .args(args.iter().copied())
+            .current_dir(&feature_wt)
+            .run()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let state = || {
+        (
+            git(&["log", "--format=%H"]),
+            git(&["status", "--porcelain"]),
+        )
+    };
+    let before = state();
+    let refused = |expected: &str| {
+        let output = repo
+            .wt_command()
+            .args(["merge", "--yes"])
+            .current_dir(&feature_wt)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr)
+            .ansi_strip()
+            .into_owned();
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert_eq!(state(), before, "{expected}: {stderr}");
+    };
+
+    // A path the branch committed, then one it would only commit during the merge.
+    for path in ["a.txt", "wip.txt"] {
+        fs::write(main_wt.join(path), "target wip").unwrap();
+        refused("conflicting uncommitted changes");
+        assert_eq!(
+            fs::read_to_string(main_wt.join(path)).unwrap(),
+            "target wip"
+        );
+        fs::remove_file(main_wt.join(path)).unwrap();
+    }
+
+    // An operation left open in the target.
+    fs::write(
+        main_wt.join(".git/CHERRY_PICK_HEAD"),
+        repo.git_output(&["rev-parse", "main"]),
+    )
+    .unwrap();
+    refused("a git operation is already in progress");
+}
+
+/// Uncommitted target changes at a path the branch also changed don't block the
+/// merge when the target already has the branch's version: rebasing drops it.
+#[rstest]
+fn test_merge_ignores_target_changes_the_push_would_not_touch(mut repo: TestRepo) {
+    let main_wt = repo.root_path().to_path_buf();
+    let feature_wt = repo.add_worktree_with_commit("feature", "a.txt", "same", "Add a");
+    repo.commit_in_worktree(&feature_wt, "b.txt", "b", "Add b");
+    repo.commit_in_worktree(&main_wt, "a.txt", "same", "Add a on main");
+    repo.commit_in_worktree(&main_wt, "main-only.txt", "main", "Advance main");
+    for path in ["a.txt", "main-only.txt"] {
+        fs::write(main_wt.join(path), "target wip").unwrap();
+    }
+
+    let output = repo
+        .wt_command()
+        .args(["merge", "--yes"])
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(repo.git_output(&["show", "main:b.txt"]), "b");
+    for path in ["a.txt", "main-only.txt"] {
+        assert_eq!(
+            fs::read_to_string(main_wt.join(path)).unwrap(),
+            "target wip"
+        );
+    }
+}
+
+/// With both a rebase conflict and target changes ahead, the merge reports the
+/// conflict, which stashing the target's changes wouldn't resolve.
+#[rstest]
+fn test_merge_reports_conflict_with_dirty_target(mut repo: TestRepo) {
+    let main_wt = repo.root_path().to_path_buf();
+    let feature_wt = repo.add_worktree_with_commit("feature", "a.txt", "feature", "Add a");
+    repo.commit_in_worktree(&main_wt, "a.txt", "main", "Add a on main");
+    fs::write(main_wt.join("a.txt"), "target wip").unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["merge", "--yes"])
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("incomplete"), "{stderr}");
+}
+
+/// The branch is rebased onto the target's upstream when the local target lags
+/// it, so changes at a path only the upstream advanced block the merge too.
+#[rstest]
+fn test_merge_checks_target_changes_against_upstream(#[from(repo_with_remote)] repo: TestRepo) {
+    setup_stale_local_main(&repo);
+    let feature_wt = add_feature_worktree(&repo, "origin/main~1", &[("feature.txt", "Feature")]);
+    let before = repo.git_output(&["rev-parse", "feature"]);
+    fs::write(repo.root_path().join("upstream-2.txt"), "target wip").unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["merge", "main", "--yes"])
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("conflicting uncommitted changes") && stderr.contains("upstream-2.txt"),
+        "{stderr}"
+    );
+    assert_eq!(repo.git_output(&["rev-parse", "feature"]), before);
+}
+
 // =============================================================================
 // --show-prompt tests
 // =============================================================================

@@ -23,10 +23,11 @@
 //! decision; don't add an ignored-file probe to make `wt` stricter than the
 //! tool it wraps.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use color_print::cformat;
+use worktrunk::config::StageMode;
 use worktrunk::git::{ErrorExt, GitError, Repository};
 use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{
@@ -116,6 +117,78 @@ struct MergeContext {
     stats_summary: Vec<String>,
 }
 
+/// Refuse a target worktree with a git operation in progress.
+///
+/// The target gets the same gate as the source, for a reason of its own:
+/// `advance_target` syncs the target worktree with `read-tree -m -u`, which
+/// refuses an unmerged index but not an open operation whose index is
+/// momentarily clean. A target paused mid-rebase or mid-cherry-pick between
+/// steps would have its files moved under it, and its `--continue` would then
+/// commit the synced tree as the step's result. The fast-forward's former
+/// `receive.denyCurrentBranch=updateInstead` refused any unclean target
+/// outright, so the plumbing used to supply this; asking directly keeps the
+/// guarantee now that the sync is ours.
+fn ensure_target_idle(
+    repo: &Repository,
+    target_branch: &str,
+    target_worktree: &Path,
+) -> anyhow::Result<()> {
+    if repo
+        .worktree_at(target_worktree)
+        .operation_in_progress()?
+        .is_some()
+    {
+        return Err(GitError::OperationInProgress {
+            action: "push".to_string(),
+            branch: Some(target_branch.to_string()),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Refuse a merge that the target worktree's state would stop at the push,
+/// before `wt merge` commits, squashes or rebases the source.
+///
+/// The push range doesn't exist yet, so this estimates its final tree: the
+/// source as a commit staged with `stage_mode` would leave it, merged into what
+/// the source will be rebased onto. An estimate that conflicts settles nothing,
+/// and the rebase reports the conflict. A rebase differs from a merge where it
+/// drops a commit the target already applied and then reverted, and hooks can
+/// change either side, so [`MergeContext::prepare`] repeats both checks on the
+/// real commits.
+pub fn ensure_target_accepts_merge(
+    repo: &Repository,
+    target_branch: &str,
+    target_worktree: &PathBuf,
+    stage_mode: StageMode,
+) -> anyhow::Result<()> {
+    ensure_target_idle(repo, target_branch, target_worktree)?;
+    if !repo.worktree_at(target_worktree).is_dirty()? {
+        return Ok(());
+    }
+
+    let source = repo.current_worktree();
+    let Some(head_sha) = source.head_sha()? else {
+        return Ok(());
+    };
+    let target_tip = repo.rev_parse_commit(&format!("refs/heads/{target_branch}"))?;
+    let base_sha = match repo.span_upstream(target_branch)? {
+        Some(upstream) => repo.rev_parse_commit(&upstream)?,
+        None => target_tip.clone(),
+    };
+    let source_tree = source.write_staged_tree(stage_mode)?;
+    let Some(merged_tree) = repo.merged_worktree_tree(&base_sha, &head_sha, &source_tree)? else {
+        return Ok(());
+    };
+    repo.ensure_no_target_conflicts(
+        Some(target_worktree),
+        target_branch,
+        &target_tip,
+        &merged_tree,
+    )
+}
+
 impl MergeContext {
     /// Resolve target, verify fast-forward, check conflicts, count commits, capture stats.
     fn prepare(
@@ -138,24 +211,7 @@ impl MergeContext {
         let target_worktree_path = repo.usable_worktree_for_branch(&target_branch)?;
 
         if let Some(path) = &target_worktree_path {
-            // The target gets the same gate the source got above, for a
-            // reason the source's comment doesn't cover: `advance_target`
-            // syncs the target worktree with `read-tree -m -u`, which refuses
-            // an unmerged index but not an open operation whose index is
-            // momentarily clean. A target paused mid-rebase or mid-cherry-pick
-            // between steps would have its files moved under it, and its
-            // `--continue` would then commit the synced tree as the step's
-            // result. The fast-forward's former
-            // `receive.denyCurrentBranch=updateInstead` refused any unclean
-            // target outright, so the plumbing used to supply this; asking
-            // directly keeps the guarantee now that the sync is ours.
-            if repo.worktree_at(path).operation_in_progress()?.is_some() {
-                return Err(GitError::OperationInProgress {
-                    action: "push".to_string(),
-                    branch: Some(target_branch),
-                }
-                .into());
-            }
+            ensure_target_idle(repo, &target_branch, path)?;
         }
 
         // Snapshot target SHA early for TOCTOU safety (used by both strategies

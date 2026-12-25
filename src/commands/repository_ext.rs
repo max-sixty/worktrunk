@@ -71,8 +71,9 @@ pub trait RepositoryCliExt {
     /// so this only names the files that genuinely conflict, before anything
     /// moves.
     ///
-    /// The push range is `target_tip..source_sha`; `target_branch` only names
-    /// the branch in the error.
+    /// The push range is `target_tip..source`, where `source` is a commit or the
+    /// tree one is expected to have; `target_branch` only names the branch in
+    /// the error.
     ///
     /// The caller has already established that `target_worktree` exists on disk
     /// (`MergeContext::prepare` refuses a registered-but-missing worktree), so
@@ -87,7 +88,7 @@ pub trait RepositoryCliExt {
         target_worktree: Option<&PathBuf>,
         target_branch: &str,
         target_tip: &str,
-        source_sha: &str,
+        source: &str,
     ) -> anyhow::Result<()>;
 
     /// Check if HEAD is a linear extension of the target branch.
@@ -454,7 +455,7 @@ impl RepositoryCliExt for Repository {
         target_worktree: Option<&PathBuf>,
         target_branch: &str,
         target_tip: &str,
-        source_sha: &str,
+        source: &str,
     ) -> anyhow::Result<()> {
         let Some(wt_path) = target_worktree else {
             return Ok(());
@@ -472,7 +473,7 @@ impl RepositoryCliExt for Repository {
             return Ok(());
         }
 
-        let push_files = self.changed_files(target_tip, source_sha)?;
+        let push_files = self.changed_files(target_tip, source)?;
         let wt_files = parse_porcelain_z(&wt_status_output);
 
         let overlapping: Vec<String> = push_files
