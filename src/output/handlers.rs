@@ -1873,9 +1873,6 @@ fn prepare_remove_directory_change(
             .unwrap_or_else(|| main_path.to_path_buf());
         super::change_directory(&cd_target)?;
         stderr().flush()?; // Force flush to ensure shell processes the cd
-        // Mark that the CWD worktree is being removed, so the error handler
-        // can show a hint if a subsequent command (e.g., post-merge hook) fails.
-        super::mark_cwd_removed();
     }
 
     Ok(())
@@ -2134,15 +2131,25 @@ fn handle_removed_worktree_output(
     prepare_remove_directory_change(ctx.main_path, ctx.worktree_path, ctx.changed_directory)?;
 
     // Handle detached HEAD case (no branch known)
-    let Some(branch_name) = ctx.branch_name else {
-        return handle_detached_removed_worktree_output(&repo, &ctx, announcer);
+    let removal = match ctx.branch_name {
+        None => handle_detached_removed_worktree_output(&repo, &ctx, announcer),
+        Some(branch_name) if matches!(ctx.execution, RemovalExecution::Foreground) => {
+            handle_named_removed_worktree_foreground(&repo, &ctx, branch_name, announcer)
+        }
+        Some(branch_name) => {
+            handle_named_removed_worktree_background(&repo, &ctx, branch_name, announcer)
+        }
     };
 
-    if matches!(ctx.execution, RemovalExecution::Foreground) {
-        handle_named_removed_worktree_foreground(&repo, &ctx, branch_name, announcer)
-    } else {
-        handle_named_removed_worktree_background(&repo, &ctx, branch_name, announcer)
+    // Tell the error handler to hint that the CWD worktree is gone, in case a
+    // later command (e.g., a post-merge hook) fails. A refused removal, such as
+    // of a worktree a `pre-remove` hook dirtied, leaves the worktree in place.
+    let refused = matches!(&removal, Err(failure) if failure.result.is_none())
+        && ctx.worktree_path.join(".git").exists();
+    if ctx.changed_directory && !refused {
+        super::mark_cwd_removed();
     }
+    removal
 }
 
 /// Remove a [`RemovalPlan::Worktree`] target with no terminal output — the

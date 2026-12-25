@@ -1254,6 +1254,41 @@ fn test_remove_partial_success(mut repo: TestRepo) {
     );
 }
 
+/// A removal refused after the `pre-remove` hook leaves the current worktree in
+/// place, so nothing may say the directory was removed.
+#[rstest]
+#[case::foreground(true, false)]
+#[case::background(false, false)]
+#[case::foreground_detached(true, true)]
+#[case::background_detached(false, true)]
+fn test_remove_refused_current_worktree_is_not_reported_removed(
+    mut repo: TestRepo,
+    #[case] foreground: bool,
+    #[case] detached: bool,
+) {
+    repo.write_project_config(r#"pre-remove = "printf uncommitted > dirty.txt""#);
+    repo.commit("Add pre-remove hook");
+    let current = repo.add_worktree("current");
+    if detached {
+        repo.detach_head_in_worktree("current");
+    }
+
+    let mut cmd = repo.wt_command();
+    cmd.current_dir(&current).args(["remove", "--yes"]);
+    if foreground {
+        cmd.arg("--foreground");
+    }
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(2), "stderr:\n{stderr}");
+    assert!(current.join("dirty.txt").exists(), "stderr:\n{stderr}");
+    assert!(
+        !stderr.contains("Current directory was removed"),
+        "stderr:\n{stderr}"
+    );
+}
+
 /// Execution failures belong to their target, just like validation failures.
 /// Successful JSON entries must still name the right targets after failures,
 /// including branch-only removal and the current worktree executed last.
