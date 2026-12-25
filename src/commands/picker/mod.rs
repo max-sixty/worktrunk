@@ -1813,6 +1813,11 @@ pub fn handle_picker(
     ));
     worktrunk::trace::instant("Picker layout detected");
 
+    // skim draws on stderr.
+    let colorless =
+        anstream::AutoStream::choice(&std::io::stderr()) == anstream::ColorChoice::Never;
+    items::COLORLESS.store(colorless, std::sync::atomic::Ordering::Relaxed);
+
     // Prime the current worktree's root / git-dir / branch caches with one
     // batched `git rev-parse`. Subsumes the two standalone forks that the
     // speculative preview block below would otherwise make via `branch()`
@@ -2134,7 +2139,13 @@ pub fn handle_picker(
         // - On dark terminals: light gray highlight stands out clearly
         // - On light terminals: light gray is subtle but visible
         // - Dark text (237) ensures readability regardless of terminal theme
-        .color("fg:-1,bg:-1,header:-1,matched:108,current:237,current_bg:251,current_match:108")
+        //
+        // Without colors, `bw` marks the current row in reverse video.
+        .color(if colorless {
+            "bw"
+        } else {
+            "fg:-1,bg:-1,header:-1,matched:108,current:237,current_bg:251,current_match:108"
+        })
         .cmd_collector(Rc::new(RefCell::new(collector)) as Rc<RefCell<dyn CommandCollector>>)
         .bind(vec![
             // Preview-tab switching (alt-1..alt-8 jump to a tab; tab / shift-tab

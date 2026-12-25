@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use ansi_to_tui::IntoText;
 use anstyle::Reset;
@@ -15,6 +15,7 @@ use color_print::{cformat, cstr};
 use dashmap::DashMap;
 use ratatui::style::{Color, Modifier};
 use ratatui::text::{Line, Span};
+use regex::Regex;
 use skim::prelude::*;
 use worktrunk::git::Repository;
 use worktrunk::styling::{HINT_SYMBOL, INFO_SYMBOL, WARNING_SYMBOL, visual_width};
@@ -31,6 +32,46 @@ use super::preview_cache;
 use super::preview_notify::PreviewNotifier;
 use super::preview_orchestrator::{PreviewDemand, SpawnGeneration};
 
+/// Set while the picker draws without colors, as under `NO_COLOR`. skim draws it,
+/// so its output misses the check the `anstream` macros make.
+pub(super) static COLORLESS: AtomicBool = AtomicBool::new(false);
+
+/// Take the color codes out of `s` if the picker draws without colors. Bold, dim,
+/// underline and reverse video stay.
+fn apply_color_choice(s: String) -> String {
+    if COLORLESS.load(Ordering::Relaxed) {
+        strip_colors(&s)
+    } else {
+        s
+    }
+}
+
+fn strip_colors(s: &str) -> String {
+    static SGR: LazyLock<Regex> = LazyLock::new(|| Regex::new("\x1b\\[([0-9;]+)m").unwrap());
+    SGR.replace_all(s, |sequence: &regex::Captures| {
+        let mut kept = Vec::new();
+        let mut codes = sequence[1].split(';');
+        while let Some(code) = codes.next() {
+            match code.parse().unwrap_or(0) {
+                // `38;5;n` and `38;2;r;g;b`, and the same for backgrounds and
+                // underlines
+                38 | 48 | 58 => {
+                    let rest = if codes.next() == Some("5") { 1 } else { 3 };
+                    codes.by_ref().take(rest).for_each(drop);
+                }
+                30..=49 | 59 | 90..=107 => {}
+                _ => kept.push(code),
+            }
+        }
+        if kept.is_empty() {
+            String::new()
+        } else {
+            format!("\x1b[{}m", kept.join(";"))
+        }
+    })
+    .into_owned()
+}
+
 /// Parse a pre-rendered ANSI string into a single ratatui `Line` for skim's
 /// item list. skim's `DisplayContext::to_line` only applies match-highlight
 /// styling to plain text, so the picker — whose rows already carry SGR color
@@ -44,7 +85,7 @@ use super::preview_orchestrator::{PreviewDemand, SpawnGeneration};
 /// the rows are foreground-only, and a span background would leave holes in the
 /// selected row's gray highlight (`current_bg`).
 pub(super) fn ansi_to_line(s: &str) -> Line<'static> {
-    match s.into_text() {
+    match apply_color_choice(s.to_string()).into_text() {
         Ok(text) => Line::from(
             text.lines
                 .into_iter()
@@ -665,7 +706,8 @@ impl SkimItem for PickerRow {
                 local.spawn_gen.clone(),
             );
         }
-        ItemPreview::AnsiText(self.render_preview(mode, width, context.height))
+        let preview = self.render_preview(mode, width, context.height);
+        ItemPreview::AnsiText(apply_color_choice(preview))
     }
 }
 
@@ -1985,6 +2027,16 @@ mod tests {
             vec![("/ ", None), ("feature ", None), ("✗", Some(Color::Yellow))]
         );
         assert!(line.spans.iter().all(|span| span.style.bg.is_none()));
+    }
+
+    #[test]
+    fn strip_colors_keeps_other_styles() {
+        let styled =
+            "\x1b[1;31ma\x1b[39;22m \x1b[38;5;240;4mb\x1b[24;48;2;1;2;3m \x1b[2mc\x1b[0m\x1b[92md";
+        assert_eq!(
+            strip_colors(styled),
+            "\x1b[1ma\x1b[22m \x1b[4mb\x1b[24m \x1b[2mc\x1b[0md"
+        );
     }
 
     /// `anchor_faint_under_selection` recolors faint text to an explicit gray
