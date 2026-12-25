@@ -24,6 +24,7 @@
 use super::error_class::{ErrorCategory, ErrorClass};
 use super::repository::UnreferencedCommits;
 use crate::config::HookSource;
+use crate::config::TemplateExpandError;
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -341,10 +342,13 @@ pub fn try_render_diagnostic(err: &(dyn std::error::Error + 'static)) -> Option<
     if let Some(e) = err.downcast_ref::<HookErrorWithHint>() {
         return Some(e.render());
     }
+    if let Some(e) = err.downcast_ref::<TemplateErrorWithRetry>() {
+        return Some(e.render());
+    }
     if let Some(e) = err.downcast_ref::<WorktrunkError>() {
         return Some(e.render());
     }
-    if let Some(e) = err.downcast_ref::<crate::config::TemplateExpandError>() {
+    if let Some(e) = err.downcast_ref::<TemplateExpandError>() {
         return Some(e.render());
     }
     if let Some(e) = err.downcast_ref::<CommandError>() {
@@ -2208,8 +2212,8 @@ pub fn add_hook_skip_hint(err: anyhow::Error) -> anyhow::Error {
 }
 
 /// If the error is a [`HookErrorWithHint`], replace its `--no-hooks` hint with
-/// one naming `command` as the way to retry the failed hooks. Pass-through for
-/// any other error.
+/// one naming `command` as the way to retry the failed hooks. Add that hint to
+/// a hook template that failed to expand, too. Pass-through for any other error.
 ///
 /// For operations that leave state behind when a hook fails — `wt switch
 /// --create` keeps the new branch and worktree when `pre-start` fails, so
@@ -2222,8 +2226,42 @@ pub fn add_hook_retry_hint(err: anyhow::Error, command: String) -> anyhow::Error
             ..hinted
         }
         .into(),
-        Err(err) => err,
+        Err(err) => match err.downcast::<TemplateExpandError>() {
+            Ok(inner) => TemplateErrorWithRetry { inner, command }.into(),
+            Err(err) => err,
+        },
     }
+}
+
+/// A hook template that failed to expand, in an operation that keeps its state.
+/// Created by [`add_hook_retry_hint`].
+#[derive(Debug)]
+struct TemplateErrorWithRetry {
+    inner: TemplateExpandError,
+    command: String,
+}
+
+impl std::fmt::Display for TemplateErrorWithRetry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.inner)
+    }
+}
+
+impl Diagnostic for TemplateErrorWithRetry {
+    fn render(&self) -> String {
+        let hint = hint_message(retry_hint(&self.command));
+        format!("{}\n{hint}", self.inner.render())
+    }
+}
+
+impl std::error::Error for TemplateErrorWithRetry {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.inner)
+    }
+}
+
+fn retry_hint(command: &str) -> String {
+    cformat!("To retry setup, run <underline>{command}</>")
 }
 
 /// Wrapper that displays a [`WorktrunkError::HookCommandFailed`] with a
@@ -2257,7 +2295,7 @@ impl Diagnostic for HookErrorWithHint {
         // failed operation kept its state, so re-running it would collide
         // with that state rather than skip the hooks.
         let hint = match &self.retry_command {
-            Some(command) => cformat!("To retry setup, run <underline>{command}</>"),
+            Some(command) => retry_hint(command),
             None => cformat!(
                 "To skip {} hooks, re-run with <underline>--no-hooks</>",
                 self.hook_type

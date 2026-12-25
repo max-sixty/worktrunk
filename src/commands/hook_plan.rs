@@ -322,6 +322,14 @@ impl ApprovedHookPlan {
             .any(|ht| !self.lookup(*ht, anchor).is_empty())
     }
 
+    /// Whether the frozen selection for `(hook_type, anchor)` includes the
+    /// project's own hooks.
+    pub fn has_project_hooks(&self, hook_type: HookType, anchor: &Path) -> bool {
+        self.lookup(hook_type, anchor)
+            .iter()
+            .any(|(source, _)| *source == HookSource::Project)
+    }
+
     /// Top-level variables referenced by the frozen selection for
     /// `(hook_type, anchor)` — what a manual `wt hook` re-run over the same
     /// selection would bind a `--KEY=VALUE` to rather than forward into

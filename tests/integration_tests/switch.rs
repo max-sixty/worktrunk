@@ -9214,6 +9214,51 @@ fn test_switch_previous_after_its_worktree_is_removed(mut repo: TestRepo) {
     assert_eq!(json["branch"], "feature");
 }
 
+/// The retry a failed `pre-start` suggests runs the hook that failed, although
+/// the config that declares it isn't committed, and so isn't in the new
+/// worktree.
+#[cfg(unix)]
+#[rstest]
+#[case::command("test -e ready", Some(4))]
+#[case::template("test -e ready {{ pr_number }}", Some(2))]
+fn test_pre_start_retry_runs_uncommitted_hook(
+    repo: TestRepo,
+    #[case] hook: &str,
+    #[case] status: Option<i32>,
+) {
+    // `pr_number` passes the up-front check, which can't tell that the switch
+    // names no PR.
+    repo.write_project_config(&format!("pre-start = \"{hook}\"\n"));
+    let output = repo
+        .wt_command()
+        .args(["switch", "--create", "feature", "--yes"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert_eq!(output.status.code(), status, "{stderr}");
+    let (_, retry) = stderr.split_once("↳ To retry setup, run ").expect(&stderr);
+
+    // Mend the cause, then paste the command.
+    repo.write_project_config("pre-start = \"test -e ready\"\n");
+    let feature = repo.root_path().parent().unwrap().join("repo.feature");
+    fs::write(feature.join("ready"), "").unwrap();
+    let mut shell = std::process::Command::new("sh");
+    repo.configure_wt_cmd(&mut shell);
+    crate::common::prepend_path(&mut shell, crate::common::wt_bin().parent().unwrap());
+    let output = shell
+        .args(["-c", &format!("{} --yes", retry.trim())])
+        .current_dir(repo.root_path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Running pre-start"), "{stderr}");
+}
+
 // -- JSON format tests --
 
 #[rstest]
