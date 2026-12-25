@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use color_print::cformat;
 use path_slash::PathExt as _;
 use worktrunk::config::UserConfig;
-use worktrunk::git::Repository;
+use worktrunk::git::{GitError, Repository};
 use worktrunk::path::{format_path_for_display, paths_match};
 use worktrunk::styling::{
     eprintln, format_toml, hint_message, info_message, success_message, warning_message,
@@ -194,7 +194,7 @@ pub fn offer_bare_repo_worktree_path_fix(
 
     let config_path_for_preview = config_path_display.clone();
     let project_id_for_preview = project_id.clone();
-    match prompt_yes_no_preview(
+    let response = prompt_yes_no_preview(
         &cformat!("Configure worktree-path to place worktrees at <bold>{example_good}</>?"),
         move || {
             eprintln!(
@@ -207,7 +207,15 @@ pub fn offer_bare_repo_worktree_path_fix(
             eprintln!("{}", format_toml(&preview));
             eprintln!();
         },
-    )? {
+    );
+    let response = match response {
+        // Without an answer the switch goes on with the path as configured.
+        Err(err) if matches!(err.downcast_ref(), Some(GitError::PromptUnanswered)) => {
+            return Ok(false);
+        }
+        response => response?,
+    };
+    match response {
         PromptResponse::Accepted => {
             config.set_project_worktree_path(
                 &project_id,

@@ -647,6 +647,8 @@ pub enum GitError {
 
     // Validation/other errors
     NotInteractive,
+    /// A prompt reached end of input before an answer.
+    PromptUnanswered,
     HookCommandNotFound {
         name: String,
         available: Vec<String>,
@@ -1012,6 +1014,8 @@ impl GitError {
             GitError::NotInteractive => {
                 "Cannot prompt for approval in non-interactive environment".to_string()
             }
+
+            GitError::PromptUnanswered => "Input ended before an answer".to_string(),
 
             GitError::HookCommandNotFound { name, available } => {
                 if available.is_empty() {
@@ -1626,6 +1630,17 @@ impl GitError {
                     hint_message(cformat!(
                         "To skip prompts in CI/CD, add <underline>--yes</>; to pre-approve commands, run <underline>{approvals_cmd}</>"
                     ))
+                )
+            }
+
+            GitError::PromptUnanswered => {
+                write!(
+                    f,
+                    "{}\n{}",
+                    error_message(self.title()),
+                    // Before the subcommand, where an alias can't take the flag as
+                    // an argument of its own.
+                    hint_message(cformat!("To answer yes, run with <underline>wt --yes</>"))
                 )
             }
 

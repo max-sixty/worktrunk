@@ -185,7 +185,7 @@ fn prompt_for_batch_approval_with_header(
     worktrunk::styling::eprintln!();
     stderr().flush()?;
 
-    Ok(crate::output::prompt::prompt_yes_no("Allow and remember?")?)
+    crate::output::prompt::prompt_yes_no("Allow and remember?")
 }
 
 /// Approve a project-config alias before execution.

@@ -3065,15 +3065,14 @@ fn test_opencode_install_ignores_relative_xdg_config_home(temp_home: TempDir) {
     );
 }
 
-/// Install prompt declined (no `--yes`, piped stdin → empty → declined).
-/// Exercises the declined-prompt branch of `install_file_plugin` in config/mod.rs.
+/// With nobody to answer (no `--yes`, empty stdin), the install fails rather
+/// than report success over a plugin it didn't install.
 #[rstest]
-fn test_opencode_install_prompt_declined(temp_home: TempDir) {
+fn test_opencode_install_prompt_unanswered(temp_home: TempDir) {
     let settings = setup_home_snapshot_settings(&temp_home);
     settings.bind(|| {
         let mut cmd = wt_command();
         set_temp_home_env(&mut cmd, temp_home.path());
-        // No --yes, piped stdin sends empty → prompt declines
         cmd.args(["config", "plugins", "opencode", "install"]);
 
         assert_cmd_snapshot!(cmd);
@@ -3084,14 +3083,13 @@ fn test_opencode_install_prompt_declined(temp_home: TempDir) {
     let plugin_path = canonical_home.join("opencode-config/plugins/worktrunk.ts");
     assert!(
         !plugin_path.exists(),
-        "Plugin should NOT be installed when prompt is declined"
+        "Plugin should NOT be installed when the prompt goes unanswered"
     );
 }
 
-/// Uninstall prompt declined (no `--yes`, piped stdin → empty → declined).
-/// Exercises the declined-prompt branch of `uninstall_file_plugin` in config/mod.rs.
+/// The uninstall counterpart: the plugin stays and the command fails.
 #[rstest]
-fn test_opencode_uninstall_prompt_declined(temp_home: TempDir) {
+fn test_opencode_uninstall_prompt_unanswered(temp_home: TempDir) {
     // Pre-install the plugin so we reach the prompt
     TestRepo::setup_opencode_plugin_installed(temp_home.path());
     let canonical_home =
@@ -3103,7 +3101,6 @@ fn test_opencode_uninstall_prompt_declined(temp_home: TempDir) {
     settings.bind(|| {
         let mut cmd = wt_command();
         set_temp_home_env(&mut cmd, temp_home.path());
-        // No --yes, piped stdin sends empty → prompt declines
         cmd.args(["config", "plugins", "opencode", "uninstall"]);
 
         assert_cmd_snapshot!(cmd);
@@ -3111,7 +3108,7 @@ fn test_opencode_uninstall_prompt_declined(temp_home: TempDir) {
 
     assert!(
         plugin_path.exists(),
-        "Plugin should still exist when uninstall prompt is declined"
+        "Plugin should still exist when the prompt goes unanswered"
     );
 }
 
@@ -3215,13 +3212,13 @@ fn test_omp_install_is_idempotent(temp_home: TempDir) {
 }
 
 #[rstest]
-fn test_omp_install_prompt_declined(temp_home: TempDir) {
+fn test_omp_install_prompt_unanswered(temp_home: TempDir) {
     let mut cmd = wt_command();
     set_temp_home_env(&mut cmd, temp_home.path());
     cmd.args(["config", "plugins", "omp", "install"]);
 
     let output = cmd.output().expect("install command should run");
-    assert!(output.status.success(), "install failed: {output:?}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(
         !temp_home
             .path()
@@ -3260,7 +3257,7 @@ fn test_omp_uninstall_missing_is_a_no_op(temp_home: TempDir) {
 }
 
 #[rstest]
-fn test_omp_uninstall_prompt_declined(temp_home: TempDir) {
+fn test_omp_uninstall_prompt_unanswered(temp_home: TempDir) {
     let plugin_path = temp_home.path().join(".omp/agent/hooks/pre/worktrunk.ts");
     fs::create_dir_all(plugin_path.parent().unwrap()).unwrap();
     fs::write(&plugin_path, include_str!("../../dev/omp-hook.ts")).unwrap();
@@ -3270,8 +3267,37 @@ fn test_omp_uninstall_prompt_declined(temp_home: TempDir) {
     cmd.args(["config", "plugins", "omp", "uninstall"]);
 
     let output = cmd.output().expect("uninstall command should run");
-    assert!(output.status.success(), "uninstall failed: {output:?}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(plugin_path.exists());
+}
+
+/// A "no" piped in is an answer, so declining still succeeds and changes nothing.
+#[rstest]
+#[case::install("install", false)]
+#[case::uninstall("uninstall", true)]
+fn test_file_plugin_prompt_declined(
+    temp_home: TempDir,
+    #[case] action: &str,
+    #[case] installed: bool,
+) {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let plugin_path = temp_home.path().join(".omp/agent/hooks/pre/worktrunk.ts");
+    if installed {
+        fs::create_dir_all(plugin_path.parent().unwrap()).unwrap();
+        fs::write(&plugin_path, include_str!("../../dev/omp-hook.ts")).unwrap();
+    }
+    let mut cmd = wt_command();
+    set_temp_home_env(&mut cmd, temp_home.path());
+    cmd.args(["config", "plugins", "omp", action])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"n\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(plugin_path.exists(), installed);
 }
 
 // =============================================================================
@@ -3413,8 +3439,8 @@ fn test_pi_install_stays_quiet_when_pi_is_on_path(temp_home: TempDir) {
 }
 
 /// The redirect prints before the install prompt, so the blank line between
-/// them belongs to the prompt. Declined here (no `--yes`, piped stdin → empty),
-/// which is the only path that renders both.
+/// them belongs to the prompt. Unanswered here (no `--yes`, empty stdin), which
+/// renders both.
 #[rstest]
 fn test_pi_install_redirect_precedes_the_prompt(temp_home: TempDir) {
     let settings = setup_home_snapshot_settings(&temp_home);
@@ -3437,13 +3463,13 @@ fn test_pi_install_redirect_precedes_the_prompt(temp_home: TempDir) {
 }
 
 #[rstest]
-fn test_pi_install_prompt_declined(temp_home: TempDir) {
+fn test_pi_install_prompt_unanswered(temp_home: TempDir) {
     let mut cmd = wt_command();
     set_temp_home_env(&mut cmd, temp_home.path());
     cmd.args(["config", "plugins", "pi", "install"]);
 
     let output = cmd.output().expect("install command should run");
-    assert!(output.status.success(), "install failed: {output:?}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(
         !temp_home
             .path()
@@ -3505,7 +3531,7 @@ fn test_pi_uninstall_points_at_omp_when_its_hook_remains(temp_home: TempDir) {
 }
 
 #[rstest]
-fn test_pi_uninstall_prompt_declined(temp_home: TempDir) {
+fn test_pi_uninstall_prompt_unanswered(temp_home: TempDir) {
     let extension_path = temp_home.path().join(".pi/agent/extensions/worktrunk.ts");
     fs::create_dir_all(extension_path.parent().unwrap()).unwrap();
     fs::write(&extension_path, include_str!("../../dev/pi-extension.ts")).unwrap();
@@ -3515,7 +3541,7 @@ fn test_pi_uninstall_prompt_declined(temp_home: TempDir) {
     cmd.args(["config", "plugins", "pi", "uninstall"]);
 
     let output = cmd.output().expect("uninstall command should run");
-    assert!(output.status.success(), "uninstall failed: {output:?}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(extension_path.exists());
 }
 
@@ -4908,6 +4934,33 @@ fn test_plugins_claude_install(mut repo: TestRepo, temp_home: TempDir) {
 
         assert_cmd_snapshot!(cmd);
     });
+}
+
+/// The plugin installs that drive an agent's own CLI fail unanswered too, and
+/// run none of its commands.
+#[rstest]
+#[case::claude("claude")]
+#[case::codex("codex")]
+fn test_plugin_cli_install_prompt_unanswered(
+    mut repo: TestRepo,
+    temp_home: TempDir,
+    #[case] tool: &str,
+) {
+    repo.setup_mock_ci_tools_unauthenticated();
+    match tool {
+        "claude" => repo.setup_mock_claude_with_plugins(),
+        _ => repo.setup_mock_codex_installed(),
+    }
+    let mut cmd = repo.wt_command();
+    cmd.args(["config", "plugins", tool, "install"]);
+    set_temp_home_env(&mut cmd, temp_home.path());
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("Input ended before an answer"), "{stderr}");
+    assert!(!stderr.contains("Installing"), "{stderr}");
 }
 
 #[rstest]

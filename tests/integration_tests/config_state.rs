@@ -1641,20 +1641,21 @@ fn clear_all_with_stdin(repo: &TestRepo, input: &str) -> std::process::Output {
     child.wait_with_output().unwrap()
 }
 
-/// Without `--yes` and with no interactive input, the prompt declines and
-/// nothing is cleared.
+/// Without `--yes` and with nothing on stdin, the command fails and clears
+/// nothing.
 #[rstest]
-fn test_state_clear_all_prompt_declines(repo: TestRepo) {
+fn test_state_clear_all_prompt_unanswered(repo: TestRepo) {
     repo.set_switch_previous("feature");
 
     let mut cmd = repo.wt_command();
     cmd.args(["config", "state", "clear"]);
     cmd.stdin(Stdio::null());
     let output = cmd.output().unwrap();
-    assert!(output.status.success());
-    assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"[36m❯[39m Clear all stored state, including branch markers and vars? [1m[y/N/?][22m [2m○[22m Clear cancelled");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Input ended before an answer"), "{stderr}");
 
-    // Previous branch must survive the declined prompt.
+    // Previous branch must survive the unanswered prompt.
     assert_eq!(repo.switch_previous().as_deref(), Some("feature"));
 }
 

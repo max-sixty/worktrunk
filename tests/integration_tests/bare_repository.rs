@@ -2422,6 +2422,31 @@ mod bare_repo_prompt_pty {
         );
     }
 
+    /// Ctrl-D answers nothing: the switch goes on and the offer isn't recorded
+    /// as declined.
+    #[test]
+    fn test_bare_repo_worktree_path_prompt_end_of_input_pty() {
+        let test = setup_unconfigured_nested_bare_repo();
+        let main_worktree = test.project_path().join("main");
+        let cmd = build_pty_command(
+            wt_bin().to_str().unwrap(),
+            &["switch", "--create", "feature"],
+            &main_worktree,
+            &test.test_env_vars(),
+            None,
+        );
+        let (output, exit_code) = exec_cmd_in_pty_prompted(cmd, &["\x04"], "[y/N");
+
+        assert_eq!(exit_code, 0, "{output}");
+        assert!(output.contains("Created branch"), "{output}");
+        let hint = configure_git_env(Cmd::new("git"))
+            .args(["config", "worktrunk.hints.skip-bare-repo-prompt"])
+            .current_dir(&main_worktree)
+            .run()
+            .unwrap();
+        assert!(!hint.status.success(), "the offer should come up again");
+    }
+
     #[test]
     fn test_bare_repo_worktree_path_prompt_decline_pty() {
         let test = setup_unconfigured_nested_bare_repo();

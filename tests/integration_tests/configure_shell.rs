@@ -932,6 +932,30 @@ fn test_configure_shell_fish_legacy_removal_declined_when_already_configured(
     );
 }
 
+/// Install and uninstall with nothing on stdin fail for want of an answer, not
+/// as "Cancelled by user", and leave the rc file alone.
+#[rstest]
+#[case::install("install", "# rc\n")]
+#[case::uninstall("uninstall", "eval \"$(command wt config shell init bash)\"\n")]
+fn test_configure_shell_prompt_unanswered(
+    repo: TestRepo,
+    temp_home: TempDir,
+    #[case] action: &str,
+    #[case] content: &str,
+) {
+    let bashrc = temp_home.path().join(".bashrc");
+    fs::write(&bashrc, content).unwrap();
+    let mut cmd = wt_command();
+    repo.configure_wt_cmd(&mut cmd);
+    set_temp_home_env(&mut cmd, temp_home.path());
+    cmd.args(["config", "shell", action, "bash"]);
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("Input ended before an answer"), "{stderr}");
+    assert_eq!(fs::read_to_string(&bashrc).unwrap(), content);
+}
+
 /// Accepting the prompt in the already-configured branch removes the legacy file
 /// (issue #3644).
 ///

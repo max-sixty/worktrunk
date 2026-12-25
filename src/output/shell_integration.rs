@@ -541,8 +541,7 @@ pub fn prompt_shell_integration(
         &legacy_preview,
         binary_name,
         "Install shell integration?",
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    )?;
 
     if !confirmed {
         // Only skip future prompts after explicit decline (not Ctrl+C)
