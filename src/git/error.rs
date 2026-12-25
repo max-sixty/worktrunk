@@ -1015,7 +1015,11 @@ impl GitError {
                 let holder = match nested {
                     Some(nested) => {
                         let nested = format_path_for_display(nested);
-                        cformat!("worktree inside it @ <bold>{nested}</>")
+                        let kind = match work {
+                            LostWork::Clone => "repository",
+                            _ => "worktree",
+                        };
+                        cformat!("{kind} inside it @ <bold>{nested}</>")
                     }
                     None => "it".to_string(),
                 };
@@ -1559,7 +1563,10 @@ impl GitError {
             }
 
             GitError::RemovalLosesWork {
-                path, nested, work, ..
+                name,
+                path,
+                nested,
+                work,
             } => {
                 write!(f, "{}", error_message(self.title()))?;
                 let holder = format_path_for_display(nested.as_ref().unwrap_or(path));
@@ -1585,6 +1592,9 @@ impl GitError {
                             "To keep {them}, run <underline>git -C {holder} branch NAME{start}</>; to discard {them}, run <underline>wt remove --force {holder}</>{first}"
                         )
                     }
+                    LostWork::Clone => cformat!(
+                        "Commit and push from that repository, move it out of <underline>{name}</>, or delete it"
+                    ),
                 };
                 write!(f, "\n{}", hint_message(hint))
             }

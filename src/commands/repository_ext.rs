@@ -375,7 +375,9 @@ impl RepositoryCliExt for Repository {
         // this one's change and points at `--force`.
         self.ensure_nested_work_kept(&worktree_path, branch_name.as_deref())?;
 
-        if !force_worktree {
+        if force_worktree {
+            target_wt.ensure_nested_clones_kept(branch_name.as_deref())?;
+        } else {
             target_wt.ensure_own_work_kept(branch_name.as_deref())?;
         }
 

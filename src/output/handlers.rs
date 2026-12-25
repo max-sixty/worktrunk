@@ -2121,6 +2121,10 @@ fn handle_removed_worktree_output(
     );
     if has_pre_remove || !batched {
         repo.ensure_nested_work_kept(ctx.worktree_path, ctx.branch_name)?;
+        if ctx.force_worktree {
+            repo.worktree_at(ctx.worktree_path)
+                .ensure_nested_clones_kept(ctx.branch_name)?;
+        }
     }
 
     // The pre-rename `ensure_clean` catches a hook-dirtied worktree, and the

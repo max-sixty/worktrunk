@@ -5,8 +5,9 @@
 //! rather than beside one of them. Two checks cover it:
 //!
 //! - [`WorkingTree::ensure_own_work_kept`]: what the worktree itself holds.
-//!   `--force` waives this one, and [`stage_worktree_removal`] backs up what it
-//!   can first.
+//!   `--force` waives this one, and [`stage_worktree_removal`] backs it up
+//!   first. [`WorkingTree::ensure_nested_clones_kept`] refuses over what that
+//!   backup can't hold.
 //! - [`Repository::ensure_nested_work_kept`]: what a worktree inside its
 //!   directory holds. `--force` doesn't waive this one. It waives the changes of
 //!   the worktree it names, and an untracked nested worktree makes it necessary
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use super::{GitError, RefSnapshot, Repository, WorkingTree};
-use crate::git::path_dir_name;
+use crate::git::{git_path_from_bytes, path_dir_name};
 
 /// Something a worktree holds that deleting its directory would lose.
 #[derive(Debug, Clone)]
@@ -30,6 +31,9 @@ pub enum LostWork {
     UncommittedChanges(Vec<String>),
     /// Commits of a detached worktree that no ref holds.
     Commits(Box<UnreferencedCommits>),
+    /// A separate repository, as a clone made in the worktree leaves, which the
+    /// `--force` backup can't hold.
+    Clone,
 }
 
 /// A detached worktree's commits that are on no branch or tag, nor integrated.
@@ -52,6 +56,7 @@ impl LostWork {
             Self::Locked(None) => "is locked".to_string(),
             Self::UncommittedChanges(_) => "has uncommitted changes".to_string(),
             Self::Commits(commits) => commits.description(),
+            Self::Clone => "can't be backed up".to_string(),
         }
     }
 }
@@ -113,6 +118,72 @@ impl WorkingTree<'_> {
             .into()),
             None => Ok(()),
         }
+    }
+
+    /// Refuse to remove this worktree, on `branch`, with `--force` over a
+    /// repository inside it whose uncommitted changes, or commits on none of its
+    /// remotes, exist nowhere else. The backup records such a repository as a
+    /// bare commit id, and fails on one with no commit.
+    ///
+    /// Two kinds are left out: a submodule, whose contents `--force` is
+    /// documented to discard, and a worktree of this repository, which
+    /// [`Repository::ensure_nested_work_kept`] covers. Both keep their git dir in
+    /// this repository's.
+    pub fn ensure_nested_clones_kept(&self, branch: Option<&str>) -> anyhow::Result<()> {
+        // Git lists an untracked repository as its directory, and a tracked one
+        // with the mode of a commit.
+        let entries =
+            self.run_command_output(&["ls-files", "--others", "--exclude-standard", "-z", "-s"])?;
+        for entry in entries.stdout.split(|byte| *byte == 0) {
+            let path = match entry.iter().position(|byte| *byte == b'\t') {
+                Some(tab) if entry.starts_with(b"160000 ") => &entry[tab + 1..],
+                _ if entry.ends_with(b"/") => entry,
+                _ => continue,
+            };
+            let path = self.path().join(git_path_from_bytes(path)?);
+            if !path.join(".git").exists() {
+                continue;
+            }
+            // Not `Repository::at`, which honours an inherited `GIT_DIR`.
+            let clone = self.repo().worktree_at(&path);
+            let git_dir = clone.git_dir()?;
+            if git_dir.starts_with(self.repo().git_common_dir()) {
+                continue;
+            }
+            let reaches_local_commit = |tips: &[&str]| -> anyhow::Result<bool> {
+                let args = [
+                    &["rev-list", "--max-count=1", "--ignore-missing"],
+                    tips,
+                    &["--"],
+                ];
+                Ok(!clone.run_command(&args.concat())?.is_empty())
+            };
+            // A worktree of another repository leaves its commits there. A tag
+            // accounts for HEAD, since a clone made at one has no remote branch,
+            // but not for a branch, whose commits may be tagged before a push.
+            // `refs/stash` as a glob would mean `refs/stash/*`, and `--` keeps a
+            // file from being read as a branch, or the other way round.
+            let has_local_commits = git_dir.starts_with(self.root()?)
+                && (reaches_local_commit(&[
+                    "--branches",
+                    "--glob=refs/stas[h]",
+                    "--not",
+                    "--remotes",
+                ])? || reaches_local_commit(&["HEAD", "--not", "--remotes", "--tags"])?);
+            if has_local_commits || clone.head_sha()?.is_none() || !clone.dirty_files()?.is_empty()
+            {
+                return Err(GitError::RemovalLosesWork {
+                    name: branch
+                        .unwrap_or_else(|| path_dir_name(self.path()))
+                        .to_string(),
+                    path: self.path().to_path_buf(),
+                    nested: Some(path),
+                    work: LostWork::Clone,
+                }
+                .into());
+            }
+        }
+        Ok(())
     }
 
     fn work_lost_with_directory(&self) -> anyhow::Result<Option<LostWork>> {
