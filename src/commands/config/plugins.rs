@@ -8,7 +8,9 @@ use color_print::cformat;
 use worktrunk::git::{CommandError, Repository, WorktrunkError};
 use worktrunk::path::paths_match;
 use worktrunk::shell_exec::{Cmd, program_installed};
-use worktrunk::styling::{eprintln, info_message, println, progress_message, success_message};
+use worktrunk::styling::{
+    eprintln, info_message, println, progress_message, success_message, warning_message,
+};
 
 use crate::commands::is_worktree_at_expected_path;
 use crate::output::print_json;
@@ -485,6 +487,18 @@ pub(super) fn is_marketplace_configured() -> Option<bool> {
     super::listing_names(listed.as_array()?, "name", MARKETPLACE_NAME)
 }
 
+/// Claude Code's settings, empty where the file is missing or blank.
+fn read_settings(path: &Path) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+    if !path.exists() {
+        return Ok(serde_json::Map::new());
+    }
+    let content = std::fs::read_to_string(path).context("Failed to read settings.json")?;
+    if content.trim().is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    serde_json::from_str(&content).context("Failed to parse settings.json")
+}
+
 /// Handle `wt config plugins claude install-statusline`
 pub fn handle_claude_install_statusline(yes: bool) -> anyhow::Result<()> {
     if is_statusline_configured() {
@@ -493,6 +507,26 @@ pub fn handle_claude_install_statusline(yes: bool) -> anyhow::Result<()> {
     }
 
     let settings_path = require_settings_path()?;
+
+    // Shown under `--yes` too: the settings file has no other copy of it.
+    if let Some(existing) = read_settings(&settings_path)?
+        .get("statusLine")
+        .filter(|it| !it.is_null())
+    {
+        let existing = serde_json::to_string_pretty(existing)
+            .context("Failed to serialize the existing statusline")?;
+        eprintln!(
+            "{}",
+            warning_message("This replaces the existing statusline:")
+        );
+        eprintln!(
+            "{}",
+            worktrunk::styling::format_with_gutter(&existing, None)
+        );
+        if !yes {
+            eprintln!();
+        }
+    }
 
     if !yes {
         match prompt_yes_no_preview(
@@ -522,20 +556,9 @@ pub fn handle_claude_install_statusline(yes: bool) -> anyhow::Result<()> {
         std::fs::create_dir_all(parent).context("Failed to create Claude Code config directory")?;
     }
 
-    // Read existing settings or start with empty object
-    let mut settings: serde_json::Map<String, serde_json::Value> = if settings_path.exists() {
-        let content =
-            std::fs::read_to_string(&settings_path).context("Failed to read settings.json")?;
-        if content.trim().is_empty() {
-            serde_json::Map::new()
-        } else {
-            serde_json::from_str(&content).context("Failed to parse settings.json")?
-        }
-    } else {
-        serde_json::Map::new()
-    };
-
-    // Merge in the statusLine config
+    // Merge in the statusLine config, reading the file again: Claude Code may
+    // have written it while the prompt waited.
+    let mut settings = read_settings(&settings_path)?;
     settings.insert(
         "statusLine".to_string(),
         serde_json::json!({

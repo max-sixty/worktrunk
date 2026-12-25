@@ -1014,3 +1014,40 @@ fn test_config_approvals_add_decline(repo: TestRepo) {
         "Should show decline message. Output:\n{output}"
     );
 }
+
+/// The statusline that `install-statusline` replaces is shown above its prompt,
+/// and declining keeps it.
+#[rstest]
+fn test_install_statusline_prompt_shows_the_one_it_replaces(repo: TestRepo) {
+    let claude_dir = repo.home_path().join("claude-config");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    let settings_path = claude_dir.join("settings.json");
+    let existing = r#"{"statusLine":{"type":"command","command":"mine"}}"#;
+    std::fs::write(&settings_path, existing).unwrap();
+    let mut env_vars = repo.test_env_vars();
+    env_vars.push((
+        "CLAUDE_CONFIG_DIR".to_string(),
+        claude_dir.to_str().unwrap().to_string(),
+    ));
+
+    let (output, exit_code) = exec_wt_in_pty(
+        &repo,
+        &["config", "plugins", "claude", "install-statusline"],
+        &env_vars,
+        "n\n",
+    );
+
+    assert_eq!(exit_code, 0, "{output}");
+    approval_pty_settings(&repo).bind(|| {
+        assert_snapshot!(output.ansi_strip(), @r#"
+        ▲ This replaces the existing statusline:
+          {
+            "type": "command",
+            "command": "mine"
+          }
+
+        ❯ Configure statusline for Claude Code? [y/N/?] n
+        "#);
+    });
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), existing);
+}
