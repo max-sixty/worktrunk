@@ -1039,6 +1039,41 @@ fn test_switch_nonexistent_branch_with_fetch_time(repo: TestRepo) {
     });
 }
 
+/// Git writes `FETCH_HEAD` to the Git directory of the worktree that fetched, so
+/// a fetch in a linked worktree leaves the common directory's copy untouched.
+#[rstest]
+fn test_switch_nonexistent_branch_with_fetch_in_linked_worktree(mut repo: TestRepo) {
+    let feature_path = repo.add_worktree("feature");
+    let main_fetch_head = repo.root_path().join(".git/FETCH_HEAD");
+    fs::write(&main_fetch_head, "").unwrap();
+    let now = std::time::SystemTime::now();
+    fs::File::options()
+        .write(true)
+        .open(&main_fetch_head)
+        .unwrap()
+        .set_modified(now - std::time::Duration::from_secs(3 * 86400))
+        .unwrap();
+    repo.run_git_in(&feature_path, &["fetch", ".", "main"]);
+
+    let epoch = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    // From either worktree: the remote-tracking refs are shared.
+    for cwd in [repo.root_path(), feature_path.as_path()] {
+        let output = repo
+            .wt_command()
+            .args(["switch", "nonexistent-branch"])
+            .current_dir(cwd)
+            .env("WORKTRUNK_TEST_EPOCH", epoch.to_string())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("last fetched just now"),
+            "in {}: {stderr}",
+            cwd.display()
+        );
+    }
+}
+
 #[rstest]
 fn test_switch_base_accepts_commitish(repo: TestRepo) {
     // Issue #630: --base should accept any commit-ish, not just branch names

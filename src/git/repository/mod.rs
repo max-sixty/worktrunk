@@ -1502,13 +1502,18 @@ impl Repository {
 
     /// Get the epoch timestamp of the last `git fetch`, if available.
     ///
-    /// Checks the modification time of `FETCH_HEAD` in the git common directory.
-    /// Returns `None` if the file doesn't exist (never fetched) or on any I/O error.
+    /// The newest modification time of any worktree's `FETCH_HEAD`: git writes
+    /// it to the git directory of the worktree that ran the fetch, while the
+    /// remote-tracking refs the fetch updates are shared.
+    /// Returns `None` if no such file exists (never fetched) or can be read.
     pub fn last_fetch_epoch(&self) -> Option<u64> {
-        let fetch_head = self.git_common_dir().join("FETCH_HEAD");
-        let metadata = std::fs::metadata(fetch_head).ok()?;
-        let modified = metadata.modified().ok()?;
-        modified
+        self.worktree_git_dirs()
+            .filter_map(|git_dir| {
+                std::fs::metadata(git_dir.join("FETCH_HEAD"))
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+            })
+            .max()?
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .map(|d| d.as_secs())
