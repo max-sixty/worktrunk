@@ -1221,38 +1221,26 @@ fn decor_prefix_is_blank(decor: &toml_edit::Decor) -> bool {
 /// When the new key is already present it takes precedence: the deprecated
 /// key is removed without inverting it into a value. A non-bool old value is
 /// left in place for the unknown-field warning rather than silently dropped.
+/// The new key takes the old one's place and its comments.
 ///
-/// Returns true if a migration was performed.
-fn migrate_negated_bool(table: &mut toml_edit::Table, old_key: &str, new_key: &str) -> bool {
-    let Some(old_val) = table
-        .get(old_key)
-        .and_then(|v| v.as_value())
-        .and_then(|v| v.as_bool())
-    else {
-        return false;
-    };
-    table.remove(old_key);
-    if !table.contains_key(new_key) {
-        table.insert(new_key, toml_edit::value(!old_val));
-    }
-    true
-}
-
-/// The inline-table counterpart of [`migrate_negated_bool`], for a section
-/// written inline as `merge = { no-ff = true }`. `toml_edit` surfaces a regular
-/// `[merge]` section and an inline `merge = { … }` as different node types, so
-/// both forms need their own walk.
-fn migrate_negated_bool_inline(
-    table: &mut toml_edit::InlineTable,
+/// `table` is a `[merge]` section or an inline `merge = { … }`. Returns true if
+/// a migration was performed.
+fn migrate_negated_bool(
+    table: &mut dyn toml_edit::TableLike,
     old_key: &str,
     new_key: &str,
 ) -> bool {
-    let Some(old_val) = table.get(old_key).and_then(|v| v.as_bool()) else {
+    let Some(value) = table.get_mut(old_key).and_then(|item| item.as_value_mut()) else {
         return false;
     };
-    table.remove(old_key);
-    if !table.contains_key(new_key) {
-        table.insert(new_key, toml_edit::Value::from(!old_val));
+    let Some(old_val) = value.as_bool() else {
+        return false;
+    };
+    let decor = value.decor().clone();
+    *value = (!old_val).into();
+    *value.decor_mut() = decor;
+    if !rename_key(table, old_key, new_key) {
+        table.remove(old_key);
     }
     true
 }
@@ -1267,12 +1255,11 @@ fn migrate_negated_bool_doc(
     new_key: &str,
     kind: DeprecationKind,
 ) -> Deprecations {
-    if for_each_config_table_mut(doc, |_, scope| match scope.get_mut(section) {
-        Some(toml_edit::Item::Table(table)) => migrate_negated_bool(table, old_key, new_key),
-        Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(table))) => {
-            migrate_negated_bool_inline(table, old_key, new_key)
-        }
-        _ => false,
+    if for_each_config_table_mut(doc, |_, scope| {
+        scope
+            .get_mut(section)
+            .and_then(|item| item.as_table_like_mut())
+            .is_some_and(|table| migrate_negated_bool(table, old_key, new_key))
     }) {
         vec![kind]
     } else {
@@ -1305,28 +1292,43 @@ pub(crate) fn migrate_doc(doc: &mut toml_edit::DocumentMut, file: ConfigFileKind
 /// in every config scope (see [`for_each_config_table_mut`]).
 fn canonicalize_hook_keys(doc: &mut toml_edit::DocumentMut) -> bool {
     for_each_config_table_mut(doc, |_, table| {
-        let pre = rename_hook_key(table, "pre-create", "pre-start");
-        let post = rename_hook_key(table, "post-create", "post-start");
+        let pre = rename_key(table, "pre-create", "pre-start");
+        let post = rename_key(table, "post-create", "post-start");
         pre || post
     })
 }
 
-/// Rename `old_key` to `new_key` in `table`, keeping the comment lines above it.
+/// Rename `old_key` to `new_key` in `table`, keeping its place and the comment
+/// lines above it.
 ///
 /// Skips a table where `new_key` already exists — the user has already
 /// consolidated there, and clobbering their canonical value would lose config.
 /// The rewrite preserves the value shape (string, `[table]`, or
 /// `[[array-of-tables]]`) since it moves the `Item` unchanged.
-fn rename_hook_key(table: &mut toml_edit::Table, old_key: &str, new_key: &str) -> bool {
+fn rename_key(table: &mut dyn toml_edit::TableLike, old_key: &str, new_key: &str) -> bool {
     if table.contains_key(new_key) {
         return false;
     }
-    let Some((key, item)) = table.remove_entry(old_key) else {
-        return false;
-    };
-    let renamed = toml_edit::Key::new(new_key).with_leaf_decor(key.leaf_decor().clone());
-    table.insert_formatted(&renamed, item);
-    true
+    // A key can only be added at the end, so the ones after it are added again too.
+    let keys: Vec<toml_edit::Key> = table
+        .iter()
+        .skip_while(|(key, _)| *key != old_key)
+        .filter_map(|(key, _)| table.key(key).cloned())
+        .collect();
+    for key in &keys {
+        let item = table.remove(key.get()).unwrap_or_default();
+        let name = if key.get() == old_key {
+            new_key
+        } else {
+            key.get()
+        };
+        table.insert(name, item);
+        if let Some(mut inserted) = table.key_mut(name) {
+            *inserted.leaf_decor_mut() = key.leaf_decor().clone();
+            *inserted.dotted_decor_mut() = key.dotted_decor().clone();
+        }
+    }
+    !keys.is_empty()
 }
 
 /// Remove `key` from a top-level `section` in a table, dropping a
@@ -3618,6 +3620,58 @@ no-ff = true
             result.contains("ff = false"),
             "merge.no-ff should have migrated to merge.ff = false; got:\n{result}"
         );
+    }
+
+    /// `wt config update` writes this result over the user's file, so the
+    /// comments on a line whose key is inverted stay on the line that replaces it.
+    #[test]
+    fn test_inverted_keys_keep_their_comments() {
+        let content = r#"[merge]
+# audit needs the branch history
+no-ff = true  # always a merge commit
+
+[switch]
+# the prompt breaks on cd
+no-cd = true # tmux
+"#;
+        insta::assert_snapshot!(migrate_content(content), @"
+        [merge]
+        # audit needs the branch history
+        ff = false  # always a merge commit
+
+        [switch]
+        # the prompt breaks on cd
+        cd = false # tmux
+        ");
+
+        let content = r#"merge = {
+  # audit needs the branch history
+  no-ff = true
+}
+"#;
+        insta::assert_snapshot!(migrate_content(content), @"
+        merge = {
+          # audit needs the branch history
+          ff = false
+        }
+        ");
+
+        // The key also stays where it was among the others.
+        let content = r#"merge = { squash = false, no-ff = true , rebase = false}
+
+[switch]
+no-cd = true # tmux
+# picker
+picker.pager = "delta"
+"#;
+        insta::assert_snapshot!(migrate_content(content), @r#"
+        merge = { squash = false, ff = false , rebase = false}
+
+        [switch]
+        cd = false # tmux
+        # picker
+        picker.pager = "delta"
+        "#);
     }
 
     /// Same shape for [select]: a malformed select value next to a valid
