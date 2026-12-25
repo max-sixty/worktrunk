@@ -1298,14 +1298,14 @@ pub fn expand_template_with(
         tracing::debug!(name = %name, "[template:{name}] result={:?}", redact_credentials(&result));
     }
 
-    // -v: Nice styled output showing template expansion. The source template
+    // -v and up: Nice styled output showing template expansion. The source template
     // and the rendered result each get a labeled info header above a bash gutter
     // block, so the eye separates input from output. Callers that emit several
     // expansions in a row (or a single standalone one, like `wt step eval`) add
     // a trailing blank to separate them; in a command pipeline the executor
     // already provides that separation.
     // Single atomic write to avoid interleaving in multi-threaded execution
-    if verbose == 1 {
+    if verbose >= 1 {
         let source_header = info_message(cformat!("<bold>{name}</> source"));
         let source_gutter = format_bash_with_gutter(template);
         let result_header = info_message(cformat!("<bold>{name}</> result"));
