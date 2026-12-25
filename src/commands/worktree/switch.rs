@@ -766,9 +766,9 @@ fn creation_method(
                     "Branch <bold>{branch}</> exists on remote ({remote_ref}); creating new branch from base instead"
                 ))
             );
-            // `--foreground` is required: background removal leaves a placeholder
-            // directory at the original path (to keep shell PWD valid), which
-            // would block the subsequent `wt switch` with "Directory already exists".
+            // `--foreground` is required: when background removal can't rename the
+            // worktree into the trash, it deletes the worktree about a second
+            // later, and until then the path would be occupied.
             let remove_cmd = suggest_command("remove", &[branch], &["--foreground"]);
             let switch_cmd = suggest_command("switch", &[branch], &[]);
             eprintln!(
@@ -862,7 +862,12 @@ fn validate_worktree_creation(
     // worktree; the backup itself happens at execution time so a path that
     // races in after planning is still moved atomically (see
     // `back_up_clobbered_path`).
-    if !path.exists() {
+    //
+    // An empty directory holds nothing to back up, and `git worktree add`
+    // builds in one. `wt remove` leaves one for about a second when the shell
+    // stood in the worktree (see `build_remove_placeholder_command`); its
+    // delayed `rmdir` then finds the new worktree's files and leaves it alone.
+    if !path.exists() || is_empty_directory(path) {
         return Ok(false);
     }
     if clobber {
@@ -891,6 +896,13 @@ fn validate_worktree_creation(
         from_path_flag,
     }
     .into())
+}
+
+/// Whether `path` is a directory, not a symlink to one, with nothing in it.
+fn is_empty_directory(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+        && std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 /// Set up a local branch and its worktree for a fork PR or MR.

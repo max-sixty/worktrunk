@@ -1426,6 +1426,56 @@ fn test_switch_error_path_occupied_by_missing_worktree(mut repo: TestRepo) {
     );
 }
 
+/// Removing the worktree the shell stands in leaves an empty directory at its
+/// path for about a second. Git builds a worktree in an empty directory, so the
+/// path is free, with or without a branch to create.
+#[rstest]
+#[case::new_branch(&["--create", "again"])]
+#[case::existing_branch(&["again"])]
+#[case::clobber(&["--clobber", "again"])]
+fn test_switch_into_empty_directory(repo: TestRepo, #[case] args: &[&str]) {
+    if !args.contains(&"--create") {
+        repo.run_git(&["branch", "again"]);
+    }
+    let path = repo.root_path().parent().unwrap().join("repo.again");
+    fs::create_dir(&path).unwrap();
+
+    let output = repo.wt_command().arg("switch").args(args).output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(path.join(".git").is_file());
+    // Nothing was there to back up.
+    assert!(!stderr.contains(".bak"), "{stderr}");
+}
+
+/// The delayed cleanup of the empty directory leaves the new worktree alone.
+#[rstest]
+fn test_switch_recreates_worktree_just_removed(mut repo: TestRepo) {
+    let path = repo.add_worktree("again");
+    let removed = repo
+        .wt_command()
+        .args(["remove", "-D"])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert!(removed.status.success());
+
+    let created = repo
+        .wt_command()
+        .args(["switch", "--create", "again"])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    // The cleanup runs a second after the removal.
+    std::thread::sleep(std::time::Duration::from_secs(1) + SLEEP_FOR_ABSENCE_CHECK);
+    assert!(path.join(".git").is_file());
+}
+
 #[rstest]
 fn test_switch_error_path_occupied(repo: TestRepo) {
     // Calculate where the worktree would be created
@@ -9649,6 +9699,7 @@ fn test_switch_path_rejects_existing_worktree_elsewhere(mut repo: TestRepo) {
 fn test_switch_path_occupied_suggests_path_in_clobber_hint(repo: TestRepo) {
     let custom = repo.root_path().parent().unwrap().join("occupied");
     std::fs::create_dir_all(&custom).unwrap();
+    std::fs::write(custom.join("mine.txt"), "mine").unwrap();
 
     // `--path` can name any directory, so the hint suggests another path
     // rather than deleting this one. The `--clobber` suggestion must keep
