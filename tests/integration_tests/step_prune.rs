@@ -1102,6 +1102,31 @@ fn test_prune_skips_operation_in_progress(mut repo: TestRepo) {
     assert!(!merged.exists());
 }
 
+/// `git worktree list` reports a bisecting worktree as detached, so its branch
+/// looks like one without a worktree. Prune keeps the branch, as `git branch -d`
+/// does: `git bisect reset` returns to it.
+#[rstest]
+fn test_prune_keeps_branch_being_bisected(mut repo: TestRepo) {
+    let good = repo.git_output(&["rev-parse", "HEAD"]);
+    repo.commit("middle");
+    repo.commit("latest");
+    let bisecting = repo.add_worktree("bisecting");
+    repo.run_git_in(&bisecting, &["bisect", "start", "HEAD", &good]);
+    repo.run_git(&["branch", "merged"]);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "prune", "--yes", "--min-age=0s", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let branches: Vec<_> = items.iter().map(|item| item["branch"].as_str()).collect();
+    assert_eq!(branches, [Some("merged")]);
+
+    repo.run_git_in(&bisecting, &["bisect", "reset"]);
+}
+
 /// Stale candidate + young worktrees: shows both the candidate and skipped count.
 ///
 /// A stale worktree (directory deleted) bypasses the age check because it goes

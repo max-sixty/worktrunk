@@ -684,8 +684,16 @@ fn gather_check_items(
             .iter()
             .filter_map(|wt| wt.branch.as_deref())
             .collect();
+        // Git reports a bisecting worktree as detached, without the branch
+        // `git bisect reset` returns to. `git branch -d` refuses to delete
+        // that branch, so it isn't an orphan here either.
+        let bisected: HashSet<String> = worktrees
+            .iter()
+            .filter(|wt| wt.branch.is_none() && !wt.is_prunable())
+            .filter_map(|wt| repo.worktree_at(&wt.path).bisect_start())
+            .collect();
         for branch in repo.all_branches().context("listing branches")? {
-            if seen_branches.contains(branch.as_str()) {
+            if seen_branches.contains(branch.as_str()) || bisected.contains(&branch) {
                 continue;
             }
             if default_branch == Some(branch.as_str()) {

@@ -826,6 +826,15 @@ impl<'a> WorkingTree<'a> {
         Ok(operation_in_progress_at(&self.git_dir()?))
     }
 
+    /// Where `git bisect reset` returns this worktree to: the branch checked
+    /// out when the bisect started, or a commit SHA when HEAD was detached
+    /// then. `None` without a bisect, or when the worktree can't be read, as
+    /// when another process has just removed it.
+    pub fn bisect_start(&self) -> Option<String> {
+        let start = std::fs::read_to_string(self.git_dir().ok()?.join("BISECT_START")).ok()?;
+        Some(start.trim_end().to_string())
+    }
+
     /// Paths the index still records as unmerged.
     ///
     /// A conflict git could not resolve leaves the path at stages 1–3 of the
