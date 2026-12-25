@@ -675,7 +675,12 @@ exec {} "$@"
     assert_eq!(response["stage_mode"], "all", "{response}");
     assert_eq!(repo.git_output(&["rev-list", "--count", "main..HEAD"]), "1");
     if command == "squash" {
-        assert_eq!(response["outcome"], "squashed", "{response}");
+        let outcome = if commits_ahead == 0 {
+            "committed"
+        } else {
+            "squashed"
+        };
+        assert_eq!(response["outcome"], outcome, "{response}");
     }
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("display abbreviation failed"),

@@ -20,6 +20,7 @@ use super::context::CommandEnv;
 use super::flag_pair;
 use super::hook_plan::{ApprovedHookPlan, HookPlanBuilder, execute_planned_hook};
 use super::hooks::HookAnnouncer;
+use super::step::SquashResult;
 use super::template_vars::TemplateVars;
 use super::worktree::{
     FinishAfterMergeArgs, MergeOperations, PushKind, finish_after_merge, handle_no_ff_merge,
@@ -420,32 +421,29 @@ fn merge_in(
             false // No dirty changes or --no-commit
         };
 
-        // Squash commits if enabled - track whether squashing occurred.
+        // Squash commits if enabled - track what that did.
         // Pass `commit_hooks` (not the shadowed `verify`) so handle_squash gets the
         // --no-hooks vs declined-approval distinction.
-        progress.squashed = if squash_enabled {
-            matches!(
-                super::step::squash::handle_squash_in(
-                    env,
-                    Some(&target_branch),
-                    yes,
-                    commit_hooks,
-                    Some(stage_mode),
-                    &mut announcer,
-                    guidance,
-                )
-                .map_err(|failure| {
-                    progress.squashed = matches!(
-                        failure.result.as_deref(),
-                        Some(super::step::SquashResult::Squashed { .. })
-                    );
-                    failure.error
-                })?,
-                super::step::SquashResult::Squashed { .. }
-            )
-        } else {
-            false
-        };
+        if squash_enabled {
+            let squash = super::step::squash::handle_squash_in(
+                env,
+                Some(&target_branch),
+                yes,
+                commit_hooks,
+                Some(stage_mode),
+                &mut announcer,
+                guidance,
+            );
+            // A failure after the commit landed still carries its result.
+            let result = match &squash {
+                Ok(result) => Some(result),
+                Err(failure) => failure.result.as_deref(),
+            };
+            // With no commits to squash, uncommitted changes are committed.
+            progress.committed = matches!(result, Some(SquashResult::Committed { .. }));
+            progress.squashed = matches!(result, Some(SquashResult::Squashed { .. }));
+            squash.map_err(|failure| failure.error)?;
+        }
 
         // Rebase onto target - track whether rebasing occurred
         progress.rebased = if rebase {
