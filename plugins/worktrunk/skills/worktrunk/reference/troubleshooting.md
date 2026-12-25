@@ -57,7 +57,7 @@ Debug steps:
 1. Run the command manually in the worktree to see errors
 2. Check for missing dependencies (npm packages, system tools)
 3. Verify template variables expand correctly with `wt hook show --expanded` (shows each command with its variables substituted)
-4. For background hooks, check `.git/wt/logs/` for output
+4. For background hooks, `wt config state logs` lists the output files
 
 ### Slow blocking hooks
 
