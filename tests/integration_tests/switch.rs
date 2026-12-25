@@ -3793,6 +3793,85 @@ fn test_switch_pr_same_repo_custom_ssh_user(#[from(repo_with_remote)] mut repo: 
     });
 }
 
+/// Add a remote `fork` holding `branch` at a commit `origin` does not have.
+fn add_fork_with_own_version_of(repo: &TestRepo, branch: &str) {
+    let fork = repo.root_path().parent().unwrap().join("fork.git");
+    repo.run_git(&["init", "--bare", fork.to_str().unwrap()]);
+    repo.run_git(&["remote", "add", "fork", fork.to_str().unwrap()]);
+    let commit = repo.git_output(&["commit-tree", "-m", "Fork version", "main^{tree}"]);
+    repo.run_git(&["push", "fork", &format!("{commit}:refs/heads/{branch}")]);
+    repo.run_git(&["fetch", "fork"]);
+}
+
+/// A PR names its repository, so another remote holding a branch of the same
+/// name leaves nothing ambiguous.
+#[rstest]
+fn test_switch_pr_same_repo_branch_on_two_remotes(#[from(repo_with_remote)] repo: TestRepo) {
+    repo.run_git(&["push", "origin", "main:feature-auth"]);
+    let bare_url = repo.git_output(&["config", "remote.origin.url"]);
+    let github_url = "https://github.com/owner/test-repo.git";
+    repo.run_git(&["remote", "set-url", "origin", github_url]);
+    repo.run_git(&["config", &format!("url.{bare_url}.insteadOf"), github_url]);
+    add_fork_with_own_version_of(&repo, "feature-auth");
+
+    let gh_response = r#"{
+        "title": "Fix authentication bug in login flow",
+        "author": {"login": "alice"},
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "feature-auth",
+        "headRepository": {"name": "test-repo"},
+        "headRepositoryOwner": {"login": "owner"},
+        "isCrossRepository": false,
+        "url": "https://github.com/owner/test-repo/pull/101"
+    }"#;
+    let mock_bin = setup_mock_gh_for_pr(&repo, gh_response);
+
+    let mut cmd = repo.wt_command();
+    cmd.args(["switch", "pr:101"]);
+    configure_mock_cli_env(&mut cmd, &mock_bin);
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "feature-auth"]),
+        repo.git_output(&["rev-parse", "origin/feature-auth"])
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "--abbrev-ref", "feature-auth@{upstream}"]),
+        "origin/feature-auth"
+    );
+}
+
+/// `<remote>/<branch>` picks one of the remotes that hold the branch.
+#[rstest]
+fn test_switch_remote_qualified_branch_on_two_remotes(#[from(repo_with_remote)] repo: TestRepo) {
+    repo.run_git(&["push", "origin", "main:shared"]);
+    add_fork_with_own_version_of(&repo, "shared");
+
+    let output = repo
+        .wt_command()
+        .args(["switch", "fork/shared"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "shared"]),
+        repo.git_output(&["rev-parse", "fork/shared"])
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "--abbrev-ref", "shared@{upstream}"]),
+        "fork/shared"
+    );
+}
+
 /// Test same-repo PR with a limited fetch refspec (single-branch clone scenario).
 ///
 /// In repos with a limited refspec (e.g., `+refs/heads/main:refs/remotes/origin/main`),

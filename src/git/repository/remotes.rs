@@ -455,21 +455,6 @@ impl Repository {
     pub fn split_remote_branch_name<'a>(&self, ref_name: &'a str) -> Option<(&'a str, &'a str)> {
         split_remote_branch_name(ref_name, &self.all_remote_urls())
     }
-
-    /// Strip the remote prefix from a remote-tracking branch name.
-    ///
-    /// Given a name like `origin/username/feature-1`, returns `Some("username/feature-1")`
-    /// if it's a valid remote-tracking ref. Returns `None` if the name isn't a remote ref
-    /// or the remote can't be identified.
-    ///
-    /// Resolved from the remote-branch inventory — no subprocess calls once it's populated.
-    pub fn strip_remote_prefix(&self, ref_name: &str) -> Option<String> {
-        self.remote_branches()
-            .ok()?
-            .iter()
-            .find(|r| r.short_name == ref_name)
-            .map(|r| r.local_name.clone())
-    }
 }
 
 /// Whether fetch `refspecs` map `refname` to a remote-tracking ref: some
