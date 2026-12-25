@@ -7499,6 +7499,20 @@ fn test_config_show_json(repo: TestRepo, temp_home: TempDir) {
     assert!(!json["project"]["exists"].as_bool().unwrap());
 }
 
+/// The `--full` diagnostics have no place in the JSON, so asking for both is an
+/// error rather than JSON without them.
+#[rstest]
+fn test_config_show_full_json_is_refused(repo: TestRepo) {
+    let output = repo
+        .wt_command()
+        .args(["config", "show", "--full", "--format=json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    insta::assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"[31m✗[39m [31m--full cannot be combined with --format=json[39m");
+}
+
 #[rstest]
 #[case::environment("WORKTRUNK_LIST__TIMEOUT_MS", "invalid", None)]
 #[case::environment_validation("WORKTRUNK_WORKTREE_PATH", "", None)]
