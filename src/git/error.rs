@@ -551,6 +551,9 @@ pub enum GitError {
         branch: String,
         path: PathBuf,
         occupant: Option<String>,
+        /// The switch would create `branch`, so no `git switch` can check it
+        /// out yet.
+        creates_branch: bool,
     },
     WorktreePathExists {
         branch: String,
@@ -917,6 +920,7 @@ impl GitError {
                 branch,
                 path,
                 occupant,
+                ..
             } => {
                 let path_display = format_path_for_display(path);
                 match occupant {
@@ -1307,6 +1311,20 @@ impl GitError {
                     error_message(&title),
                     hint_message(cformat!(
                         "To create a local worktree, run <underline>{cmd}</>"
+                    ))
+                )
+            }
+
+            GitError::WorktreePathOccupied {
+                creates_branch: true,
+                ..
+            } => {
+                write!(
+                    f,
+                    "{}\n{}",
+                    error_message(self.title()),
+                    hint_message(cformat!(
+                        "To create the worktree elsewhere, name another path with <underline>--path</>"
                     ))
                 )
             }
@@ -2638,6 +2656,7 @@ mod tests {
             branch: "feature".into(),
             path: PathBuf::from("/tmp/repo"),
             occupant: Some("main".into()),
+            creates_branch: false,
         };
         assert_snapshot!(err.render(), @"
         [31m✗[39m [31mCannot switch to [1mfeature[22m — there's a worktree at the expected path [1m/tmp/repo[22m on branch [1mmain[22m[39m
@@ -2648,6 +2667,7 @@ mod tests {
             branch: "feature".into(),
             path: PathBuf::from("/tmp/repo"),
             occupant: None,
+            creates_branch: false,
         };
         assert_snapshot!(err.render(), @"
         [31m✗[39m [31mCannot switch to [1mfeature[22m — there's a detached worktree at the expected path [1m/tmp/repo[22m[39m
@@ -2662,6 +2682,7 @@ mod tests {
             branch: "feature/my branch".into(),
             path: PathBuf::from("/tmp/my repo"),
             occupant: Some("main".into()),
+            creates_branch: false,
         };
         let output = err.render();
         // The hint command must quote the path and branch for safe shell execution

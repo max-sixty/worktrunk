@@ -1426,6 +1426,19 @@ fn test_switch_error_path_occupied_by_missing_worktree(mut repo: TestRepo) {
     );
 }
 
+/// The new branch does not exist yet, so the hint must not name `git switch`.
+#[rstest]
+fn test_switch_create_path_occupied_by_other_branch(mut repo: TestRepo) {
+    // "feature/collision" and "feature-collision" both map to "repo.feature-collision"
+    repo.add_worktree("feature/collision");
+
+    snapshot_switch(
+        "switch_create_path_occupied_by_other_branch",
+        &repo,
+        &["--create", "feature-collision"],
+    );
+}
+
 #[rstest]
 fn test_switch_error_path_occupied(repo: TestRepo) {
     // Calculate where the worktree would be created
