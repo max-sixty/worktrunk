@@ -5177,6 +5177,66 @@ fn test_step_squash_refuses_when_the_branch_moves_mid_squash(
     );
 }
 
+/// Git's own hooks can run for a long time inside the squash. Ctrl-C there
+/// leaves the worktree on its branch, with the commits it had.
+#[cfg(unix)]
+#[rstest]
+fn test_step_squash_interrupted_in_git_hook_keeps_the_branch(
+    repo_with_multi_commit_feature: TestRepo,
+) {
+    let repo = &repo_with_multi_commit_feature;
+    let feature_dir = repo.worktrees["feature"].to_str().unwrap();
+    let ready = repo.root_path().join("hook-ready");
+    use std::os::unix::fs::PermissionsExt;
+    let hook = repo.root_path().join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho ready > '{}'\nexec sleep 30\n",
+            ready.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(repo.worktrees["feature"].join("new.txt"), "uncommitted").unwrap();
+    let original_tip = repo.git_output(&["rev-parse", "feature"]);
+
+    let mut command = repo.wt_command();
+    command
+        .args(["step", "squash", "--no-hooks"])
+        .current_dir(&repo.worktrees["feature"])
+        .env(
+            "WORKTRUNK_COMMIT__GENERATION__COMMAND",
+            "cat >/dev/null && echo 'squash: combined'",
+        )
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut job =
+        crate::common::SignalJob::spawn_command(repo, command, repo.root_path().join("release"));
+    crate::common::wait_for_file_content(&ready);
+    nix::sys::signal::killpg(job.group(), nix::sys::signal::Signal::SIGINT).unwrap();
+    let status = job.wait();
+
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(status.signal(), Some(nix::libc::SIGINT), "{status:?}");
+    let head = repo
+        .git_command()
+        .args(["-C", feature_dir, "symbolic-ref", "HEAD"])
+        .run()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&head.stdout).trim(),
+        "refs/heads/feature",
+        "HEAD must be back on the branch"
+    );
+    assert_eq!(repo.git_output(&["rev-parse", "feature"]), original_tip);
+    assert_eq!(
+        repo.git_output(&["-C", feature_dir, "status", "--porcelain"]),
+        "A  new.txt"
+    );
+}
+
 /// When HEAD can't be put back on the branch after a failed squash commit, the
 /// error says how to do it by hand — the worktree is left detached otherwise.
 #[cfg(unix)]

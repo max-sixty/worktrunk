@@ -370,6 +370,14 @@ pub fn handle_squash_in(
         return Ok(SquashResult::NoNetChanges);
     }
 
+    // A Ctrl-C from here on, as during a slow `pre-commit` hook, ends the commit
+    // and leaves wt running, so that HEAD goes back to the branch first.
+    #[cfg(unix)]
+    let signals = worktrunk::signal_forwarder::ForegroundSignals::install(
+        worktrunk::shell_exec::TerminalInterrupt::Cancels,
+    )
+    .context("Failed to watch for signals")?;
+
     // `--no-deref` moves HEAD itself, leaving the branch, the index and the
     // working tree untouched; the compare-and-swap refuses if the branch moved
     // while the message was being generated.
@@ -410,6 +418,11 @@ pub fn handle_squash_in(
     };
     let completion = (|| -> anyhow::Result<()> {
         reattach_head(&wt, &branch_ref)?;
+        #[cfg(unix)]
+        {
+            drop(signals);
+            worktrunk::signal_forwarder::check_cancelled()?;
+        }
         let commit_hash = repo.short_sha(&commit_sha)?;
         eprintln!(
             "{}",
@@ -449,6 +462,10 @@ fn reattach_after_failure(
     err: anyhow::Error,
 ) -> anyhow::Error {
     match reattach_head(wt, branch_ref) {
+        #[cfg(unix)]
+        Ok(()) if let Err(interrupted) = worktrunk::signal_forwarder::check_cancelled() => {
+            interrupted.into()
+        }
         Ok(()) => err,
         Err(reattach_err) => err.context(format!("{reattach_err:#}")),
     }
