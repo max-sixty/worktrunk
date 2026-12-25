@@ -51,7 +51,7 @@ Usage: [1m[36mwt config show[0m [36m[OPTIONS][0m
 
 [1m[32mOptions:[0m
       [1m[36m--full[0m
-          Run diagnostic checks (CI tools, commit generation, version)
+          Run diagnostic checks (CI tools, commit generation, version); text output only
 
   [1m[36m-h[0m, [1m[36m--help[0m
           Print help (see a summary with '-h')

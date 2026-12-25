@@ -813,7 +813,7 @@ This tests:
 - **Version check** — Whether a newer version is available on GitHub"#
     )]
     Show {
-        /// Run diagnostic checks (CI tools, commit generation, version)
+        /// Run diagnostic checks (CI tools, commit generation, version); text output only
         #[arg(long)]
         full: bool,
 

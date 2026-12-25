@@ -653,6 +653,9 @@ fn render_user_config(
                 ))
             )
         )?;
+        if !has_system_config {
+            render_system_config_hint(out)?;
+        }
         // A `[list] columns` selection can still arrive from the system layer,
         // the environment, or `--config-set`, so the check runs either way.
         return render_column_selection(out, repo);

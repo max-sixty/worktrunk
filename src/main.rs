@@ -604,7 +604,15 @@ fn handle_config_command(action: ConfigCommand, yes: bool) -> anyhow::Result<()>
     match action {
         ConfigCommand::Shell { action } => handle_config_shell_command(action, yes),
         ConfigCommand::Create { project } => handle_config_create(project),
-        ConfigCommand::Show { full, format } => handle_config_show(full, format),
+        ConfigCommand::Show { full, format } => {
+            if full && format == SwitchFormat::Json {
+                // The diagnostics are prose, with no place in the JSON.
+                return Err(ErrorCategory::InvalidInput
+                    .error("--full cannot be combined with --format=json")
+                    .into());
+            }
+            handle_config_show(full, format)
+        }
         ConfigCommand::Update { output } => handle_config_update(yes, output),
         ConfigCommand::Approvals { action } => match action {
             ApprovalsCommand::List { format } => list_approvals(format),
