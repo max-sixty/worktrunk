@@ -839,7 +839,7 @@ In `wt list`, candidates show `_` (same commit) or `⊂` (content integrated). R
 
 Locked worktrees, worktrees with uncommitted changes or an operation in progress (such as a rebase or bisect), worktrees containing another worktree, and the main worktree are always skipped. The current worktree is removed last, triggering cd to the primary worktree. Pre-remove and post-remove hooks run for each removal; a candidate whose hooks include an unapproved project command is skipped with `(approval required)` (pre-approve with `wt config approvals add`, or pass `--yes`).
 
-Prune removes worktrees concurrently, so hooks that write shared resources must coordinate those writes.
+Prune removes worktrees concurrently, so hooks that write shared resources must coordinate those writes. If one removal fails, the others go on; prune then lists what it didn't remove and exits nonzero.
 
 As with `wt remove`, `--no-delete-branch` or `[remove] delete-branch = false` keeps branches: prune removes only worktrees, and skips integrated branches that have no worktree. `--delete-branch` overrides the config for one run.
 
