@@ -393,6 +393,20 @@ impl SwitchSuggestionCtx {
     }
 }
 
+/// How to get past a worktree that is where another branch's belongs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OccupiedPathRemedy {
+    /// Switch the worktree there to the branch. It is on a branch whose own path
+    /// is elsewhere, most likely moved there by a `git switch` that another
+    /// would undo.
+    SwitchWorktree,
+    /// Give a `--path`: the worktree may be where it belongs, or there may be no
+    /// branch to switch it to.
+    AddPath,
+    /// Give another `--path` than the one the user passed.
+    ChangePath,
+}
+
 /// Domain errors for git and worktree operations.
 ///
 /// This enum provides structured error data that can be pattern-matched and tested.
@@ -552,6 +566,7 @@ pub enum GitError {
         branch: String,
         path: PathBuf,
         occupant: Option<String>,
+        remedy: OccupiedPathRemedy,
     },
     WorktreePathExists {
         branch: String,
@@ -930,6 +945,7 @@ impl GitError {
                 branch,
                 path,
                 occupant,
+                ..
             } => {
                 let path_display = format_path_for_display(path);
                 match occupant {
@@ -1337,20 +1353,31 @@ impl GitError {
                 )
             }
 
-            GitError::WorktreePathOccupied { branch, path, .. } => {
+            GitError::WorktreePathOccupied {
+                branch,
+                path,
+                remedy,
+                ..
+            } => {
                 let title = self.title();
-                let path_display = format_path_for_display(path);
-                let escaped_path = escape(path.to_string_lossy());
-                let escaped_branch = escape(Cow::Borrowed(branch.as_str()));
-                let command = format!("cd {escaped_path} && git switch {escaped_branch}");
-                write!(
-                    f,
-                    "{}\n{}",
-                    error_message(&title),
-                    hint_message(cformat!(
-                        "To switch the worktree at <underline>{path_display}</> to <underline>{branch}</>, run <underline>{command}</>"
-                    ))
-                )
+                let hint = match remedy {
+                    OccupiedPathRemedy::SwitchWorktree => {
+                        let path_display = format_path_for_display(path);
+                        let escaped_path = escape(path.to_string_lossy());
+                        let escaped_branch = escape(Cow::Borrowed(branch.as_str()));
+                        let command = format!("cd {escaped_path} && git switch {escaped_branch}");
+                        cformat!(
+                            "To switch the worktree at <underline>{path_display}</> to <underline>{branch}</>, run <underline>{command}</>"
+                        )
+                    }
+                    OccupiedPathRemedy::AddPath => {
+                        cformat!("To place the worktree elsewhere, add <underline>--path</>")
+                    }
+                    OccupiedPathRemedy::ChangePath => cformat!(
+                        "To place the worktree elsewhere, choose a different <underline>--path</>"
+                    ),
+                };
+                write!(f, "{}\n{}", error_message(&title), hint_message(hint))
             }
 
             GitError::WorktreePathExists {
@@ -2694,6 +2721,7 @@ mod tests {
             branch: "feature".into(),
             path: PathBuf::from("/tmp/repo"),
             occupant: Some("main".into()),
+            remedy: OccupiedPathRemedy::SwitchWorktree,
         };
         assert_snapshot!(err.render(), @"
         [31m✗[39m [31mCannot switch to [1mfeature[22m — there's a worktree at the expected path [1m/tmp/repo[22m on branch [1mmain[22m[39m
@@ -2704,10 +2732,11 @@ mod tests {
             branch: "feature".into(),
             path: PathBuf::from("/tmp/repo"),
             occupant: None,
+            remedy: OccupiedPathRemedy::AddPath,
         };
         assert_snapshot!(err.render(), @"
         [31m✗[39m [31mCannot switch to [1mfeature[22m — there's a detached worktree at the expected path [1m/tmp/repo[22m[39m
-        [2m↳[22m [2mTo switch the worktree at [4m/tmp/repo[24m to [4mfeature[24m, run [4mcd /tmp/repo && git switch feature[24m[22m
+        [2m↳[22m [2mTo place the worktree elsewhere, add [4m--path[24m[22m
         ");
     }
 
@@ -2718,6 +2747,7 @@ mod tests {
             branch: "feature/my branch".into(),
             path: PathBuf::from("/tmp/my repo"),
             occupant: Some("main".into()),
+            remedy: OccupiedPathRemedy::SwitchWorktree,
         };
         let output = err.render();
         // The hint command must quote the path and branch for safe shell execution
