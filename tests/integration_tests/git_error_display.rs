@@ -686,6 +686,7 @@ exec {} "$@"
 /// Post-commit template validation can fail after Git has created the commit.
 #[rstest::rstest]
 #[case::commit("commit")]
+#[case::squash("squash")]
 #[case::merge("merge")]
 fn json_retains_committed_result_after_invalid_post_commit_hook(#[case] command: &str) {
     let repo = crate::common::TestRepo::standard();
@@ -695,7 +696,7 @@ fn json_retains_committed_result_after_invalid_post_commit_hook(#[case] command:
     repo.write_test_config("[post-commit]\ninvalid = 'echo {{ unclosed'\n");
 
     let mut cmd = repo.wt_command();
-    if command == "commit" {
+    if command != "merge" {
         cmd.arg("step");
     }
     cmd.args([command, "--format=json"]);
@@ -708,7 +709,7 @@ fn json_retains_committed_result_after_invalid_post_commit_hook(#[case] command:
     let head = repo.git_output(&["rev-parse", "HEAD"]);
     assert_ne!(head, previous_head, "the commit must have completed");
     let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    if command == "commit" {
+    if command != "merge" {
         assert_eq!(response["commit"], head, "{response}");
     } else {
         assert_eq!(response["committed"], true, "{response}");
