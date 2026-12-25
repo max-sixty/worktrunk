@@ -3667,6 +3667,30 @@ fn test_format_rejected_on_write_actions(
     }
 }
 
+/// The writes that refuse `--format` don't offer it in their help either, while
+/// the reads beside them do.
+#[rstest]
+fn test_format_absent_from_write_action_help(repo: TestRepo) {
+    let help = |key: &str, args: &[&str]| {
+        let output = wt_state_raw_cmd(&repo, key, args).output().unwrap();
+        assert!(output.status.success(), "{key} {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    for (key, action) in [
+        ("marker", "set"),
+        ("marker", "clear"),
+        ("ci-status", "clear"),
+        ("cache", "clear"),
+        ("logs", "clear"),
+        ("hints", "clear"),
+    ] {
+        let help = help(key, &[action, "--help"]);
+        assert!(!help.contains("--format"), "{key} {action}: {help}");
+    }
+    assert!(help("marker", &["get", "--help"]).contains("--format"));
+    assert!(help("marker", &["--help"]).contains("--format"));
+}
+
 #[rstest]
 fn test_format_rejected_on_write_action_writes_verbose_diagnostic(repo: TestRepo) {
     let output = repo
