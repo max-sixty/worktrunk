@@ -1133,6 +1133,13 @@ impl<'a> WorkingTree<'a> {
             let mut temp_file =
                 std::fs::File::create_new(&temp).context("Failed to create temporary index")?;
             std::io::copy(real_index_file, &mut temp_file).context("Failed to copy index file")?;
+            // Git trusts the stat data of a file older than the index. Keep the
+            // index's own mtime, or git would trust an edit made in the same
+            // clock tick as the index and miss it.
+            real_index_file
+                .metadata()
+                .and_then(|metadata| temp_file.set_modified(metadata.modified()?))
+                .context("Failed to copy index file times")?;
         }
         // No real index means an empty index; let Git create it when needed.
 
@@ -1874,6 +1881,39 @@ mod tests {
             "unborn work"
         );
         assert_eq!(test.git_output(&["rev-list", "--count", &backup.sha]), "1");
+    }
+
+    /// Git compares the content of a file whose mtime isn't older than the
+    /// index's, since an edit in the same clock tick leaves its stat data alone.
+    /// A copied index newer than the original would skip that comparison, and
+    /// the backup would miss the edit.
+    #[test]
+    fn create_removal_backup_includes_edit_as_old_as_the_index() {
+        let test = TestRepo::with_initial_commit();
+        // A test can't put the edit's ctime in the same tick.
+        test.run_git(&["config", "core.trustctime", "false"]);
+        let repo = Repository::at(test.root_path()).unwrap();
+        let wt = repo.worktree_at(test.root_path());
+        let tick = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let backdate = |path: &std::path::Path| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(tick).unwrap();
+        };
+        let file = test.root_path().join("file.txt");
+
+        std::fs::write(&file, "before").unwrap();
+        backdate(&file);
+        test.run_git(&["add", "file.txt"]);
+        std::fs::write(&file, "edited").unwrap();
+        backdate(&file);
+        backdate(&wt.git_dir().unwrap().join("index"));
+
+        let backup = wt.create_removal_backup("main (remove --force)").unwrap();
+
+        assert_eq!(
+            test.git_output(&["show", &format!("{}:file.txt", backup.sha)]),
+            "edited"
+        );
     }
 
     #[test]
