@@ -110,6 +110,18 @@ impl Repository {
     /// Checkouts are resolved once per inventory, however many paths are
     /// checked against it.
     pub fn worktree_nested_in(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+        Ok(self
+            .worktrees_nested_in(path)?
+            .next()
+            .map(Path::to_path_buf))
+    }
+
+    /// Every checkout [`Self::worktree_nested_in`] would name, as canonical
+    /// paths in component order.
+    pub(super) fn worktrees_nested_in(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<impl Iterator<Item = &Path>> {
         use std::ops::Bound::{Excluded, Unbounded};
 
         let root = canonicalize(path)
@@ -135,12 +147,11 @@ impl Repository {
             anyhow::Ok(checkouts)
         })?;
         // `Path` orders by component, so the paths inside `root` sort directly
-        // after it: the next one either lies inside or nothing does.
+        // after it, and the first one outside ends them.
         Ok(checkouts
             .range::<Path, _>((Excluded(root.as_path()), Unbounded))
-            .next()
-            .filter(|next| next.starts_with(&root))
-            .cloned())
+            .map(PathBuf::as_path)
+            .take_while(move |next| next.starts_with(&root)))
     }
 
     /// Find the worktree path for a given branch, if one exists.

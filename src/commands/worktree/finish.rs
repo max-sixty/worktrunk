@@ -21,6 +21,7 @@
 
 use std::path::Path;
 
+use color_print::cformat;
 use worktrunk::HookType;
 use worktrunk::config::UserConfig;
 use worktrunk::git::{BranchDeletionMode, Repository};
@@ -139,6 +140,20 @@ pub fn finish_after_merge(
         // uses SafeDelete. The merge already landed, so preserve the worktree
         // like the guards above rather than failing after the fact.
         eprintln!("{}", info_message("Worktree preserved (default branch)"));
+        false
+    } else if let Some(nested) = repo
+        .current_worktree()
+        .untracked_nested_worktrees()?
+        .into_iter()
+        .next()
+    {
+        // `wt remove` refuses it without `--force`, and the merge has landed.
+        eprintln!(
+            "{}",
+            info_message(cformat!(
+                "Worktree preserved (contains worktree @ <bold>{nested}</>)"
+            ))
+        );
         false
     } else {
         let current_wt = repo.current_worktree();

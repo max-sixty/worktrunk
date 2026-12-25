@@ -508,9 +508,7 @@ fn preview_squash(
     // `preview_commit` makes for `wt step commit`.
     let stage_mode = stage.unwrap_or(env.resolved().commit.stage());
     let temp_index = if dry_run && stage_mode != StageMode::None {
-        let temp = wt.temp_index()?;
-        temp.stage(stage_mode)?;
-        Some(temp)
+        Some(wt.staged_temp_index(stage_mode)?)
     } else {
         None
     };
