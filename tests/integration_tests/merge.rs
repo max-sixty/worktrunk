@@ -4046,6 +4046,23 @@ fn write_failing_commit_msg_hook(repo: &TestRepo) {
     }
 }
 
+/// `git commit` can fail after the commit exists. The index then belongs to it.
+#[cfg(unix)]
+#[rstest]
+fn test_commit_that_landed_keeps_index(repo: TestRepo) {
+    let hook = repo.root_path().join(".git/hooks/post-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nkill -KILL $PPID\n").unwrap();
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::write(repo.root_path().join("new.txt"), "new").unwrap();
+    let head = repo.git_output(&["rev-parse", "HEAD"]);
+
+    let output = repo.wt_command().args(["step", "commit"]).output().unwrap();
+    assert!(!output.status.success());
+    assert_ne!(repo.git_output(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git_output(&["status", "--porcelain"]), "");
+}
+
 /// A staged edit undone in the working tree leaves nothing to commit, which
 /// isn't a failure: the merge goes on to remove the worktree as clean.
 #[rstest]

@@ -1165,6 +1165,7 @@ impl<'a> WorkingTree<'a> {
             worktree: self,
             before,
             tree,
+            head: self.head_sha()?,
         })
     }
 
@@ -1364,6 +1365,8 @@ pub struct StagedForCommit<'a> {
     before: Option<TempIndex>,
     /// What the index held once staged.
     tree: String,
+    /// Where HEAD was then.
+    head: Option<String>,
 }
 
 impl StagedForCommit<'_> {
@@ -1373,12 +1376,16 @@ impl StagedForCommit<'_> {
     }
 
     /// Replace the index under Git's own lock. An index that no longer holds
-    /// what `wt` staged has changes from someone else, and stays.
+    /// what `wt` staged has changes from someone else, and stays. So does one
+    /// whose HEAD has moved: `git commit` can fail after it made the commit.
     fn restore(&self, before: &TempIndex) -> anyhow::Result<()> {
         let index = self.worktree.git_dir()?.join("index");
         let lock = index.with_file_name("index.lock");
         let mut lock_file = std::fs::File::create_new(&lock).context("Failed to lock the index")?;
         let replaced = (|| {
+            if self.worktree.head_sha()? != self.head {
+                bail!("HEAD has moved");
+            }
             if self.worktree.write_index_tree()? != self.tree {
                 bail!("the index has changed since");
             }
