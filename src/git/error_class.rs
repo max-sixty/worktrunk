@@ -579,6 +579,7 @@ mod tests {
                 message: "undefined value".into(),
                 source_line: None,
                 available_vars: Vec::new(),
+                undefined_var: None,
                 suggestion: None,
             }
             .into(),

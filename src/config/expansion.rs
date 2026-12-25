@@ -815,8 +815,44 @@ pub struct TemplateExpandError {
     pub source_line: Option<String>,
     /// Variable names available in this template context.
     pub available_vars: Vec<String>,
+    /// The missing name, when exactly one is identifiable.
+    pub undefined_var: Option<String>,
     /// Closest available variable, when a missing name is identifiable.
     pub suggestion: Option<String>,
+}
+
+impl TemplateExpandError {
+    /// Offer `skipped` too: variables the template could have used, but whose
+    /// values a [`VarScope::Referenced`] context left out because it didn't.
+    /// Without them, the listing omits the variable a typo was meant to name.
+    pub fn with_skipped_vars<'a>(mut self, skipped: impl IntoIterator<Item = &'a str>) -> Self {
+        // Syntax errors list no variables, as none would help.
+        if self.available_vars.is_empty() {
+            return self;
+        }
+        self.available_vars
+            .extend(skipped.into_iter().map(String::from));
+        self.available_vars.sort();
+        self.available_vars.dedup();
+        self.suggestion = self
+            .undefined_var
+            .as_deref()
+            .and_then(|var| suggest_var(var, &self.available_vars));
+        self
+    }
+}
+
+/// The available variable `undefined` most likely misspells.
+///
+/// A name Worktrunk defines somewhere is unset here, not misspelled, so a
+/// similar name (`target_worktree_path` for `target`) would mislead.
+fn suggest_var(undefined: &str, available: &[String]) -> Option<String> {
+    if is_worktrunk_var(undefined) {
+        return None;
+    }
+    did_you_mean(undefined, available.iter().cloned())
+        .into_iter()
+        .next()
 }
 
 impl std::fmt::Display for TemplateExpandError {
@@ -889,6 +925,7 @@ fn build_template_error(
         } else {
             Vec::new()
         },
+        undefined_var: None,
         suggestion: None,
     }
 }
@@ -913,14 +950,13 @@ fn build_undefined_vars_error(
     } else {
         "variables"
     };
-    // A name Worktrunk defines somewhere is unset here, not misspelled, so a
-    // similar name (`target_worktree_path` for `target`) would mislead.
-    let suggestion = match undefined_vars {
-        [var] if !is_worktrunk_var(var) => did_you_mean(var, available_vars.iter().cloned())
-            .into_iter()
-            .next(),
+    let undefined_var = match undefined_vars {
+        [var] => Some(var.clone()),
         _ => None,
     };
+    let suggestion = undefined_var
+        .as_deref()
+        .and_then(|var| suggest_var(var, &available_vars));
     let location = line_num
         .map(|line| format!(" @ line {line}"))
         .unwrap_or_default();
@@ -934,6 +970,7 @@ fn build_undefined_vars_error(
             None => (!template.contains('\n')).then(|| template.to_string()),
         },
         available_vars,
+        undefined_var,
         suggestion,
     }
 }
