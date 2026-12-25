@@ -628,7 +628,7 @@ Automation:
 
 Evaluate a template expression. Prints the result to stdout for use in scripts and shell substitutions.
 
-All [hook template variables and filters](/hook/#template-variables) are available.
+The `active`, `repo`, and `user` [hook template variables](/hook/#template-variables), `cwd`, and all filters are available.
 
 ### Examples
 
@@ -707,7 +707,7 @@ Automation:
 
 Run command in each worktree. Executes sequentially with real-time output; continues past command failures.
 
-A summary of successes and failures is shown at the end. Context JSON — a flat object of every template variable — is provided on stdin for scripts that need structured data.
+A summary of successes and failures is shown at the end. The commands' stdout goes to stderr, so piping it needs `2>&1`. Context JSON — a flat object of the template variables, without `vars` — is provided on stdin for scripts that need structured data.
 
 ### Arguments
 
@@ -727,7 +727,7 @@ $ wt step for-each -- sh -c 'echo $HOME && git pull'
 
 ### Template variables
 
-Variables substitute into each argv element before exec. See [`wt hook` template variables](/hook/#template-variables) for the complete list and filters.
+Variables substitute into each argv element before exec. The variables and filters are those of [`wt step eval`](#wt-step-eval).
 
 ```console
 $ wt step for-each -- echo 'Branch: {{ branch }}'
@@ -809,7 +809,7 @@ Without an argument, promotes the current branch — or restores the default bra
 
 ### Gitignored files
 
-Gitignored files (build artifacts, `node_modules/`, `.env`) are swapped along with the branches so each worktree keeps the artifacts that belong to its branch. Files are discovered using the same mechanism as [`copy-ignored`](#wt-step-copy-ignored) and can be filtered with `.worktreeinclude`.
+Gitignored files (build artifacts, `node_modules/`, `.env`) are swapped along with the branches so each worktree keeps the artifacts that belong to its branch. Files are discovered using the same mechanism as [`copy-ignored`](#wt-step-copy-ignored) and can be filtered with `.worktreeinclude`, but not `[step.copy-ignored]` config.
 
 ### Command reference
 
@@ -866,7 +866,7 @@ $ wt step prune --min-age=2d     # skip candidates younger than 2 days
 
 ### JSON output
 
-`--format=json` prints one object per candidate to stdout. A live run reports `branch_outcome`, as [`wt remove`](/remove/#json-output) does. `--dry-run` reports `branch_deleted` (whether the removal would delete the branch), `reason` (why the candidate qualifies), and `target` (what it was measured against).
+`--format=json` prints an array to stdout, one object per candidate. A live run reports `branch_outcome`, as [`wt remove`](/remove/#json-output) does. `--dry-run` reports `branch_deleted` (whether the removal would delete the branch), `reason` (why the candidate qualifies), and `target` (what it was measured against).
 
 ### Examples
 
@@ -976,7 +976,7 @@ backup.
 
 The main worktree can't be moved with `git worktree move`. Instead, relocate
 switches it to the default branch and creates a new linked worktree at the
-expected path. Untracked and gitignored files remain at the original location.
+expected path. Gitignored files remain at the original location.
 
 ### Dirty worktrees
 
