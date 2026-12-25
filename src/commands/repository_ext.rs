@@ -6,7 +6,7 @@ use color_print::cformat;
 use worktrunk::config::StageMode;
 use worktrunk::git::{
     BranchDeletionMode, GitError, IntegrationReason, RefSnapshot, Repository, WorkingTree,
-    WorktreeInfo, parse_porcelain_z, parse_untracked_files,
+    WorktreeInfo, parse_porcelain_z, parse_untracked_files, path_dir_name,
 };
 use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{eprintln, format_with_gutter, hint_message, warning_message};
@@ -370,6 +370,15 @@ impl RepositoryCliExt for Repository {
         // between — across the approval prompt and the `pre-remove` hook — is
         // caught there.
         target_wt.ensure_holds_this_worktree()?;
+
+        // Before `ensure_clean`, which reports an untracked nested worktree as
+        // this one's change and points at `--force`.
+        self.ensure_nested_worktrees_hold_no_work(
+            &worktree_path,
+            branch_name
+                .as_deref()
+                .unwrap_or_else(|| path_dir_name(&worktree_path)),
+        )?;
 
         if !force_worktree {
             target_wt.ensure_clean("remove worktree", branch_name.as_deref(), true)?;

@@ -599,6 +599,13 @@ pub enum GitError {
         path: PathBuf,
         reason: Option<String>,
     },
+    /// Removing a worktree would lose work in one inside its directory.
+    NestedWorktreeHoldsWork {
+        /// The worktree to remove: its branch, or its directory if detached.
+        name: String,
+        nested: PathBuf,
+        work: NestedWorktreeWork,
+    },
     WorktreeContainsWorktree {
         /// The path `--clobber` would back up, formatted for display.
         name: String,
@@ -782,6 +789,32 @@ impl std::error::Error for GitError {
 pub fn format_unresolved_conflicts(count: usize) -> String {
     let paths = if count == 1 { "path" } else { "paths" };
     format!("{count} {paths} with unresolved conflicts")
+}
+
+/// What a nested worktree holds that removing the enclosing one would lose.
+#[derive(Debug, Clone)]
+pub enum NestedWorktreeWork {
+    /// `git worktree lock`, with its reason if one was given.
+    Locked(Option<String>),
+    /// `git status --porcelain` lines.
+    UncommittedChanges(Vec<String>),
+    /// Commits on a detached HEAD that no ref reaches.
+    Commits,
+    /// The repository both worktrees belong to.
+    Repository,
+}
+
+impl NestedWorktreeWork {
+    /// What the worktree "has" or "is", to follow its name in a message.
+    pub fn description(&self) -> String {
+        match self {
+            Self::Locked(Some(reason)) => format!("is locked ({reason})"),
+            Self::Locked(None) => "is locked".to_string(),
+            Self::UncommittedChanges(_) => "has uncommitted changes".to_string(),
+            Self::Commits => "has commits on no branch".to_string(),
+            Self::Repository => "holds this repository".to_string(),
+        }
+    }
 }
 
 /// The operation's name as a message reads it ("a rebase in progress").
@@ -971,6 +1004,14 @@ impl GitError {
                     _ => String::new(),
                 };
                 cformat!("Cannot remove <bold>{branch}</>, worktree is locked{reason_text}")
+            }
+
+            GitError::NestedWorktreeHoldsWork { name, nested, work } => {
+                let nested = format_path_for_display(nested);
+                let work = work.description();
+                cformat!(
+                    "Cannot remove <bold>{name}</>; worktree inside it @ <bold>{nested}</> {work}"
+                )
             }
 
             GitError::WorktreeContainsWorktree { name, nested } => {
@@ -1487,6 +1528,29 @@ impl GitError {
                         "To unlock, run <underline>git worktree unlock {path_display}</>"
                     ))
                 )
+            }
+
+            GitError::NestedWorktreeHoldsWork { name, nested, work } => {
+                write!(f, "{}", error_message(self.title()))?;
+                let nested = format_path_for_display(nested);
+                let hint = match work {
+                    NestedWorktreeWork::Locked(_) => {
+                        cformat!("To unlock, run <underline>git worktree unlock {nested}</>")
+                    }
+                    NestedWorktreeWork::UncommittedChanges(files) => {
+                        write!(f, "\n{}", format_with_gutter(&files.join("\n"), None))?;
+                        cformat!(
+                            "Commit or stash them there, or to lose them, run <underline>wt remove --force {nested}</> first"
+                        )
+                    }
+                    NestedWorktreeWork::Commits => cformat!(
+                        "To keep them on a branch, run <underline>git -C {nested} switch --create BRANCH</>"
+                    ),
+                    NestedWorktreeWork::Repository => {
+                        cformat!("Move the repository out of <bold>{name}</> first")
+                    }
+                };
+                write!(f, "\n{}", hint_message(hint))
             }
 
             GitError::WorktreeContainsWorktree { nested, .. } => {

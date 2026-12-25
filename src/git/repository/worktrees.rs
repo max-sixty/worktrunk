@@ -16,7 +16,10 @@ use super::{
     GitError, InProgressOperation, Repository, ResolvedWorktree, Selector, WorktreeInfo,
     is_valid_branch_name, normalize_selector, resolve_input_path,
 };
-use crate::git::{CommandError, PlumbingDiff, WorktreeId, finalize_worktrees, is_bare_repo_dir};
+use crate::git::{
+    CommandError, NestedWorktreeWork, PlumbingDiff, WorktreeId, finalize_worktrees,
+    is_bare_repo_dir,
+};
 use crate::path::{format_path_for_display, paths_match};
 use crate::shell_exec::Cmd;
 use crate::styling::{eprintln, format_with_gutter, hint_message, warning_message};
@@ -101,15 +104,20 @@ impl Repository {
             .map(Vec::as_slice)
     }
 
-    /// A registered checkout inside `path`, from this repository's inventory
-    /// ([`Self::list_worktrees`]). Moving `path` would carry that checkout
-    /// along and leave its registration prunable. Canonical paths catch
-    /// registrations made through symlinks; a checkout whose directory is gone
-    /// has nothing to carry, while any other resolution error fails closed.
+    /// The first registered checkout inside `path`, if any.
+    pub fn worktree_nested_in(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+        Ok(self.worktrees_nested_in(path)?.into_iter().next())
+    }
+
+    /// The registered checkouts inside `path`, from this repository's inventory
+    /// ([`Self::list_worktrees`]). Moving `path` would carry them along and
+    /// leave their registrations prunable. Canonical paths catch registrations
+    /// made through symlinks; a checkout whose directory is gone has nothing to
+    /// carry, while any other resolution error fails closed.
     ///
     /// Checkouts are resolved once per inventory, however many paths are
     /// checked against it.
-    pub fn worktree_nested_in(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+    fn worktrees_nested_in(&self, path: &Path) -> anyhow::Result<Vec<PathBuf>> {
         use std::ops::Bound::{Excluded, Unbounded};
 
         let root = canonicalize(path)
@@ -135,12 +143,97 @@ impl Repository {
             anyhow::Ok(checkouts)
         })?;
         // `Path` orders by component, so the paths inside `root` sort directly
-        // after it: the next one either lies inside or nothing does.
+        // after it.
         Ok(checkouts
             .range::<Path, _>((Excluded(root.as_path()), Unbounded))
-            .next()
-            .filter(|next| next.starts_with(&root))
-            .cloned())
+            .take_while(|next| next.starts_with(&root))
+            .cloned()
+            .collect())
+    }
+
+    /// A worktree inside `path` that is locked or holds work deleting it would
+    /// lose, with what it holds: uncommitted changes, commits on a detached HEAD
+    /// that no ref reaches, or this repository itself.
+    pub fn nested_worktree_with_work(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<Option<(PathBuf, NestedWorktreeWork)>> {
+        let common_dir = self.git_common_dir();
+        if common_dir.starts_with(canonicalize(path)?) {
+            let repository = match common_dir.parent() {
+                Some(parent) if common_dir.ends_with(".git") => parent,
+                _ => common_dir,
+            };
+            return Ok(Some((
+                repository.to_path_buf(),
+                NestedWorktreeWork::Repository,
+            )));
+        }
+        for nested in self.worktrees_nested_in(path)? {
+            if let Some(work) = self.nested_worktree_work(&nested)? {
+                return Ok(Some((nested, work)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Refuse to remove the worktree at `path`, named `name`, over a
+    /// [`Self::nested_worktree_with_work`].
+    ///
+    /// Any other nested worktree is deleted along with `path`, as `git worktree
+    /// remove` does. `--force` doesn't waive this check: it waives the changes
+    /// of the worktree it names, and an untracked nested worktree makes it
+    /// necessary even when nothing is at risk.
+    pub fn ensure_nested_worktrees_hold_no_work(
+        &self,
+        path: &Path,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        match self.nested_worktree_with_work(path)? {
+            Some((nested, work)) => Err(GitError::NestedWorktreeHoldsWork {
+                name: name.to_string(),
+                nested,
+                work,
+            }
+            .into()),
+            None => Ok(()),
+        }
+    }
+
+    fn nested_worktree_work(&self, path: &Path) -> anyhow::Result<Option<NestedWorktreeWork>> {
+        let worktree = self.worktree_at(path);
+        // With its `.git` gone, git would answer for the enclosing worktree.
+        if !path.join(".git").exists() {
+            return Ok(None);
+        }
+        if let Some(reason) = worktree.lock_reason()? {
+            return Ok(Some(NestedWorktreeWork::Locked(reason)));
+        }
+        let dirty_files = worktree.dirty_files()?;
+        if !dirty_files.is_empty() {
+            return Ok(Some(NestedWorktreeWork::UncommittedChanges(dirty_files)));
+        }
+        // A branch keeps its commits when its worktree goes; a detached HEAD
+        // may be all that holds its own. Ask from the common directory, since a
+        // worktree also lists its own `refs/bisect/*`, which go with it.
+        if worktree.read_branch().is_none()
+            && let Some(head) = worktree.head_sha()?
+        {
+            let mut args: Vec<&OsStr> = vec!["--git-dir".as_ref(), self.git_common_dir().as_ref()];
+            args.extend(["for-each-ref", "--count=1", "--contains", &head].map(OsStr::new));
+            let output = Cmd::new("git")
+                .args(args)
+                .context(path_to_logging_context(path))
+                .run()?;
+            if !output.status.success() {
+                let args = ["for-each-ref", "--contains", &head];
+                return Err(CommandError::from_failed_output("git", &args, &output).into());
+            }
+            if output.stdout.is_empty() {
+                return Ok(Some(NestedWorktreeWork::Commits));
+            }
+        }
+        Ok(None)
     }
 
     /// Find the worktree path for a given branch, if one exists.

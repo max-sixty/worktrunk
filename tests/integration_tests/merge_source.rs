@@ -445,6 +445,30 @@ fn test_merge_source_locked_worktree_is_preserved(mut repo: TestRepo) {
     assert!(source.join("feature.txt").exists());
 }
 
+/// A merge lands, then keeps its worktree while one inside it holds work.
+#[rstest]
+fn test_merge_source_holding_nested_work_is_preserved(mut repo: TestRepo) {
+    fs::write(repo.root_path().join(".git/info/exclude"), "nested/\n").unwrap();
+    let source = repo.add_feature();
+    let nested = repo.add_worktree_at_path("inner", &source.join("nested/inner"));
+    fs::write(nested.join("work.txt"), "only copy").unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["merge", "--branch", "feature", "--yes"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Worktree preserved"), "{stderr}");
+    assert_eq!(
+        repo.git_output(&["rev-parse", "main"]),
+        git_in(&repo, &source, &["rev-parse", "HEAD"])
+    );
+    assert!(nested.join("work.txt").exists());
+}
+
 #[rstest]
 fn test_merge_source_conflict_check_ignores_inherited_caller_head(mut repo: TestRepo) {
     repo.commit_in_worktree(repo.root_path(), "common.txt", "base", "Common base");

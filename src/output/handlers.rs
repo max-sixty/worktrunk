@@ -30,7 +30,7 @@ use worktrunk::git::IntegrationReason;
 use worktrunk::git::Repository;
 use worktrunk::git::{
     BranchDeletionMode, BranchDeletionOutcome, BranchDeletionResult, RemoveOptions,
-    delete_branch_if_safe, execute_branch_deletion, remove_worktree_with_cleanup,
+    delete_branch_if_safe, execute_branch_deletion, path_dir_name, remove_worktree_with_cleanup,
     stage_worktree_removal,
 };
 use worktrunk::path::{canonicalize_with_parents, format_path_for_display};
@@ -2096,11 +2096,28 @@ fn handle_removed_worktree_output(
     // and git operations after removal need a valid working directory.
     let repo = worktrunk::git::Repository::at(ctx.main_path)?;
 
-    if ctx
+    let has_pre_remove = ctx
         .hook_plan
-        .has_hooks_for(ctx.worktree_path, &[worktrunk::HookType::PreRemove])
-    {
+        .has_hooks_for(ctx.worktree_path, &[worktrunk::HookType::PreRemove]);
+    if has_pre_remove {
         execute_pre_remove_hooks_if_needed(&repo, &ctx)?;
+    }
+
+    // Planning checked this before the approval prompt and the hooks. `repo`
+    // hasn't listed the worktrees yet, so this also sees one added since. Prune
+    // has no prompt in between and picks nothing that contains a worktree, so it
+    // reads the registry again only after a hook, rather than have each removal
+    // wait for the others' (#3954).
+    let batched = matches!(
+        ctx.execution,
+        RemovalExecution::Background(BackgroundFallbackMode::SynchronousForNonCurrent)
+    );
+    if has_pre_remove || !batched {
+        repo.ensure_nested_worktrees_hold_no_work(
+            ctx.worktree_path,
+            ctx.branch_name
+                .unwrap_or_else(|| path_dir_name(ctx.worktree_path)),
+        )?;
     }
 
     // The pre-rename `ensure_clean` catches a hook-dirtied worktree, and the

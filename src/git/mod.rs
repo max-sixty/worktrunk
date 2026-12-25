@@ -132,6 +132,7 @@ pub use error::{
     GitError,
     // Hook failure carrying a hint for the user
     HookErrorWithHint,
+    NestedWorktreeWork,
     // Platform-specific reference type (PR vs MR)
     RefType,
     // CLI context for enriching switch suggestions in error hints

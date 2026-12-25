@@ -526,7 +526,7 @@ impl<'a> WorkingTree<'a> {
 
     /// The branch HEAD names, read from git rather than the
     /// `CURRENT_BRANCHES` cache. `None` when HEAD is detached or git fails.
-    fn read_branch(&self) -> Option<String> {
+    pub(super) fn read_branch(&self) -> Option<String> {
         // rev-parse --symbolic-full-name returns "refs/heads/<branch>" on a branch,
         // or "HEAD" when detached. Fails on unborn branches (no commits yet),
         // so fall back to symbolic-ref which works in all cases except detached HEAD.
