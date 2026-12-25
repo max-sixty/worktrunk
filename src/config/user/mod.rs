@@ -216,8 +216,8 @@ fn parse_worktrunk_env_vars() -> Vec<EnvVar> {
 /// has no file for `wt config update` to materialize.
 ///
 /// Round-trips through [`super::deprecation::migrate_content`]'s string form.
-/// The overlay's leaves are the scalars [`try_parse_value`] produces (bool,
-/// int, float, string) plus nested tables, so it always serializes, and
+/// The overlay's leaves are the values [`try_parse_value`] produces (bool,
+/// int, float, array, string) plus nested tables, so it always serializes, and
 /// `migrate_content` always returns valid TOML — mirroring the same
 /// post-migration reparse `expect` in [`load_config_file`].
 ///
@@ -341,7 +341,8 @@ fn env_override_units(file_table: &toml::Table, vars: &[EnvVar]) -> Vec<EnvOverr
         .collect()
 }
 
-/// Try to coerce a string into a typed TOML value (bool → i64 → f64 → string).
+/// Try to coerce a string into a typed TOML value (bool → i64 → f64 → array →
+/// string). An array is written as in a config file: `["branch", "ci"]`.
 fn try_parse_value(s: &str) -> toml::Value {
     if s.eq_ignore_ascii_case("true") {
         return toml::Value::Boolean(true);
@@ -354,6 +355,11 @@ fn try_parse_value(s: &str) -> toml::Value {
     }
     if let Ok(n) = s.parse::<f64>() {
         return toml::Value::Float(n);
+    }
+    if s.trim_start().starts_with('[')
+        && let Ok(array) = s.trim().parse::<toml::Value>()
+    {
+        return array;
     }
     toml::Value::String(s.to_string())
 }
