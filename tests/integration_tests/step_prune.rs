@@ -49,6 +49,33 @@ fn test_prune_skips_worktree_containing_worktree(mut repo: TestRepo) {
     assert!(!plain.exists());
 }
 
+/// A full disk doesn't keep prune from finding a merged worktree: removing it
+/// is how to free some space. The repository has no diverged branch, whose
+/// check would need to write objects.
+#[cfg(unix)]
+#[rstest]
+#[case::preview(&["--dry-run"])]
+#[case::remove(&[])]
+fn test_prune_on_full_disk(#[case] args: &[&str]) {
+    use crate::common::{full_disk_wt_command, make_index_stale};
+
+    let mut repo = TestRepo::with_initial_commit();
+    let merged = repo.add_worktree("merged");
+    make_index_stale(&merged.join("file.txt"));
+
+    let output = full_disk_wt_command(&repo)
+        .args(["step", "prune", "--yes", "--min-age=0s"])
+        .args(args)
+        .output()
+        .unwrap();
+
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("No merged worktrees"), "{text}");
+    assert_eq!(merged.exists(), !args.is_empty(), "{text}");
+}
+
 /// Prune dry-run shows merged worktrees.
 ///
 /// Two worktrees exercise the "N worktrees" plural path in the dry-run hint.
