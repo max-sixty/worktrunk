@@ -220,11 +220,18 @@ pub fn handle_squash_in(
                     stage_mode: outcome.stage_mode,
                 })
             })?;
-        return Ok(SquashResult::Squashed {
+        let result = SquashResult::Squashed {
             sha,
             message,
             stage_mode,
-        });
+        };
+        if hooks.run() {
+            let extra_vars = template_vars.as_extra_vars();
+            if let Err(error) = announcer.register(&ctx, HookType::PostCommit, &extra_vars, None) {
+                return Err(crate::output::CommandFailure::with_result(error, result));
+            }
+        }
+        return Ok(result);
     }
 
     // Either multiple commits OR single commit with staged changes - squash them
