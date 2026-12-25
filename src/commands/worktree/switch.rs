@@ -27,8 +27,8 @@ use worktrunk::git::{
 use worktrunk::path::{canonicalize_with_parents, format_path_for_display};
 use worktrunk::shell_exec::{ShellEscapeMode, shell_cwd};
 use worktrunk::styling::{
-    eprintln, format_with_gutter, hint_message, info_message, progress_message, suggest_command,
-    suggest_command_in_dir, warning_message,
+    eprintln, format_with_gutter, hint_message, info_message, progress_message, success_message,
+    suggest_command, suggest_command_in_dir, warning_message,
 };
 use worktrunk::utils::escape_controls;
 
@@ -1342,8 +1342,24 @@ fn execute_switch(
                     if *create_branch {
                         // A new branch starts without the marker of an earlier
                         // branch that had the same name and was deleted
-                        // outside `wt`.
+                        // outside `wt`, and without the vars of one deleted
+                        // anywhere, before a hook can read them.
                         repo.clear_branch_marker(&branch);
+                        let stale = repo.clear_stale_branch_vars(&branch);
+                        if !stale.is_empty() {
+                            let noun = if stale.len() == 1 {
+                                "variable"
+                            } else {
+                                "variables"
+                            };
+                            eprintln!(
+                                "{}",
+                                success_message(cformat!(
+                                    "Cleared {noun} set before <bold>{branch}</> was created: {}",
+                                    stale.join(", ")
+                                ))
+                            );
+                        }
                     }
 
                     (

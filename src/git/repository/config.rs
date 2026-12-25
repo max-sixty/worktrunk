@@ -200,6 +200,28 @@ impl Repository {
         }
     }
 
+    /// Drop the vars set under the name of the branch `wt` just created before
+    /// it existed, most likely by an earlier branch, and return their keys.
+    ///
+    /// Vars outlive their branch, because `post-remove` hooks read them after
+    /// the deletion. Best effort, as [`Self::clear_branch_marker`] is.
+    pub fn clear_stale_branch_vars(&self, branch: &str) -> Vec<String> {
+        // `<name>.vars.marker` is also branch `<name>.vars`'s marker.
+        let is_marker =
+            |key: &str| key == "marker" && self.branch_marker(&format!("{branch}.vars")).is_some();
+        self.vars_entries(branch)
+            .into_keys()
+            .filter(|key| !is_marker(key))
+            .filter(|key| {
+                let unset = self.unset_config(&format!("worktrunk.state.{branch}.vars.{key}"));
+                if let Err(e) = &unset {
+                    tracing::debug!(error = %e, "Failed to clear var {key} for branch {branch}: {e}");
+                }
+                unset.is_ok()
+            })
+            .collect()
+    }
+
     /// Remove the config of a branch `wt` just deleted: its marker, and the
     /// `branch.<name>` section, as `git branch -D` does. Left behind, the
     /// section would give a later branch reusing the name the old upstream.

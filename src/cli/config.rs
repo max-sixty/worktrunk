@@ -1421,7 +1421,9 @@ dev = "npm start -- --port {{ vars.config.port }}"
 
 ## Storage format
 
-Stored in git config as `worktrunk.state.<branch>.vars.<key>`. Keys start with a lowercase letter and contain only lowercase letters, digits, and hyphens."#
+Stored in git config as `worktrunk.state.<branch>.vars.<key>`. Keys start with a lowercase letter and contain only lowercase letters, digits, and hyphens.
+
+`wt switch --create` clears any variables set under the new branch's name before it existed, such as by an earlier branch. Removing a branch keeps them, so that `post-remove` hooks can read them."#
     )]
     Vars {
         #[command(subcommand)]
