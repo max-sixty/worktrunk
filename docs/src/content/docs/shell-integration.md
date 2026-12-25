@@ -27,6 +27,7 @@ Keep each initialization statement on its own line for automatic detection and r
 - **PowerShell** (Windows): both profile files, created if they don't exist:
   - `Documents/PowerShell/Microsoft.PowerShell_profile.ps1` (PowerShell 7+)
   - `Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1` (Windows PowerShell 5.1)
+- **PowerShell** (macOS, Linux): the profile `pwsh` reports as `$PROFILE.CurrentUserCurrentHost`, created if it doesn't exist when running from PowerShell or with `wt config shell install powershell`
 
 **PowerShell detection on Windows:** When running from cmd.exe or PowerShell, both PowerShell profile files are created automatically. When running from Git Bash or MSYS2, PowerShell is skipped (use `wt config shell install powershell` to create the profiles explicitly).
 
