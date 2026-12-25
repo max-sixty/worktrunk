@@ -113,6 +113,103 @@ fn test_relocate_dry_run(repo: TestRepo) {
     );
 }
 
+/// `--dry-run` lists what the same command would move. It names the worktrees a
+/// real run skips, and commits and backs up nothing under the flags that would.
+#[rstest]
+fn test_relocate_dry_run_reports_skips(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    let add = |branch: &str| {
+        let path = parent.join(format!("wrong-{branch}"));
+        repo.run_git(&["worktree", "add", "-b", branch, path.to_str().unwrap()]);
+        path
+    };
+    add("clean");
+    let locked = add("locked");
+    repo.run_git(&["worktree", "lock", locked.to_str().unwrap()]);
+    let dirty = add("dirty");
+    fs::write(dirty.join("untracked.txt"), "work").unwrap();
+    add("blocked");
+    let blocker = parent.join("repo.blocked");
+    fs::create_dir(&blocker).unwrap();
+    fs::write(blocker.join("file.txt"), "in the way").unwrap();
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "--dry-run"],
+        None
+    ), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    [2m○[22m 2 worktrees would be relocated:
+    [107m [0m [1mclean[22m: _PARENT_/wrong-clean → _REPO_.clean
+    [107m [0m [1mdirty[22m: _PARENT_/wrong-dirty → _REPO_.dirty
+
+    ----- stderr -----
+    [33m▲[39m [33mSkipping [1mlocked[22m (locked)[39m
+    [33m▲[39m [33mSkipping [1mblocked[22m (path already exists @ _REPO_.blocked)[39m
+    [2m↳[22m [2mTo back up blocking paths before relocating, use [4m--clobber[24m[22m
+    ");
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "--dry-run", "--commit", "--clobber"],
+        None
+    ), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    [2m○[22m 3 worktrees would be relocated:
+    [107m [0m [1mblocked[22m: _PARENT_/wrong-blocked → _REPO_.blocked
+    [107m [0m [1mclean[22m: _PARENT_/wrong-clean → _REPO_.clean
+    [107m [0m [1mdirty[22m: _PARENT_/wrong-dirty → _REPO_.dirty
+
+    ----- stderr -----
+    [33m▲[39m [33mSkipping [1mlocked[22m (locked)[39m
+    ");
+    let output = repo
+        .wt_command()
+        .args(["step", "relocate", "--dry-run", "--format=json"])
+        .args(["blocked", "clean"])
+        .output()
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(parsed["dry_run"], true);
+    assert_eq!(parsed["entries"].as_array().unwrap().len(), 1, "{parsed}");
+    assert_eq!(parsed["entries"][0]["branch"], "clean");
+    assert_eq!(parsed["skipped"].as_array().unwrap().len(), 1, "{parsed}");
+    assert_eq!(parsed["skipped"][0]["branch"], "blocked");
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "--dry-run", "blocked"],
+        None
+    ), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    [33m▲[39m [33mSkipping [1mblocked[22m (path already exists @ _REPO_.blocked)[39m
+    [2m↳[22m [2mTo back up blocking paths before relocating, use [4m--clobber[24m[22m
+
+    [2m○[22m Skipped 1 worktree
+    ");
+
+    assert!(dirty.join("untracked.txt").exists());
+    assert_eq!(
+        repo.git_output(&["rev-parse", "dirty"]),
+        repo.git_output(&["rev-parse", "HEAD"]),
+        "a dry run commits nothing"
+    );
+    assert_eq!(
+        fs::read_to_string(blocker.join("file.txt")).unwrap(),
+        "in the way"
+    );
+    assert!(parent.join("wrong-clean").exists());
+}
+
 /// Test that locked worktrees are skipped
 #[rstest]
 fn test_relocate_locked_worktree(repo: TestRepo) {

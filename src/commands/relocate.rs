@@ -286,6 +286,7 @@ fn has_submodules(worktree: &WorkingTree<'_>) -> anyhow::Result<bool> {
 /// the same approved value rather than each running its own approval gate.
 /// Confirmed auto-commits remain in the returned result if a later check or
 /// commit fails; validation does not claim those worktrees have moved.
+/// `dry_run` commits nothing, and passes what a real run would commit.
 pub fn validate_candidates(
     repo: &Repository,
     config: &UserConfig,
@@ -293,6 +294,7 @@ pub fn validate_candidates(
     auto_commit: bool,
     repo_path: &Path,
     project_append: Option<&str>,
+    dry_run: bool,
 ) -> CommandResult<ValidationResult> {
     let mut validated = Vec::new();
     let mut skipped: Vec<SkippedEntry> = Vec::new();
@@ -375,37 +377,43 @@ pub fn validate_candidates(
                         });
                         continue;
                     }
-                    eprintln!(
-                        "{}",
-                        progress_message(cformat!("Committing changes in <bold>{branch}</>..."))
-                    );
-                    // Stage all changes. `stage` refuses an unmerged index first —
-                    // `git add -A` over an unresolved conflict would otherwise
-                    // commit the `<<<<<<<` markers.
-                    worktree.stage(StageMode::All)?;
-                    // Commit using shared pipeline
-                    let project_id = repo.project_identifier().ok();
-                    let commit_config = config.commit_generation(project_id.as_ref());
-                    let committed = CommitGenerator::new(&commit_config, project_append)
-                        .commit_staged_changes(
-                            &worktree,
-                            false, // show_progress - already showing "Committing changes in..."
-                            false, // show_no_squash_note
-                            StageMode::All, // resolved staging mode applied above
+                    if !dry_run {
+                        eprintln!(
+                            "{}",
+                            progress_message(cformat!(
+                                "Committing changes in <bold>{branch}</>..."
+                            ))
                         );
-                    let (outcome, error) = match committed {
-                        Ok(outcome) => (Some(outcome), None),
-                        Err(failure) => (failure.result.map(|result| *result), Some(failure.error)),
-                    };
-                    if let Some(outcome) = outcome {
-                        commits.push(RelocationCommit {
-                            branch: branch.to_string(),
-                            path: candidate.wt.path.clone(),
-                            outcome,
-                        });
-                    }
-                    if let Some(error) = error {
-                        return Err(error);
+                        // Stage all changes. `stage` refuses an unmerged index first —
+                        // `git add -A` over an unresolved conflict would otherwise
+                        // commit the `<<<<<<<` markers.
+                        worktree.stage(StageMode::All)?;
+                        // Commit using shared pipeline
+                        let project_id = repo.project_identifier().ok();
+                        let commit_config = config.commit_generation(project_id.as_ref());
+                        let committed = CommitGenerator::new(&commit_config, project_append)
+                            .commit_staged_changes(
+                                &worktree,
+                                false, // show_progress - already showing "Committing changes in..."
+                                false, // show_no_squash_note
+                                StageMode::All, // resolved staging mode applied above
+                            );
+                        let (outcome, error) = match committed {
+                            Ok(outcome) => (Some(outcome), None),
+                            Err(failure) => {
+                                (failure.result.map(|result| *result), Some(failure.error))
+                            }
+                        };
+                        if let Some(outcome) = outcome {
+                            commits.push(RelocationCommit {
+                                branch: branch.to_string(),
+                                path: candidate.wt.path.clone(),
+                                outcome,
+                            });
+                        }
+                        if let Some(error) = error {
+                            return Err(error);
+                        }
                     }
                 } else {
                     // is_main without --commit
@@ -455,11 +463,13 @@ pub fn validate_candidates(
 
 impl<'a> RelocationExecutor<'a> {
     /// Decide which candidates move, skipping the rest; with `clobber`, back
-    /// up the plain paths in the way of those that move.
+    /// up the plain paths in the way of those that move. `dry_run` backs up
+    /// nothing.
     pub fn new(
         repo: &'a Repository,
         validated: Vec<ValidatedCandidate>,
         clobber: bool,
+        dry_run: bool,
     ) -> anyhow::Result<Self> {
         let current: Vec<PathBuf> = validated
             .iter()
@@ -573,7 +583,7 @@ impl<'a> RelocationExecutor<'a> {
         // What still stands at a moving candidate's target is a plain path,
         // which only `clobber` lets through. A backup name already taken is
         // never overwritten: the move falls back to the next free `-N` name.
-        for &i in moving.iter().filter(|_| clobber) {
+        for &i in moving.iter().filter(|_| clobber && !dry_run) {
             let path = &validated[i].expected_path;
             if path.exists() && !leaving.iter().any(|dir| targets[i].starts_with(dir)) {
                 let src = format_path_for_display(path);
@@ -593,6 +603,21 @@ impl<'a> RelocationExecutor<'a> {
             relocated_entries: Vec::new(),
             skipped_entries,
         })
+    }
+
+    /// The moves `execute` would attempt, in candidate order.
+    pub fn planned(&self) -> Vec<RelocatedEntry> {
+        self.left
+            .iter()
+            .map(|&i| {
+                let candidate = &self.pending[i];
+                RelocatedEntry {
+                    branch: candidate.branch().to_string(),
+                    from: candidate.wt.path.clone(),
+                    to: candidate.expected_path.clone(),
+                }
+            })
+            .collect()
     }
 
     /// Move every candidate `new` kept.
@@ -824,24 +849,24 @@ fn follow_shell(
 // ============================================================================
 
 /// Show dry-run preview of relocations.
-pub fn show_dry_run_preview(candidates: &[RelocationCandidate]) {
+pub fn show_dry_run_preview(planned: &[RelocatedEntry]) {
     // Dry-run preview is the command's answer (the relocations that would
     // happen), so it goes to stdout — see /writing-user-outputs.
     println!(
         "{}",
         info_message(format!(
             "{} worktree{} would be relocated:",
-            candidates.len(),
-            if candidates.len() == 1 { "" } else { "s" }
+            planned.len(),
+            if planned.len() == 1 { "" } else { "s" }
         ))
     );
 
-    let preview_lines: Vec<String> = candidates
+    let preview_lines: Vec<String> = planned
         .iter()
-        .map(|c| {
-            let branch = c.branch();
-            let src_display = format_path_for_display(&c.wt.path);
-            let dest_display = format_path_for_display(&c.expected_path);
+        .map(|entry| {
+            let branch = &entry.branch;
+            let src_display = format_path_for_display(&entry.from);
+            let dest_display = format_path_for_display(&entry.to);
             cformat!("<bold>{branch}</>: {src_display} → {dest_display}")
         })
         .collect();
@@ -888,10 +913,9 @@ pub fn show_no_relocations_needed(template_errors: usize) {
     }
 }
 
-/// Show message when all candidates were skipped during validation.
+/// Show message when validation, or a dry run, skipped every candidate.
 ///
-/// Only called when validation skipped every candidate, and at least one
-/// candidate exists by then, so `skipped >= 1` always.
+/// At least one candidate exists by then, so `skipped >= 1` always.
 pub fn show_all_skipped(skipped: usize) {
     eprintln!();
     eprintln!(
