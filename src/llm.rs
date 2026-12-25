@@ -4,14 +4,14 @@ use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
-use worktrunk::config::CommitGenerationConfig;
+use worktrunk::config::{CommitGenerationConfig, template_render_error};
 use worktrunk::git::{
     CommandError, CommitMessageDetail, ErrorExt, Repository, TempIndex, WorkingTree,
 };
 use worktrunk::shell_exec::{Cmd, ShellConfig};
 
-use minijinja::Environment;
 use minijinja::value::{Enumerator, Object, Value};
+use minijinja::{Environment, UndefinedBehavior};
 
 /// minijinja view of one squashed commit, exposed to squash templates as an
 /// element of `commit_details`.
@@ -584,10 +584,11 @@ fn build_prompt(
     context: &PromptContext<'_>,
 ) -> anyhow::Result<String> {
     // Get template source based on type
-    let (template, type_name) = match template_type {
+    let (template, type_name, key) = match template_type {
         TemplateType::Commit => (
             config.template.as_deref().unwrap_or(DEFAULT_TEMPLATE),
             "Template",
+            "commit.generation.template",
         ),
         TemplateType::Squash => (
             config
@@ -595,6 +596,7 @@ fn build_prompt(
                 .as_deref()
                 .unwrap_or(DEFAULT_SQUASH_TEMPLATE),
             "Squash template",
+            "commit.generation.squash-template",
         ),
     };
 
@@ -606,9 +608,23 @@ fn build_prompt(
         .into());
     }
 
-    // Render template with minijinja - all variables available to all templates
-    let env = Environment::new();
-    let tmpl = env.template_from_str(template)?;
+    // Render template with minijinja - all variables available to all templates.
+    // SemiStrict, as in hooks: a misspelled variable fails, rather than sending
+    // the LLM a prompt without the diff and committing what it answers.
+    let mut env = Environment::new();
+    env.set_undefined_behavior(UndefinedBehavior::SemiStrict);
+    let render = |template: &str, key: &str, context: Value| -> anyhow::Result<String> {
+        env.render_str(template, &context).map_err(|e| {
+            let vars: Vec<String> = context
+                .try_iter()
+                .into_iter()
+                .flatten()
+                .map(|var| var.to_string())
+                .collect();
+            let vars: Vec<&str> = vars.iter().map(String::as_str).collect();
+            template_render_error(&e, &env, template, key, &vars).into()
+        })
+    };
 
     // Reverse commits so they're in chronological order (oldest first).
     //
@@ -658,9 +674,8 @@ fn build_prompt(
     // own config); the project fragment is gated upstream and arrives here
     // as `context.project_append` (or `None` if declined). Empty string when
     // a source is absent — the templates gate the block on truthiness.
-    let render_fragment = |fragment: &str| -> anyhow::Result<String> {
-        let frag_tmpl = env.template_from_str(fragment)?;
-        Ok(frag_tmpl.render(minijinja::context! {
+    let render_fragment = |fragment: &str, key: &str| -> anyhow::Result<String> {
+        let context = minijinja::context! {
             git_diff => context.git_diff,
             git_diff_stat => context.git_diff_stat,
             branch => context.branch,
@@ -668,7 +683,11 @@ fn build_prompt(
             repo => context.repo_name,
             commit_details => &commit_details_chronological,
             target_branch => context.target_branch.unwrap_or(""),
-        })?)
+            // Named by the docs, and empty: a fragment can't include itself.
+            user_guidance => "",
+            project_guidance => "",
+        };
+        render(fragment, key, context)
     };
     let user_guidance = match config
         .template_append
@@ -676,15 +695,18 @@ fn build_prompt(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(fragment) => render_fragment(fragment)?,
+        Some(fragment) => render_fragment(fragment, "commit.generation.template-append")?,
         None => String::new(),
     };
     let project_guidance = match context.project_append {
-        Some(fragment) => render_fragment(fragment)?,
+        Some(fragment) => render_fragment(
+            fragment,
+            "commit.generation.template-append in project config",
+        )?,
         None => String::new(),
     };
 
-    let rendered = tmpl.render(minijinja::context! {
+    let context = minijinja::context! {
         git_diff => context.git_diff,
         git_diff_stat => context.git_diff_stat,
         branch => context.branch,
@@ -694,9 +716,8 @@ fn build_prompt(
         target_branch => context.target_branch.unwrap_or(""),
         user_guidance => user_guidance,
         project_guidance => project_guidance,
-    })?;
-
-    Ok(rendered)
+    };
+    render(template, key, context)
 }
 
 /// `wt` is the worktree being committed — the diff, branch, and history all
