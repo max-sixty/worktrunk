@@ -177,22 +177,13 @@ impl MergeContext {
             .trim()
             .to_string();
         if !repo.is_ancestor_by_sha(&target_tip, &head_sha)? {
-            let commits_formatted = repo
-                .run_command(&[
-                    "log",
-                    "--color=always",
-                    "--graph",
-                    "--oneline",
-                    &format!("{head_sha}..{target_tip}"),
-                ])?
-                .trim()
-                .to_string();
-
-            return Err(GitError::NotFastForward {
-                target_branch: target_branch.clone(),
-                commits_formatted,
-                in_merge_context: operations.is_some(),
-            }
+            return Err(not_fast_forward(
+                repo,
+                &target_branch,
+                &target_tip,
+                &head_sha,
+                operations.is_some(),
+            )?
             .into());
         }
 
@@ -369,6 +360,62 @@ fn format_up_to_date_context(operations: Option<MergeOperations>) -> String {
 // Target update
 // ---------------------------------------------------------------------------
 
+/// The error for a target whose tip isn't an ancestor of the commit to push.
+fn not_fast_forward(
+    repo: &Repository,
+    target_branch: &str,
+    target_tip: &str,
+    new_sha: &str,
+    in_merge_context: bool,
+) -> anyhow::Result<GitError> {
+    let commits_formatted = repo
+        .run_command(&[
+            "log",
+            "--color=always",
+            "--graph",
+            "--oneline",
+            &format!("{new_sha}..{target_tip}"),
+        ])?
+        .trim()
+        .to_string();
+
+    Ok(GitError::NotFastForward {
+        target_branch: target_branch.to_string(),
+        commits_formatted,
+        in_merge_context,
+    })
+}
+
+/// The error for a failed compare-and-swap of `target_branch`.
+///
+/// Another merge can land after [`MergeContext::prepare`] snapshotted the
+/// target. That target is no longer a fast-forward, so the error is the one
+/// `prepare` gives, with the new commits and the command that incorporates
+/// them, rather than git's ref-lock text. Any other failure keeps git's error.
+fn ref_update_error(
+    repo: &Repository,
+    target_branch: &str,
+    new_sha: &str,
+    in_merge_context: bool,
+    error: anyhow::Error,
+) -> GitError {
+    let concurrent_merge = || -> anyhow::Result<Option<GitError>> {
+        let tip = repo.run_command(&["rev-parse", &format!("refs/heads/{target_branch}")])?;
+        let tip = tip.trim();
+        if repo.is_ancestor_by_sha(tip, new_sha)? {
+            return Ok(None);
+        }
+        not_fast_forward(repo, target_branch, tip, new_sha, in_merge_context).map(Some)
+    };
+    match concurrent_merge() {
+        Ok(Some(not_fast_forward)) => not_fast_forward,
+        Ok(None) | Err(_) => GitError::PushFailed {
+            target_branch: target_branch.to_string(),
+            error: format!("Failed to update ref: {}", error.display_message()),
+        },
+    }
+}
+
 /// Advance `target_branch` to `new_sha` and sync its checked-out worktree.
 ///
 /// The worktrees share one object store, so nothing needs transferring: the
@@ -398,6 +445,7 @@ fn advance_target(
     old_sha: &str,
     new_sha: &str,
     reflog_message: &str,
+    in_merge_context: bool,
 ) -> CommandResult<()> {
     let target_ref = format!("refs/heads/{target_branch}");
     repo.run_command(&[
@@ -408,10 +456,7 @@ fn advance_target(
         new_sha,
         old_sha,
     ])
-    .map_err(|e| GitError::PushFailed {
-        target_branch: target_branch.to_string(),
-        error: format!("Failed to update ref: {}", e.display_message()),
-    })?;
+    .map_err(|e| ref_update_error(repo, target_branch, new_sha, in_merge_context, e))?;
 
     let Some(wt_path) = target_worktree_path else {
         return Ok(());
@@ -534,6 +579,7 @@ pub fn handle_push(
         &ctx.target_tip,
         &ctx.head_sha,
         kind.reflog_message(),
+        operations.is_some(),
     );
 
     if advancement.is_ok() {
@@ -630,6 +676,7 @@ pub fn handle_no_ff_merge(
         } else {
             "wt step push: no-ff"
         },
+        operations.is_some(),
     );
 
     if advancement.is_ok() {
@@ -686,7 +733,7 @@ mod tests {
         test.run_git(&["add", "staged.txt"]);
         std::fs::write(root.join("untracked.txt"), "untracked").unwrap();
 
-        advance_target(&repo, "main", Some(&root), &old, &new, "test").unwrap();
+        advance_target(&repo, "main", Some(&root), &old, &new, "test", true).unwrap();
         assert_eq!(test.git_output(&["rev-parse", "main"]), new);
         assert_eq!(
             std::fs::read_to_string(root.join("x.txt")).unwrap(),
@@ -713,7 +760,8 @@ mod tests {
         test.run_git(&["switch", "main"]);
         std::fs::write(root.join("x.txt"), "local-edit").unwrap();
 
-        let err = advance_target(&repo, "main", Some(&root), &new, &new2, "test").unwrap_err();
+        let err =
+            advance_target(&repo, "main", Some(&root), &new, &new2, "test", true).unwrap_err();
         assert!(err.result.is_none());
         assert!(
             err.error.to_string().contains("rolled back"),
@@ -727,7 +775,8 @@ mod tests {
         );
 
         // Stale old_sha: the compare-and-swap fails before anything moves.
-        let err = advance_target(&repo, "main", Some(&root), &old, &new2, "test").unwrap_err();
+        let err =
+            advance_target(&repo, "main", Some(&root), &old, &new2, "test", true).unwrap_err();
         assert!(err.result.is_none());
         assert!(
             err.error.to_string().contains("Can't push"),
@@ -735,6 +784,43 @@ mod tests {
             err.error
         );
         assert_eq!(test.git_output(&["rev-parse", "main"]), new);
+    }
+
+    /// Another merge that lands between the fast-forward check and the
+    /// compare-and-swap leaves the same state as one that landed before the
+    /// check, so it gets the same error: the new commits, and the command that
+    /// incorporates them.
+    #[test]
+    fn advance_target_reports_a_concurrent_merge_as_not_fast_forward() {
+        let test = TestRepo::with_initial_commit();
+        let repo = Repository::at(test.root_path()).unwrap();
+        let old = test.git_output(&["rev-parse", "main"]);
+        test.run_git(&["switch", "-c", "incoming"]);
+        test.run_git(&["commit", "--allow-empty", "-m", "ours"]);
+        let new = test.git_output(&["rev-parse", "HEAD"]);
+        test.run_git(&["switch", "main"]);
+        test.run_git(&["commit", "--allow-empty", "-m", "landed first"]);
+        let landed = test.git_output(&["rev-parse", "main"]);
+
+        for in_merge_context in [true, false] {
+            let err = advance_target(&repo, "main", None, &old, &new, "test", in_merge_context)
+                .unwrap_err();
+            assert!(err.result.is_none());
+            let Some(GitError::NotFastForward {
+                commits_formatted,
+                in_merge_context: reported_context,
+                ..
+            }) = err.error.downcast_ref::<GitError>()
+            else {
+                panic!("unexpected error: {:#}", err.error);
+            };
+            assert!(
+                commits_formatted.contains("landed first"),
+                "{commits_formatted}"
+            );
+            assert_eq!(*reported_context, in_merge_context);
+        }
+        assert_eq!(test.git_output(&["rev-parse", "main"]), landed);
     }
 
     #[test]
