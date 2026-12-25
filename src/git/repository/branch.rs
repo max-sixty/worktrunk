@@ -122,6 +122,28 @@ impl<'a> Branch<'a> {
             .collect())
     }
 
+    /// The remote whose copy a bare name means when no local branch has it.
+    ///
+    /// `None` when no remote has the branch. When several do, git's own
+    /// `checkout.defaultRemote` chooses, and without it the name is ambiguous.
+    pub fn source_remote(&self) -> anyhow::Result<Option<String>> {
+        let mut remotes = self.remotes()?;
+        if remotes.len() < 2 {
+            return Ok(remotes.pop());
+        }
+        if let Some(default) = self.repo.config_last("checkout.defaultRemote")?
+            && remotes.contains(&default)
+        {
+            return Ok(Some(default));
+        }
+        remotes.sort();
+        Err(GitError::BranchOnSeveralRemotes {
+            branch: self.name.clone(),
+            remotes,
+        }
+        .into())
+    }
+
     /// Get the upstream tracking branch for this branch.
     ///
     /// Reads from the repository's local-branch inventory (see

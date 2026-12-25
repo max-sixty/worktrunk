@@ -17,7 +17,7 @@ $ wt switch https://github.com/owner/repo/pull/123   # ...or paste the PR's URL
 
 ## Creating a branch
 
-The `--create` flag creates a new branch from `--base` — the default branch unless specified. Without `--create`, the branch must already exist. Switching to a remote branch (e.g., `wt switch feature` when only `origin/feature` exists) creates a local tracking branch.
+The `--create` flag creates a new branch from `--base` — the default branch unless specified. Without `--create`, the branch must already exist. Switching to a remote branch (e.g., `wt switch feature` when only `origin/feature` exists) creates a local tracking branch. If several remotes have the branch, name one (`wt switch origin/feature`) or set git's `checkout.defaultRemote`.
 
 To complete branches from a specific remote, type its prefix before pressing Tab (e.g., `wt switch origin/`).
 

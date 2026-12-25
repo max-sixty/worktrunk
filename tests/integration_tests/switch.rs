@@ -463,8 +463,8 @@ fn test_switch_remote_prefix_preserves_same_named_local_branch(
     );
 }
 
-/// When a branch exists on multiple remotes, DWIM should fail with an error
-/// since git can't determine which remote to track.
+/// When a branch exists on multiple remotes, the switch fails, since nothing
+/// says which remote to track.
 #[rstest]
 fn test_switch_dwim_ambiguous_remotes(#[from(repo_with_remote)] mut repo: TestRepo) {
     // Add a second remote
@@ -477,19 +477,8 @@ fn test_switch_dwim_ambiguous_remotes(#[from(repo_with_remote)] mut repo: TestRe
     repo.run_git(&["branch", "-D", "shared-feature"]);
 
     // Now shared-feature exists on origin and upstream but not locally
-    // DWIM can't pick — git worktree add should error
-    let mut settings = setup_snapshot_settings(&repo);
-    // Git 2.50 reports an invalid reference; Git 2.56 names the ambiguity.
-    settings.add_filter(
-        r"'shared-feature' matched multiple \(2\) remote tracking branches",
-        "invalid reference: shared-feature",
-    );
-    settings.bind(|| {
-        assert_cmd_snapshot!(
-            "switch_dwim_ambiguous_remotes",
-            make_snapshot_cmd(&repo, "switch", &["shared-feature"], None)
-        );
-    });
+    // Neither can be picked, so the error names both
+    snapshot_switch("switch_dwim_ambiguous_remotes", &repo, &["shared-feature"]);
 }
 
 /// `--base <branch>` should accept a branch that exists only as a remote-tracking ref
@@ -3844,6 +3833,92 @@ fn test_switch_pr_same_repo_branch_on_two_remotes(#[from(repo_with_remote)] repo
         repo.git_output(&["rev-parse", "--abbrev-ref", "feature-auth@{upstream}"]),
         "origin/feature-auth"
     );
+}
+
+/// A bare name that two remotes hold is refused, naming them, even where a tag
+/// would let git check something else out. `checkout.defaultRemote` settles it,
+/// as it does for `git switch`.
+#[rstest]
+fn test_switch_bare_branch_on_two_remotes(#[from(repo_with_remote)] repo: TestRepo) {
+    repo.run_git(&["push", "origin", "main:shared"]);
+    add_fork_with_own_version_of(&repo, "shared");
+    repo.run_git(&["tag", "shared"]);
+
+    snapshot_switch("switch_bare_branch_on_two_remotes", &repo, &["shared"]);
+
+    repo.run_git(&["tag", "-d", "shared"]);
+    snapshot_switch(
+        "switch_base_on_two_remotes",
+        &repo,
+        &["--create", "new", "--base", "shared"],
+    );
+
+    repo.run_git(&["config", "checkout.defaultRemote", "fork"]);
+    let output = repo
+        .wt_command()
+        .args(["switch", "shared"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        repo.git_output(&["rev-parse", "shared"]),
+        repo.git_output(&["rev-parse", "fork/shared"])
+    );
+}
+
+/// `--base` means the branch, though git reads a tag of the same name first.
+#[rstest]
+fn test_switch_base_prefers_branch_over_tag(repo: TestRepo) {
+    let commit = repo.git_output(&["commit-tree", "-p", "main", "-m", "branch", "main^{tree}"]);
+    repo.run_git(&["branch", "v1", &commit]);
+    repo.run_git(&["tag", "v1", "main"]);
+
+    let output = repo
+        .wt_command()
+        .args(["switch", "--create", "fix", "--base", "v1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(repo.git_output(&["rev-parse", "fix"]), commit);
+}
+
+/// The base of a PR is its branch on the remote, not a tag of that name.
+#[rstest]
+fn test_switch_base_pr_prefers_branch_over_tag(#[from(repo_with_remote)] repo: TestRepo) {
+    let head = repo.git_output(&["commit-tree", "-p", "main", "-m", "PR", "main^{tree}"]);
+    repo.run_git(&["push", "origin", &format!("{head}:refs/heads/v1")]);
+    repo.run_git(&["tag", "v1", "main"]);
+    let bare_url = repo.git_output(&["config", "remote.origin.url"]);
+    let github_url = "https://github.com/owner/test-repo.git";
+    repo.run_git(&["remote", "set-url", "origin", github_url]);
+    repo.run_git(&["config", &format!("url.{bare_url}.insteadOf"), github_url]);
+    let gh_response = r#"{
+        "title": "Release",
+        "author": {"login": "alice"},
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "v1",
+        "headRepository": {"name": "test-repo"},
+        "headRepositoryOwner": {"login": "owner"},
+        "isCrossRepository": false,
+        "url": "https://github.com/owner/test-repo/pull/101"
+    }"#;
+    let mock_bin = setup_mock_gh_for_pr(&repo, gh_response);
+
+    let mut cmd = repo.wt_command();
+    cmd.args(["switch", "--create", "fix", "--base", "pr:101"]);
+    configure_mock_cli_env(&mut cmd, &mock_bin);
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(repo.git_output(&["rev-parse", "fix"]), head);
 }
 
 /// `<remote>/<branch>` picks one of the remotes that hold the branch.

@@ -102,6 +102,22 @@ impl Repository {
         ])
     }
 
+    /// The ref a branch, tag or commit name means, spelled so git reads it the
+    /// same way.
+    ///
+    /// A local branch comes first, as in [`RefSnapshot`](super::RefSnapshot).
+    /// Git's own lookup prefers a tag, so a branch sharing a tag's name is
+    /// spelled in full. Any other name is returned as it is.
+    pub fn unambiguous_ref(&self, name: &str) -> anyhow::Result<String> {
+        let shares_a_tags_name =
+            self.ref_exists(&format!("refs/tags/{name}"))? && self.branch(name).exists_locally()?;
+        Ok(if shares_a_tags_name {
+            format!("refs/heads/{name}")
+        } else {
+            name.to_string()
+        })
+    }
+
     /// Access the local-branch inventory, scanning on first call.
     ///
     /// Returns every local branch (under `refs/heads/`) sorted by committer

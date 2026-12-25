@@ -475,7 +475,7 @@ fn build_branch_delete_tail(
             "rev-parse",
             "--verify",
             "--end-of-options",
-            &format!("{effective_target}^{{commit}}"),
+            &format!("{}^{{commit}}", repo.unambiguous_ref(&effective_target)?),
         ])?
         .trim()
         .to_string()
@@ -2488,6 +2488,27 @@ mod tests {
         assert!(
             repo.run_command(&["rev-parse", "--verify", "feature"])
                 .is_ok()
+        );
+    }
+
+    /// The target handed to the background deletion is the branch's commit, not
+    /// that of a tag sharing its name, which would leave the merged branch.
+    #[test]
+    fn branch_delete_tail_targets_the_branch_over_a_tag() {
+        let test = worktrunk::testing::TestRepo::with_initial_commit();
+        test.run_git(&["tag", "main"]);
+        test.commit("newer main");
+        test.run_git(&["branch", "merged", "HEAD"]);
+        let repo = Repository::at(test.root_path()).unwrap();
+
+        let tail = build_branch_delete_tail(&repo, "merged", Some("main"), false)
+            .unwrap()
+            .unwrap();
+
+        let main = test.git_output(&["rev-parse", "refs/heads/main"]);
+        assert!(
+            tail.contains(&format!("--target={main}").into()),
+            "{tail:?}"
         );
     }
 

@@ -693,7 +693,7 @@ impl Repository {
     pub fn require_target_branch(&self, target: Option<&str>) -> anyhow::Result<String> {
         let selector = self.resolve_target_selector(target)?;
         let branch = selector.token().to_string();
-        if !self.branch(&branch).exists()? {
+        if !self.branch(&branch).exists_locally()? {
             match self.target_worktree_at_path(&selector)? {
                 Some((_, Some(from_path))) => return Ok(from_path),
                 // A worktree is there, so the path resolved — it just has no
@@ -712,6 +712,9 @@ impl Repository {
             }
             if target.is_none() {
                 return Err(self.uncached_default_branch_error(branch));
+            }
+            if let Some(remote) = self.branch(&branch).source_remote()? {
+                return Err(GitError::RemoteOnlyBranch { branch, remote }.into());
             }
             // Nothing is registered at the path, which is what this error
             // asserts; the arms above consumed both worktree cases. A target
@@ -754,6 +757,9 @@ impl Repository {
             // than a worktree selector, and `ReferenceNotFound` names all of it.
             if target.is_none() {
                 return Err(self.uncached_default_branch_error(reference));
+            }
+            if let Some(remote) = self.branch(&reference).source_remote()? {
+                return Ok(format!("{remote}/{reference}"));
             }
             return Err(GitError::ReferenceNotFound {
                 reference,
@@ -1109,8 +1115,13 @@ impl Repository {
             return None;
         }
 
-        let spec = format!("{}:.config/wt.toml", self.default_branch()?);
-        match self.run_command_output(&["show", "--end-of-options", &spec]) {
+        let default_branch = self.default_branch()?;
+        let spec = format!("{default_branch}:.config/wt.toml");
+        let object = format!(
+            "{}:.config/wt.toml",
+            self.unambiguous_ref(&default_branch).ok()?
+        );
+        match self.run_command_output(&["show", "--end-of-options", &object]) {
             Ok(output) if output.status.success() => Some((
                 String::from_utf8_lossy(&output.stdout).into_owned(),
                 PathBuf::from(&spec),

@@ -599,7 +599,8 @@ fn parse_ref_shortcut(input: &str) -> Option<(RefType, u32, Option<String>)> {
 /// against a same-repo PR/MR, the `(remote, branch)` pair the new branch
 /// should be configured to track — see [`CreationMethod::Regular`].
 ///
-/// When the bare name doesn't exist locally but a single remote has it,
+/// When the bare name doesn't exist locally but a remote has it, by
+/// [`Branch::source_remote`](worktrunk::git::Branch::source_remote)'s rule,
 /// returns the remote-qualified form so the validation in
 /// [`creation_method`] doesn't reject `wt switch -c new --base
 /// remote-only-branch`. Git's rev-parse doesn't auto-expand `foo` to
@@ -627,9 +628,8 @@ fn resolve_base_ref(
     let resolved = selector.token().to_string();
 
     if !repo.ref_exists(&resolved)? {
-        let remotes = repo.branch(&resolved).remotes()?;
-        if remotes.len() == 1 {
-            return Ok((format!("{}/{}", remotes[0], resolved), None));
+        if let Some(remote) = repo.branch(&resolved).source_remote()? {
+            return Ok((format!("{remote}/{resolved}"), None));
         }
         // Neither a ref nor a branch on a remote: the base may be named by the
         // path of the worktree it is checked out in, as targets elsewhere are.
@@ -677,7 +677,7 @@ fn resolve_remote_ref_as_base(
         // remote-tracking ref, and the bare name would fail the base
         // validation in `creation_method`. Same rule, same spelling as
         // the remote-only base above.
-        let base = if repo.ref_exists(branch)? {
+        let base = if repo.branch(branch).exists_locally()? {
             branch.clone()
         } else {
             format!("{remote}/{branch}")
@@ -815,6 +815,13 @@ fn creation_method(
         }
     } else {
         None
+    };
+
+    let source_remote = match source_remote {
+        None if !create && !repo.branch(branch).exists_locally()? => {
+            repo.branch(branch).source_remote()?
+        }
+        named => named,
     };
 
     Ok(CreationMethod::Regular {
@@ -1320,27 +1327,25 @@ fn execute_switch(
                     // fetch refspecs (bare repos, single-branch clones). Explicitly
                     // create from the tracking ref in that case.
                     let tracking_ref;
+                    let base_ref = base_branch
+                        .as_deref()
+                        .map(|base| repo.unambiguous_ref(base))
+                        .transpose()?;
 
                     let trailing_ref: Option<&str> = if *create_branch {
                         args.push("-b");
                         args.push(&branch);
-                        base_branch.as_deref()
+                        base_ref.as_deref()
                     } else if !local_branch_existed {
-                        // Explicit -b when the argument named the remote, or
-                        // there's exactly one remote tracking ref.
+                        // Explicit -b from the remote chosen in planning.
                         // Git's DWIM relies on the fetch refspec including this branch,
-                        // which may not hold in single-branch clones or bare repos.
-                        let remotes = branch_handle.remotes().unwrap_or_default();
-                        let source = match (source_remote, remotes.as_slice()) {
-                            (Some(remote), _) | (None, [remote]) => Some(remote),
-                            _ => None,
-                        };
-                        if let Some(remote) = source {
-                            tracking_ref = format!("{remote}/{branch}");
+                        // which may not hold in single-branch clones or bare repos,
+                        // and reads a tag of this name before a remote's branch.
+                        if let Some(remote) = source_remote {
+                            tracking_ref = format!("refs/remotes/{remote}/{branch}");
                             args.extend(["-b", &branch]);
                             Some(tracking_ref.as_str())
                         } else {
-                            // Multiple or zero remotes: let git's DWIM handle (or error)
                             Some(branch.as_str())
                         }
                     } else {
