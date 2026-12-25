@@ -3989,6 +3989,41 @@ squash-template = "Squashing {{ commits | length }} commits from {{ branch }}"
 // --dry-run tests
 // =============================================================================
 
+/// A misspelled variable stops the commit, rather than leaving the LLM to
+/// describe a prompt without the diff.
+#[rstest]
+#[case::template("template = \"Describe: {{ gitdiff }}\"")]
+#[case::append("template-append = \"On {{ brnch }}\"")]
+fn test_step_commit_template_typo(repo: TestRepo, #[case] setting: &str) {
+    repo.write_test_config(&format!(
+        "[commit.generation]\ncommand = \"cat >/dev/null; echo done\"\n{setting}\n"
+    ));
+    let head = repo.git_output(&["rev-parse", "HEAD"]);
+    fs::write(repo.root_path().join("new.txt"), "content").unwrap();
+
+    let output = repo.wt_command().args(["step", "commit"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(repo.git_output(&["rev-parse", "HEAD"]), head);
+    let error = stderr.split_once('✗').unwrap().1;
+    let expected = if setting.starts_with("template =") {
+        " Failed to expand commit.generation.template: undefined variable gitdiff @ line 1
+  Describe: {{ gitdiff }}
+↳ Did you mean git_diff?
+↳ Available variables: branch, commit_details, git_diff, git_diff_stat, project_guidance, recent_commits, repo, target_branch, user_guidance
+"
+    } else {
+        " Failed to expand commit.generation.template-append: undefined variable brnch @ line 1
+  On {{ brnch }}
+↳ Did you mean branch?
+↳ Available variables: branch, commit_details, git_diff, git_diff_stat, recent_commits, repo, target_branch
+"
+    };
+    assert_eq!(error, expected);
+}
+
 #[rstest]
 fn test_step_commit_dry_run(repo: TestRepo) {
     // Stage a change so the prompt has a diff to describe
