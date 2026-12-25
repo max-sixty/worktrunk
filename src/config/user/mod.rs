@@ -137,6 +137,21 @@ struct EnvVar {
     raw_value: String,
 }
 
+impl EnvVar {
+    /// The value to try when the setting rejects [`Self::typed_value`]: a TOML
+    /// array such as `["branch", "ci"]` when the text is one, else the text.
+    ///
+    /// An array is only a fallback because hooks and aliases accept both forms,
+    /// and the shell test `[ "$CI" ]` is also a valid TOML array.
+    fn fallback_value(&self) -> toml::Value {
+        self.raw_value
+            .parse::<toml::Value>()
+            .ok()
+            .filter(toml::Value::is_array)
+            .unwrap_or_else(|| toml::Value::String(self.raw_value.clone()))
+    }
+}
+
 /// Environment overrides that form one independently validatable setting.
 ///
 /// Most settings are one leaf. Entries under an atomic section (currently a
@@ -217,7 +232,8 @@ fn parse_worktrunk_env_vars() -> Vec<EnvVar> {
 ///
 /// Round-trips through [`super::deprecation::migrate_content`]'s string form.
 /// The overlay's leaves are the scalars [`try_parse_value`] produces (bool,
-/// int, float, string) plus nested tables, so it always serializes, and
+/// int, float, string) and the arrays [`EnvVar::fallback_value`] adds, plus
+/// nested tables, so it always serializes, and
 /// `migrate_content` always returns valid TOML — mirroring the same
 /// post-migration reparse `expect` in [`load_config_file`].
 ///
@@ -269,7 +285,7 @@ fn env_overlay_from_values(vars: &[EnvVar], values: &[toml::Value]) -> toml::Tab
     migrate_env_overlay(overlay)
 }
 
-/// Choose typed or string values for one setting as a group. Probing the
+/// Choose typed or fallback values for one setting as a group. Probing the
 /// whole setting keeps required compound fields together: a custom column's
 /// width can be typed as an integer when its required template arrives in the
 /// same environment layer.
@@ -289,10 +305,7 @@ fn resolve_env_override_unit(file_table: &toml::Table, vars: &[EnvVar]) -> toml:
                 continue;
             }
 
-            let typed_value = std::mem::replace(
-                &mut values[index],
-                toml::Value::String(var.raw_value.clone()),
-            );
+            let typed_value = std::mem::replace(&mut values[index], var.fallback_value());
             let overlay = env_overlay_from_values(vars, &values);
             let mut candidate = file_table.clone();
             merge_layer(&mut candidate, overlay);

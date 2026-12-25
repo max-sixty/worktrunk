@@ -656,6 +656,13 @@ For nested config sections, use double underscores to separate levels:
 | `worktree-path` | `WORKTRUNK_WORKTREE_PATH` |
 | `commit.generation.command` | `WORKTRUNK_COMMIT__GENERATION__COMMAND` |
 | `commit.stage` | `WORKTRUNK_COMMIT__STAGE` |
+| `list.columns` | `WORKTRUNK_LIST__COLUMNS` |
+
+Settings that take only a list are written as a TOML array:
+
+```console
+$ WORKTRUNK_LIST__COLUMNS='["branch", "ci"]' wt list
+```
 
 ### Example: CI/testing override
 

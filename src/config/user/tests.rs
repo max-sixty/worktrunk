@@ -310,8 +310,7 @@ fn test_list_config_columns_from_toml_array() {
     let absent: ListConfig = toml::from_str("full = true").unwrap();
     assert!(absent.columns.is_empty());
 
-    // TODO(list-columns-env): the env overlay can only deliver a scalar, so the
-    // string form is rejected until env-var support lands (see ListConfig::columns).
+    // A comma-separated string is not a list.
     let from_string: Result<ListConfig, _> = toml::from_str(r#"columns = "branch,ci""#);
     assert!(from_string.is_err());
 }
@@ -2539,6 +2538,45 @@ fn test_try_parse_value() {
         try_parse_value("hello"),
         toml::Value::String("hello".into())
     );
+}
+
+#[test]
+fn test_env_array_override() {
+    let apply = |name: &str, path: &[&str], value: &str| {
+        let var = super::EnvVar {
+            name: name.into(),
+            segments: path.iter().map(|s| s.to_string()).collect(),
+            typed_value: super::try_parse_value(value),
+            raw_value: value.into(),
+        };
+        let mut table = "[list]\ncolumns = [\"path\"]\n".parse().unwrap();
+        let mut warnings = Vec::new();
+        UserConfig::apply_env_vars(&[var], &mut table, &mut warnings).unwrap();
+        (loaded(table), warnings.len())
+    };
+    let columns = |value| {
+        let (config, warnings) = apply("WORKTRUNK__LIST__COLUMNS", &["list", "columns"], value);
+        (config.list.columns, warnings)
+    };
+
+    // A list setting takes the config file's array, replacing the lower layer.
+    assert_eq!(
+        columns(r#"["branch", "ci"]"#),
+        (vec!["branch".into(), "ci".into()], 0)
+    );
+    // Anything else is rejected with a warning.
+    for value in ["branch,ci", r#"["branch""#, "[1]", "[\"a\"]\nb = 1"] {
+        assert_eq!(columns(value), (vec!["path".into()], 1), "{value}");
+    }
+
+    // A setting that accepts text keeps it, even where it reads as an array:
+    // this hook is a shell test.
+    let value = r#"[ "$CI" ]"#;
+    let (config, warnings) = apply("WORKTRUNK_PRE_MERGE", &["pre-merge"], value);
+    assert_eq!(warnings, 0);
+    let hook = config.hooks.pre_merge.unwrap();
+    let templates: Vec<_> = hook.commands().map(|c| c.template.as_str()).collect();
+    assert_eq!(templates, [value]);
 }
 
 // =========================================================================

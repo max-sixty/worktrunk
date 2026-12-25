@@ -185,12 +185,8 @@ pub struct ListConfig {
     /// built-in wins over a custom header that collides with its name. The
     /// gutter type indicator always shows. A custom column omitted from a
     /// non-empty selection is hidden; with no selection, custom columns append
-    /// to the default set. Set as a TOML array in config files.
-    // TODO(list-columns-env): `WORKTRUNK__LIST__COLUMNS` is not wired up yet. The
-    // env overlay can only deliver a scalar string, which a plain `Vec<String>`
-    // rejects. When we add it, parse the scalar as TOML
-    // (`WORKTRUNK__LIST__COLUMNS='["branch", "ci"]'`) so the env form matches the
-    // config-file array exactly, rather than splitting on commas.
+    /// to the default set. Set as a TOML array, in config files and in
+    /// `WORKTRUNK__LIST__COLUMNS` alike.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<String>,
 

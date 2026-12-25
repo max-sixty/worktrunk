@@ -172,7 +172,7 @@
           ]
         },
         "columns": {
-          "description": "Columns to render, in order. When non-empty this is exhaustive — only\nthese columns appear (a subset and/or reorder); empty means the default\nset. Built-ins are kebab identifiers (`branch`, `status`, `working-diff`,\n`ahead-behind`, `branch-diff`, `summary`, `upstream`, `ci`, `path`,\n`url`, `commit`, `age`, `message`); custom columns are named by their\n`[list.custom-columns]` header, so a selection mixes both in one list. A\nbuilt-in wins over a custom header that collides with its name. The\ngutter type indicator always shows. A custom column omitted from a\nnon-empty selection is hidden; with no selection, custom columns append\nto the default set. Set as a TOML array in config files.",
+          "description": "Columns to render, in order. When non-empty this is exhaustive — only\nthese columns appear (a subset and/or reorder); empty means the default\nset. Built-ins are kebab identifiers (`branch`, `status`, `working-diff`,\n`ahead-behind`, `branch-diff`, `summary`, `upstream`, `ci`, `path`,\n`url`, `commit`, `age`, `message`); custom columns are named by their\n`[list.custom-columns]` header, so a selection mixes both in one list. A\nbuilt-in wins over a custom header that collides with its name. The\ngutter type indicator always shows. A custom column omitted from a\nnon-empty selection is hidden; with no selection, custom columns append\nto the default set. Set as a TOML array, in config files and in\n`WORKTRUNK__LIST__COLUMNS` alike.",
           "items": {
             "type": "string"
           },
