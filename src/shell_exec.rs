@@ -148,6 +148,17 @@ pub fn spawn_shared_child(command: &mut Command) -> std::io::Result<SharedChild>
     with_process_owner(command, spawn_shared_child_here)?
 }
 
+/// Give the child a session of its own, without a controlling terminal.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn leave_terminal_session(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    unsafe {
+        command.pre_exec(|| nix::unistd::setsid().map(|_| ()).map_err(Into::into));
+    }
+}
+
 /// Raw creation on the process owner, also used inside foreground admission.
 pub(crate) fn spawn_shared_child_here(command: &mut Command) -> std::io::Result<SharedChild> {
     // SharedChild::new calls try_wait and can reap a short-lived child here.
@@ -1219,6 +1230,8 @@ pub struct Cmd {
     /// If true, cancellation stops this command from spawning but never
     /// signals it once running. Set via [`Cmd::finish_once_started`].
     finish_once_started: bool,
+    /// Run in a session of its own. Set via [`Cmd::outside_job_group`].
+    outside_job_group: bool,
 }
 
 struct ExternalCommandLog {
@@ -1525,6 +1538,7 @@ impl Cmd {
             external_label: None,
             directive_cd_file: None,
             finish_once_started: false,
+            outside_job_group: false,
         }
     }
 
@@ -1776,6 +1790,19 @@ impl Cmd {
         self
     }
 
+    /// Keep a terminal Ctrl-C from reaching the command run by [`Cmd::run`], by
+    /// giving it a session of its own. For a step inside a
+    /// `signal_forwarder::DeferredSignals` stretch, where wt itself holds the
+    /// key back. Outside one, an interrupted wt would leave the command running.
+    ///
+    /// A new session has no terminal, so a program that prompts on `/dev/tty`
+    /// fails. In a new process group alone, the read would stop it forever.
+    /// Unix only; elsewhere this has no effect.
+    pub fn outside_job_group(mut self) -> Self {
+        self.outside_job_group = true;
+        self
+    }
+
     /// [`track_if_cancellable`], unless [`Cmd::finish_once_started`] opted out.
     fn track_if_cancellable(&self, pid: u32) -> Option<BackgroundPid> {
         (!self.finish_once_started)
@@ -2000,6 +2027,10 @@ impl Cmd {
             cmd.stdin(stdin)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            #[cfg(unix)]
+            if self.outside_job_group {
+                leave_terminal_session(&mut cmd);
+            }
             if let Some(timeout) = self.timeout {
                 run_with_timeout_impl(&mut cmd, timeout, !self.finish_once_started)
             } else {

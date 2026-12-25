@@ -386,6 +386,20 @@ fn format_up_to_date_context(operations: Option<MergeOperations>) -> String {
 /// update is rolled back with a second compare-and-swap, so the branch and
 /// its worktree move together or not at all.
 ///
+/// Between the ref update and the end of the sync (or the rollback), the
+/// worktree's index and files are those of the old commit, so `git status`
+/// there reads as the merge staged in reverse, and the next commit would undo
+/// it. On Unix, signals are held back over that stretch
+/// (`signal_forwarder::DeferredSignals`): Ctrl-C finishes it and then ends the
+/// command as interrupted, with the target advanced.
+///
+/// The sync and the rollback run with Git's hooks off, as a hook could hang.
+/// Writing the files can still need a smudge filter, such as Git LFS's. A
+/// second Ctrl-C ends wt without waiting for it; a sync that has started goes on
+/// alone. The filter has no terminal, so one that prompts fails instead of
+/// hanging. Git then rejects the sync if the filter is `required`, and otherwise
+/// writes the file unfiltered, which is reported.
+///
 /// `reflog_message` labels the target branch's reflog entry — the recovery
 /// affordance for the one operation that moves a branch the user isn't
 /// standing on, where every other mover (`push`, `merge`, `reset`) names
@@ -400,44 +414,82 @@ fn advance_target(
     reflog_message: &str,
 ) -> CommandResult<()> {
     let target_ref = format!("refs/heads/{target_branch}");
-    repo.run_command(&[
-        "update-ref",
-        "-m",
-        reflog_message,
-        &target_ref,
-        new_sha,
-        old_sha,
-    ])
-    .map_err(|e| GitError::PushFailed {
+    let update_ref = || {
+        repo.run_command(&[
+            "update-ref",
+            "-m",
+            reflog_message,
+            &target_ref,
+            new_sha,
+            old_sha,
+        ])
+    };
+    let update_error = |e: anyhow::Error| GitError::PushFailed {
         target_branch: target_branch.to_string(),
         error: format!("Failed to update ref: {}", e.display_message()),
-    })?;
+    };
 
     let Some(wt_path) = target_worktree_path else {
+        update_ref().map_err(update_error)?;
         return Ok(());
     };
     let target_wt = repo.worktree_at(wt_path);
+
     // Refresh first: `read-tree -m -u` trusts index stat data, so an entry
-    // that is merely stat-dirty would otherwise refuse as "not uptodate".
+    // that is merely stat-dirty would otherwise refuse as "not uptodate". It
+    // runs ahead of the ref update to keep the stretch below short. A failure,
+    // as when the index is locked, is left for `read-tree` to report.
+    let _ = target_wt.run_command(&["update-index", "-q", "--refresh"]);
+
+    #[cfg(unix)]
+    let deferred = worktrunk::signal_forwarder::DeferredSignals::start()?;
+    let updated = update_ref();
+    let confirmed = updated.is_ok();
+    if let Err(error) = updated {
+        // Ctrl-C does reach this Git, because a `reference-transaction` hook
+        // runs in it and could hang. Git may have moved the ref before dying,
+        // and then the worktree has to follow. Without a signal, a target
+        // already at `new_sha` is another process's landing, and its to finish.
+        #[cfg(unix)]
+        if let Err(interrupted) = worktrunk::signal_forwarder::check_cancelled() {
+            let tip = target_wt.run_command_uninterrupted(&["rev-parse", &target_ref])?;
+            if String::from_utf8_lossy(&tip.stdout).trim() != new_sha {
+                return Err(interrupted.into());
+            }
+        } else {
+            return Err(update_error(error).into());
+        }
+        #[cfg(not(unix))]
+        return Err(update_error(error).into());
+    }
     // `submodule.recurse=false`: the sync moves the superproject only —
     // recursing into submodules re-introduces #1604's failure mode when the
     // user has `submodule.recurse=true` (read-tree is on git's always-recurse
     // list).
-    let sync_result = target_wt
-        .run_command(&["update-index", "-q", "--refresh"])
-        .and_then(|_| {
-            target_wt.run_command(&[
-                "-c",
-                "submodule.recurse=false",
-                "read-tree",
-                "-m",
-                "-u",
-                old_sha,
-                new_sha,
-            ])
-        });
+    let sync_result = target_wt.run_command_uninterrupted(&[
+        "-c",
+        "submodule.recurse=false",
+        "read-tree",
+        "-m",
+        "-u",
+        old_sha,
+        new_sha,
+    ]);
     let e = match sync_result {
-        Ok(_) => {
+        Ok(sync) => {
+            // Git goes on past a smudge filter that fails, and writes the file
+            // unfiltered, unless the filter is `required`. Its exit status says
+            // nothing, so pass on what it printed.
+            let complaint = String::from_utf8_lossy(&sync.stderr);
+            if !complaint.trim().is_empty() {
+                eprintln!(
+                    "{}",
+                    warning_message(cformat!(
+                        "Git printed this while updating the <bold>{target_branch}</> worktree:"
+                    ))
+                );
+                eprintln!("{}", format_with_gutter(complaint.trim(), None));
+            }
             // The compare-and-swap guarded the ref update, not the sync that
             // follows it: a commit racing into the target worktree inside
             // that window is built against the pre-sync index, so its tree
@@ -447,10 +499,10 @@ fn advance_target(
             // the ref. Re-read the ref so that interleaving surfaces instead
             // of being reported as a clean merge. The push range is in the
             // tip's ancestry either way, so this warns rather than fails.
-            let tip_after = repo
-                .run_command(&["rev-parse", &target_ref])
+            let tip_after = target_wt
+                .run_command_uninterrupted(&["rev-parse", &target_ref])
                 .map_err(|error| CommandFailure::with_result(error, ()))?;
-            if tip_after.trim() != new_sha {
+            if String::from_utf8_lossy(&tip_after.stdout).trim() != new_sha {
                 eprintln!(
                     "{}",
                     warning_message(cformat!(
@@ -459,6 +511,11 @@ fn advance_target(
                     ))
                 );
             }
+            #[cfg(unix)]
+            drop(deferred);
+            #[cfg(unix)]
+            worktrunk::signal_forwarder::check_cancelled()
+                .map_err(|interrupted| CommandFailure::with_result(interrupted, ()))?;
             return Ok(());
         }
         Err(e) => e,
@@ -472,7 +529,13 @@ fn advance_target(
     // of files already carrying the new content, and git's error says which
     // write failed. Either way, put the ref back so the branch and its
     // worktree stay consistent.
-    let context = match repo.run_command(&[
+    let not_synced = format!("{target_branch} has advanced but its worktree was not synced");
+    if !confirmed {
+        // The ref may be another process's landing of the same commit, which
+        // isn't this one's to undo.
+        return Err(e.context(not_synced).into());
+    }
+    let context = match target_wt.run_command_uninterrupted(&[
         "update-ref",
         "-m",
         "wt: rollback (worktree sync failed)",
@@ -487,11 +550,19 @@ fn advance_target(
         // report the state that remains rather than guessing at a fix.
         Err(rollback_err) => format!(
             "Syncing the {target_branch} worktree failed, and the ref change could not be \
-             rolled back ({rollback_err}); {target_branch} has advanced but its worktree \
-             was not synced"
+             rolled back ({rollback_err}); {not_synced}"
         ),
     };
     Err(e.context(context).into())
+}
+
+/// Whether the target advanced, including when a failure or an interrupt came
+/// after it did.
+fn landed(advancement: &CommandResult<()>) -> bool {
+    match advancement {
+        Ok(()) => true,
+        Err(failure) => failure.result.is_some(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -536,7 +607,7 @@ pub fn handle_push(
         kind.reflog_message(),
     );
 
-    if advancement.is_ok() {
+    if landed(&advancement) {
         ctx.show_success(kind.verb_past(), "", "");
     }
     let result = PushResult {
@@ -632,7 +703,7 @@ pub fn handle_no_ff_merge(
         },
     );
 
-    if advancement.is_ok() {
+    if landed(&advancement) {
         let sha_suffix = cformat!(" @ <dim>{merge_sha_short}</>");
         ctx.show_success("Merged to", &sha_suffix, ", --no-ff");
     }
@@ -735,6 +806,15 @@ mod tests {
             err.error
         );
         assert_eq!(test.git_output(&["rev-parse", "main"]), new);
+
+        // Another process landed the same commit and is still syncing, so it
+        // holds the index. This one lost, and must not undo that landing.
+        std::fs::write(root.join("x.txt"), "incoming-x").unwrap();
+        let index_lock = root.join(".git/index.lock");
+        std::fs::write(&index_lock, "").unwrap();
+        advance_target(&repo, "main", Some(&root), &old, &new, "test").unwrap_err();
+        assert_eq!(test.git_output(&["rev-parse", "main"]), new);
+        std::fs::remove_file(&index_lock).unwrap();
     }
 
     #[test]

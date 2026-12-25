@@ -5770,6 +5770,191 @@ fn test_merge_no_ff_sync_failure_rolls_back(mut repo: TestRepo) {
     let _ = fs::remove_file(&index_lock);
 }
 
+/// A feature branch whose merge runs a slow smudge filter in the target
+/// worktree. The filter writes `ready`, then waits for `release`.
+#[cfg(unix)]
+fn add_feature_with_slow_checkout(repo: &mut TestRepo, ready: &Path, release: &Path) -> PathBuf {
+    repo.run_git(&[
+        "config",
+        "filter.slow.smudge",
+        &format!(
+            "echo ready > '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; cat",
+            ready.display(),
+            release.display()
+        ),
+    ]);
+    let feature_wt = repo.add_worktree("feature");
+    fs::write(feature_wt.join(".gitattributes"), "slow.txt filter=slow\n").unwrap();
+    fs::write(feature_wt.join("slow.txt"), "merged content\n").unwrap();
+    repo.run_git_in(&feature_wt, &["add", "."]);
+    repo.run_git_in(&feature_wt, &["commit", "-m", "Add slow file"]);
+    feature_wt
+}
+
+#[cfg(unix)]
+fn spawn_merge_job(
+    repo: &TestRepo,
+    feature_wt: &Path,
+    args: &[&str],
+    release: &Path,
+) -> crate::common::SignalJob {
+    let mut command = repo.wt_command();
+    command
+        .args(["merge", "main", "--no-hooks"])
+        .args(args)
+        .current_dir(feature_wt)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    crate::common::SignalJob::spawn_command(repo, command, release.to_path_buf())
+}
+
+/// Ctrl-C while the target worktree is being brought up to its new commit waits
+/// for it. Stopping there would leave the merge staged in reverse, and the next
+/// commit in that worktree would undo it.
+#[cfg(unix)]
+#[rstest]
+#[case::ctrl_c_fast_forward(nix::libc::SIGINT, &[])]
+#[case::ctrl_c_no_ff(nix::libc::SIGINT, &["--no-ff"])]
+#[case::sigterm(nix::libc::SIGTERM, &[])]
+fn test_merge_interrupted_while_landing_finishes_the_worktree(
+    mut repo: TestRepo,
+    #[case] signal: i32,
+    #[case] args: &[&str],
+) {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = repo.root_path().parent().unwrap().to_path_buf();
+    let (ready, release) = (scratch.join("ready"), scratch.join("release"));
+    let feature_wt = add_feature_with_slow_checkout(&mut repo, &ready, &release);
+    let main_before = repo.git_output(&["rev-parse", "main"]);
+
+    let job = spawn_merge_job(&repo, &feature_wt, args, &release);
+    crate::common::wait_for_file_content(&ready);
+    let signal = nix::sys::signal::Signal::try_from(signal).unwrap();
+    nix::sys::signal::killpg(job.group(), signal).unwrap();
+    job.release();
+    let output = job.output();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.signal(), Some(signal as i32), "{stderr}");
+    assert_ne!(repo.git_output(&["rev-parse", "main"]), main_before);
+    assert_eq!(repo.git_output(&["status", "--porcelain"]), "", "{stderr}");
+    assert_eq!(
+        fs::read_to_string(repo.root_path().join("slow.txt")).unwrap(),
+        "merged content\n"
+    );
+    assert!(stderr.contains("Merged to"), "{stderr}");
+    assert!(
+        feature_wt.exists(),
+        "an interrupted merge starts nothing more: {stderr}"
+    );
+}
+
+/// A second signal, of either kind, ends wt even while the checkout hangs.
+#[cfg(unix)]
+#[rstest]
+#[case::ctrl_c(nix::sys::signal::Signal::SIGINT)]
+#[case::sigterm(nix::sys::signal::Signal::SIGTERM)]
+fn test_merge_second_signal_ends_a_hung_landing(
+    mut repo: TestRepo,
+    #[case] second: nix::sys::signal::Signal,
+) {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = repo.root_path().parent().unwrap().to_path_buf();
+    let (ready, release) = (scratch.join("ready"), scratch.join("release"));
+    let feature_wt = add_feature_with_slow_checkout(&mut repo, &ready, &release);
+
+    let mut job = spawn_merge_job(&repo, &feature_wt, &[], &release);
+    crate::common::wait_for_file_content(&ready);
+    nix::sys::signal::killpg(job.group(), nix::sys::signal::Signal::SIGINT).unwrap();
+    std::thread::sleep(crate::common::SLEEP_FOR_ABSENCE_CHECK);
+    assert!(job.running(), "the first Ctrl-C waits");
+    nix::sys::signal::killpg(job.group(), second).unwrap();
+    assert_eq!(job.wait().signal(), Some(second as i32));
+
+    // The checkout is outside the job, so it still finishes.
+    job.release();
+    crate::common::wait_for("the checkout to finish", || {
+        repo.git_output(&["status", "--porcelain"]).is_empty()
+    });
+}
+
+/// Git writes a file unfiltered when its smudge filter fails, and still
+/// succeeds. The filter can't prompt while a merge lands, so say when it fails.
+#[cfg(unix)]
+#[rstest]
+fn test_merge_reports_a_failed_smudge_filter(mut repo: TestRepo) {
+    let feature_wt = repo.add_worktree("feature");
+    repo.run_git(&[
+        "config",
+        "filter.locked.smudge",
+        "echo 'no passphrase' >&2; exit 1",
+    ]);
+    fs::write(feature_wt.join(".gitattributes"), "a.txt filter=locked\n").unwrap();
+    fs::write(feature_wt.join("a.txt"), "sealed\n").unwrap();
+    repo.run_git_in(&feature_wt, &["add", "."]);
+    repo.run_git_in(&feature_wt, &["commit", "-m", "Add sealed file"]);
+
+    let output = repo
+        .wt_command()
+        .args(["merge", "main", "--no-hooks"])
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Git printed this while updating the"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("no passphrase"), "{stderr}");
+}
+
+/// Ctrl-C reaches the Git that moves the target branch, since a
+/// `reference-transaction` hook in it could hang. If the branch has already
+/// moved, the worktree still follows; if not, nothing changes.
+#[cfg(unix)]
+#[rstest]
+#[case::before_the_branch_moves("prepared", false)]
+#[case::after_the_branch_moved("committed", true)]
+fn test_merge_interrupted_in_reference_transaction_hook(
+    merge_scenario: (TestRepo, PathBuf),
+    #[case] phase: &str,
+    #[case] moves: bool,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+    let (repo, feature_wt) = merge_scenario;
+    let ready = repo.root_path().parent().unwrap().join("ready");
+    let hook = repo.root_path().join(".git/hooks/reference-transaction");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = {phase} ] && grep -q refs/heads/main; then\n  echo ready > '{}'\n  exec sleep 30\nfi\n",
+            ready.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let main_before = repo.git_output(&["rev-parse", "main"]);
+
+    let release = repo.root_path().parent().unwrap().join("release");
+    let job = spawn_merge_job(&repo, &feature_wt, &[], &release);
+    crate::common::wait_for_file_content(&ready);
+    nix::sys::signal::killpg(job.group(), nix::sys::signal::Signal::SIGINT).unwrap();
+    let output = job.output();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.signal(), Some(nix::libc::SIGINT), "{stderr}");
+    assert_eq!(
+        repo.git_output(&["rev-parse", "main"]) != main_before,
+        moves,
+        "{stderr}"
+    );
+    assert_eq!(repo.git_output(&["status", "--porcelain"]), "", "{stderr}");
+    assert!(feature_wt.exists());
+}
+
 /// --no-ff merge when the target branch has no checked-out worktree.
 ///
 /// The merge should succeed without attempting read-tree (no worktree to sync).
@@ -6435,15 +6620,17 @@ fn json_retains_target_advance_after_post_sync_lookup_failure(
     let wrapper = crate::common::test_tempdir();
     let synced = wrapper.path().join("synced");
     let script = r#"#!/bin/sh
-if [ "$1 $2" = 'rev-parse refs/heads/main' ] && [ -f "$WORKTRUNK_TEST_SYNCED" ]; then
-  echo 'injected post-sync lookup failure' >&2
-  exit 71
-fi
-if [ "$3" = 'read-tree' ]; then
+case " $* " in *' rev-parse refs/heads/main '*)
+  if [ -f "$WORKTRUNK_TEST_SYNCED" ]; then
+    echo 'injected post-sync lookup failure' >&2
+    exit 71
+  fi
+esac
+case " $* " in *' read-tree '*)
   "$WORKTRUNK_TEST_REAL_GIT" "$@" || exit $?
   : > "$WORKTRUNK_TEST_SYNCED"
   exit 0
-fi
+esac
 exec "$WORKTRUNK_TEST_REAL_GIT" "$@"
 "#;
     let wrapper_git = wrapper.path().join("git");

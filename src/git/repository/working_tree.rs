@@ -383,6 +383,24 @@ impl<'a> WorkingTree<'a> {
             .with_context(|| format!("Failed to execute: git {}", args.join(" ")))
     }
 
+    /// [`Self::run_command`] for a step inside a
+    /// `signal_forwarder::DeferredSignals` stretch: a terminal Ctrl-C doesn't
+    /// reach git ([`Cmd::outside_job_group`]), and git runs none of the hooks in
+    /// its hooks directory.
+    pub fn run_command_uninterrupted(&self, args: &[&str]) -> anyhow::Result<std::process::Output> {
+        let mut full = vec!["-c", "core.hooksPath=/dev/null"];
+        full.extend(args);
+        let output = self
+            .git_command(&full)
+            .outside_job_group()
+            .run()
+            .with_context(|| format!("Failed to execute: git {}", args.join(" ")))?;
+        if !output.status.success() {
+            return Err(CommandError::from_failed_output("git", args, &output).into());
+        }
+        Ok(output)
+    }
+
     /// The `git` command [`Self::run_command_output`] runs, unexecuted.
     fn git_command(&self, args: &[&str]) -> Cmd {
         self.repo.with_object_store_env(

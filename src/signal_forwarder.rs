@@ -18,7 +18,7 @@
 //! signal was addressed to the child.
 //!
 //! While no foreground child runs anywhere in wt, both signals keep their
-//! native default and end wt at once. In a command that runs one step at a
+//! native default and end wt at once, except inside [`DeferredSignals`]. In a command that runs one step at a
 //! time, that covers captured children, such as the Git commands whose output
 //! wt reads, and the gaps between pipeline steps. A command that runs steps in
 //! parallel, as `wt step prune` does, can have a foreground hook on one thread
@@ -34,6 +34,16 @@
 //! ([`TerminalInterrupt::ChildInput`]: a pager, an `--execute` program, a
 //! custom subcommand, an alias's last serial step) owns the key as input, and
 //! its exit status stands.
+//!
+//! A few steps leave the repository contradicting itself until the next one
+//! finishes, as when a target branch has moved and its worktree still holds the
+//! old files. [`DeferredSignals`] covers such a stretch: a signal wt receives
+//! there cancels the command once the stretch ends, instead of ending wt inside
+//! it. Its captured children run outside the terminal's session
+//! ([`Cmd::outside_job_group`](crate::shell_exec::Cmd::outside_job_group)), so
+//! the key doesn't reach them either. Keep such a stretch short, and run no
+//! hook, model call or other program that can hang in it unless Ctrl-C reaches
+//! that child. A second signal still ends wt at once.
 //!
 //! The process owner receives signals and performs foreground admission and
 //! retirement on the same thread, so a handler cannot lag behind a spawn on a
@@ -216,6 +226,54 @@ fn ignored(signal: i32) -> std::io::Result<bool> {
     }
     // SAFETY: successful sigaction initialized the returned disposition.
     Ok(unsafe { action.assume_init() }.sa_sigaction == nix::libc::SIG_IGN)
+}
+
+/// Holds back SIGINT and SIGTERM over a stretch that must not stop partway; see
+/// the module docs for what may run in one.
+///
+/// The first signal is recorded, and [`check_cancelled`] reports it after the
+/// guard drops. A second one ends wt at once, so a stretch that hangs can still
+/// be stopped.
+pub struct DeferredSignals {
+    _lease: Lease,
+    _registration: Registration,
+}
+
+impl DeferredSignals {
+    pub fn start() -> std::io::Result<Self> {
+        let state = Lease::state()?;
+        let mut activity = state.lock().unwrap_or_else(|error| error.into_inner());
+        let cancellation = activity.operation.upgrade().unwrap_or_default();
+        let mut registration = Registration(Vec::new());
+        let received = Arc::new(AtomicBool::new(false));
+        for &signal in &activity.watched {
+            let cancelled = match signal {
+                SIGTERM => &cancellation.terminated,
+                _ => &cancellation.interrupted,
+            };
+            // Handlers run in registration order, so the first signal finds
+            // `received` unset here and sets it below.
+            registration
+                .0
+                .push(signal_hook::flag::register_conditional_default(
+                    signal,
+                    received.clone(),
+                )?);
+            registration
+                .0
+                .push(signal_hook::flag::register(signal, received.clone())?);
+            registration
+                .0
+                .push(signal_hook::flag::register(signal, cancelled.clone())?);
+        }
+        activity.count += 1;
+        activity.idle.store(false, Ordering::SeqCst);
+        drop(activity);
+        Ok(Self {
+            _lease: Lease(state),
+            _registration: registration,
+        })
+    }
 }
 
 struct Registration(Vec<SigId>);
