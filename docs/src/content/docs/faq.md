@@ -259,16 +259,11 @@ Use `--yes` to bypass prompts (useful for CI/automation).
 
 ### Command log
 
-All hook executions and LLM commands are recorded in `.git/wt/logs/commands.jsonl`, one JSON object per line; [`wt config state logs`](/config/#wt-config-state-logs) lists the fields.
-
-View the log with `wt config state logs get`, or query directly:
+All hook executions and LLM commands are recorded in `.git/wt/logs/commands.jsonl`, one JSON object per line; [`wt config state logs`](/config/#wt-config-state-logs) lists the fields and shows how to query it.
 
 ```console
-# Recent commands
-$ tail -5 .git/wt/logs/commands.jsonl | jq .
-
 # Failed commands
-$ jq 'select(.exit != 0 and .exit != null)' .git/wt/logs/commands.jsonl
+$ jq 'select(.exit != 0 and .exit != null)' "$(git rev-parse --git-common-dir)/wt/logs/commands.jsonl"
 ```
 
 Clear with `wt config state logs clear`.
@@ -326,4 +321,4 @@ This disables bash syntax highlighting in command output but keeps all core func
 
 ## How can I contribute?
 
-See [Contributing](https://github.com/max-sixty/worktrunk#contributing) in the README — feedback, share links, and how to run the test suite.
+See [Contributing](https://github.com/max-sixty/worktrunk#contributing) in the README for feedback and share links, and [tests/AGENTS.md](https://github.com/max-sixty/worktrunk/blob/main/tests/AGENTS.md) for how to run the test suite.
