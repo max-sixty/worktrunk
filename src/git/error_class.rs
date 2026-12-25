@@ -370,6 +370,7 @@ mod tests {
     #[test]
     fn typed_errors_carry_their_class() {
         let occupied = GitError::WorktreePathOccupied {
+            create: false,
             branch: "feature".into(),
             path: PathBuf::from("/repo.feature"),
             occupant: None,
@@ -494,6 +495,7 @@ mod tests {
         assert_eq!(status(command_error("git").into()), 5);
         assert_eq!(status(command_error("gh").into()), 5);
         let occupied = GitError::WorktreePathOccupied {
+            create: false,
             branch: "feature".into(),
             path: PathBuf::from("/repo.feature"),
             occupant: None,

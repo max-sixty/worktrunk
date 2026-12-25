@@ -227,6 +227,7 @@ fn worktree_errors_render() {
         (
             "worktree path occupied",
             GitError::WorktreePathOccupied {
+                create: false,
                 branch: "feature-z".into(),
                 path: PathBuf::from("/tmp/repo.feature-z"),
                 occupant: Some("other-branch".into()),

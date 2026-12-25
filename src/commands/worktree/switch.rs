@@ -853,6 +853,13 @@ fn validate_worktree_creation(
             branch: branch.to_string(),
             path: path.to_path_buf(),
             occupant,
+            create: matches!(
+                method,
+                CreationMethod::Regular {
+                    create_branch: true,
+                    ..
+                } | CreationMethod::ForkRef { .. }
+            ),
         }
         .into());
     }
@@ -1501,9 +1508,18 @@ fn execute_switch(
                         .map_err(|err| {
                             let referenced =
                                 hook_plan.referenced_vars(HookType::PreCreate, &worktree_path);
+                            let config = hook_plan
+                                .has_project_hooks(HookType::PreCreate, &worktree_path)
+                                .then(|| config_missing_from(repo, &hook_repo))
+                                .flatten();
                             add_hook_retry_hint(
                                 err,
-                                pre_start_retry_command(&worktree_path, &referenced, &extra_vars),
+                                pre_start_retry_command(
+                                    &worktree_path,
+                                    &referenced,
+                                    &extra_vars,
+                                    config.as_deref(),
+                                ),
                             )
                         })?;
                 }
@@ -2443,10 +2459,14 @@ fn validate_switch_templates(
 /// `--KEY=VALUE` to reproduce the same render. Only keys the templates
 /// reference are passed: `wt hook` forwards an unreferenced one into
 /// `{{ args }}` instead.
+///
+/// `wt hook` also reads the project config of the worktree it runs in.
+/// `project_config` names the one the switch read when that differs.
 fn pre_start_retry_command(
     worktree_path: &Path,
     referenced: &BTreeSet<String>,
     extra_vars: &[(&str, &str)],
+    project_config: Option<&Path>,
 ) -> String {
     let flags: Vec<String> = ["base", "base_worktree_path", "pr_number", "pr_url"]
         .into_iter()
@@ -2458,7 +2478,24 @@ fn pre_start_retry_command(
         })
         .collect();
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    suggest_command_in_dir(worktree_path, "hook pre-start", &[], &flags)
+    let command = suggest_command_in_dir(worktree_path, "hook pre-start", &[], &flags);
+    match project_config {
+        Some(path) => {
+            let path = shell_escape::unix::escape(path.to_string_lossy());
+            format!("WORKTRUNK_PROJECT_CONFIG_PATH={path} {command}")
+        }
+        None => command,
+    }
+}
+
+/// The project config `source` reads, when `worktree` reads a different one,
+/// as it does until the config is committed.
+fn config_missing_from(source: &Repository, worktree: &Repository) -> Option<PathBuf> {
+    let path = source.project_config_path().ok()??;
+    let content = std::fs::read(&path).ok()?;
+    let theirs = worktree.project_config_path().ok().flatten();
+    let same = theirs.is_some_and(|theirs| std::fs::read(theirs).is_ok_and(|it| it == content));
+    (!same).then_some(path)
 }
 
 #[cfg(test)]
@@ -2482,11 +2519,11 @@ mod tests {
             .map(String::from)
             .into();
         assert_eq!(
-            pre_start_retry_command(path, &referenced, &extra_vars),
+            pre_start_retry_command(path, &referenced, &extra_vars, None),
             "wt -C /tmp/repo.feature hook pre-start '--base-worktree-path=/tmp/my repo' --pr-number=42"
         );
         assert_eq!(
-            pre_start_retry_command(path, &BTreeSet::new(), &extra_vars),
+            pre_start_retry_command(path, &BTreeSet::new(), &extra_vars, None),
             "wt -C /tmp/repo.feature hook pre-start"
         );
     }
