@@ -132,7 +132,7 @@ Three sections are printed: the rendered prompt, the shell command that would in
 
 `pre-commit` hooks run before the squash commit and abort it on failure; `post-commit` hooks run after it, in the background with their output logged. `--no-hooks` skips both. See [`wt hook`](/hook/).
 
-The squash commit is made on a detached HEAD, as `git rebase` does, so git's own commit hooks run and see no current branch.
+Git's own commit hooks run too, on the branch. As in any commit, they see the staged changes, of which there may be none, and not those the branch has already committed. `post-commit` runs on an intermediate commit that the squash commit then replaces.
 
 ## Recovering staged changes
 

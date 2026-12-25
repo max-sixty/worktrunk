@@ -4,7 +4,7 @@ use anyhow::Context;
 use color_print::cformat;
 use worktrunk::HookType;
 use worktrunk::config::UserConfig;
-use worktrunk::git::WorkingTree;
+use worktrunk::git::Repository;
 use worktrunk::styling::{
     eprintln, format_with_gutter, info_message, println, progress_message, success_message,
 };
@@ -307,34 +307,42 @@ pub fn handle_squash_in(
     let formatted_message = generator.format_message_for_display(&commit_message);
     eprintln!("{}", format_with_gutter(&formatted_message, None));
 
-    // Squash the way `git rebase` rewrites history: detach HEAD onto the merge
-    // base, commit there, and move the branch to the result. The branch keeps
-    // its commits until the commit exists, so a commit that fails — a
-    // `pre-commit` hook rejecting it, a broken signing setup — leaves the
-    // branch and its history where they were. Committing through `git commit`
-    // rather than plumbing is what keeps git's own hooks, `commit.cleanup`,
-    // signing, and identity resolution behaving as they do for any other
-    // commit; those hooks see a detached HEAD, as they do under `git rebase`.
+    // HEAD stays on the branch throughout, so an interrupt at any point, or an
+    // agent committing here meanwhile, finds the worktree on its branch:
+    //
+    // 1. `git commit` puts an ordinary commit on the branch, holding whatever
+    //    is staged (`--allow-empty`, as that may be nothing). Its tree is the
+    //    squash's tree. Committing through `git commit` rather than plumbing is
+    //    what keeps git's own hooks, `commit.cleanup` and identity resolution
+    //    behaving as they do for any other commit. The hooks can run for as
+    //    long as they like: nothing has moved yet.
+    // 2. `commit-tree` builds the squash commit from that commit's tree and
+    //    message, on the merge base.
+    // 3. One compare-and-swap moves the branch to it. The index and the files
+    //    already match its tree, so nothing else has to follow.
+    //
+    // Interrupted between 1 and 3, as at a signing prompt, the branch has one
+    // more commit than it started with, which the next squash folds in.
     let tree = wt.run_command(&["write-tree"])?.trim().to_string();
     let base_tree = repo
         .run_command(&["rev-parse", &format!("{merge_base}^{{tree}}")])?
         .trim()
         .to_string();
 
-    // One compare-and-swap moves the branch, refusing if it moved since
-    // `head_sha` was read; ORIG_HEAD then keeps the pre-squash tip, as `git
-    // reset` and `git rebase` leave it. That write is best-effort, exactly as
-    // `git reset` makes it: the branch has already moved by then, so failing
-    // over ORIG_HEAD would report a squash that landed as an error.
+    // The compare-and-swap refuses if the branch moved since `old_sha` was
+    // read; ORIG_HEAD then keeps the pre-squash tip, as `git reset` and `git
+    // rebase` leave it. That write is best-effort, exactly as `git reset`
+    // makes it: the branch has already moved by then, so failing over
+    // ORIG_HEAD would report a squash that landed as an error.
     let branch_ref = format!("refs/heads/{current_branch}");
-    let move_branch = |new_sha: &str, reflog_message: &str| -> anyhow::Result<()> {
+    let move_branch = |new_sha: &str, old_sha: &str, reflog_message: &str| -> anyhow::Result<()> {
         wt.run_command(&[
             "update-ref",
             "-m",
             reflog_message,
             &branch_ref,
             new_sha,
-            &head_sha,
+            old_sha,
         ])
         .with_context(|| cformat!("Failed to update <bold>{current_branch}</>"))?;
         let _ = wt.run_command(&["update-ref", "ORIG_HEAD", &head_sha]);
@@ -345,7 +353,7 @@ pub fn handle_squash_in(
         // The commits cancel out, so the squash produces no commit and the
         // branch moves to the merge base, where `wt merge` finds nothing left
         // to integrate.
-        move_branch(&merge_base, "wt squash: no net changes")?;
+        move_branch(&merge_base, &head_sha, "wt squash: no net changes")?;
         eprintln!(
             "{}",
             info_message(format!(
@@ -355,46 +363,138 @@ pub fn handle_squash_in(
         return Ok(SquashResult::NoNetChanges);
     }
 
-    // `--no-deref` moves HEAD itself, leaving the branch, the index and the
-    // working tree untouched; the compare-and-swap refuses if the branch moved
-    // while the message was being generated.
-    //
     // TOCTOU note: `write-tree` above snapshots the index, and the commit below
     // re-reads it, so an external process staging into this worktree in between
     // lands in the squash commit. Precise timing, and the consequence is minor
     // — unexpected content in a commit whose diff the user is about to see, and
     // whose message still describes the commits being folded in.
-    wt.run_command(&[
-        "update-ref",
-        "--no-deref",
-        "-m",
-        "wt squash: detach to build the squash commit",
-        "HEAD",
-        &merge_base,
-        &head_sha,
-    ])
-    .context("Failed to detach HEAD onto the merge base")?;
-
-    let commit_sha = match wt
-        .run_command(&["commit", "-m", &commit_message])
-        .context("Failed to create squash commit")
-        .and_then(|_| wt.run_command(&["rev-parse", "HEAD"]))
-    {
-        Ok(sha) => sha.trim().to_string(),
-        Err(err) => return Err(reattach_after_failure(&wt, &branch_ref, err).into()),
+    //
+    // The message can have taken a while to generate. If the branch moved or
+    // was switched away from meanwhile, stop before committing anything. Once
+    // `git commit` has started, it refuses by itself when its branch moves.
+    let checked_out = || -> anyhow::Result<String> {
+        Ok(wt
+            .run_command(&["rev-parse", "--symbolic-full-name", "HEAD"])?
+            .trim()
+            .to_string())
     };
-
-    let subject = commit_message.lines().next().unwrap_or_default();
-    if let Err(err) = move_branch(&commit_sha, &format!("wt squash: {subject}")) {
-        return Err(reattach_after_failure(&wt, &branch_ref, err).into());
+    let moved_to = |sha: &str| -> anyhow::Result<String> {
+        let short_sha = repo.short_sha(sha)?;
+        Ok(cformat!(
+            "Failed to update <bold>{current_branch}</>: it moved to <dim>{short_sha}</> during the squash"
+        ))
+    };
+    let switched_away = || {
+        cformat!(
+            "Failed to update <bold>{current_branch}</>: the worktree switched away from it during the squash"
+        )
+    };
+    repo.ensure_no_operation_in_progress("squash")?;
+    if checked_out()? != branch_ref {
+        return Err(anyhow::anyhow!(switched_away()).into());
     }
+    let current_tip = wt.run_command(&["rev-parse", "HEAD"])?;
+    if current_tip.trim() != head_sha {
+        return Err(anyhow::anyhow!(moved_to(current_tip.trim())?).into());
+    }
+
+    // Unsigned, because the squash commit replaces it: signing both could ask
+    // for a passphrase twice.
+    let committed = wt
+        .run_command(&[
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            &commit_message,
+        ])
+        .context("Failed to create squash commit");
+    // The raw object, because `git log` converts a message's encoding.
+    let tip_sha = wt.run_command(&["rev-parse", "HEAD"])?;
+    let tip_sha = tip_sha.trim();
+    let tip = wt.run_command(&["cat-file", "commit", tip_sha])?;
+    let (tip_header, tip_message) = tip.split_once("\n\n").unwrap_or((&tip, ""));
+    let tip_message = tip_message.trim_end();
+    let header_field = |name: &str| {
+        tip_header
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+            .unwrap_or_default()
+    };
+    let (tip_tree, tip_parent) = (header_field("tree"), header_field("parent"));
+    let committed_ref = checked_out()?;
+
+    // Someone else's commit landed on the branch while the squash was being
+    // built. It stays there, and so does everything the squash meant to fold.
+    let expected = if committed.is_ok() {
+        tip_parent
+    } else {
+        tip_sha
+    };
+    if expected != head_sha {
+        let moved = if committed_ref == branch_ref {
+            moved_to(expected)?
+        } else {
+            switched_away()
+        };
+        return Err(match committed {
+            Ok(_) => anyhow::anyhow!(moved),
+            Err(error) => error.context(moved),
+        }
+        .into());
+    }
+    committed?;
+
+    let squashed = (|| {
+        if committed_ref != branch_ref {
+            anyhow::bail!(switched_away());
+        }
+        if tip_tree == base_tree {
+            anyhow::bail!("Git's commit hooks left nothing to squash");
+        }
+        let mut args = vec![
+            "commit-tree",
+            tip_tree,
+            "-p",
+            &merge_base,
+            "-m",
+            tip_message,
+        ];
+        // `commit-tree` ignores `commit.gpgSign`.
+        if Repository::at(&env.worktree_path)?.signs_commits()? {
+            args.push("--gpg-sign");
+        }
+        let sha = wt
+            .run_command(&args)
+            .context("Failed to create squash commit")?
+            .trim()
+            .to_string();
+        let subject = tip_message.lines().next().unwrap_or_default();
+        move_branch(&sha, tip_sha, &format!("wt squash: {subject}"))?;
+        Ok(sha)
+    })();
+    let commit_sha = match squashed {
+        Ok(sha) => sha,
+        Err(error) => {
+            // Put the branch back, which leaves the changes staged again. This
+            // refuses if someone has committed on top, and then all of it stays.
+            let _ = wt.run_command(&[
+                "update-ref",
+                "-m",
+                "wt squash: undo (squash failed)",
+                &committed_ref,
+                &head_sha,
+                tip_sha,
+            ]);
+            return Err(error.into());
+        }
+    };
     let result = SquashResult::Squashed {
         sha: commit_sha.clone(),
         message: commit_message,
         stage_mode,
     };
     let completion = (|| -> anyhow::Result<()> {
-        reattach_head(&wt, &branch_ref)?;
         let commit_hash = repo.short_sha(&commit_sha)?;
         eprintln!(
             "{}",
@@ -409,33 +509,6 @@ pub fn handle_squash_in(
     match completion {
         Ok(()) => Ok(result),
         Err(error) => Err(crate::output::CommandFailure::with_result(error, result)),
-    }
-}
-
-/// Put HEAD back on the branch it was detached from for the squash commit.
-fn reattach_head(wt: &WorkingTree<'_>, branch_ref: &str) -> anyhow::Result<()> {
-    wt.run_command(&["symbolic-ref", "HEAD", branch_ref])
-        .with_context(|| {
-            cformat!(
-                "HEAD is left detached; to put it back, run <bold>git symbolic-ref HEAD {branch_ref}</>"
-            )
-        })?;
-    Ok(())
-}
-
-/// Reattach HEAD after a failure that struck while it was detached, and return
-/// the failure that got us here.
-///
-/// The branch never moved, so a successful reattach restores the worktree
-/// exactly as it was and leaves nothing to report beyond `err`.
-fn reattach_after_failure(
-    wt: &WorkingTree<'_>,
-    branch_ref: &str,
-    err: anyhow::Error,
-) -> anyhow::Error {
-    match reattach_head(wt, branch_ref) {
-        Ok(()) => err,
-        Err(reattach_err) => err.context(format!("{reattach_err:#}")),
     }
 }
 

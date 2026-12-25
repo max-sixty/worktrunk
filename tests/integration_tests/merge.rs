@@ -5014,10 +5014,9 @@ fn test_step_squash_no_net_changes_json(mut repo: TestRepo) {
     );
 }
 
-/// The squash commit is made on a detached HEAD, so the branch keeps its
-/// commits until that commit exists: git's own `pre-commit` hook still gates
-/// the squash, and rejecting it leaves the branch, HEAD and the history
-/// exactly as they were. Without the hook the same squash lands on the branch.
+/// Git's own `pre-commit` hook gates the squash, and rejecting it leaves the
+/// branch, HEAD and the history exactly as they were. Without the hook the same
+/// squash lands on the branch.
 #[rstest]
 fn test_step_squash_failed_commit_leaves_branch_intact(repo_with_multi_commit_feature: TestRepo) {
     let repo = &repo_with_multi_commit_feature;
@@ -5060,7 +5059,7 @@ fn test_step_squash_failed_commit_leaves_branch_intact(repo_with_multi_commit_fe
     assert_eq!(
         repo.git_output(&["-C", feature_dir, "symbolic-ref", "HEAD"]),
         "refs/heads/feature",
-        "HEAD must be back on the branch"
+        "HEAD must stay on the branch"
     );
 
     fs::remove_file(&hook).unwrap();
@@ -5091,7 +5090,7 @@ fn test_step_squash_failed_commit_leaves_branch_intact(repo_with_multi_commit_fe
 
 /// A writer that moves the branch while the squash commit is being built loses
 /// nothing: the compare-and-swap that moves the branch refuses rather than
-/// clobbering the other write, and HEAD goes back on the branch.
+/// clobbering the other write, and HEAD stays on the branch.
 #[rstest]
 fn test_step_squash_refuses_when_the_branch_moves_mid_squash(
     repo_with_multi_commit_feature: TestRepo,
@@ -5138,58 +5137,279 @@ fn test_step_squash_refuses_when_the_branch_moves_mid_squash(
     assert_eq!(
         repo.git_output(&["-C", feature_dir, "symbolic-ref", "HEAD"]),
         "refs/heads/feature",
-        "HEAD must be back on the branch"
+        "HEAD must stay on the branch"
     );
 }
 
-/// When HEAD can't be put back on the branch after a failed squash commit, the
-/// error says how to do it by hand — the worktree is left detached otherwise.
-#[cfg(unix)]
-#[rstest]
-fn test_step_squash_reports_how_to_reattach_head(repo_with_multi_commit_feature: TestRepo) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let repo = &repo_with_multi_commit_feature;
-    let feature_wt = &repo.worktrees["feature"];
-    let feature_dir = feature_wt.to_str().unwrap();
-
-    // The hook leaves a stale HEAD.lock in the worktree's git directory before
-    // rejecting the commit, so the reattach that follows can't write HEAD
-    // either, whatever the user's privileges.
-    let hook = repo.root_path().join(".git/hooks/pre-commit");
+/// Install a hook that git itself runs, in every worktree of `repo`.
+fn write_git_hook(repo: &TestRepo, name: &str, script: &str) {
+    let hook = repo.root_path().join(".git/hooks").join(name);
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(
-        &hook,
-        "#!/bin/sh\ntouch \"$(git rev-parse --absolute-git-dir)/HEAD.lock\"\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
 
-    let output = repo
-        .wt_command()
+fn step_squash_command(repo: &TestRepo) -> std::process::Command {
+    let mut command = repo.wt_command();
+    command
         .args(["step", "squash", "--no-hooks"])
-        .current_dir(feature_wt)
+        .current_dir(&repo.worktrees["feature"])
         .env(
             "WORKTRUNK_COMMIT__GENERATION__COMMAND",
             "cat >/dev/null && echo 'squash: combined'",
+        );
+    command
+}
+
+/// Git's own hooks can run for a long time inside the squash. Ctrl-C there
+/// leaves the worktree on its branch, with the commits it had.
+#[cfg(unix)]
+#[rstest]
+fn test_step_squash_interrupted_in_git_hook_keeps_the_branch(
+    repo_with_multi_commit_feature: TestRepo,
+) {
+    let repo = &repo_with_multi_commit_feature;
+    let feature_dir = repo.worktrees["feature"].to_str().unwrap();
+    let ready = repo.root_path().join("hook-ready");
+    write_git_hook(
+        repo,
+        "pre-commit",
+        &format!("echo ready > '{}'\nexec sleep 30", ready.display()),
+    );
+    fs::write(repo.worktrees["feature"].join("new.txt"), "uncommitted").unwrap();
+    let original_tip = repo.git_output(&["rev-parse", "feature"]);
+
+    let mut command = step_squash_command(repo);
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut job =
+        crate::common::SignalJob::spawn_command(repo, command, repo.root_path().join("release"));
+    crate::common::wait_for_file_content(&ready);
+    nix::sys::signal::killpg(job.group(), nix::sys::signal::Signal::SIGINT).unwrap();
+    let status = job.wait();
+
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(status.signal(), Some(nix::libc::SIGINT), "{status:?}");
+    let head = repo
+        .git_command()
+        .args(["-C", feature_dir, "symbolic-ref", "HEAD"])
+        .run()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&head.stdout).trim(),
+        "refs/heads/feature",
+        "HEAD must stay on the branch"
+    );
+    assert_eq!(repo.git_output(&["rev-parse", "feature"]), original_tip);
+    assert_eq!(
+        repo.git_output(&["-C", feature_dir, "status", "--porcelain"]),
+        "A  new.txt"
+    );
+}
+
+/// A commit made in the worktree while the squash is being built stays on the
+/// branch, and the error names it.
+#[rstest]
+fn test_step_squash_keeps_a_commit_made_during_the_squash(
+    repo_with_multi_commit_feature: TestRepo,
+) {
+    let repo = &repo_with_multi_commit_feature;
+    let original_tip = repo.git_output(&["rev-parse", "feature"]);
+    // The nested commit skips this hook, and stands in for another process.
+    write_git_hook(
+        repo,
+        "pre-commit",
+        "echo agent > agent.txt && git add agent.txt && git commit --no-verify -q -m 'agent commit'",
+    );
+
+    let output = step_squash_command(repo).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "{stderr}");
+    assert_eq!(
+        repo.git_output(&["log", "--format=%s", "-1", "feature"]),
+        "agent commit",
+        "{stderr}"
+    );
+    assert_eq!(repo.git_output(&["rev-parse", "feature^"]), original_tip);
+    let short_sha = repo.git_output(&["rev-parse", "--short", "feature"]);
+    assert!(
+        stderr
+            .ansi_strip()
+            .contains(&format!("it moved to {short_sha} during the squash")),
+        "{stderr}"
+    );
+}
+
+/// The branch can also move, or the worktree switch away, while the message is
+/// generated. The squash then stops before committing anything.
+#[rstest]
+#[case::commit("git commit --allow-empty -q -m 'agent commit'", "it moved to")]
+#[case::switch("git switch -q -c other", "switched away")]
+fn test_step_squash_stops_when_the_branch_changes_before_the_commit(
+    repo_with_multi_commit_feature: TestRepo,
+    #[case] change: &str,
+    #[case] reason: &str,
+) {
+    let repo = &repo_with_multi_commit_feature;
+    let feature_dir = repo.worktrees["feature"].to_str().unwrap();
+    let output = step_squash_command(repo)
+        .env(
+            "WORKTRUNK_COMMIT__GENERATION__COMMAND",
+            format!("cat >/dev/null && {change} && echo 'squash: combined'"),
         )
         .output()
         .unwrap();
-
-    let git_dir =
-        PathBuf::from(repo.git_output(&["-C", feature_dir, "rev-parse", "--absolute-git-dir"]));
-    fs::remove_file(git_dir.join("HEAD.lock")).unwrap();
-    repo.run_git(&[
-        "-C",
-        feature_dir,
-        "symbolic-ref",
-        "HEAD",
-        "refs/heads/feature",
-    ]);
     let stderr = String::from_utf8_lossy(&output.stderr);
+
     assert!(
-        !output.status.success() && stderr.contains("git symbolic-ref HEAD refs/heads/feature"),
-        "a failed reattach must say how to put HEAD back: {stderr}"
+        !output.status.success() && stderr.contains(reason),
+        "{stderr}"
+    );
+    let subjects = repo.git_output(&["-C", feature_dir, "log", "--format=%s", "main..HEAD"]);
+    assert!(!subjects.contains("squash: combined"), "{subjects}");
+    assert!(subjects.contains("feat: add file 1"), "{subjects}");
+}
+
+/// A worktree switched to another branch during `git commit` takes that commit
+/// onto the other branch, so the squash takes it off again.
+#[rstest]
+fn test_step_squash_undoes_a_commit_on_another_branch(repo_with_multi_commit_feature: TestRepo) {
+    let repo = &repo_with_multi_commit_feature;
+    let original_tip = repo.git_output(&["rev-parse", "feature"]);
+    fs::write(repo.worktrees["feature"].join("new.txt"), "uncommitted").unwrap();
+    write_git_hook(
+        repo,
+        "pre-commit",
+        "git symbolic-ref HEAD refs/heads/other && git update-ref refs/heads/other refs/heads/feature",
+    );
+
+    let output = step_squash_command(repo).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        !output.status.success() && stderr.contains("switched away"),
+        "{stderr}"
+    );
+    assert_eq!(repo.git_output(&["rev-parse", "feature"]), original_tip);
+    assert_eq!(repo.git_output(&["rev-parse", "other"]), original_tip);
+    assert_eq!(
+        repo.git_output(&[
+            "-C",
+            repo.worktrees["feature"].to_str().unwrap(),
+            "status",
+            "--porcelain"
+        ]),
+        "A  new.txt"
+    );
+}
+
+/// Git's hooks can change what is committed and its message, and the squash
+/// commit carries both. They run on the branch. The message's bytes survive
+/// whatever encodings are configured.
+#[rstest]
+#[case::log_output("i18n.logOutputEncoding")]
+#[case::commit("i18n.commitEncoding")]
+fn test_step_squash_carries_git_hook_edits(
+    repo_with_multi_commit_feature: TestRepo,
+    #[case] encoding: &str,
+) {
+    let repo = &repo_with_multi_commit_feature;
+    write_git_hook(
+        repo,
+        "pre-commit",
+        "git symbolic-ref HEAD > hook.txt && git add hook.txt",
+    );
+    write_git_hook(repo, "commit-msg", "echo 'Reviewed-by: Zoë' >> \"$1\"");
+    repo.run_git(&["config", encoding, "ISO-8859-1"]);
+
+    let output = step_squash_command(repo).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        repo.git_output(&["show", "feature:hook.txt"]),
+        "refs/heads/feature"
+    );
+    let commit = repo.git_output(&["cat-file", "commit", "feature"]);
+    assert_eq!(
+        commit.split_once("\n\n").unwrap().1,
+        "squash: combined\nReviewed-by: Zoë"
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "feature^"]),
+        repo.git_output(&["rev-parse", "main"])
+    );
+    assert_eq!(
+        repo.git_output(&[
+            "-C",
+            repo.worktrees["feature"].to_str().unwrap(),
+            "status",
+            "--porcelain"
+        ]),
+        ""
+    );
+}
+
+/// A git hook that unstages everything the branch changed leaves nothing to
+/// squash. The squash fails and the branch keeps its commits.
+#[rstest]
+fn test_step_squash_emptied_by_git_hook(repo_with_multi_commit_feature: TestRepo) {
+    let repo = &repo_with_multi_commit_feature;
+    let original_tip = repo.git_output(&["rev-parse", "feature"]);
+    write_git_hook(repo, "pre-commit", "git rm -q --cached file1.txt file2.txt");
+
+    let output = step_squash_command(repo).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        !output.status.success() && stderr.contains("nothing to squash"),
+        "{stderr}"
+    );
+    assert_eq!(repo.git_output(&["rev-parse", "feature"]), original_tip);
+}
+
+/// `commit-tree` builds the squash commit and ignores `commit.gpgSign`, so the
+/// squash asks for the signature. A signature that fails leaves the branch at
+/// its old tip, with the uncommitted changes staged.
+#[cfg(unix)]
+#[rstest]
+fn test_step_squash_signs_the_squash_commit(repo_with_multi_commit_feature: TestRepo) {
+    let repo = &repo_with_multi_commit_feature;
+    let feature_dir = repo.worktrees["feature"].to_str().unwrap();
+    fs::write(repo.worktrees["feature"].join("new.txt"), "uncommitted").unwrap();
+    let original_tip = repo.git_output(&["rev-parse", "feature"]);
+    let key = repo.root_path().parent().unwrap().join("signing-key");
+    repo.run_git(&["config", "gpg.format", "ssh"]);
+    repo.run_git(&["config", "user.signingKey", key.to_str().unwrap()]);
+    repo.run_git(&["config", "commit.gpgSign", "true"]);
+
+    // No key yet, so signing fails.
+    let output = step_squash_command(repo).output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(repo.git_output(&["rev-parse", "feature"]), original_tip);
+    assert_eq!(
+        repo.git_output(&["-C", feature_dir, "status", "--porcelain"]),
+        "A  new.txt"
+    );
+
+    let keygen = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(keygen.status.success(), "{keygen:?}");
+    let output = step_squash_command(repo).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        repo.git_output(&["cat-file", "commit", "feature"])
+            .contains("\ngpgsig "),
+        "the squash commit must carry a signature"
     );
 }
 
