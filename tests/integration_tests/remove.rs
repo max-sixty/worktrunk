@@ -3410,6 +3410,7 @@ post-remove = 'echo removed > "{}"'
         .args(["remove", "--yes", "--format=json"])
         .args(execution_args)
         .arg(&worktree_path)
+        .current_dir(&worktree_path)
         .output()
         .unwrap();
 
@@ -3422,6 +3423,11 @@ post-remove = 'echo removed > "{}"'
         worktree_path.exists(),
         "worktree must be preserved when the post-hook clean check fails"
     );
+    // The worktree is still there, so nothing may say that it's going or gone.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for claim in ["Removing", "Switched to", "Current directory was removed"] {
+        assert!(!stderr.contains(claim), "{stderr}");
+    }
     assert!(
         worktree_path.join("hook-created.txt").exists(),
         "hook-created file should remain recoverable in the worktree"

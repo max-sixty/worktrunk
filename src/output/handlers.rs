@@ -2101,9 +2101,16 @@ fn handle_removed_worktree_output(
         .has_hooks_for(ctx.worktree_path, &[worktrunk::HookType::PreRemove])
     {
         execute_pre_remove_hooks_if_needed(&repo, &ctx)?;
+        // A hook that dirtied the worktree refuses the removal here, before the
+        // messages and the `cd` that say it is going.
+        let worktree = repo.worktree_at(ctx.worktree_path);
+        worktree.ensure_holds_this_worktree()?;
+        if !ctx.force_worktree {
+            worktree.ensure_clean("remove worktree", ctx.branch_name, true)?;
+        }
     }
 
-    // The pre-rename `ensure_clean` catches a hook-dirtied worktree, and the
+    // The pre-rename `ensure_clean` catches a later change to the worktree, and the
     // branch deletion re-decides against fresh refs (`delete_branch_if_safe`'s
     // CAS). The planning-time integration verdict is only for display.
 
