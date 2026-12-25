@@ -806,19 +806,19 @@ mod tests {
             let err = advance_target(&repo, "main", None, &old, &new, "test", in_merge_context)
                 .unwrap_err();
             assert!(err.result.is_none());
-            let Some(GitError::NotFastForward {
-                commits_formatted,
-                in_merge_context: reported_context,
-                ..
-            }) = err.error.downcast_ref::<GitError>()
-            else {
-                panic!("unexpected error: {:#}", err.error);
-            };
+            let error = err.error.downcast::<GitError>().unwrap();
             assert!(
-                commits_formatted.contains("landed first"),
-                "{commits_formatted}"
+                matches!(
+                    &error,
+                    GitError::NotFastForward {
+                        commits_formatted,
+                        in_merge_context: reported_context,
+                        ..
+                    } if commits_formatted.contains("landed first")
+                        && *reported_context == in_merge_context
+                ),
+                "{error:?}"
             );
-            assert_eq!(*reported_context, in_merge_context);
         }
         assert_eq!(test.git_output(&["rev-parse", "main"]), landed);
     }
