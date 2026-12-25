@@ -3492,6 +3492,45 @@ fn test_env_failure_keeps_other_overrides() {
     assert_eq!(vars, &[("WORKTRUNK__LIST__COLUMNS".into(), "oops".into())]);
 }
 
+/// An environment variable holds a list as a config file writes one. A string
+/// setting that starts with a bracket stays a string.
+#[test]
+fn test_env_list_override() {
+    let env_var = |name: &str, path: &[&str], value: &str| super::EnvVar {
+        name: name.into(),
+        segments: path.iter().map(|s| s.to_string()).collect(),
+        typed_value: super::try_parse_value(value),
+        raw_value: value.into(),
+    };
+    let vars = [
+        env_var(
+            "WORKTRUNK_LIST__COLUMNS",
+            &["list", "columns"],
+            r#" ["branch", "age"] "#,
+        ),
+        env_var(
+            "WORKTRUNK_COMMIT__GENERATION__TEMPLATE",
+            &["commit", "generation", "template"],
+            "[1, 2]",
+        ),
+        env_var(
+            "WORKTRUNK_COMMIT__GENERATION__COMMAND",
+            &["commit", "generation", "command"],
+            "[ -t 0 ] && llm",
+        ),
+    ];
+    let mut table = "[list]\ncolumns = [\"path\"]\n".parse().unwrap();
+    let mut warnings = Vec::new();
+    UserConfig::apply_env_vars(&vars, &mut table, &mut warnings).unwrap();
+
+    assert_eq!(warnings.len(), 0);
+    let config = loaded(table);
+    assert_eq!(config.list.columns, ["branch", "age"]);
+    let generation = config.commit.generation.unwrap();
+    assert_eq!(generation.template.as_deref(), Some("[1, 2]"));
+    assert_eq!(generation.command.as_deref(), Some("[ -t 0 ] && llm"));
+}
+
 #[test]
 fn test_env_override_can_repair_invalid_lower_layer() {
     let var = super::EnvVar {
