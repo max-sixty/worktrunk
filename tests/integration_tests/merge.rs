@@ -5352,12 +5352,16 @@ fn test_step_squash_refuses_when_the_branch_moves_mid_squash(
     );
 }
 
-/// Git's own hooks can run for a long time inside the squash. Ctrl-C there
-/// leaves the worktree on its branch, with the commits it had.
+/// Git's own hooks can run for a long time inside the squash. Ctrl-C there, or a
+/// SIGTERM to wt alone, ends the hook and leaves the worktree on its branch, with
+/// the commits it had.
 #[cfg(unix)]
 #[rstest]
+#[case::ctrl_c(nix::sys::signal::Signal::SIGINT)]
+#[case::terminated(nix::sys::signal::Signal::SIGTERM)]
 fn test_step_squash_interrupted_in_git_hook_keeps_the_branch(
     repo_with_multi_commit_feature: TestRepo,
+    #[case] signal: nix::sys::signal::Signal,
 ) {
     let repo = &repo_with_multi_commit_feature;
     let feature_dir = repo.worktrees["feature"].to_str().unwrap();
@@ -5390,11 +5394,17 @@ fn test_step_squash_interrupted_in_git_hook_keeps_the_branch(
     let mut job =
         crate::common::SignalJob::spawn_command(repo, command, repo.root_path().join("release"));
     crate::common::wait_for_file_content(&ready);
-    nix::sys::signal::killpg(job.group(), nix::sys::signal::Signal::SIGINT).unwrap();
+    let sent = std::time::Instant::now();
+    if signal == nix::sys::signal::Signal::SIGTERM {
+        nix::sys::signal::kill(job.pid(), signal).unwrap();
+    } else {
+        nix::sys::signal::killpg(job.group(), signal).unwrap();
+    }
     let status = job.wait();
 
     use std::os::unix::process::ExitStatusExt;
-    assert_eq!(status.signal(), Some(nix::libc::SIGINT), "{status:?}");
+    assert_eq!(status.signal(), Some(signal as i32), "{status:?}");
+    assert!(sent.elapsed() < std::time::Duration::from_secs(20));
     let head = repo
         .git_command()
         .args(["-C", feature_dir, "symbolic-ref", "HEAD"])
@@ -5409,6 +5419,50 @@ fn test_step_squash_interrupted_in_git_hook_keeps_the_branch(
     assert_eq!(
         repo.git_output(&["-C", feature_dir, "status", "--porcelain"]),
         "A  new.txt"
+    );
+}
+
+/// A commit that someone else makes in the worktree while Git's `pre-commit` hook
+/// runs lands on the detached HEAD. The squash fails and keeps it in a backup.
+#[cfg(unix)]
+#[rstest]
+fn test_step_squash_keeps_a_commit_made_during_git_hook(repo_with_multi_commit_feature: TestRepo) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = &repo_with_multi_commit_feature;
+    let feature_dir = repo.worktrees["feature"].to_str().unwrap();
+    let hook = repo.root_path().join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        "#!/bin/sh\nunset GIT_INDEX_FILE\ngit commit --no-verify --allow-empty -m 'Someone else'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let original_tip = repo.git_output(&["rev-parse", "feature"]);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "squash", "--no-hooks"])
+        .current_dir(&repo.worktrees["feature"])
+        .env(
+            "WORKTRUNK_COMMIT__GENERATION__COMMAND",
+            "cat >/dev/null && echo 'squash: combined'",
+        )
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("Backup created"), "{stderr}");
+    assert_eq!(
+        repo.git_output(&["-C", feature_dir, "symbolic-ref", "HEAD"]),
+        "refs/heads/feature"
+    );
+    assert_eq!(repo.git_output(&["rev-parse", "feature"]), original_tip);
+    assert_eq!(
+        repo.git_output(&["log", "-1", "--format=%s", "refs/wt-backup/feature"]),
+        "Someone else"
     );
 }
 

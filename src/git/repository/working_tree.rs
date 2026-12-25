@@ -400,6 +400,21 @@ impl<'a> WorkingTree<'a> {
         Ok(String::from_utf8_lossy(&self.run_command_bytes(args)?).into_owned())
     }
 
+    /// [`Self::run_command`] for a command that can run for long, as `git commit`
+    /// does with the user's hooks: a SIGTERM sent to wt reaches it too. The caller
+    /// checks for cancellation, whatever the command returned.
+    pub fn run_command_forwarding_signals(&self, args: &[&str]) -> anyhow::Result<String> {
+        let output = self
+            .git_command(args)
+            .forward_signals()
+            .run()
+            .with_context(|| format!("Failed to execute: git {}", args.join(" ")))?;
+        if !output.status.success() {
+            return Err(CommandError::from_failed_output("git", args, &output).into());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
     /// Run a git command in this worktree and return stdout without decoding paths.
     pub fn run_command_bytes(&self, args: &[&str]) -> anyhow::Result<Vec<u8>> {
         let output = self.run_command_output(args)?;

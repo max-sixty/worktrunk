@@ -986,6 +986,34 @@ fn format_stream_bounded(bytes: &[u8], prefix: &str) -> Vec<String> {
     out
 }
 
+/// Capture a child that gets the signals wt does ([`Cmd::forward_signals`]).
+///
+/// Its output goes to files: a process that outlives the child, such as one a
+/// Git hook started, would hold a pipe open and keep wt waiting.
+#[cfg(unix)]
+fn run_forwarding_signals(
+    cmd: &mut Command,
+    mode: TerminalInterrupt,
+) -> std::io::Result<std::process::Output> {
+    let mut files = [tempfile::tempfile()?, tempfile::tempfile()?];
+    cmd.stdout(files[0].try_clone()?)
+        .stderr(files[1].try_clone()?);
+    let signals = crate::signal_forwarder::ForegroundSignals::install(mode)?;
+    let child = Arc::new(signals.spawn(cmd).map_err(std::io::Error::other)?);
+    let status = signals.wait(&child)?.status;
+    let [stdout, stderr] = files.each_mut().map(|file| {
+        let mut output = Vec::new();
+        file.rewind()?;
+        file.read_to_end(&mut output)?;
+        Ok::<_, std::io::Error>(output)
+    });
+    Ok(std::process::Output {
+        status,
+        stdout: stdout?,
+        stderr: stderr?,
+    })
+}
+
 /// Implementation of timeout-based command execution.
 ///
 /// Spawns reader threads to drain stdout/stderr concurrently (preventing deadlock when
@@ -1915,7 +1943,10 @@ impl Cmd {
     /// The child shares the caller's foreground group, so it receives the key
     /// alongside wt. wt's own receipt of SIGINT cancels the command once the
     /// child exits ([`TerminalInterrupt::Cancels`]).
-    /// Only affects `.stream()` on Unix. No-op on Windows.
+    /// Only affects `.stream()` and `.run()` on Unix, where `.run()` leaves
+    /// cancellation to the caller
+    /// ([`check_cancelled`](crate::signal_forwarder::check_cancelled)). No-op on
+    /// Windows.
     pub fn forward_signals(mut self) -> Self {
         self.forward_signals = Some(TerminalInterrupt::Cancels);
         self
@@ -2006,6 +2037,10 @@ impl Cmd {
             cmd.stdin(stdin)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            #[cfg(unix)]
+            if let Some(mode) = self.forward_signals {
+                return run_forwarding_signals(&mut cmd, mode);
+            }
             if let Some(timeout) = self.timeout {
                 run_with_timeout_impl(&mut cmd, timeout, !self.finish_once_started)
             } else {

@@ -7,6 +7,7 @@ use worktrunk::config::UserConfig;
 use worktrunk::git::WorkingTree;
 use worktrunk::styling::{
     eprintln, format_with_gutter, info_message, println, progress_message, success_message,
+    warning_message,
 };
 
 use super::super::command_approval::{
@@ -370,7 +371,7 @@ pub fn handle_squash_in(
         return Ok(SquashResult::NoNetChanges);
     }
 
-    // A Ctrl-C from here on, as during a slow `pre-commit` hook, ends the commit
+    // A signal from here on, as during a slow `pre-commit` hook, ends the commit
     // and leaves wt running, so that HEAD goes back to the branch first.
     #[cfg(unix)]
     let signals = worktrunk::signal_forwarder::ForegroundSignals::install(
@@ -398,13 +399,37 @@ pub fn handle_squash_in(
     ])
     .context("Failed to detach HEAD onto the merge base")?;
 
-    let commit_sha = match wt
-        .run_command(&["commit", "-m", &commit_message])
-        .context("Failed to create squash commit")
-        .and_then(|_| wt.run_command(&["rev-parse", "HEAD"]))
-    {
+    let committed = wt
+        .run_command_forwarding_signals(&["commit", "-m", &commit_message])
+        .context("Failed to create squash commit");
+    let commit_failed = committed.is_err();
+    let commit_sha = match committed.and_then(|_| {
+        #[cfg(unix)]
+        worktrunk::signal_forwarder::check_cancelled()?;
+        wt.run_command(&["rev-parse", "HEAD"])
+    }) {
         Ok(sha) => sha.trim().to_string(),
-        Err(err) => return Err(reattach_after_failure(&wt, &branch_ref, err).into()),
+        Err(err) => {
+            let head = wt.head_sha();
+            let err = reattach_after_failure(&wt, &branch_ref, err);
+            // Git refuses to commit over a commit that someone else made in this
+            // worktree meanwhile. That one is on the detached HEAD, so on no
+            // branch.
+            if commit_failed
+                && let Ok(Some(commit)) = head
+                && commit != merge_base
+            {
+                eprintln!(
+                    "{}",
+                    warning_message(cformat!(
+                        "A commit made here during the squash is not on <bold>{current_branch}</>"
+                    ))
+                );
+                wt.create_commit_backup(&commit, &format!("{current_branch} (squash)"))?
+                    .print_recovery_hints(repo)?;
+            }
+            return Err(err.into());
+        }
     };
 
     let subject = commit_message.lines().next().unwrap_or_default();
