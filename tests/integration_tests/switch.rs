@@ -227,6 +227,69 @@ fn test_switch_create_clears_stale_marker(repo: TestRepo) {
     assert_eq!(String::from_utf8_lossy(&read("kept").stdout).trim(), marker);
 }
 
+/// `vars` outlive a removed branch, but a new branch reusing the name doesn't
+/// inherit them, in its hooks or later.
+#[rstest]
+fn test_switch_create_clears_stale_vars(repo: TestRepo) {
+    repo.write_test_config(r#"pre-start = "echo env={{ vars.env | default('dev') }}""#);
+    let wt = |args: &[&str]| {
+        let output = repo.wt_command().args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr)
+            .ansi_strip()
+            .into_owned();
+        assert!(output.status.success(), "wt {args:?} failed: {stderr}");
+        (String::from_utf8_lossy(&output.stdout).into_owned(), stderr)
+    };
+    let vars = |branch: &str| wt(&["config", "state", "vars", "list", "--branch", branch]).0;
+
+    wt(&["switch", "--create", "reused", "--no-cd"]);
+    for assignment in ["env=prod", "port=1234"] {
+        wt(&[
+            "config",
+            "state",
+            "vars",
+            "set",
+            assignment,
+            "--branch=reused",
+        ]);
+    }
+    wt(&[
+        "config",
+        "state",
+        "vars",
+        "set",
+        "env=prod",
+        "--branch=reused.vars.x",
+    ]);
+    let marker = "worktrunk.state.reused.vars.marker";
+    repo.run_git(&["config", marker, r#"{"marker":"🤖","set_at":0}"#]);
+    wt(&["remove", "reused", "--foreground"]);
+    assert!(vars("reused").starts_with("env\tprod\n"));
+
+    let (_, stderr) = wt(&["switch", "--create", "reused", "--no-cd"]);
+    assert!(stderr.contains("env=dev"), "{stderr}");
+    assert!(
+        stderr.contains("Cleared variables set before reused was created: env, port"),
+        "{stderr}"
+    );
+    // Only the marker of branch `reused.vars`, which shares its key, is left.
+    assert!(vars("reused").starts_with("marker\t"));
+    assert_eq!(vars("reused.vars.x"), "env\tprod\n");
+
+    // Switching to a branch that exists keeps its own.
+    repo.run_git(&["branch", "kept"]);
+    wt(&[
+        "config",
+        "state",
+        "vars",
+        "set",
+        "env=prod",
+        "--branch=kept",
+    ]);
+    wt(&["switch", "kept", "--no-cd"]);
+    assert_eq!(vars("kept"), "env\tprod\n");
+}
+
 #[rstest]
 fn test_switch_create_existing_branch_error(mut repo: TestRepo) {
     // Create a branch first
