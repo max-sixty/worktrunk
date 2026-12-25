@@ -492,6 +492,33 @@ fn test_switch_dwim_ambiguous_remotes(#[from(repo_with_remote)] mut repo: TestRe
     });
 }
 
+/// A name that includes the remote says which of several remotes to use.
+#[rstest]
+fn test_switch_remote_qualified_name_picks_among_remotes(
+    #[from(repo_with_remote)] mut repo: TestRepo,
+) {
+    repo.setup_custom_remote("upstream", "main");
+    repo.run_git(&["branch", "shared-feature"]);
+    repo.run_git(&["push", "origin", "shared-feature"]);
+    repo.run_git(&["push", "upstream", "shared-feature"]);
+    repo.run_git(&["branch", "-D", "shared-feature"]);
+
+    let output = repo
+        .wt_command()
+        .args(["switch", "upstream/shared-feature"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "switch should succeed; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "--abbrev-ref", "shared-feature@{upstream}"]),
+        "upstream/shared-feature"
+    );
+}
+
 /// `--base <branch>` should accept a branch that exists only as a remote-tracking ref
 /// (e.g., `origin/releases/4.x.x`) when the user passes the bare name. Without this,
 /// `wt switch -c new --base releases/4.x.x` fails the pre-validation in
@@ -3791,6 +3818,49 @@ fn test_switch_pr_same_repo_custom_ssh_user(#[from(repo_with_remote)] mut repo: 
         configure_mock_cli_env(&mut cmd, &mock_bin);
         assert_cmd_snapshot!("switch_pr_same_repo", cmd);
     });
+}
+
+/// A same-repo PR names its remote, so the branch is created from there even
+/// when another remote, such as a fork, has one of the same name.
+#[rstest]
+fn test_switch_pr_same_repo_picks_among_remotes(#[from(repo_with_remote)] mut repo: TestRepo) {
+    repo.run_git(&["branch", "feature-auth"]);
+    repo.run_git(&["push", "origin", "feature-auth"]);
+    repo.setup_custom_remote("upstream", "main");
+    repo.run_git(&["push", "upstream", "feature-auth"]);
+    repo.run_git(&["branch", "-D", "feature-auth"]);
+    for (remote, owner) in [("origin", "contributor"), ("upstream", "owner")] {
+        let bare_url = repo.git_output(&["config", &format!("remote.{remote}.url")]);
+        let github_url = format!("https://github.com/{owner}/test-repo.git");
+        repo.run_git(&["remote", "set-url", remote, &github_url]);
+        repo.run_git(&["config", &format!("url.{bare_url}.insteadOf"), &github_url]);
+    }
+    let gh_response = r#"{
+        "title": "Fix authentication bug in login flow",
+        "author": {"login": "alice"},
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "feature-auth",
+        "headRepository": {"name": "test-repo"},
+        "headRepositoryOwner": {"login": "owner"},
+        "isCrossRepository": false,
+        "url": "https://github.com/owner/test-repo/pull/101"
+    }"#;
+    let mock_bin = setup_mock_gh_for_pr(&repo, gh_response);
+
+    let mut cmd = repo.wt_command();
+    cmd.args(["switch", "pr:101"]);
+    configure_mock_cli_env(&mut cmd, &mock_bin);
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "switch should succeed; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "--abbrev-ref", "feature-auth@{upstream}"]),
+        "upstream/feature-auth"
+    );
 }
 
 /// Test same-repo PR with a limited fetch refspec (single-branch clone scenario).
