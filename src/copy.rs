@@ -350,7 +350,8 @@ pub fn copy_leaf(
     root: Option<&Path>,
     force: bool,
 ) -> anyhow::Result<Option<(u64, DataCopy)>> {
-    copy_leaf_with_mode(src, dest, root, force, CopyMode::Auto)
+    let progress = Progress::disabled();
+    copy_leaf_with_mode(src, dest, root, force, CopyMode::Auto, &progress)
 }
 
 /// Like [`copy_leaf`], honoring `mode` so [`CopyMode::ReflinkOnly`] never
@@ -362,12 +363,15 @@ pub fn copy_leaf(
 /// With `force`, the clone goes to a temporary file beside `dest` and replaces
 /// `dest` only after succeeding, so a skipped or failed clone leaves any
 /// existing destination intact.
+///
+/// Records the copy on `progress`, or the destination that was already there.
 pub fn copy_leaf_with_mode(
     src: &Path,
     dest: &Path,
     root: Option<&Path>,
     force: bool,
     mode: CopyMode,
+    progress: &Progress,
 ) -> anyhow::Result<Option<(u64, DataCopy)>> {
     if let Some(root) = root {
         ensure_path_within_root(dest.parent().unwrap_or(dest), root)?;
@@ -376,6 +380,7 @@ pub fn copy_leaf_with_mode(
     // and returns false for broken ones. Checked before the source is stat'd
     // so an idempotent re-run costs one syscall per already-present leaf.
     if !force && dest.symlink_metadata().is_ok() {
+        progress.record_existing();
         return Ok(None);
     }
     // Stat the source before `force` removes the destination: the source can
@@ -446,6 +451,7 @@ pub fn copy_leaf_with_mode(
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 tracing::debug!(path = %dest.display(), "skipping existing destination: {}", dest.display());
+                progress.record_existing();
                 return Ok(None);
             }
             // Same window as the `read_link` arm — and broader than a vanished
@@ -466,6 +472,7 @@ pub fn copy_leaf_with_mode(
             }
         }
     };
+    progress.record(bytes, data);
     Ok(Some((bytes, data)))
 }
 
@@ -628,10 +635,10 @@ struct CopyLeaf {
 /// does — a file created after `read_dir` snapshots its directory is never seen,
 /// and copy-then-delete cannot close that without a rename.
 ///
-/// Each copied leaf is recorded on `progress` —
-/// skipped entries are not counted — so a `progress` dedicated to this call
-/// reports `(files_copied, bytes_copied)` in `totals()` afterwards; a shared
-/// one accumulates across calls.
+/// Each copied leaf is recorded on `progress`, and each one the destination
+/// already had is counted apart from the copies, so a `progress` dedicated to
+/// this call reports `(files_copied, bytes_copied)` in `totals()` afterwards; a
+/// shared one accumulates across calls.
 ///
 /// When `root` is `Some`, refuses destination directory ancestry that resolves
 /// outside `root`. Leaves inherit the guarantee because `entry.file_name()` is
@@ -735,11 +742,10 @@ pub fn copy_dir_recursive_with_mode(
         leaves
             .par_iter()
             .try_for_each(|leaf| -> anyhow::Result<()> {
-                match copy_leaf_with_mode(&leaf.src, &leaf.dest, None, force, mode)? {
-                    Some((bytes, data)) => progress.record(bytes, data),
-                    None => {
-                        skipped_leaves.fetch_add(1, Ordering::Relaxed);
-                    }
+                if copy_leaf_with_mode(&leaf.src, &leaf.dest, None, force, mode, progress)?
+                    .is_none()
+                {
+                    skipped_leaves.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(())
             })
@@ -777,6 +783,50 @@ pub fn copy_dir_recursive_with_mode(
     }
 
     Ok(skipped)
+}
+
+/// What copying `src` to `dest` would do, found without writing: whether
+/// anything would be copied, and how many files `dest` already has that would
+/// be left alone, which is none under `force`. A directory `dest` lacks is not walked. Refuses a destination directory
+/// outside `root`, as the copy does.
+pub fn preview_copy(
+    src: &Path,
+    dest: &Path,
+    root: &Path,
+    force: bool,
+) -> anyhow::Result<(bool, usize)> {
+    ensure_path_within_root(dest.parent().unwrap_or(dest), root)?;
+    let mut copies = false;
+    let mut existing = 0;
+    let mut stack = vec![(src.to_path_buf(), dest.to_path_buf())];
+    while let Some((src, dest)) = stack.pop() {
+        // Skipped by the copy too: a source that is gone, a socket or a FIFO.
+        let Ok(file_type) = src.symlink_metadata().map(|meta| meta.file_type()) else {
+            continue;
+        };
+        if !(file_type.is_dir() || file_type.is_file() || file_type.is_symlink()) {
+            continue;
+        }
+        if dest.symlink_metadata().is_err() || (force && !file_type.is_dir()) {
+            copies = true;
+        } else if file_type.is_dir() {
+            ensure_path_within_root(&dest, root)?;
+            let names = match retry_interrupted(|| {
+                fs::read_dir(&src)?
+                    .map(|entry| Ok(entry?.file_name()))
+                    .collect::<io::Result<Vec<_>>>()
+            }) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                names => names.with_context(|| {
+                    format!("reading directory {}", format_path_for_display(&src))
+                })?,
+            };
+            stack.extend(names.iter().map(|name| (src.join(name), dest.join(name))));
+        } else {
+            existing += 1;
+        }
+    }
+    Ok((copies, existing))
 }
 
 /// Remove a file, ignoring "not found" errors. Reports whether one was removed,
@@ -1366,17 +1416,30 @@ mod tests {
         fs::write(&src_file, b"hello").unwrap();
 
         // Without force: either clones (on CoW fs) or skips cleanly without creating dest.
-        let res =
-            copy_leaf_with_mode(&src_file, &dest_file, None, false, CopyMode::ReflinkOnly).unwrap();
+        let res = copy_leaf_with_mode(
+            &src_file,
+            &dest_file,
+            None,
+            false,
+            CopyMode::ReflinkOnly,
+            &Progress::disabled(),
+        )
+        .unwrap();
         assert_eq!(res.is_some(), supported);
         assert_eq!(dest_file.exists(), supported);
 
         // With force over an existing file: either replaces atomically or skips leaving original intact.
         let existing_dest = dest_dir.join("existing.bin");
         fs::write(&existing_dest, b"original").unwrap();
-        let forced =
-            copy_leaf_with_mode(&src_file, &existing_dest, None, true, CopyMode::ReflinkOnly)
-                .unwrap();
+        let forced = copy_leaf_with_mode(
+            &src_file,
+            &existing_dest,
+            None,
+            true,
+            CopyMode::ReflinkOnly,
+            &Progress::disabled(),
+        )
+        .unwrap();
         assert_eq!(forced.is_some(), supported);
         let content = fs::read(&existing_dest).unwrap();
         assert_eq!(content == b"hello", supported);

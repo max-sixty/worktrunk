@@ -23,6 +23,8 @@
 //! Every [`Progress::record`] also classifies the file by [`DataCopy`], so a
 //! copy can report how much of it shared the source's extents rather than
 //! costing disk. [`Progress::copy_split`] reads that pair back.
+//! [`Progress::record_existing`] counts the files a copy left alone because the
+//! destination already had them, apart from those totals.
 //!
 //! `start` is named deliberately (not `new`) because it spawns a ticker thread
 //! as a side effect — `Default`-style semantics would be misleading. The verb
@@ -116,6 +118,7 @@ mod imp {
         bytes: AtomicU64,
         reflinked: AtomicUsize,
         written: AtomicUsize,
+        existing: AtomicUsize,
         done: AtomicBool,
         rendered: AtomicBool,
     }
@@ -127,6 +130,7 @@ mod imp {
                 bytes: AtomicU64::new(0),
                 reflinked: AtomicUsize::new(0),
                 written: AtomicUsize::new(0),
+                existing: AtomicUsize::new(0),
                 done: AtomicBool::new(false),
                 rendered: AtomicBool::new(false),
             }
@@ -212,6 +216,16 @@ mod imp {
                 super::DataCopy::Neither => return,
             };
             counter.fetch_add(1, Ordering::Relaxed);
+        }
+
+        /// Record a file left alone because the destination already had it.
+        pub fn record_existing(&self) {
+            self.shared.existing.fetch_add(1, Ordering::Relaxed);
+        }
+
+        /// Files recorded so far with [`Self::record_existing`].
+        pub fn existing(&self) -> usize {
+            self.shared.existing.load(Ordering::Relaxed)
         }
 
         /// Running `(files, bytes)` totals recorded so far.
@@ -863,6 +877,7 @@ mod imp {
         bytes: AtomicU64,
         reflinked: AtomicUsize,
         written: AtomicUsize,
+        existing: AtomicUsize,
     }
 
     impl Progress {
@@ -876,6 +891,7 @@ mod imp {
                 bytes: AtomicU64::new(0),
                 reflinked: AtomicUsize::new(0),
                 written: AtomicUsize::new(0),
+                existing: AtomicUsize::new(0),
             }
         }
 
@@ -888,6 +904,14 @@ mod imp {
                 super::DataCopy::Neither => return,
             };
             counter.fetch_add(1, Ordering::Relaxed);
+        }
+
+        pub fn record_existing(&self) {
+            self.existing.fetch_add(1, Ordering::Relaxed);
+        }
+
+        pub fn existing(&self) -> usize {
+            self.existing.load(Ordering::Relaxed)
         }
 
         pub fn totals(&self) -> (usize, u64) {

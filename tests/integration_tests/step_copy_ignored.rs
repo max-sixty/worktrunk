@@ -1,6 +1,7 @@
 //! Integration tests for `wt step copy-ignored`
 
 use crate::common::{TestRepo, make_snapshot_cmd, make_snapshot_cmd_with_global_flags, repo};
+use ansi_str::AnsiStr;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 use std::fs;
@@ -554,6 +555,118 @@ fn test_copy_ignored_idempotent(mut repo: TestRepo) {
     );
 }
 
+/// Files the destination already has are left alone, and both the preview and
+/// the copy say so rather than reporting them as copied.
+#[rstest]
+fn test_copy_ignored_reports_existing_files(mut repo: TestRepo) {
+    let feature_path = repo.add_worktree("feature");
+    fs::write(repo.root_path().join(".gitignore"), "models/\n.env\n").unwrap();
+    for root in [repo.root_path(), &feature_path] {
+        fs::create_dir(root.join("models")).unwrap();
+        fs::write(root.join("models/a.bin"), root.to_string_lossy().as_bytes()).unwrap();
+    }
+    fs::write(repo.root_path().join("models/b.bin"), "b").unwrap();
+    fs::write(repo.root_path().join(".env"), "A=1").unwrap();
+
+    let run = |args: &[&str]| {
+        let output = pin_reflink(repo.wt_command(), true)
+            .args(["step", "copy-ignored"])
+            .args(args)
+            .current_dir(&feature_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = [output.stdout, output.stderr].concat();
+        String::from_utf8(text).unwrap().ansi_strip().into_owned()
+    };
+
+    // Part of `models/` is missing from the destination.
+    insta::assert_snapshot!(run(&["--dry-run"]), @"
+    ○ Would copy 2 entries:
+      .env (file)
+      models (dir)
+    ○ 1 file already exists in the destination
+    ↳ To overwrite existing files, pass --force
+    ");
+    insta::assert_snapshot!(run(&[]), @"
+    ✓ Copied 2 files · 4 B (reflinked, no extra disk)
+    ○ 1 file already exists in the destination
+    ↳ To overwrite existing files, pass --force
+    ");
+    // Now nothing is.
+    insta::assert_snapshot!(run(&["--dry-run"]), @"
+    ○ Nothing to copy; 3 files already exist in the destination
+    ↳ To overwrite existing files, pass --force
+    ");
+    let plan: serde_json::Value =
+        serde_json::from_str(&run(&["--dry-run", "--format=json"])).unwrap();
+    assert_eq!(plan["entries"], serde_json::json!([]));
+    insta::assert_snapshot!(run(&[]), @"
+    ○ Nothing copied; 3 files already exist in the destination
+    ↳ To overwrite existing files, pass --force
+    ");
+    // `--force` replaces them all, and its preview lists them all.
+    insta::assert_snapshot!(run(&["--dry-run", "--force"]), @"
+    ○ Would copy 2 entries:
+      .env (file)
+      models (dir)
+    ");
+    assert!(run(&["--force"]).starts_with("✓ Copied 3 files"));
+}
+
+/// The preview refuses what the copy refuses, and an empty directory that is
+/// already there isn't reported as existing files.
+#[cfg(unix)]
+#[rstest]
+fn test_copy_ignored_dry_run_matches_run_without_existing_files(mut repo: TestRepo) {
+    let feature_path = repo.add_worktree("feature");
+    fs::write(repo.root_path().join(".gitignore"), "cache/\ncache\n").unwrap();
+    let cache = repo.root_path().join("cache");
+    fs::create_dir_all(cache.join("empty")).unwrap();
+    fs::create_dir_all(feature_path.join("cache/empty")).unwrap();
+
+    for (args, expected) in [
+        (&["--dry-run"][..], "○ Nothing to copy\n"),
+        (&[], "○ Nothing copied\n"),
+    ] {
+        let output = repo
+            .wt_command()
+            .args(["step", "copy-ignored"])
+            .args(args)
+            .current_dir(&feature_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).ansi_strip(),
+            expected
+        );
+    }
+
+    let outside = repo.root_path().parent().unwrap().join("outside");
+    for dir in [&cache, &outside] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("data.bin"), "data").unwrap();
+    }
+    fs::remove_dir_all(feature_path.join("cache")).unwrap();
+    std::os::unix::fs::symlink(&outside, feature_path.join("cache")).unwrap();
+    for args in [&["--dry-run"][..], &["--dry-run", "--force"], &[]] {
+        let output = repo
+            .wt_command()
+            .args(["step", "copy-ignored"])
+            .args(args)
+            .current_dir(&feature_path)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("refusing to write outside destination worktree"),
+            "{args:?}: {output:?}"
+        );
+    }
+}
+
 /// Test copying a single file in a subdirectory (creates parent dirs)
 #[rstest]
 fn test_copy_ignored_nested_file(mut repo: TestRepo) {
@@ -1028,6 +1141,7 @@ fn test_copy_ignored_force_overwrites(mut repo: TestRepo) {
     for count in ["files", "bytes", "reflinked", "written"] {
         assert_eq!(result[count], 0, "{result}");
     }
+    assert_eq!(result["existing"], 1, "{result}");
     assert_eq!(
         fs::read_to_string(feature_path.join(".env")).unwrap(),
         "OLD_SECRET=stale",
@@ -2034,13 +2148,13 @@ fn test_copy_ignored_dry_run_json(mut repo: TestRepo) {
     assert_eq!(entries[0]["path"], ".env");
     assert_eq!(entries[0]["kind"], "file");
 
-    // A plan says what would be copied, so it carries none of the four result
+    // A plan says what would be copied, so it carries none of the five result
     // counts — the same shape whether or not anything matched. Two early
     // returns reach `planned` with an empty entry list and this path reaches it
     // with a full one, so both are checked; a count appearing in either would
     // make `jq '.reflinked + .written'` null on one plan and a number on
     // another.
-    for key in ["files", "bytes", "reflinked", "written"] {
+    for key in ["files", "bytes", "reflinked", "written", "existing"] {
         assert!(parsed[key].is_null(), "populated plan carries {key}");
     }
 
@@ -2062,7 +2176,7 @@ fn test_copy_ignored_dry_run_json(mut repo: TestRepo) {
         serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("valid JSON");
     assert_eq!(empty["outcome"], "planned");
     assert_eq!(empty["entries"].as_array().expect("entries array").len(), 0);
-    for key in ["files", "bytes", "reflinked", "written"] {
+    for key in ["files", "bytes", "reflinked", "written", "existing"] {
         assert!(empty[key].is_null(), "empty plan carries {key}");
     }
 
@@ -2388,7 +2502,7 @@ fn test_copy_ignored_reflink_only_json_reason_live_and_dry_run(mut repo: TestRep
     assert_eq!(parsed["dry_run"], false);
     assert_eq!(parsed["reason"], "reflink-only-unsupported");
     assert_eq!(parsed["entries"].as_array().unwrap().len(), 0);
-    for key in ["files", "bytes", "reflinked", "written"] {
+    for key in ["files", "bytes", "reflinked", "written", "existing"] {
         assert_eq!(parsed[key], 0, "live skipped payload should zero {key}");
     }
 
@@ -2411,7 +2525,7 @@ fn test_copy_ignored_reflink_only_json_reason_live_and_dry_run(mut repo: TestRep
     assert_eq!(planned["dry_run"], true);
     assert_eq!(planned["reason"], "reflink-only-unsupported");
     assert_eq!(planned["entries"].as_array().unwrap().len(), 0);
-    for key in ["files", "bytes", "reflinked", "written"] {
+    for key in ["files", "bytes", "reflinked", "written", "existing"] {
         assert!(planned[key].is_null(), "dry-run plan must not carry {key}");
     }
     assert!(!feature_path.join(".env").exists());
