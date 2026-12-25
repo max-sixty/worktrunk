@@ -6228,6 +6228,205 @@ fn test_step_rebase_targets_upstream_when_local_main_stale(
     );
 }
 
+/// Build `up` on `low`, which has two commits of its own, and return the
+/// worktrees for both.
+fn setup_stack(repo: &mut TestRepo) -> (PathBuf, PathBuf) {
+    let low = repo.add_worktree("low");
+    repo.commit_in_worktree(&low, "low.txt", "first", "low: first");
+    repo.commit_in_worktree(&low, "low.txt", "second", "low: second");
+    let up = repo.root_path().parent().unwrap().join("repo.up");
+    repo.run_git(&["worktree", "add", "-b", "up", up.to_str().unwrap(), "low"]);
+    (low, up)
+}
+
+/// `wt step rebase low` in `up`: whether it succeeded, and its messages.
+fn step_rebase_onto_low(repo: &TestRepo, up: &Path) -> (bool, String) {
+    let output = repo
+        .wt_command()
+        .args(["step", "rebase", "low"])
+        .current_dir(up)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    (output.status.success(), stderr)
+}
+
+/// Bringing a stacked branch along after amending the one below. The pushed
+/// copy still holds the commits `low` replaced, so it must neither pass for
+/// `low` nor have them replayed, which would conflict with the new ones.
+#[rstest]
+fn test_step_rebase_onto_branch_amended_since_push(
+    #[from(repo_with_remote)] mut repo: TestRepo,
+    #[values(false, true)] low_moved_onto_newer_main: bool,
+) {
+    let (low, up) = setup_stack(&mut repo);
+    repo.commit_in_worktree(&up, "up.txt", "up", "up: only");
+    repo.run_git_in(&low, &["push", "-u", "origin", "low"]);
+    fs::write(low.join("low.txt"), "amended").unwrap();
+    repo.run_git_in(&low, &["commit", "-a", "--amend", "--no-edit"]);
+    // Git reads a tag before a branch of its name.
+    repo.run_git(&["tag", "low", "main"]);
+    if low_moved_onto_newer_main {
+        repo.commit("newer main");
+        repo.run_git_in(&low, &["rebase", "main"]);
+    }
+
+    let (success, stderr) = step_rebase_onto_low(&repo, &up);
+    assert!(success, "{stderr}");
+    assert!(stderr.contains("Rebased onto low"), "{stderr}");
+    let left_out = if low_moved_onto_newer_main {
+        "leaving out 2 old commits"
+    } else {
+        "leaving out 1 old commit,"
+    };
+    assert!(stderr.contains(left_out), "{stderr}");
+    assert_eq!(
+        repo.git_output(&["log", "--format=%s", "refs/heads/low..up"]),
+        "up: only"
+    );
+    assert_eq!(
+        repo.git_output(&["merge-base", "refs/heads/low", "up"]),
+        repo.git_output(&["rev-parse", "refs/heads/low"])
+    );
+    repo.run_git(&["tag", "-d", "low"]);
+    let (_, stderr) = step_rebase_onto_low(&repo, &up);
+    assert!(stderr.contains("Already up to date with low"), "{stderr}");
+}
+
+/// Amending a file out of `low` may be meant to leave it to `up`, so leaving
+/// the old commit out of `up` could lose it.
+#[rstest]
+fn test_step_rebase_refuses_when_target_dropped_a_file(
+    #[from(repo_with_remote)] mut repo: TestRepo,
+) {
+    let (low, up) = setup_stack(&mut repo);
+    fs::write(low.join("moved.txt"), "for up").unwrap();
+    repo.run_git_in(&low, &["add", "moved.txt"]);
+    repo.run_git_in(&low, &["commit", "--amend", "--no-edit"]);
+    repo.run_git_in(&low, &["push", "-u", "origin", "low"]);
+    repo.run_git_in(&up, &["reset", "--hard", "low"]);
+    repo.run_git_in(&low, &["rm", "moved.txt"]);
+    repo.run_git_in(&low, &["commit", "--amend", "--no-edit"]);
+
+    let (success, stderr) = step_rebase_onto_low(&repo, &up);
+    assert!(!success, "{stderr}");
+    assert!(stderr.contains("low: second"), "{stderr}");
+    assert!(up.join("moved.txt").exists());
+}
+
+/// `low: second` was moved to `up` by resetting `low`, whose reflog alone can't
+/// tell that from an amend. Leaving it out of `up` would lose it.
+#[rstest]
+fn test_step_rebase_refuses_when_target_dropped_a_commit(
+    #[from(repo_with_remote)] mut repo: TestRepo,
+) {
+    let (low, up) = setup_stack(&mut repo);
+    repo.run_git_in(&low, &["push", "-u", "origin", "low"]);
+    repo.run_git_in(&low, &["reset", "--hard", "HEAD~1"]);
+    fs::write(low.join("low.txt"), "amended").unwrap();
+    repo.run_git_in(&low, &["commit", "-a", "--amend", "--no-edit"]);
+    let before = repo.git_output(&["rev-parse", "up"]);
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["rebase", "low"],
+        Some(&up)
+    ));
+    assert_eq!(repo.git_output(&["rev-parse", "up"]), before);
+}
+
+/// `main` once held the feature's first commit, by mistake, and has moved on
+/// since. With the feature merged upstream, `main` is only behind (#3519).
+#[rstest]
+fn test_step_rebase_onto_stale_target_that_once_held_the_branch(
+    #[from(repo_with_remote)] repo: TestRepo,
+) {
+    repo.run_git(&["push", "-u", "origin", "main"]);
+    repo.run_git(&["commit", "--allow-empty", "-m", "feature: by mistake"]);
+    let feature_wt = add_feature_worktree(&repo, "main", &[]);
+    repo.run_git(&["reset", "--hard", "HEAD~1"]);
+    repo.run_git(&["commit", "--allow-empty", "-m", "main moves on"]);
+    let merge = repo.git_output(&[
+        "commit-tree",
+        "-p",
+        "main",
+        "-p",
+        "feature",
+        "-m",
+        "Merge",
+        "main^{tree}",
+    ]);
+    repo.run_git(&["push", "origin", &format!("{merge}:refs/heads/main")]);
+    repo.run_git(&["fetch", "origin"]);
+    repo.commit_in_worktree(&feature_wt, "more.txt", "more", "feature: more");
+
+    let output = repo
+        .wt_command()
+        .args(["step", "rebase", "main"])
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Rebased onto origin/main"), "{stderr}");
+}
+
+/// A target only moved back is stale, not rewritten, though it once held the
+/// commits: the branch stays on the upstream (#3519).
+#[rstest]
+fn test_step_rebase_onto_target_reset_back_keeps_upstream(
+    #[from(repo_with_remote)] mut repo: TestRepo,
+) {
+    let (low, up) = setup_stack(&mut repo);
+    repo.commit_in_worktree(&up, "up.txt", "up", "up: only");
+    repo.run_git_in(&low, &["push", "-u", "origin", "low"]);
+    repo.run_git_in(&low, &["reset", "--hard", "HEAD~1"]);
+
+    let (success, stderr) = step_rebase_onto_low(&repo, &up);
+    assert!(success, "{stderr}");
+    assert!(
+        stderr.contains("Already up to date with origin/low"),
+        "{stderr}"
+    );
+}
+
+/// A target with commits of its own that never held the upstream's has not been
+/// rewritten: the branch keeps the upstream commits it was built on.
+#[rstest]
+fn test_step_rebase_keeps_upstream_commits_target_never_held(
+    #[from(repo_with_remote)] repo: TestRepo,
+) {
+    repo.run_git(&["push", "-u", "origin", "main"]);
+    let upstream = repo.git_output(&["commit-tree", "-p", "main", "-m", "theirs", "main^{tree}"]);
+    repo.run_git(&["push", "origin", &format!("{upstream}:refs/heads/main")]);
+    repo.run_git(&["fetch", "origin"]);
+    repo.run_git(&["commit", "--allow-empty", "-m", "local only"]);
+    let feature_wt = add_feature_worktree(&repo, "origin/main", &[("feature.txt", "feature")]);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "rebase", "main"])
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(
+        stderr.contains("Already up to date with origin/main"),
+        "{stderr}"
+    );
+    assert_eq!(
+        repo.git_output(&["rev-list", "--count", "origin/main..feature"]),
+        "1"
+    );
+}
+
 /// #3519: a local target that has *diverged* from its upstream — its own
 /// commits and behind — can never fast-forward to a branch based on the
 /// upstream. The merge refuses up front, mutating nothing.

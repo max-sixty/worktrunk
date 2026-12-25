@@ -90,6 +90,18 @@ pub struct BranchDiffSpec {
     pub cache_sha: String,
 }
 
+/// An older version of a branch that the current branch is built on. See
+/// [`Repository::rewritten_target`].
+#[derive(Debug)]
+pub struct RewrittenTarget {
+    /// The old tip, where the current branch's own commits start.
+    pub base: String,
+    /// How many commits the old version has that the branch no longer does.
+    pub replaced: usize,
+    /// Those with no counterpart on the branch now, as "sha subject".
+    pub missing: Vec<String>,
+}
+
 /// Result of the combined merge-tree + patch-id integration probe.
 ///
 /// Encapsulates the two-step sequence: first try `merge-tree --write-tree` to
@@ -830,6 +842,107 @@ impl Repository {
             }
             _ => Ok(None),
         }
+    }
+
+    /// The older version of local `target_branch` the current branch is built
+    /// on, when the target was rewritten since, such as by an amend.
+    ///
+    /// The target's reflog says which of its past tips the branch contains;
+    /// `git merge-base --fork-point` reads it. That alone doesn't make the
+    /// commits up to there the target's: they, or some of their files, may have
+    /// been moved to this branch by resetting or amending the target. So each is
+    /// looked for on the target as it is now, by author, author date and
+    /// subject, which amending and rebasing keep, and must still touch every
+    /// file it did. [`RewrittenTarget::missing`] holds the others. A hunk moved
+    /// out of a file the commit still touches is not noticed.
+    ///
+    /// `None` when the target is only behind `upstream`, when it has no commit the
+    /// branch lacks, and when the reflog has no answer, as when the branch also
+    /// merged something the target was then rebased onto.
+    pub fn rewritten_target(
+        &self,
+        target_branch: &str,
+        upstream: &str,
+    ) -> anyhow::Result<Option<RewrittenTarget>> {
+        let target_ref = format!("refs/heads/{target_branch}");
+        let target = self.rev_parse_commit(&target_ref)?;
+        // Only behind, whatever it once held
+        if self.is_ancestor_by_sha(&target, &self.rev_parse_commit(upstream)?)? {
+            return Ok(None);
+        }
+        let head = self
+            .current_worktree()
+            .run_command(&["rev-parse", "HEAD"])?;
+        let args = ["merge-base", "--fork-point", &target_ref, head.trim()];
+        let output = self.run_command_output(&args)?;
+        let base = match output.status.code() {
+            Some(0) => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            Some(1) => return Ok(None),
+            _ => {
+                return Err(
+                    crate::git::CommandError::from_failed_output("git", &args, &output).into(),
+                );
+            }
+        };
+        // Not rewritten, or only moved back
+        if self.is_ancestor_by_sha(&base, &target)? || self.is_ancestor_by_sha(&target, &base)? {
+            return Ok(None);
+        }
+
+        struct Commit {
+            /// Author name, email and date, then the subject
+            identity: String,
+            sha: String,
+            files: Vec<Vec<u8>>,
+        }
+        let commits = |range: String| -> anyhow::Result<Vec<Commit>> {
+            let output = self.run_command(&[
+                "rev-list",
+                "--no-commit-header",
+                "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
+                &range,
+            ])?;
+            let mut commits = Vec::new();
+            for line in output.lines() {
+                let mut fields = line.splitn(3, '\0');
+                let (Some(sha), Some(parents), Some(identity)) =
+                    (fields.next(), fields.next(), fields.next())
+                else {
+                    continue;
+                };
+                let parent = match parents.split(' ').next() {
+                    Some(parent) if !parent.is_empty() => parent.to_string(),
+                    _ => self.empty_tree_sha()?.to_string(),
+                };
+                let files = self.changed_files(&parent, sha)?;
+                commits.push(Commit {
+                    identity: identity.to_string(),
+                    sha: sha.to_string(),
+                    files,
+                });
+            }
+            Ok(commits)
+        };
+        let mut current = commits(format!("{base}..{target}"))?;
+        let old = commits(format!("{target}..{base}"))?;
+        let mut missing = Vec::new();
+        for commit in &old {
+            let counterpart = current.iter().position(|other| {
+                other.identity == commit.identity
+                    && commit.files.iter().all(|file| other.files.contains(file))
+            });
+            if let Some(i) = counterpart {
+                current.swap_remove(i);
+            } else {
+                let subject = commit.identity.rsplit('\0').next().unwrap_or_default();
+                missing.push(format!("{} {subject}", self.short_sha(&commit.sha)?));
+            }
+        }
+        Ok(Some(RewrittenTarget {
+            base,
+            replaced: old.len(),
+            missing,
+        }))
     }
 
     /// Check if a branch is integrated into a target.

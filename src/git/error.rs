@@ -623,6 +623,14 @@ pub enum GitError {
     NotRebased {
         target_branch: String,
     },
+    /// The branch holds commits the target had before it was rewritten, and some
+    /// have no version on the target now, so they may be the branch's own.
+    RebaseTargetRewritten {
+        target_branch: String,
+        /// The target's old tip.
+        base: String,
+        missing: Vec<String>,
+    },
     /// `git rebase` itself failed, rather than stopping for the user.
     RebaseFailed {
         target_branch: String,
@@ -993,6 +1001,10 @@ impl GitError {
             GitError::NotRebased { target_branch } => {
                 cformat!("Branch not rebased onto <bold>{target_branch}</>")
             }
+
+            GitError::RebaseTargetRewritten { target_branch, .. } => cformat!(
+                "<bold>{target_branch}</> was rewritten since this branch was built on it, and no longer has all of:"
+            ),
 
             GitError::RebaseFailed { target_branch, .. } => {
                 cformat!("Failed to rebase onto <bold>{target_branch}</>")
@@ -1567,6 +1579,22 @@ impl GitError {
                     write!(f, "\n{}", format_with_gutter(git_output, None))?;
                 }
                 Ok(())
+            }
+
+            GitError::RebaseTargetRewritten {
+                target_branch,
+                base,
+                missing,
+            } => {
+                let target = escape(Cow::Borrowed(target_branch.as_str()));
+                write!(
+                    f,
+                    "{}\n{}",
+                    format_error_block(error_message(self.title()), &missing.join("\n")),
+                    hint_message(cformat!(
+                        "To leave the old commits out of this branch, run <underline>git rebase --onto {target} {base}</>; to keep them, though any with a new version may conflict, run <underline>git rebase {target}</>"
+                    ))
+                )
             }
 
             GitError::NotRebased { target_branch } => {

@@ -190,6 +190,7 @@ impl GitError {
             | GitError::NotFastForward { .. }
             | GitError::RebaseConflict { .. }
             | GitError::NotRebased { .. }
+            | GitError::RebaseTargetRewritten { .. }
             | GitError::MergeTargetDivergedFromUpstream { .. }
             | GitError::HookCommandNotFound { .. }
             | GitError::ProjectConfigNotFound { .. }
