@@ -1417,6 +1417,8 @@ fn test_remove_ctrl_c_caught_by_hook_stops_batch(mut repo: TestRepo, #[case] hoo
 #[rstest]
 #[case::status("status", &[])]
 #[case::force_over_commits("rev-list", &["--force"])]
+#[case::detached_commit("HEAD^{commit}", &[])]
+#[case::force_over_detached_commit("HEAD^{commit}", &["--force"])]
 fn test_remove_killed_git_child_fails_its_target(
     mut repo: TestRepo,
     #[case] killed: &str,
@@ -1425,7 +1427,7 @@ fn test_remove_killed_git_child_fails_its_target(
     use std::os::unix::fs::PermissionsExt;
 
     let target = repo.add_worktree("target");
-    if killed == "rev-list" {
+    if killed != "status" {
         repo.detach_head_in_worktree("target");
     }
     let later = repo.add_worktree("later");
@@ -1437,7 +1439,7 @@ fn test_remove_killed_git_child_fails_its_target(
         &git,
         format!(
             r#"#!/bin/sh
-case "$PWD $*" in {target}*" {killed} "*) kill -TERM $$ ;; esac
+case "$PWD $* " in {target}*" {killed} "*) kill -TERM $$ ;; esac
 exec {real_git} "$@"
 "#,
             target = shell_escape::unix::escape(target.to_string_lossy()),

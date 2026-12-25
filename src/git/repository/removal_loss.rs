@@ -298,16 +298,29 @@ impl WorkingTree<'_> {
         let mut tips: Vec<String> = Vec::new();
         for revision in std::iter::once("HEAD".to_string()).chain(starts) {
             let revision = format!("{revision}^{{commit}}");
-            let output = self.run_command_output(&[
+            let args = [
                 "rev-parse",
                 "--verify",
                 "--quiet",
                 "--end-of-options",
                 &revision,
-            ])?;
-            let tip = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if output.status.success() && !tips.contains(&tip) {
-                tips.push(tip);
+            ];
+            let output = self.run_command_output(&args)?;
+            match output.status.code() {
+                Some(0) => {
+                    let tip = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if !tips.contains(&tip) {
+                        tips.push(tip);
+                    }
+                }
+                // Exit 1: the commit is missing.
+                Some(1) => {}
+                _ => {
+                    return Err(crate::git::CommandError::from_failed_output(
+                        "git", &args, &output,
+                    )
+                    .into());
+                }
             }
         }
         Ok(tips)
