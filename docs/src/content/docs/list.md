@@ -83,7 +83,7 @@ In the headers, `@` stands for the worktree's own `HEAD` and `^` for the default
 
 Counts too large for their column are shortened, rounded down, and drawn brighter: `C` is hundreds and `K` thousands (`↑3C` is 300–399 commits, `+2K` is 2,000–2,999 lines), and `∞` means 10,000 or more. Line counts stay exact up to 999; commit counts up to 99. `--format=json` carries the exact counts.
 
-The table sizes itself to the terminal. When the columns don't all fit, the least important go first — roughly right to left, since the order above runs from identity to nice-to-have — and the summary footer names them (`hidden: Commit, Age, Message`). A wider terminal brings them back. To pin a set rather than leave it to the width, name the columns in [`[list] columns`](/config/#list); a column named there shows even without `--full`. `--format=json` carries every field at any width.
+The table sizes itself to the terminal. When the columns don't all fit, the least important go first — roughly right to left, since the order above runs from identity to nice-to-have — and the summary footer names them (`hidden: Commit, Age, Message`). A wider terminal brings them back. To choose the columns, name them in [`[list] columns`](/config/#list); a column named there shows even without `--full`. `--format=json` carries every field at any width.
 
 ### Gutter
 
@@ -158,7 +158,7 @@ The CI column shows the branch's open PR/MR — `#3035` on GitHub, Gitea, and Az
 | <span style='color:#00a'>#</span> blue | Checks in progress |
 | <span style='color:#a00'>#</span> red | One or more checks failed |
 | <span style='color:#a60'>#</span> yellow | Merge conflicts with the target branch |
-| <span style='color:#888'>#</span> gray | No PR/MR, or no checks configured |
+| <span style='color:#888'>#</span> gray | No checks configured |
 | <span style='color:#a60'>⚠</span> yellow | CI status could not be fetched (expired login, rate limit, network, etc.) |
 | <span style='color:#a0a'>#</span> magenta | A reviewer requested changes |
 | <span style='color:#0aa'>#</span> cyan | A review is required (e.g. branch protection) but not yet given |
@@ -213,7 +213,7 @@ Examples:
 $ wt list --format=json --minimal | jq -r '.items[] | select(.worktree.current) | .worktree.path'
 
 # Branches with uncommitted changes
-$ wt list --format=json | jq '.items[] | select(.worktree.changes.modified)'
+$ wt list --format=json | jq '.items[] | select(any(.worktree.changes[]?; . == true))'
 
 # Worktrees with merge conflicts
 $ wt list --format=json | jq '.items[] | select(.worktree.changes.conflicted)'

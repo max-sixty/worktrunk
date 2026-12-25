@@ -27,10 +27,11 @@ info:
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -38,6 +39,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
 ---
@@ -158,7 +160,7 @@ In the headers, [2m@[0m stands for the worktree's own [2mHEAD[0m and [2m^[
 
 Counts too large for their column are shortened, rounded down, and drawn brighter: [2mC[0m is hundreds and [2mK[0m thousands ([2m↑3C[0m is 300–399 commits, [2m+2K[0m is 2,000–2,999 lines), and [2m∞[0m means 10,000 or more. Line counts stay exact up to 999; commit counts up to 99. [2m--format=json[0m carries the exact counts.
 
-The table sizes itself to the terminal. When the columns don't all fit, the least important go first — roughly right to left, since the order above runs from identity to nice-to-have — and the summary footer names them ([2mhidden: Commit, Age, Message[0m). A wider terminal brings them back. To pin a set rather than leave it to the width, name the columns in [2m[list] columns[0m; a column named there shows even without [2m--full[0m. [2m--format=json[0m carries every field at any width.
+The table sizes itself to the terminal. When the columns don't all fit, the least important go first — roughly right to left, since the order above runs from identity to nice-to-have — and the summary footer names them ([2mhidden: Commit, Age, Message[0m). A wider terminal brings them back. To choose the columns, name them in [2m[list] columns[0m; a column named there shows even without [2m--full[0m. [2m--format=json[0m carries every field at any width.
 
 [32mGutter[0m
 
@@ -233,7 +235,7 @@ The CI column shows the branch's open PR/MR — [2m#3035[0m on GitHub, Gitea, 
  [34m#[0m blue    Checks in progress                                                                           
  [31m#[0m red     One or more checks failed                                                                    
  [33m#[0m yellow  Merge conflicts with the target branch                                                       
- [90m#[0m gray    No PR/MR, or no checks configured                                                            
+ [90m#[0m gray    No checks configured                                                                         
  [33m⚠[0m yellow  CI status could not be fetched (expired login, rate limit, network, etc.)                    
  [35m#[0m magenta A reviewer requested changes                                                                 
  [36m#[0m cyan    A review is required (e.g. branch protection) but not yet given                              
@@ -283,7 +285,7 @@ Examples:
 [107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m--minimal[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[36m-r[0m[2m [0m[2m[32m'.items[] | select(.worktree.current) | .worktree.path'[0m
 [107m [0m [0m
 [107m [0m [2m# Branches with uncommitted changes[0m
-[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree.changes.modified)'[0m
+[107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(any(.worktree.changes[]?; . == true))'[0m
 [107m [0m [0m
 [107m [0m [2m# Worktrees with merge conflicts[0m
 [107m [0m [2m[0m[2m[34mwt[0m[2m list [0m[2m[36m--format=json[0m[2m [0m[2m[36m|[0m[2m [0m[2m[34mjq[0m[2m [0m[2m[32m'.items[] | select(.worktree.changes.conflicted)'[0m
