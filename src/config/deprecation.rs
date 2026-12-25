@@ -5717,9 +5717,10 @@ ff = true
         assert!(
             matches!(
                 warnings.as_slice(),
-                [UnknownWarning::TopLevelUnknown { key }] if key == "select"
+                [UnknownWarning::TopLevelSuperseded { key, canonical_display }]
+                    if key == "select" && *canonical_display == "[switch.picker]"
             ),
-            "expected occupied-destination select → unknown field, got {warnings:?}"
+            "expected occupied-destination select → superseded, got {warnings:?}"
         );
 
         // A scalar occupant (`switch = "x"`) is a *type* error for a known
