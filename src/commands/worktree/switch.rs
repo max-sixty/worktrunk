@@ -36,7 +36,7 @@ use super::resolve::{compute_worktree_path, offer_bare_repo_worktree_path_fix};
 use super::types::{CreationMethod, RefIdentity, SwitchBranchInfo, SwitchPlan, SwitchResult};
 use crate::cli::{SwitchArgs, SwitchFormat};
 use crate::commands::backup::back_up_clobbered_path_now;
-use crate::commands::command_approval::approve_hooks;
+use crate::commands::command_approval::approve_or_skip;
 use crate::commands::command_executor::{CommandContext, build_hook_context};
 use crate::commands::flag_pair;
 use crate::commands::hook_plan::{ApprovedHookPlan, HookPlanBuilder, register_planned};
@@ -1690,7 +1690,17 @@ struct SwitchOptions<'a> {
     format: crate::cli::SwitchFormat,
 }
 
-/// Run pre-switch hooks before worktree creation, returning whether any ran.
+/// What came of the `pre-switch` hooks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreSwitchOutcome {
+    Ran,
+    NoneToRun,
+    /// The user declined the project's commands, which skips every hook of the
+    /// switch, not only these.
+    Declined,
+}
+
+/// Run pre-switch hooks before worktree creation.
 ///
 /// `target` is the destination as resolved before the hooks, so
 /// `{{ branch }}`, `{{ target }}`, and `{{ target_worktree_path }}` describe
@@ -1706,9 +1716,9 @@ fn run_pre_switch_hooks(
     config: &UserConfig,
     target: &SwitchTarget,
     yes: bool,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<PreSwitchOutcome> {
     let current_wt = repo.current_worktree();
-    let current_path = current_wt.path().to_path_buf();
+    let current_path = current_wt.root()?;
     // A detached destination has no branch, which leaves `branch` and
     // `target` unset (issue #4009).
     let dest_branch = target.branch();
@@ -1718,8 +1728,12 @@ fn run_pre_switch_hooks(
     };
     let pre_ctx = CommandContext::new(repo, config, dest_branch, &current_path, yes);
 
-    if !approve_hooks(&pre_ctx, &[HookType::PreSwitch])? {
-        return Ok(false);
+    if !approve_or_skip(
+        &pre_ctx,
+        &[HookType::PreSwitch],
+        "Commands declined, switching without hooks",
+    )? {
+        return Ok(PreSwitchOutcome::Declined);
     }
     // Base vars: source (where the user currently is). Target vars and
     // Active overrides come from the destination worktree if it exists —
@@ -1751,7 +1765,13 @@ fn run_pre_switch_hooks(
     }
     let extra_vars = vars.as_extra_vars();
 
-    execute_hook(&pre_ctx, HookType::PreSwitch, &extra_vars)
+    Ok(
+        if execute_hook(&pre_ctx, HookType::PreSwitch, &extra_vars)? {
+            PreSwitchOutcome::Ran
+        } else {
+            PreSwitchOutcome::NoneToRun
+        },
+    )
 }
 
 /// Hook types that apply after a switch operation.
@@ -2009,14 +2029,20 @@ impl SwitchPipeline<'_> {
         // the source worktree is gone, nothing to run hooks against. `yes` is
         // the single switch-wide flag, so the picker (no `--yes`) and the
         // argument path gate `pre-switch` hooks identically.
-        let hooks_ran =
-            verify && !is_recovered && run_pre_switch_hooks(repo, config, &target, yes)?;
+        let pre_switch = if verify && !is_recovered {
+            run_pre_switch_hooks(repo, config, &target, yes)?
+        } else {
+            PreSwitchOutcome::NoneToRun
+        };
+        // One decline covers the operation: without this, the `post-switch` and
+        // `pre-start` hooks would still run, or prompt again.
+        let verify = verify && pre_switch != PreSwitchOutcome::Declined;
 
         // A hook may have fetched or created what the argument names, and
         // `repo` cached the refs and worktrees it read before the hook ran. So
         // plan against a fresh repository, locating the argument again there.
         let refreshed;
-        let (repo, target) = if hooks_ran {
+        let (repo, target) = if pre_switch == PreSwitchOutcome::Ran {
             refreshed = Repository::at(repo.discovery_path())?;
             let target = SwitchTarget::locate(&refreshed, identifier, create, target.remote_ref)?;
             (&refreshed, target)
