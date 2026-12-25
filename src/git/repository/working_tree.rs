@@ -383,6 +383,20 @@ impl<'a> WorkingTree<'a> {
             .with_context(|| format!("Failed to execute: git {}", args.join(" ")))
     }
 
+    /// [`Self::run_command`] that a terminal Ctrl-C doesn't reach; see
+    /// [`Cmd::own_session`].
+    pub fn run_command_past_interrupt(&self, args: &[&str]) -> anyhow::Result<String> {
+        let output = self
+            .git_command(args)
+            .own_session()
+            .run()
+            .with_context(|| format!("Failed to execute: git {}", args.join(" ")))?;
+        if !output.status.success() {
+            return Err(CommandError::from_failed_output("git", args, &output).into());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
     /// The `git` command [`Self::run_command_output`] runs, unexecuted.
     fn git_command(&self, args: &[&str]) -> Cmd {
         self.repo.with_object_store_env(

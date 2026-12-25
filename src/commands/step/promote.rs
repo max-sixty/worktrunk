@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use color_print::cformat;
 use worktrunk::copy::{copy_dir_recursive, copy_leaf, ensure_path_within_root};
-use worktrunk::git::{Repository, duplicated_branches};
+use worktrunk::git::{ErrorExt as _, Repository, duplicated_branches};
 use worktrunk::path::format_path_for_display;
 use worktrunk::progress::Progress;
-use worktrunk::styling::{eprintln, hint_message, info_message, success_message, warning_message};
+use worktrunk::styling::{
+    eprintln, format_with_gutter, hint_message, info_message, success_message, warning_message,
+};
 
 use super::shared::{list_and_filter_ignored_entries, load_include_lines};
 
@@ -45,11 +47,21 @@ fn move_entry(src: &Path, dest: &Path, is_dir: bool) -> anyhow::Result<()> {
 /// goes with the rest of the source: it carries no content to lose, and
 /// refusing over one would abort a promote after the branch exchange.
 fn copy_and_remove(src: &Path, dest: &Path, is_dir: bool) -> anyhow::Result<()> {
-    let skipped = if is_dir {
-        copy_dir_recursive(src, dest, None, false, &Progress::disabled())?
+    let dest_is_new = fs::symlink_metadata(dest).is_err();
+    let copied = if is_dir {
+        copy_dir_recursive(src, dest, None, false, &Progress::disabled())
     } else {
-        usize::from(copy_leaf(src, dest, None, false)?.is_none())
+        copy_leaf(src, dest, None, false).map(|copied| usize::from(copied.is_none()))
     };
+    if copied.is_err() && dest_is_new {
+        // The source is whole, so what was copied is only in the way.
+        let _ = if is_dir {
+            fs::remove_dir_all(dest)
+        } else {
+            fs::remove_file(dest)
+        };
+    }
+    let skipped = copied?;
     if skipped > 0 {
         bail!(
             "{} was not fully copied; refusing to remove the source; run with -vv to list what was skipped",
@@ -139,11 +151,41 @@ fn place_staged(staged: &Path, dest: &Path, root: &Path, is_dir: bool) -> anyhow
     move_entry(staged, dest, is_dir)
 }
 
+/// Move the entries staged from `from` into `to`, returning how many.
+/// An entry [`place_staged`] refuses stays in staging and fails the move, after
+/// the others have been placed.
+fn place_entries(
+    staged: &Path,
+    entries: &[(PathBuf, bool)],
+    from: &Path,
+    to: &Path,
+) -> anyhow::Result<usize> {
+    let mut count = 0;
+    let mut first_error = None;
+    for (src_entry, is_dir) in entries {
+        let relative = src_entry
+            .strip_prefix(from)
+            .context("entry not under its worktree")?;
+        let staged_entry = staged.join(relative);
+        if fs::symlink_metadata(&staged_entry).is_ok() {
+            match place_staged(&staged_entry, &to.join(relative), to, *is_dir) {
+                Ok(()) => count += 1,
+                Err(error) => {
+                    first_error.get_or_insert(error.context(format!(
+                        "distributing {}",
+                        format_path_for_display(relative)
+                    )));
+                }
+            }
+        }
+    }
+    first_error.map_or(Ok(count), Err)
+}
+
 /// Distribute staged files to their new worktrees after a branch exchange.
 ///
 /// B's original files (in staging/b) go to worktree A (which now has B's branch).
 /// A's original files (in staging/a) go to worktree B (which now has A's branch).
-/// An entry [`place_staged`] refuses stays in staging and fails the promote.
 fn distribute_staged(
     staging_dir: &Path,
     path_a: &Path,
@@ -151,37 +193,8 @@ fn distribute_staged(
     path_b: &Path,
     entries_b: &[(PathBuf, bool)],
 ) -> anyhow::Result<usize> {
-    let staging_a = staging_dir.join("a");
-    let staging_b = staging_dir.join("b");
-    let mut count = 0;
-
-    // Move B's staged entries → A (A now has B's branch)
-    for (src_entry, is_dir) in entries_b {
-        let relative = src_entry
-            .strip_prefix(path_b)
-            .context("entry not under worktree B")?;
-        let staging_entry = staging_b.join(relative);
-        let dest_entry = path_a.join(relative);
-        if fs::symlink_metadata(&staging_entry).is_ok() {
-            place_staged(&staging_entry, &dest_entry, path_a, *is_dir)
-                .with_context(|| format!("distributing {}", format_path_for_display(relative)))?;
-            count += 1;
-        }
-    }
-
-    // Move A's staged entries → B (B now has A's branch)
-    for (src_entry, is_dir) in entries_a {
-        let relative = src_entry
-            .strip_prefix(path_a)
-            .context("entry not under worktree A")?;
-        let staging_entry = staging_a.join(relative);
-        let dest_entry = path_b.join(relative);
-        if fs::symlink_metadata(&staging_entry).is_ok() {
-            place_staged(&staging_entry, &dest_entry, path_b, *is_dir)
-                .with_context(|| format!("distributing {}", format_path_for_display(relative)))?;
-            count += 1;
-        }
-    }
+    let count = place_entries(&staging_dir.join("b"), entries_b, path_b, path_a)?
+        + place_entries(&staging_dir.join("a"), entries_a, path_a, path_b)?;
 
     // Clean up staging directory (best-effort — files are already distributed)
     let _ = fs::remove_dir_all(staging_dir);
@@ -278,8 +291,8 @@ fn print_promote_announcement(is_restoring: bool, default_branch: Option<&str>) 
 /// Both worktrees must be clean (verified by caller). `--no-overwrite-ignore`
 /// makes git refuse a branch whose tracked file would replace an ignored one,
 /// which can remain here when `.worktreeinclude` didn't select it for staging.
-/// On that or any other failure the caller surfaces the error, and the
-/// worktrees may be left in a detached state for the user to resolve manually.
+/// On that, any other failure, or a signal between steps, the caller undoes the
+/// steps already taken with [`undo_promote`].
 fn exchange_branches(
     main_wt: &worktrunk::git::WorkingTree<'_>,
     main_branch: &str,
@@ -312,11 +325,91 @@ fn exchange_branches(
     ];
 
     for (wt, args, label) in steps {
-        wt.run_command(args)
+        #[cfg(unix)]
+        worktrunk::signal_forwarder::check_cancelled()?;
+        wt.run_command_past_interrupt(args)
             .with_context(|| format!("branch exchange failed at: {label}"))?;
     }
 
     Ok(())
+}
+
+/// Undo a promote stopped at any point before the branches were exchanged: put
+/// each worktree back on its branch, and its staged entries back in it.
+///
+/// Returns what couldn't be undone; empty if both worktrees are as they were.
+/// Every part is attempted even if an earlier one fails.
+fn undo_promote(staging_path: &Path, sides: [&PromoteSide<'_>; 2]) -> Vec<String> {
+    // Judge a `git switch` by the branch it leaves, not by its exit status: a
+    // failing `post-checkout` hook fails a switch that has already happened, and
+    // may be what stopped the promote.
+    let on_branch = |side: &PromoteSide<'_>| {
+        side.worktree
+            .run_command_past_interrupt(&["symbolic-ref", "--quiet", "HEAD"])
+            .is_ok_and(|head| head.trim().strip_prefix("refs/heads/") == Some(side.branch))
+    };
+    let mut problems = Vec::new();
+    let moved = sides.map(|side| !on_branch(side));
+    // Git won't switch to a branch that the other worktree holds.
+    for (side, _) in sides.iter().zip(moved).filter(|(_, moved)| *moved) {
+        let _ = side
+            .worktree
+            .run_command_past_interrupt(&["switch", "--detach"]);
+    }
+    for (side, _) in sides.iter().zip(moved).filter(|(_, moved)| *moved) {
+        let switched = side.worktree.run_command_past_interrupt(&[
+            "switch",
+            "--no-overwrite-ignore",
+            "--end-of-options",
+            side.branch,
+        ]);
+        if !on_branch(side)
+            && let Err(error) = switched
+        {
+            problems.push(format!("{error:#}"));
+        }
+    }
+
+    for (side, name) in sides.iter().zip(["a", "b"]) {
+        let path = side.worktree.path();
+        let staged = staging_path.join(name);
+        if let Err(error) = place_entries(&staged, side.entries, path, path) {
+            problems.push(format!(
+                "Ignored files are still in {}: {error:#}",
+                format_path_for_display(&staged)
+            ));
+        }
+    }
+    if problems.is_empty() {
+        let _ = fs::remove_dir_all(staging_path);
+    }
+
+    // A checkout that failed partway, as on a full disk, leaves files of the
+    // other branch. They look like the user's own changes, so name them.
+    for side in sides {
+        match side
+            .worktree
+            .run_command_past_interrupt(&["status", "--porcelain"])
+        {
+            Ok(status) if status.is_empty() => {}
+            Ok(status) => problems.push(format!(
+                "The stopped checkout left changes in {}:\n{}",
+                format_path_for_display(side.worktree.path()),
+                status.trim_end()
+            )),
+            Err(error) => problems.push(format!("{error:#}")),
+        }
+    }
+    problems
+}
+
+/// One of the two worktrees a promote exchanges, as it was before.
+struct PromoteSide<'a> {
+    worktree: &'a worktrunk::git::WorkingTree<'a>,
+    branch: &'a str,
+    /// Its ignored entries, staged under `a` for the main worktree and `b` for
+    /// the other.
+    entries: &'a [(PathBuf, bool)],
 }
 
 /// Handle `wt step promote` command
@@ -331,6 +424,10 @@ fn exchange_branches(
 /// 1. **Stage**: move ignored files from both worktrees into staging (`a/`, `b/`)
 /// 2. **Exchange**: detach + `git switch` to swap branches
 /// 3. **Distribute**: move staged files to their new worktrees, then delete staging
+///
+/// A failure, Ctrl-C or SIGTERM before the exchange completes undoes the first
+/// two phases. A signal is held until the running step ends, and once the
+/// branches are exchanged the promote finishes before exiting interrupted.
 ///
 /// A hard kill at any phase leaves files in staging, never deleted. The next run
 /// detects the leftover directory and bails with a recovery path. A kill during
@@ -425,43 +522,77 @@ pub fn handle_promote(branch: Option<&str>) -> anyhow::Result<PromoteResult> {
     let main_entries = ignored_entries(main_path, &main_branch)?;
     let target_entries = ignored_entries(&target_path, &target_branch)?;
 
-    let staged = if !main_entries.is_empty() || !target_entries.is_empty() {
-        let (dir, count) = stage_ignored(
-            &repo,
-            main_path,
-            &main_entries,
-            &target_path,
-            &target_entries,
-        )
-        .context(format!(
-            "Failed to stage ignored files. Already-staged files may be recoverable from: {}",
-            format_path_for_display(&staging_path)
-        ))?;
-        if count > 0 { Some((dir, count)) } else { None }
-    } else {
-        None
-    };
+    // Hold signals from here on, so that a cancelled promote can be undone.
+    #[cfg(unix)]
+    let _signals = worktrunk::signal_forwarder::ForegroundSignals::install(
+        worktrunk::shell_exec::TerminalInterrupt::Cancels,
+    )?;
 
     // Exchange branches (detach both, then switch to swapped branches). Both
     // worktrees are clean and both branches exist, but an unstaged ignored file
-    // in the way or a failing `post-checkout` hook still fails `git switch`. That
-    // leaves the ignored files staged, so the error names where they are.
-    exchange_branches(
-        &main_working_tree,
-        &main_branch,
-        &target_working_tree,
-        &target_branch,
-    )
-    .map_err(|error| match &staged {
-        Some((staging_dir, _)) => error.context(format!(
-            "Failed to exchange branches. Staged files may be recoverable from: {}",
-            format_path_for_display(staging_dir)
-        )),
-        None => error,
-    })?;
+    // in the way or a failing `post-checkout` hook still fails `git switch`.
+    let exchanged = (|| {
+        let staged = if main_entries.is_empty() && target_entries.is_empty() {
+            None
+        } else {
+            let (dir, count) = stage_ignored(
+                &repo,
+                main_path,
+                &main_entries,
+                &target_path,
+                &target_entries,
+            )
+            .context("Failed to stage ignored files")?;
+            (count > 0).then_some(dir)
+        };
+        exchange_branches(
+            &main_working_tree,
+            &main_branch,
+            &target_working_tree,
+            &target_branch,
+        )?;
+        anyhow::Ok(staged)
+    })();
+    let staged = match exchanged {
+        Ok(staged) => staged,
+        Err(error) => {
+            let problems = undo_promote(
+                &staging_path,
+                [
+                    &PromoteSide {
+                        worktree: &main_working_tree,
+                        branch: &main_branch,
+                        entries: &main_entries,
+                    },
+                    &PromoteSide {
+                        worktree: &target_working_tree,
+                        branch: &target_branch,
+                        entries: &target_entries,
+                    },
+                ],
+            );
+            let undone = "Promote stopped; both worktrees are back as they were";
+            let not_undone = "Promote stopped, and not everything could be undone";
+            // A cancelled command exits without printing its error.
+            if error.cancellation_signal().is_some() {
+                if problems.is_empty() {
+                    eprintln!("{}", info_message(undone));
+                } else {
+                    eprintln!("{}", warning_message(not_undone));
+                    eprintln!("{}", format_with_gutter(&problems.join("\n"), None));
+                }
+                return Err(error);
+            }
+            return Err(if problems.is_empty() {
+                error.context(undone)
+            } else {
+                error.context(problems.join("\n")).context(not_undone)
+            });
+        }
+    };
 
     // Distribute staged files to their new worktrees (after branch exchange)
-    let swapped = if let Some((ref staging_dir, _)) = staged {
+    let swapped = if let Some(staging_dir) = &staged {
         distribute_staged(
             staging_dir,
             main_path,

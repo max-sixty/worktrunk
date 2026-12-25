@@ -1219,6 +1219,8 @@ pub struct Cmd {
     /// If true, cancellation stops this command from spawning but never
     /// signals it once running. Set via [`Cmd::finish_once_started`].
     finish_once_started: bool,
+    /// If true, run in a session of its own. Set via [`Cmd::own_session`].
+    own_session: bool,
 }
 
 struct ExternalCommandLog {
@@ -1525,6 +1527,7 @@ impl Cmd {
             external_label: None,
             directive_cd_file: None,
             finish_once_started: false,
+            own_session: false,
         }
     }
 
@@ -1776,6 +1779,21 @@ impl Cmd {
         self
     }
 
+    /// Keep a terminal Ctrl-C from reaching this command, for a step whose
+    /// interruption would leave a state the caller can't undo. The caller holds
+    /// a signal scope, so that wt receives the key and outlives it too, and acts
+    /// on it once the command returns.
+    ///
+    /// A session rather than a process group: a background group that reads the
+    /// terminal is stopped, and wt would wait for it forever. With no terminal
+    /// the read fails instead.
+    ///
+    /// Only affects `.run()` on Unix. No-op on Windows.
+    pub fn own_session(mut self) -> Self {
+        self.own_session = true;
+        self
+    }
+
     /// [`track_if_cancellable`], unless [`Cmd::finish_once_started`] opted out.
     fn track_if_cancellable(&self, pid: u32) -> Option<BackgroundPid> {
         (!self.finish_once_started)
@@ -2000,6 +2018,16 @@ impl Cmd {
             cmd.stdin(stdin)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            #[cfg(unix)]
+            if self.own_session {
+                use std::os::unix::process::CommandExt;
+                // SAFETY: setsid is async-signal-safe and the closure allocates
+                // nothing.
+                #[allow(unsafe_code)]
+                unsafe {
+                    cmd.pre_exec(|| Ok(nix::unistd::setsid().map(|_| ())?));
+                }
+            }
             if let Some(timeout) = self.timeout {
                 run_with_timeout_impl(&mut cmd, timeout, !self.finish_once_started)
             } else {

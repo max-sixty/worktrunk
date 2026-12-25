@@ -1,5 +1,7 @@
 //! Integration tests for `wt step promote`
 
+#[cfg(unix)]
+use crate::common::wt_bin;
 use crate::common::{
     TestRepo, add_force_duplicate, configure_git_env, make_snapshot_cmd, repo,
     setup_snapshot_settings, wt_command,
@@ -1050,31 +1052,148 @@ fn test_promote_swap_does_not_touch_tracked_files(mut repo: TestRepo) {
     );
 }
 
-/// `git switch` fails with its `post-checkout` hook, after the ignored files have
-/// been staged. They're then the only copy, so the error has to name them.
-#[rstest]
+/// Hook action that interrupts wt as Ctrl-C does. The sleep keeps git running
+/// until wt has received the signal, which `kill` doesn't wait for.
 #[cfg(unix)]
-fn test_promote_exchange_failure_names_staged_files(mut repo: TestRepo) {
-    use std::os::unix::fs::PermissionsExt;
+const INTERRUPT_WT: &str = "{ kill -INT -$WT_PID; sleep 0.3; }";
 
-    let _settings_guard = setup_snapshot_settings(&repo).bind_to_scope();
-    commit_gitignore(&repo, repo.root_path(), "local\n");
-    repo.add_worktree("feature");
-    fs::write(repo.root_path().join("local"), "main data").unwrap();
+/// Run `wt step promote feature` with a `post-checkout` hook that runs `action`
+/// from the `checkouts`th checkout on. `$WT_PID` is wt's process group.
+#[cfg(unix)]
+fn promote_with_post_checkout(
+    repo: &TestRepo,
+    action: &str,
+    checkouts: usize,
+) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+
+    let count = repo.home_path().join("checkouts");
     let hook = repo.root_path().join(".git/hooks/post-checkout");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    let count_file = shell_escape::unix::escape(count.to_string_lossy());
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho x >> {count_file}\n[ $(wc -l < {count_file}) -lt {checkouts} ] || {action}\n"
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 
-    assert_cmd_snapshot!(make_snapshot_cmd(
-        &repo,
-        "step",
-        &["promote", "feature"],
-        None
-    ));
+    // `exec` keeps the shell's PID, so the hook can signal wt's process group,
+    // as a terminal's Ctrl-C does.
+    let mut cmd = std::process::Command::new("sh");
+    repo.configure_wt_cmd(&mut cmd);
+    cmd.args(["-c", r#"export WT_PID=$$; exec "$0" "$@""#])
+        .arg(wt_bin())
+        .args(["step", "promote", "feature"])
+        .current_dir(repo.root_path())
+        .process_group(0)
+        .output()
+        .unwrap()
+}
 
-    let staged = repo.root_path().join(".git/wt/staging/promote/a/local");
-    assert_eq!(fs::read_to_string(staged).unwrap(), "main data");
+/// A promote that fails or is interrupted partway puts both branches and the
+/// ignored files back. The `post-checkout` hook runs after each `git switch`, so
+/// it picks the step: `checkouts` is how many it sees before it acts. A hook that
+/// fails goes on failing while the promote is undone; a git that has switched
+/// already isn't a failure to undo.
+#[rstest]
+#[cfg(unix)]
+#[case::fails_detaching("exit 1", 1, 5)]
+#[case::fails_after_switching_main("exit 1", 3, 5)]
+#[case::fails_after_switching_target("exit 1", 4, 5)]
+#[case::interrupted_detaching(INTERRUPT_WT, 1, 130)]
+#[case::interrupted_switching_main(INTERRUPT_WT, 3, 130)]
+fn test_promote_stopped_partway_is_undone(
+    mut repo: TestRepo,
+    #[case] action: &str,
+    #[case] checkouts: usize,
+    #[case] exit_code: i32,
+) {
+    commit_gitignore(&repo, repo.root_path(), "local\n");
+    let feature_path = repo.add_worktree("feature");
+    repo.commit_in_worktree(&feature_path, "feature.txt", "feature", "Add feature");
+    fs::write(repo.root_path().join("local"), "main data").unwrap();
+    fs::write(feature_path.join("local"), "feature data").unwrap();
+    let output = promote_with_post_checkout(&repo, action, checkouts);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let code = crate::common::shell_exit_code(&output.status);
+    assert_eq!(code, Some(exit_code), "{stderr}");
+    assert!(
+        stderr.contains("both worktrees are back as they were"),
+        "{stderr}"
+    );
+    assert_eq!(branch_name(&repo, repo.root_path()), "main", "{stderr}");
+    assert_eq!(branch_name(&repo, &feature_path), "feature", "{stderr}");
+    let local = |path: &Path| fs::read_to_string(path.join("local")).unwrap();
+    assert_eq!(local(repo.root_path()), "main data");
+    assert_eq!(local(&feature_path), "feature data");
+    for path in [repo.root_path(), &feature_path] {
+        let status = repo.git_command().args(["status", "--porcelain"]);
+        let status = status.current_dir(path).run().unwrap();
+        assert!(status.stdout.is_empty(), "{stderr}");
+    }
+    assert!(!repo.root_path().join(".git/wt/staging/promote").exists());
+}
+
+/// Once the branches are exchanged, a signal waits for the ignored files too.
+#[rstest]
+#[cfg(unix)]
+fn test_promote_interrupted_after_exchange_finishes(mut repo: TestRepo) {
+    commit_gitignore(&repo, repo.root_path(), "local\n");
+    let feature_path = repo.add_worktree("feature");
+    fs::write(repo.root_path().join("local"), "main data").unwrap();
+
+    let output = promote_with_post_checkout(&repo, INTERRUPT_WT, 4);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let code = crate::common::shell_exit_code(&output.status);
+    assert_eq!(code, Some(130), "{stderr}");
+    assert!(stderr.contains("Promoted"), "{stderr}");
+    assert_eq!(branch_name(&repo, repo.root_path()), "feature");
+    assert_eq!(
+        fs::read_to_string(feature_path.join("local")).unwrap(),
+        "main data"
+    );
+}
+
+/// What can't be put back is named, and doesn't keep the rest from going back.
+#[rstest]
+#[cfg(unix)]
+#[case::failed("exit 1", 5)]
+#[case::interrupted(INTERRUPT_WT, 130)]
+fn test_promote_names_what_it_could_not_undo(
+    mut repo: TestRepo,
+    #[case] action: &str,
+    #[case] exit_code: i32,
+) {
+    commit_gitignore(&repo, repo.root_path(), "*.local\n");
+    repo.add_worktree("feature");
+    fs::write(repo.root_path().join("a.local"), "main data").unwrap();
+    fs::write(repo.root_path().join("b.local"), "main data").unwrap();
+
+    // The hook leaves a file where one has to go back, and an untracked one.
+    let action = format!("{{ echo hook > a.local; echo hook > left; {action}; }}");
+    let output = promote_with_post_checkout(&repo, &action, 2);
+
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    let code = crate::common::shell_exit_code(&output.status);
+    assert_eq!(code, Some(exit_code), "{stderr}");
+    assert!(
+        stderr.contains("not everything could be undone"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Ignored files are still in"), "{stderr}");
+    assert!(stderr.contains("?? left"), "{stderr}");
+    let read = |path: &str| fs::read_to_string(repo.root_path().join(path)).unwrap();
+    assert_eq!(read(".git/wt/staging/promote/a/a.local"), "main data");
+    assert_eq!(read("b.local"), "main data");
+    assert_eq!(branch_name(&repo, repo.root_path()), "main");
 }
 
 /// Test that promote bails with guidance when stale staging directory exists
