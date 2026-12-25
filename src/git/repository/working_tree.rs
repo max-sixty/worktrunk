@@ -692,12 +692,28 @@ impl<'a> WorkingTree<'a> {
     /// [`GitError::UncommittedChanges`] in [`Self::ensure_clean`]. The same
     /// caveats as [`Self::is_dirty`] apply (skip-worktree files are invisible).
     pub fn dirty_files(&self) -> anyhow::Result<Vec<String>> {
-        let stdout = self.run_command(&[
+        self.status_lines(&[])
+    }
+
+    /// [`Self::dirty_files`], without git's optional write of the refreshed
+    /// index.
+    ///
+    /// That write fails the whole command when the disk is full. `wt remove
+    /// --force` would then take the worktree for unreadable and delete it
+    /// without a backup.
+    pub(crate) fn dirty_files_without_index_write(&self) -> anyhow::Result<Vec<String>> {
+        self.status_lines(&["--no-optional-locks"])
+    }
+
+    fn status_lines(&self, git_options: &[&str]) -> anyhow::Result<Vec<String>> {
+        let mut args = git_options.to_vec();
+        args.extend([
             "status",
             "--porcelain",
             "--untracked-files=normal",
             "--ignore-submodules=none",
-        ])?;
+        ]);
+        let stdout = self.run_command(&args)?;
         Ok(stdout.lines().map(str::to_owned).collect())
     }
 
