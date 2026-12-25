@@ -64,4 +64,9 @@ exit_code: 0
 ----- stdout -----
 
 ----- stderr -----
+[33m▲[39m [33mThis replaces the existing statusline:[39m
+[107m [0m {
+[107m [0m   "type": "command",
+[107m [0m   "command": "newt status --short"
+[107m [0m }
 [32m✓[39m [32mStatusline configured[39m
