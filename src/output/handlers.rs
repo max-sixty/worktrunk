@@ -1873,9 +1873,6 @@ fn prepare_remove_directory_change(
             .unwrap_or_else(|| main_path.to_path_buf());
         super::change_directory(&cd_target)?;
         stderr().flush()?; // Force flush to ensure shell processes the cd
-        // Mark that the CWD worktree is being removed, so the error handler
-        // can show a hint if a subsequent command (e.g., post-merge hook) fails.
-        super::mark_cwd_removed();
     }
 
     Ok(())
@@ -2133,16 +2130,27 @@ fn handle_removed_worktree_output(
 
     prepare_remove_directory_change(ctx.main_path, ctx.worktree_path, ctx.changed_directory)?;
 
-    // Handle detached HEAD case (no branch known)
-    let Some(branch_name) = ctx.branch_name else {
-        return handle_detached_removed_worktree_output(&repo, &ctx, announcer);
+    let fate = match ctx.branch_name {
+        None => handle_detached_removed_worktree_output(&repo, &ctx, announcer),
+        Some(branch_name) if matches!(ctx.execution, RemovalExecution::Foreground) => {
+            handle_named_removed_worktree_foreground(&repo, &ctx, branch_name, announcer)
+        }
+        Some(branch_name) => {
+            handle_named_removed_worktree_background(&repo, &ctx, branch_name, announcer)
+        }
     };
 
-    if matches!(ctx.execution, RemovalExecution::Foreground) {
-        handle_named_removed_worktree_foreground(&repo, &ctx, branch_name, announcer)
-    } else {
-        handle_named_removed_worktree_background(&repo, &ctx, branch_name, announcer)
+    // Lets the error handler explain a missing CWD when this or a later step
+    // (e.g., a post-merge hook) fails. An error with no result means the
+    // worktree was never removed, so the CWD is still there.
+    let removed = match &fate {
+        Ok(_) => true,
+        Err(failure) => failure.result.is_some(),
+    };
+    if ctx.changed_directory && removed {
+        super::mark_cwd_removed();
     }
+    fate
 }
 
 /// Remove a [`RemovalPlan::Worktree`] target with no terminal output — the
