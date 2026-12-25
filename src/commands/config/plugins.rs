@@ -183,7 +183,8 @@ pub fn handle_claude_uninstall(yes: bool) -> anyhow::Result<()> {
 enum ClaudeHook {
     UserPromptSubmit {},
     Notification {},
-    PreToolUse {},
+    PreToolUse(Asker),
+    PostToolBatch(Asker),
     PermissionRequest(PermissionRequest),
     Stop {},
     StopFailure {},
@@ -199,10 +200,29 @@ enum ClaudeHook {
     },
 }
 
-/// The fields of a `PermissionRequest` payload the approval reads. Each
-/// defaults, so a payload missing one declines rather than failing the hook.
+/// Whose turn an event belongs to: the session, or one of its subagents.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Asker {
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    agent_id: Option<String>,
+}
+
+/// Who a prompt holds up, noted in the JSON of the branch's marker.
+#[derive(Default, serde::Deserialize)]
+struct MarkerNote {
+    #[serde(default)]
+    prompts: Vec<Asker>,
+}
+
+/// The fields of a `PermissionRequest` payload the approval reads, and who is
+/// asking. Each defaults, so a payload missing one declines rather than failing
+/// the hook.
 #[derive(serde::Deserialize)]
 struct PermissionRequest {
+    #[serde(flatten)]
+    asker: Asker,
     #[serde(default)]
     tool_name: String,
     #[serde(default)]
@@ -222,6 +242,13 @@ struct PermissionRequest {
 /// - Activity markers resolve against `CLAUDE_PROJECT_DIR`, the directory the
 ///   session launched in, so a shell `cd` during a turn can't retarget them to
 ///   another repository (#3921). A marker failure never fails the hook.
+/// - No event says that a permission prompt or a question was answered. The
+///   marker returns to 🤖 at the `PostToolBatch` that follows, once the tool
+///   calls that waited have finished, so a long command keeps 💬 until it ends.
+///   Only a batch from an [`Asker`] noted in the marker does this: another
+///   subagent's batch must not hide a prompt, nor one that outlives the turn
+///   mark it working. `Notification` leaves the note be, since Claude Code also
+///   sends one about the prompt, some seconds in.
 /// - `PermissionRequest` approves an `EnterWorktree` into a worktrunk-managed
 ///   worktree (see [`approves_enter_worktree`]) and otherwise marks the
 ///   session 💬 while the dialog waits. One hook does both because Claude Code
@@ -256,12 +283,29 @@ pub fn handle_claude_hook() -> anyhow::Result<()> {
             set_marker(&project_dir, Some("🤖"));
             Ok(())
         }
-        ClaudeHook::Notification {}
-        | ClaudeHook::PreToolUse {}
-        | ClaudeHook::Stop {}
-        | ClaudeHook::StopFailure {}
-        | ClaudeHook::Interrupt {} => {
-            set_marker(&project_dir, Some("💬"));
+        ClaudeHook::PreToolUse(asker) => {
+            mark_prompt(&project_dir, asker);
+            Ok(())
+        }
+        ClaudeHook::PostToolBatch(asker) => {
+            update_marker(&project_dir, |waiting| {
+                let noted = waiting.len();
+                waiting.retain(|other| *other != asker);
+                let marker = if waiting.is_empty() { "🤖" } else { "💬" };
+                (waiting.len() < noted).then_some(Some(marker))
+            });
+            Ok(())
+        }
+        ClaudeHook::Notification {} => {
+            update_marker(&project_dir, |_| Some(Some("💬")));
+            Ok(())
+        }
+        ClaudeHook::Stop {} | ClaudeHook::StopFailure {} | ClaudeHook::Interrupt {} => {
+            // A background subagent's prompt outlasts the turn.
+            update_marker(&project_dir, |waiting| {
+                waiting.retain(|asker| asker.agent_id.is_some());
+                Some(Some("💬"))
+            });
             Ok(())
         }
         ClaudeHook::SessionEnd {} => {
@@ -274,7 +318,7 @@ pub fn handle_claude_hook() -> anyhow::Result<()> {
             if approves_enter_worktree(&request).unwrap_or(false) {
                 return print_allow_decision();
             }
-            set_marker(&project_dir, Some("💬"));
+            mark_prompt(&project_dir, request.asker);
             Ok(())
         }
         ClaudeHook::WorktreeCreate { name, cwd } => {
@@ -350,17 +394,40 @@ fn print_allow_decision() -> anyhow::Result<()> {
     }))
 }
 
+/// Marks a session 💬 while a prompt holds up `asker`, and notes them.
+fn mark_prompt(dir: &Path, asker: Asker) {
+    update_marker(dir, |waiting| {
+        if !waiting.contains(&asker) {
+            waiting.push(asker);
+        }
+        Some(Some("💬"))
+    });
+}
+
 /// Sets or clears the activity marker in the given worktree directory.
 /// Returns `true` when `dir` resolved to a Git repository (even if detached),
 /// and `false` otherwise. Marker failures never fail a hook.
-///
-/// Claude Code runs the marker events as async hooks, so it no longer waits for
-/// one write before starting the next event's hook, and every worktree's
-/// sessions share the repository's `config.lock`. A write that finds the lock
-/// held retries briefly instead of dropping the marker. Writes are not
-/// ordered: within a session the events arrive far apart, and an
-/// out-of-order write is corrected by the next event.
 pub(super) fn set_marker(dir: &Path, marker: Option<&str>) -> bool {
+    update_marker(dir, |waiting| {
+        waiting.clear();
+        Some(marker)
+    })
+}
+
+/// Sets or clears the activity marker of the worktree at `dir`, given who the
+/// marker there says is waiting. `update` changes that note and returns the
+/// marker, or `None` to leave everything as it is. The return value is
+/// [`set_marker`]'s.
+///
+/// Claude Code runs the marker events as async hooks, so it doesn't wait for
+/// one hook before starting the next event's. A lock file held from the read to
+/// the write keeps two of them from writing over each other. It orders nothing:
+/// within a session most events arrive far apart, and an out-of-order write is
+/// corrected by the next event.
+fn update_marker<'a>(
+    dir: &Path,
+    update: impl FnOnce(&mut Vec<Asker>) -> Option<Option<&'a str>>,
+) -> bool {
     let Ok(repo) = Repository::at(dir) else {
         return false;
     };
@@ -369,14 +436,31 @@ pub(super) fn set_marker(dir: &Path, marker: Option<&str>) -> bool {
             return Ok(());
         };
         let key = format!("worktrunk.state.{branch}.marker");
-        if let Some(marker) = marker {
-            let value = serde_json::json!({
-                "marker": marker,
-                "set_at": worktrunk::utils::epoch_now(),
-            });
-            repo.set_config(&key, &value.to_string())
-        } else {
-            repo.unset_config(&key).map(|_| ())
+
+        std::fs::create_dir_all(repo.wt_dir())?;
+        let lock = std::fs::File::create(repo.wt_dir().join("marker.lock"))?;
+        fs2::FileExt::lock_exclusive(&lock)?;
+
+        // Asked of git, since `repo` may have read the config before the lock.
+        let stored = repo
+            .run_command(&["config", "--get", &key])
+            .unwrap_or_default();
+        let mut waiting = serde_json::from_str::<MarkerNote>(&stored)
+            .unwrap_or_default()
+            .prompts;
+        match update(&mut waiting) {
+            Some(Some(marker)) => {
+                let mut value = serde_json::json!({
+                    "marker": marker,
+                    "set_at": worktrunk::utils::epoch_now(),
+                });
+                if !waiting.is_empty() {
+                    value["prompts"] = serde_json::to_value(&waiting)?;
+                }
+                repo.set_config(&key, &value.to_string())
+            }
+            Some(None) => repo.unset_config(&key).map(|_| ()),
+            None => Ok(()),
         }
     })();
     true

@@ -100,6 +100,111 @@ fn test_claude_hook_non_stop_turn_ends_mark_waiting(repo: TestRepo) {
     }
 }
 
+/// Answering a permission prompt or a question lets the turn go on with no new
+/// prompt. The tool batch that then completes marks the session working again
+/// (#2916). The `Notification` Claude Code sends while the prompt waits doesn't
+/// get in the way.
+#[rstest]
+#[case::permission(r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#)]
+#[case::question(r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}"#)]
+fn test_claude_hook_answered_prompt_marks_working(repo: TestRepo, #[case] prompt: &str) {
+    let root = repo.root_path();
+    let marker_after = |payload: &str| {
+        let output = run_hook(&repo, root, root, payload);
+        assert!(output.status.success(), "{payload}: {output:?}");
+        assert!(output.stderr.is_empty(), "{payload}: {output:?}");
+        activity_marker(&repo, root)
+    };
+
+    assert_eq!(
+        marker_after(r#"{"hook_event_name":"UserPromptSubmit"}"#),
+        "🤖"
+    );
+    assert_eq!(marker_after(prompt), "💬");
+    let notification = r#"{"hook_event_name":"Notification","message":"needs permission"}"#;
+    assert_eq!(marker_after(notification), "💬");
+    assert_eq!(
+        marker_after(r#"{"hook_event_name":"PostToolBatch","tool_calls":[]}"#),
+        "🤖"
+    );
+    assert_eq!(marker_after(notification), "💬");
+}
+
+/// A tool batch marks a session working only when it comes from whoever the
+/// prompt was holding up. One from another subagent must not hide the prompt,
+/// one whose turn has ended must not mark it working, and none replaces a marker
+/// the user chose.
+#[rstest]
+fn test_claude_hook_tool_batch_leaves_other_markers(repo: TestRepo) {
+    let root = repo.root_path();
+    let marker_after = |payload: &str| {
+        let output = run_hook(&repo, root, root, payload);
+        assert!(output.status.success(), "{payload}: {output:?}");
+        activity_marker(&repo, root)
+    };
+    let main_batch = r#"{"hook_event_name":"PostToolBatch","session_id":"s"}"#;
+    let subagent_batch = r#"{"hook_event_name":"PostToolBatch","session_id":"s","agent_id":"a"}"#;
+    let main_prompt = r#"{"hook_event_name":"PermissionRequest","session_id":"s"}"#;
+    let subagent_prompt =
+        r#"{"hook_event_name":"PermissionRequest","session_id":"s","agent_id":"a"}"#;
+
+    assert_eq!(marker_after(main_batch), "");
+
+    assert_eq!(marker_after(main_prompt), "💬");
+    assert_eq!(marker_after(subagent_batch), "💬");
+    assert_eq!(marker_after(main_batch), "🤖");
+
+    assert_eq!(marker_after(subagent_prompt), "💬");
+    assert_eq!(marker_after(main_batch), "💬");
+    assert_eq!(marker_after(subagent_batch), "🤖");
+
+    // Two at once: the answered one doesn't hide the other.
+    assert_eq!(marker_after(main_prompt), "💬");
+    assert_eq!(marker_after(subagent_prompt), "💬");
+    assert_eq!(marker_after(subagent_batch), "💬");
+    assert_eq!(marker_after(main_batch), "🤖");
+
+    assert_eq!(marker_after(main_prompt), "💬");
+    assert_eq!(marker_after(r#"{"hook_event_name":"Stop"}"#), "💬");
+    assert_eq!(marker_after(main_batch), "💬");
+
+    // A background subagent's prompt outlasts the session's turn.
+    assert_eq!(marker_after(subagent_prompt), "💬");
+    assert_eq!(marker_after(r#"{"hook_event_name":"Stop"}"#), "💬");
+    assert_eq!(marker_after(subagent_batch), "🤖");
+
+    repo.set_marker("main", "🚧");
+    assert_eq!(marker_after(main_batch), "🚧");
+}
+
+/// Claude Code doesn't wait for one marker hook before it starts the next. Two
+/// at once, here two subagents that finish together, both count.
+#[rstest]
+fn test_claude_hook_concurrent_events_all_count(repo: TestRepo) {
+    let root = repo.root_path();
+    let run_at_once = |event: &str| {
+        std::thread::scope(|scope| {
+            for agent in ["a", "b", "c", "d"] {
+                let payload = format!(
+                    r#"{{"hook_event_name":"{event}","session_id":"s","agent_id":"{agent}"}}"#
+                );
+                let repo = &repo;
+                scope.spawn(move || {
+                    let output = run_hook(repo, root, root, &payload);
+                    assert!(output.status.success(), "{payload}: {output:?}");
+                });
+            }
+        });
+        activity_marker(&repo, root)
+    };
+
+    assert_eq!(run_at_once("PermissionRequest"), "💬");
+    let stored = repo.git_output(&["config", "worktrunk.state.main.marker"]);
+    assert_eq!(stored.matches("agent_id").count(), 4, "{stored}");
+
+    assert_eq!(run_at_once("PostToolBatch"), "🤖");
+}
+
 /// A marker that can't be set never fails the hook.
 #[rstest]
 fn test_claude_hook_marker_failure_succeeds(repo: TestRepo) {
