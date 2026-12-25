@@ -971,6 +971,9 @@ impl<'a> WorkingTree<'a> {
     /// worktree": prunable is the half git notices, this is the half it does
     /// not.
     ///
+    /// A linked worktree whose directory holds the common dir is refused too:
+    /// the repository would go with the directory.
+    ///
     /// Returns the git dir that answers for this worktree: the common dir for
     /// the main worktree, its registration under `<common>/worktrees/`
     /// otherwise.
@@ -992,6 +995,13 @@ impl<'a> WorkingTree<'a> {
                 .as_deref()
                 .is_some_and(|recorded| paths_match(recorded, &self.path))
         {
+            if common_dir.starts_with(canonicalize(&self.path)?) {
+                return Err(GitError::WorktreeHoldsRepository {
+                    path: self.path.clone(),
+                    git_dir: common_dir.to_path_buf(),
+                }
+                .into());
+            }
             return Ok(registration);
         }
 
