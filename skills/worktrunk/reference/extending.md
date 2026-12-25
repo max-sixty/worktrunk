@@ -8,7 +8,7 @@
 | **Shareable via repo** | `.config/wt.toml` | `.config/wt.toml` | Distribute the binary |
 | **Language** | Shell commands | Shell commands | Any |
 
-Hooks and aliases live in the same TOML config and share the [template engine](https://worktrunk.dev/hook/#template-variables). User config is trusted; project config requires approval on first run. When both define the same name, both run (user first).
+Hooks and aliases live in the same TOML config and share the [template engine](https://worktrunk.dev/hook/#template-variables). User config is trusted; project config requires approval on first run. When both define the same name, both run (user first; `post-*` hooks side by side).
 
 ## Hooks
 
@@ -71,7 +71,7 @@ wt s 'has a space'
 
 For indexing (`{{ args[0] }}`), looping, and counting, see [Passing values](https://worktrunk.dev/hook/#passing-values).
 
-Tokens after `--` forward unconditionally, bypassing any binding. Writing `wt deploy -- --branch=foo` forwards the literal `--branch=foo` to `{{ args }}` even though the template references `{{ branch }}`.
+Tokens after `--` forward unconditionally, bypassing any binding. Writing `wt deploy --env=staging -- --branch=foo` forwards the literal `--branch=foo` to `{{ args }}` even though the template references `{{ branch }}`.
 
 An alias that forwards `{{ args }}` to a `wt` command — like `co = "wt switch {{ args }}"` or `cm = "wt step commit {{ args }}"` — inherits that command's argument and flag completion, so `wt co <Tab>` completes branches the same way `wt switch <Tab>` does.
 
@@ -82,7 +82,7 @@ An alias that forwards `{{ args }}` to a `wt` command — like `co = "wt switch 
 
 ```bash
 wt config alias show deploy
-wt config alias dry-run deploy
+wt config alias dry-run open
 wt config alias dry-run deploy -- --env=staging
 ```
 
@@ -196,7 +196,7 @@ wt sync origin              # runs: wt-sync origin
 wt -C /tmp/repo sync        # -C is forwarded as the child's working directory
 ```
 
-Arguments pass through verbatim, stdio is inherited, and the child's exit code propagates unchanged.
+Arguments pass through verbatim, stdio is inherited, and the child's exit code propagates unchanged. A `wt switch` inside it changes the calling shell's directory.
 
 ### Examples
 
