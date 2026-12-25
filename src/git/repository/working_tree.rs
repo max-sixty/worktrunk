@@ -1028,6 +1028,60 @@ impl<'a> WorkingTree<'a> {
         Ok(())
     }
 
+    /// [`Self::ensure_clean`] for a linked worktree whose directory has just
+    /// moved here from its registered path. `git_dir` is its Git directory,
+    /// which a relative `.git` file no longer reaches.
+    ///
+    /// Submodules' `.git` files break the same way, so changes inside them are
+    /// not reported. A Git fsmonitor daemon would be watching the old path, and
+    /// asking for one would start it here, so it is bypassed.
+    ///
+    /// A file missing from the working tree is not reported either: removing the
+    /// worktree loses nothing by it, and on Windows the longer path can hide a
+    /// file from git.
+    pub fn ensure_moved_worktree_clean(
+        &self,
+        git_dir: &Path,
+        action: &str,
+        branch: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let output = self
+            .git_command(&[])
+            .arg("--git-dir")
+            .arg(git_dir)
+            .arg("--work-tree")
+            .arg(&self.path)
+            .args([
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--ignore-submodules=all",
+            ])
+            .run()
+            .context("Failed to execute: git status")?;
+        if !output.status.success() {
+            return Err(CommandError::from_failed_output("git", &["status"], &output).into());
+        }
+        let dirty_files: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.starts_with(" D "))
+            .map(str::to_owned)
+            .collect();
+        if dirty_files.is_empty() {
+            return Ok(());
+        }
+        Err(GitError::UncommittedChanges {
+            action: Some(action.into()),
+            branch: branch.map(String::from),
+            force_hint: true,
+            dirty_files,
+        }
+        .into())
+    }
+
     /// Get line diff statistics for working tree changes (unstaged + staged).
     pub fn working_tree_diff_stats(&self) -> anyhow::Result<LineDiff> {
         let stdout = self.run_command(&PlumbingDiff::Index.args(&[

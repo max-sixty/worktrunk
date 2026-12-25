@@ -146,6 +146,7 @@ Worktrunk stores repository state, caches, and logs under `.git/`:
 | `.git/wt/logs/subprocess.log` | Raw uncapped subprocess stdout/stderr (may be multi-MB) | Running with `-vv` |
 | `.git/wt/logs/diagnostic.md` | Diagnostic report for issue reporting (leads with the performance profile) | Running with `-vv` |
 | `.git/wt/trash/<name>-<timestamp>` | Staged worktree contents pending background deletion | `wt remove` |
+| `.git/wt/removing/<name>-<timestamp>` | Worktree being checked once more before it goes to trash. If the removal is interrupted here, the worktree stays locked, and `git worktree list --verbose` shows where its files are | `wt remove` |
 | `.git/wt/trash.lock` | Lock for background trash deletion | `wt remove` |
 
 None of this is tracked by git or pushed to remotes.

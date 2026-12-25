@@ -4107,6 +4107,175 @@ fn test_remove_detached_worktree_by_path(mut repo: TestRepo) {
     );
 }
 
+/// Run `wt remove feature` with a `git` that runs `on_status` right after the
+/// removal's last `git status` in the worktree, before anything moves.
+#[cfg(unix)]
+fn remove_with_late_writer(
+    repo: &TestRepo,
+    worktree: &Path,
+    on_status: &str,
+) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt;
+
+    let wrapper = crate::common::test_tempdir();
+    let script = format!(
+        r#"#!/bin/sh
+case " $* " in *' status '*)
+  "$WORKTRUNK_TEST_REAL_GIT" "$@" || exit $?
+  echo >> "$WORKTRUNK_TEST_STATUS_COUNT"
+  count=$(wc -l < "$WORKTRUNK_TEST_STATUS_COUNT")
+  {on_status}
+  exit 0
+esac
+exec "$WORKTRUNK_TEST_REAL_GIT" "$@"
+"#
+    );
+    let git = wrapper.path().join("git");
+    std::fs::write(&git, script).unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = repo.wt_command();
+    crate::common::prepend_path(&mut command, wrapper.path());
+    command
+        .args(["remove", "feature"])
+        .env("WORKTRUNK_TEST_REAL_GIT", which::which("git").unwrap())
+        .env(
+            "WORKTRUNK_TEST_STATUS_COUNT",
+            wrapper.path().join("status-count"),
+        )
+        .env("WORKTRUNK_TEST_WORKTREE", worktree)
+        .env("WORKTRUNK_TEST_MAIN", repo.root_path())
+        .output()
+        .unwrap()
+}
+
+/// A file written between the removal's last check and the move into trash
+/// stops the removal, and the worktree goes back where it was.
+#[cfg(unix)]
+#[rstest]
+fn test_remove_keeps_a_file_written_after_the_last_check(mut repo: TestRepo) {
+    let path = repo.add_worktree("feature");
+
+    // Planning reads the status once, and staging once more.
+    let output = remove_with_late_writer(
+        &repo,
+        &path,
+        r#"[ "$count" -eq 2 ] && echo work > "$WORKTRUNK_TEST_WORKTREE/late.txt""#,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("late.txt"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(path.join("late.txt")).unwrap(),
+        "work\n"
+    );
+    assert_eq!(
+        repo.git_output(&["-C", path.to_str().unwrap(), "status", "--porcelain"]),
+        "?? late.txt"
+    );
+    assert_branch_exists(&repo, "feature", true, &stderr);
+}
+
+/// If something else has taken the worktree's place by then, the files stay
+/// where they were being checked, and the error says where that is.
+#[cfg(unix)]
+#[rstest]
+fn test_remove_says_where_the_files_are_when_they_cannot_go_back(mut repo: TestRepo) {
+    let path = repo.add_worktree("feature");
+
+    let output = remove_with_late_writer(
+        &repo,
+        &path,
+        r#"[ "$count" -eq 2 ] && echo work > "$WORKTRUNK_TEST_WORKTREE/late.txt"
+  [ "$count" -eq 3 ] && mkdir "$WORKTRUNK_TEST_WORKTREE" && echo other > "$WORKTRUNK_TEST_WORKTREE/other.txt""#,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "{stderr}");
+    let removing = crate::common::resolve_git_common_dir(repo.root_path()).join("wt/removing");
+    let held: Vec<_> = std::fs::read_dir(&removing)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(held[0].join("late.txt").exists());
+    assert!(
+        stderr.contains(&*held[0].file_name().unwrap().to_string_lossy()),
+        "{stderr}"
+    );
+}
+
+/// While the worktree is away from its path, its registration is locked, so
+/// nothing else takes it for stale and drops it. Killed there, the removal
+/// leaves the lock, and the next one says where the files are.
+#[cfg(unix)]
+#[rstest]
+#[case::concurrent_prune(
+    "\"$WORKTRUNK_TEST_REAL_GIT\" -C \"$WORKTRUNK_TEST_MAIN\" worktree prune --expire=now"
+)]
+#[case::killed("kill -9 $PPID")]
+fn test_remove_locks_the_worktree_during_its_last_check(
+    mut repo: TestRepo,
+    #[case] during_check: &str,
+) {
+    let path = repo.add_worktree("feature");
+    let on_status = format!(
+        r#"[ "$count" -eq 2 ] && echo work > "$WORKTRUNK_TEST_WORKTREE/late.txt"
+  if [ "$count" -eq 3 ]; then {during_check}; fi"#
+    );
+    let output = remove_with_late_writer(&repo, &path, &on_status);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
+    assert!(list.contains("branch refs/heads/feature"), "{list}");
+
+    if output.status.code().is_some() {
+        assert!(path.join("late.txt").exists(), "{stderr}");
+        assert!(!list.contains("locked"), "{list}");
+        return;
+    }
+    let output = repo
+        .wt_command()
+        .args(["remove", "feature"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    let (_, held) = list.split_once("its files are @ ").expect(&list);
+    let held = Path::new(held.lines().next().unwrap());
+    assert!(held.join("late.txt").exists());
+    let hint = stderr.ansi_strip().into_owned();
+    assert!(hint.contains("move the files back with mv "), "{stderr}");
+
+    // Following the hint restores the worktree.
+    std::fs::rename(held, &path).unwrap();
+    repo.run_git(&["worktree", "unlock", path.to_str().unwrap()]);
+    assert_eq!(
+        repo.git_output(&["-C", path.to_str().unwrap(), "status", "--porcelain"]),
+        "?? late.txt"
+    );
+}
+
+/// The check after the move reads a worktree whose `.git` file is relative, and
+/// so stops resolving once the directory has moved.
+#[rstest]
+fn test_remove_worktree_with_relative_git_file(mut repo: TestRepo) {
+    let path = repo.add_worktree("feature");
+    let git_dir = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "--git-dir"]);
+    let relative = pathdiff::diff_paths(&git_dir, &path)
+        .unwrap()
+        .to_slash_lossy()
+        .into_owned();
+    std::fs::write(path.join(".git"), format!("gitdir: {relative}\n")).unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--foreground", "feature"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!path.exists());
+}
+
 /// Verify that detached worktrees can be removed by relative path.
 /// This tests `Repository::resolve_worktree`'s path resolution, which here runs
 /// from a cwd inside the repo.

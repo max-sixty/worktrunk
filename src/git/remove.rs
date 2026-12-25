@@ -41,7 +41,9 @@
 //! 3. **Fast-path trash staging.** The worktree directory is renamed into
 //!    `<git-common-dir>/wt/trash/<name>-<timestamp>/`. Same-filesystem renames
 //!    are instant metadata operations, so the user's workspace clears
-//!    immediately. The caller is responsible for eventually removing the
+//!    immediately. Without `--force` the worktree is checked for changes once
+//!    more after it moves, and goes back if a file appeared since step 1. The
+//!    caller is responsible for eventually removing the
 //!    staged path — either synchronously or via [`drain_trash`] in a
 //!    background process.
 //! 4. **Fallback removal.** If the rename fails (cross-filesystem, permission
@@ -66,10 +68,11 @@
 //! clean answer therefore requires an *undetected* loss, which lies to the
 //! user's own `git status` in that worktree just as readily.
 //!
-//! Matching git is the decision. Scoping `-c core.fsmonitor=` to that one call
+//! Matching git is the decision for that gate. Scoping `-c core.fsmonitor=` to that one call
 //! would make `wt` stricter than the command it replaces, and would restore
 //! the full re-stat the ordering above avoids — the dominant per-removal cost
-//! at rust-lang/rust scale. (`--no-optional-locks` is not that knob: it
+//! at rust-lang/rust scale. The second check in step 3 does pay for a re-stat,
+//! as the daemon watches the path the worktree has just left. (`--no-optional-locks` is not that knob: it
 //! governs index-lock acquisition, and git still queries the daemon under it.)
 //!
 //! # Example
@@ -550,40 +553,98 @@ pub fn stage_worktree_removal(
 
     stop_fsmonitor_daemon(&repo.worktree_at(worktree_path));
 
-    Ok(rename_into_trash(repo, worktree_path, &git_dir))
+    let recheck = (!force_worktree).then_some(branch);
+    rename_into_trash(repo, worktree_path, &git_dir, recheck)
 }
+
+/// Starts the reason of the lock that a removal holds during its last check; the
+/// path the worktree's files are at follows.
+pub(crate) const REMOVAL_LOCK_PREFIX: &str =
+    "wt remove is checking this worktree; its files are @ ";
 
 /// Rename a worktree into `<git-common-dir>/wt/trash/` and prune git metadata.
 ///
-/// Returns `Some(staged_path)` on success, `None` if the rename failed. The
-/// unguarded mutation: [`stage_worktree_removal`] is the only caller, and it
-/// is what places the dirty-worktree gate ahead of this.
+/// Returns `Some(staged_path)` on success, `None` if the rename failed.
+/// [`stage_worktree_removal`] is the only caller, and it is what places the
+/// dirty-worktree gate ahead of this.
+///
+/// Another process can still write a file between that gate and the rename, and
+/// from then on nobody would see it. So with `recheck`, the branch to name in
+/// the error, the worktree first moves to `wt/removing/`, where no trash drain
+/// looks, and is read again. If anything appeared, it moves back and the removal
+/// refuses. What stays open is a process whose working directory is in the
+/// worktree: its relative writes follow the directory into the trash.
+///
+/// The registration is locked while the directory is away from its path.
+/// Otherwise it would look stale to another `wt` or to `git worktree prune`,
+/// which would drop it, and its branch with it. If wt is killed there, the lock
+/// stays, and its reason says where the files are.
 ///
 /// The metadata cleanup names this worktree
 /// ([`prune_worktree_entry`](Repository::prune_worktree_entry)) rather than
 /// sweeping the repository, so a sibling worktree whose directory happens to
 /// be absent right now keeps its registration. A locked worktree never reaches
 /// here — [`stage_worktree_removal`] rejects one before the rename.
-fn rename_into_trash(repo: &Repository, worktree_path: &Path, git_dir: &Path) -> Option<PathBuf> {
+fn rename_into_trash(
+    repo: &Repository,
+    worktree_path: &Path,
+    git_dir: &Path,
+    recheck: Option<Option<&str>>,
+) -> anyhow::Result<Option<PathBuf>> {
+    let rename = |from: &Path, to: &Path| {
+        std::fs::rename(from, to).inspect_err(|e| {
+            tracing::debug!(error = %e, "Failed to stage worktree into trash, falling back: {e}");
+        })
+    };
     let trash_dir = repo.wt_trash_dir();
     let _ = std::fs::create_dir_all(&trash_dir);
     let staged_path = generate_removing_path(&trash_dir, git_dir);
 
-    if std::fs::rename(worktree_path, &staged_path)
-        .inspect_err(|e| {
-            tracing::debug!(error = %e, "Failed to stage worktree into trash, falling back: {e}");
-        })
-        .is_ok()
-    {
-        // The rename moved the directory out from under `worktree_path`,
-        // leaving its registration stale for the prune to delete.
-        if let Err(e) = repo.prune_worktree_entry(worktree_path) {
-            tracing::debug!(error = %e, "Failed to prune worktree entry after rename: {e}");
+    if let Some(branch) = recheck {
+        let removing_dir = repo.wt_removing_dir();
+        let _ = std::fs::create_dir_all(&removing_dir);
+        let held_path = generate_removing_path(&removing_dir, git_dir);
+        let lock_path = git_dir.join("locked");
+        let reason = format!("{REMOVAL_LOCK_PREFIX}{}", held_path.display());
+        // Not overwriting: someone may have locked the worktree since the gate,
+        // or another removal of it may be running.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .and_then(|mut lock| std::io::Write::write_all(&mut lock, reason.as_bytes()))
+            .context("Failed to lock the worktree for its removal")?;
+        if rename(worktree_path, &held_path).is_err() {
+            let _ = std::fs::remove_file(&lock_path);
+            return Ok(None);
         }
-        Some(staged_path)
-    } else {
-        None
+        let checked = repo.worktree_at(&held_path).ensure_moved_worktree_clean(
+            git_dir,
+            "remove worktree",
+            branch,
+        );
+        let staged = checked.is_ok() && rename(&held_path, &staged_path).is_ok();
+        if !staged {
+            std::fs::rename(&held_path, worktree_path).with_context(|| {
+                format!(
+                    "Stopped the removal but failed to move the worktree back; its files are @ {}",
+                    format_path_for_display(&held_path)
+                )
+            })?;
+            let _ = std::fs::remove_file(&lock_path);
+            return checked.map(|()| None);
+        }
+        let _ = std::fs::remove_file(&lock_path);
+    } else if rename(worktree_path, &staged_path).is_err() {
+        return Ok(None);
     }
+
+    // The rename moved the directory out from under `worktree_path`, leaving
+    // its registration stale for the prune to delete.
+    if let Err(e) = repo.prune_worktree_entry(worktree_path) {
+        tracing::debug!(error = %e, "Failed to prune worktree entry after rename: {e}");
+    }
+    Ok(Some(staged_path))
 }
 
 /// Capture fresh refs and run branch deletion.

@@ -1476,9 +1476,25 @@ impl GitError {
                 write!(f, "{}", error_message(&title))
             }
 
-            GitError::WorktreeLocked { path, .. } => {
+            GitError::WorktreeLocked { path, reason, .. } => {
                 let title = self.title();
                 let path_display = format_path_for_display(path);
+                // An interrupted removal left the files elsewhere. Unlocking
+                // first would let the next command drop the registration.
+                if let Some(held) = reason
+                    .as_deref()
+                    .and_then(|r| r.strip_prefix(super::remove::REMOVAL_LOCK_PREFIX))
+                {
+                    let held = format_path_for_display(Path::new(held));
+                    return write!(
+                        f,
+                        "{}\n{}",
+                        error_message(&title),
+                        hint_message(cformat!(
+                            "If no removal is running, move the files back with <underline>mv {held} {path_display}</>, then run <underline>git worktree unlock {path_display}</>"
+                        ))
+                    );
+                }
                 write!(
                     f,
                     "{}\n{}",

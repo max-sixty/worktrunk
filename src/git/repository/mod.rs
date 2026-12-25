@@ -1538,6 +1538,13 @@ impl Repository {
         self.wt_dir().join("trash")
     }
 
+    /// Where a worktree being removed waits for its last check, before trash.
+    ///
+    /// Returns `<git-common-dir>/wt/removing/`. Nothing deletes what is in it.
+    pub fn wt_removing_dir(&self) -> PathBuf {
+        self.wt_dir().join("removing")
+    }
+
     /// The file recording the worktree `wt switch` last left, for `wt switch -`.
     ///
     /// Returns `<git-common-dir>/wt/switch-history.json`.
