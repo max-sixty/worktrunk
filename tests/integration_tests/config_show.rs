@@ -8228,10 +8228,10 @@ fn test_config_show_migration_diff_ignores_external_diff(repo: TestRepo) {
     let output = repo
         .wt_command()
         .args(["config", "show"])
-        // Appended to the hermetic test git config (keys 0 and 1).
-        .env("GIT_CONFIG_COUNT", "3")
-        .env("GIT_CONFIG_KEY_2", "diff.external")
-        .env("GIT_CONFIG_VALUE_2", "wt-nonexistent-external-diff")
+        // Appended to the hermetic test git config (keys 0 to 3).
+        .env("GIT_CONFIG_COUNT", "5")
+        .env("GIT_CONFIG_KEY_4", "diff.external")
+        .env("GIT_CONFIG_VALUE_4", "wt-nonexistent-external-diff")
         .output()
         .unwrap();
 
@@ -8254,9 +8254,9 @@ fn test_config_show_reports_failed_migration_diff(repo: TestRepo) {
         .args(["config", "show"])
         // An unparsable `diff.*` value fails git after option parsing, which
         // `--no-ext-diff` cannot prevent.
-        .env("GIT_CONFIG_COUNT", "3")
-        .env("GIT_CONFIG_KEY_2", "diff.algorithm")
-        .env("GIT_CONFIG_VALUE_2", "wt-nonexistent-diff-algorithm")
+        .env("GIT_CONFIG_COUNT", "5")
+        .env("GIT_CONFIG_KEY_4", "diff.algorithm")
+        .env("GIT_CONFIG_VALUE_4", "wt-nonexistent-diff-algorithm")
         .output()
         .unwrap();
 
