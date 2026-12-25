@@ -5100,6 +5100,47 @@ fn test_remove_warns_about_local_submodule_commits(mut repo: TestRepo) {
     assert!(!worktree_path.exists());
 }
 
+/// A gitlink with no `.gitmodules` entry, left by committing a nested clone,
+/// fails `git submodule foreach`. Every worktree of that repository checks it
+/// out as an empty directory with no commits to lose, so removal goes ahead;
+/// one that does hold a repository still refuses.
+#[rstest]
+#[case::empty(false)]
+#[case::holds_a_repository(true)]
+fn test_remove_with_unmapped_gitlink(
+    mut repo: TestRepo,
+    #[case] populated: bool,
+    #[values(false, true)] through_git: bool,
+) {
+    if through_git {
+        // A file where the trash directory goes makes removal fall back to git.
+        fs::create_dir_all(repo.root_path().join(".git/wt")).unwrap();
+        fs::write(repo.root_path().join(".git/wt/trash"), "").unwrap();
+    }
+    let head = repo.git_output(&["rev-parse", "HEAD"]);
+    let entry = format!("160000,{head},stray");
+    repo.run_git(&["update-index", "--add", "--cacheinfo", &entry]);
+    std::fs::create_dir_all(repo.root_path().join("stray")).unwrap();
+    repo.run_git(&["commit", "-m", "Commit a nested clone by mistake"]);
+    let worktree_path = repo.add_worktree("feature-stray");
+    if populated {
+        let stray = worktree_path.join("stray");
+        let source = repo.root_path().to_str().unwrap();
+        repo.run_git_in(&worktree_path, &["clone", "--quiet", source, "stray"]);
+        repo.run_git_in(&stray, &["checkout", "--quiet", &head]);
+    }
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--foreground", "feature-stray"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.success(), !populated, "{stderr}");
+    assert_eq!(worktree_path.exists(), populated, "{stderr}");
+}
+
 /// Add a `submod` submodule cloned from a local source repository, then create
 /// a worktree for `branch` with that submodule initialized.
 fn add_worktree_with_submodule(repo: &mut TestRepo, branch: &str) -> PathBuf {
