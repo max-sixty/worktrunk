@@ -402,9 +402,9 @@ struct CheckOutcome {
     /// Planning is pure (a stale entry's prune rides the plan as
     /// `prune_entry`; execution performs it), which is what lets this scan
     /// double as `--dry-run` and plan every source. `None` means not
-    /// removable (dirty, locked, primary — filtered silently, never reported
-    /// as "younger than") — except detached stale entries, which need no
-    /// plan: `try_remove` prunes them directly.
+    /// removable (dirty, locked, primary, or partway through a git operation —
+    /// filtered silently, never reported as "younger than") — except detached
+    /// stale entries, which need no plan: `try_remove` prunes them directly.
     plan: Option<RemovalPlan>,
     /// Whether the item passed the removability gate (see `plan`).
     removable: bool,
@@ -490,6 +490,18 @@ fn check_one(
         }
         .ok()
     };
+    // A paused rebase or a bisect can leave a clean worktree on an integrated
+    // commit while its branch isn't merged, or its bisect isn't finished: HEAD
+    // says nothing about the work. Removing the worktree would destroy the
+    // operation's state, so keep it, as a stale entry holding one is kept
+    // (`Repository::stale_worktree_work`). A check that fails keeps the item.
+    let mid_operation = match &item.source {
+        CheckSource::Linked { wt_idx } => {
+            let wt = repo.worktree_at(&worktrees[*wt_idx].path);
+            !matches!(wt.operation_in_progress(), Ok(None))
+        }
+        CheckSource::Prunable { .. } | CheckSource::Orphan => false,
+    };
     // Prune picks its own targets, so it leaves one whose directory holds
     // another worktree: removing it would take along a worktree prune didn't
     // pick. `wt remove` and `wt merge` remove such a worktree when named. A
@@ -499,6 +511,7 @@ fn check_one(
         .and_then(RemovalPlan::removed_worktree_path)
         .map(|path| repo.worktree_nested_in(path));
     let (plan, contains_worktree) = match nested {
+        _ if mid_operation => (None, None),
         None | Some(Ok(None)) => (plan, None),
         Some(found) => (None, found.ok().flatten()),
     };
@@ -672,8 +685,11 @@ fn gather_check_items(
             .iter()
             .filter_map(|wt| wt.branch.as_deref())
             .collect();
+        // `git branch -d` refuses to delete these, so they aren't orphans here
+        // either, though the worktree list doesn't name them.
+        let awaited = repo.branches_awaited_by_operations()?;
         for branch in repo.all_branches().context("listing branches")? {
-            if seen_branches.contains(branch.as_str()) {
+            if seen_branches.contains(branch.as_str()) || awaited.contains_key(&branch) {
                 continue;
             }
             if default_branch == Some(branch.as_str()) {

@@ -1,6 +1,6 @@
 //! Worktree management operations for Repository.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -40,6 +40,16 @@ fn list_remaining_entries(path: &Path) -> Option<Vec<String>> {
         .collect();
     entries.sort();
     (!entries.is_empty()).then_some(entries)
+}
+
+/// The contents of a file git keeps during an operation, empty when there is no
+/// such file, or no longer a git dir to hold it.
+fn read_state_file(path: &Path) -> anyhow::Result<String> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read_to_string(path) {
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(String::new()),
+        result => result.with_context(|| format!("Failed to read {}", path.display())),
+    }
 }
 
 impl Repository {
@@ -335,6 +345,49 @@ impl Repository {
                 format_path_for_display(&registration)
             )
         })
+    }
+
+    /// Every worktree's git dir: the common one, then those of the linked
+    /// worktrees, stale ones included.
+    pub(super) fn worktree_git_dirs(&self) -> impl Iterator<Item = PathBuf> {
+        let common_dir = self.git_common_dir().to_path_buf();
+        let linked = std::fs::read_dir(common_dir.join("worktrees"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path());
+        std::iter::once(common_dir).chain(linked)
+    }
+
+    /// Branches that a bisect or a rebase in some worktree will come back to,
+    /// though no worktree has them checked out: where `git bisect reset`
+    /// returns, and the branches `git rebase --update-refs` will move. Each
+    /// comes with the worktree the operation is in.
+    ///
+    /// Reads every worktree's git dir, as `git branch -d` does before it
+    /// deletes a branch. A stale worktree's operation survives until the entry
+    /// is pruned, and a worktree can switch branches without ending its bisect,
+    /// so the worktree list can't answer this.
+    pub fn branches_awaited_by_operations(&self) -> anyhow::Result<HashMap<String, PathBuf>> {
+        let mut branches = HashMap::new();
+        for git_dir in self.worktree_git_dirs() {
+            // A branch name, or a commit SHA when HEAD was detached.
+            let start = read_state_file(&git_dir.join("BISECT_START"))?;
+            // Three lines per ref: its name, then the old and new commits.
+            let update_refs = read_state_file(&git_dir.join("rebase-merge/update-refs"))?;
+            let updated = update_refs
+                .lines()
+                .filter_map(|line| line.strip_prefix("refs/heads/"));
+            for branch in start.lines().chain(updated) {
+                let worktree = match registration_worktree_path(&git_dir) {
+                    Ok(worktree) => worktree,
+                    // Only a linked worktree's git dir names its directory.
+                    Err(_) => self.repo_path()?.to_path_buf(),
+                };
+                branches.insert(branch.to_string(), worktree);
+            }
+        }
+        Ok(branches)
     }
 
     /// What unregistering the stale worktree at `path` would destroy that

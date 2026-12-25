@@ -670,13 +670,22 @@ pub fn delete_branch_if_safe(
 /// them `prunable`; those have no live checkout to orphan and must not strand
 /// the branch. Missing locked worktrees remain non-prunable, so their lock
 /// continues to retain the branch conservatively.
+///
+/// A worktree whose bisect or rebase will come back to the branch counts too,
+/// whatever its HEAD is on, as it does for `git branch -D`.
 fn fresh_branch_checkout(repo: &Repository, branch_name: &str) -> anyhow::Result<Option<PathBuf>> {
     let fresh_repo = Repository::at(repo.discovery_path())?;
-    Ok(fresh_repo
+    let checkout = fresh_repo
         .list_worktrees()?
         .iter()
         .find(|worktree| branch_checkout_requires_retention(worktree, branch_name))
-        .map(|worktree| worktree.path.clone()))
+        .map(|worktree| worktree.path.clone());
+    match checkout {
+        Some(path) => Ok(Some(path)),
+        None => Ok(fresh_repo
+            .branches_awaited_by_operations()?
+            .remove(branch_name)),
+    }
 }
 
 /// Whether deleting `branch` would risk orphaning this worktree record.
@@ -1240,6 +1249,43 @@ mod tests {
                 .is_ok(),
             "Git's refusal must preserve the branch"
         );
+    }
+
+    /// A bisect detaches HEAD, and `git bisect reset` needs the branch it
+    /// started from. `git branch -D` refuses to delete that branch;
+    /// `update-ref` doesn't check.
+    #[rstest::rstest]
+    #[case::detached("detached")]
+    #[case::on_another_branch("other branch")]
+    #[case::locked_and_absent("absent")]
+    fn safe_delete_retains_branch_being_bisected(#[case] state: &str) {
+        let test = TestRepo::with_initial_commit();
+        let checkout = test.home_path().join("repo.feature-bisect");
+        let path = checkout.to_str().unwrap();
+        test.run_git(&["worktree", "add", "-b", "feature", path]);
+        test.run_git_in(&checkout, &["bisect", "start"]);
+        if state == "other branch" {
+            test.run_git_in(&checkout, &["checkout", "-b", "other"]);
+        } else {
+            test.run_git_in(&checkout, &["checkout", "--detach"]);
+        }
+        let away = test.home_path().join("away");
+        if state == "absent" {
+            test.run_git(&["worktree", "lock", path]);
+            std::fs::rename(&checkout, &away).unwrap();
+        }
+        let repo = Repository::at(test.root_path()).unwrap();
+
+        let result = execute_branch_deletion(&repo, "feature", "main", false).unwrap();
+
+        assert!(matches!(
+            result.outcome,
+            BranchDeletionOutcome::RetainedCheckedOut { .. }
+        ));
+        if state == "absent" {
+            std::fs::rename(&away, &checkout).unwrap();
+        }
+        test.run_git_in(&checkout, &["bisect", "reset"]);
     }
 
     /// A lock is the user's explicit protection for a temporarily absent

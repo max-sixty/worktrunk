@@ -1035,6 +1035,144 @@ fn test_prune_during_rebase(mut repo: TestRepo) {
     ));
 }
 
+/// A clean worktree partway through a git operation can sit on an integrated
+/// commit: a rebase paused before its first pick is at the default branch's
+/// tip, and a bisect checks out ancestors of it. Prune keeps both, since
+/// removing them takes the rebase's todo list or the bisect log along.
+#[rstest]
+fn test_prune_skips_operation_in_progress(mut repo: TestRepo) {
+    let good = repo.git_output(&["rev-parse", "HEAD"]);
+    repo.commit("middle");
+    repo.commit("latest");
+
+    let rebasing = repo.add_worktree_with_commit("rebasing", "r.txt", "v1", "unmerged");
+    let rebase = repo
+        .git_command()
+        .args(["rebase", "-i", "main"])
+        .current_dir(&rebasing)
+        .env("GIT_SEQUENCE_EDITOR", "echo break >")
+        .run()
+        .unwrap();
+    assert!(
+        rebase.status.success(),
+        "the rebase should pause at `break`"
+    );
+    let bisecting = repo.add_worktree_with_commit("bisecting", "b.txt", "v1", "unmerged");
+    repo.run_git_in(&bisecting, &["bisect", "start", "main", &good]);
+    let merged = repo.add_worktree("merged");
+
+    let tip = repo.git_output(&["rev-parse", "main"]);
+    for path in [&rebasing, &bisecting] {
+        let head = repo
+            .git_command()
+            .args(["rev-list", "--count", "HEAD", &format!("^{tip}")])
+            .current_dir(path)
+            .run()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&head.stdout).trim(),
+            "0",
+            "HEAD should look integrated in {}",
+            path.display()
+        );
+    }
+
+    let output = repo
+        .wt_command()
+        .args([
+            "step",
+            "prune",
+            "--yes",
+            "--min-age=0s",
+            "--format=json",
+            "--foreground",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "prune failed\nstderr:\n{stderr}");
+
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let branches: Vec<_> = items.iter().map(|item| item["branch"].as_str()).collect();
+    assert_eq!(branches, [Some("merged")], "stderr:\n{stderr}");
+    assert!(rebasing.exists(), "the paused rebase should stay");
+    assert!(bisecting.exists(), "the bisect should stay");
+    assert!(!merged.exists());
+}
+
+/// The worktree list doesn't name the branch being bisected, so it looks like one
+/// without a worktree. Prune keeps the branch, as `git branch -d` does: `git
+/// bisect reset` returns to it, even once the worktree has switched to another
+/// branch or its directory has gone for a while.
+#[rstest]
+#[case::bisecting("bisecting")]
+#[case::switched_since("switched")]
+#[case::directory_gone("gone")]
+fn test_prune_keeps_branch_being_bisected(mut repo: TestRepo, #[case] state: &str) {
+    let good = repo.git_output(&["rev-parse", "HEAD"]);
+    repo.commit("middle");
+    repo.commit("latest");
+    let bisecting = repo.add_worktree("bisecting");
+    repo.run_git_in(&bisecting, &["bisect", "start", "HEAD", &good]);
+    let away = bisecting.with_file_name("away");
+    match state {
+        "switched" => repo.run_git_in(&bisecting, &["switch", "-c", "other"]),
+        "gone" => std::fs::rename(&bisecting, &away).unwrap(),
+        _ => {}
+    }
+    repo.run_git(&["branch", "merged"]);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "prune", "--yes", "--min-age=0s", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let branches: Vec<_> = items.iter().map(|item| item["branch"].as_str()).collect();
+    assert_eq!(branches, [Some("merged")]);
+
+    if state == "gone" {
+        std::fs::rename(&away, &bisecting).unwrap();
+    }
+    repo.run_git_in(&bisecting, &["bisect", "reset"]);
+}
+
+/// `git rebase --update-refs` moves the branches stacked under the one it
+/// rebases when it finishes, and the worktree list doesn't name those either.
+/// The stray file is one `git worktree list` ignores.
+#[rstest]
+fn test_prune_keeps_branch_a_rebase_will_update(mut repo: TestRepo) {
+    let stacked = repo.add_worktree_with_commit("lower", "a.txt", "a", "a");
+    repo.commit_in_worktree(&stacked, "b.txt", "b", "b");
+    repo.run_git_in(&stacked, &["switch", "-c", "upper"]);
+    repo.commit_in_worktree(&stacked, "c.txt", "c", "c");
+    repo.run_git(&["merge", "--squash", "lower"]);
+    repo.run_git(&["commit", "-m", "squash lower"]);
+    let rebase = repo
+        .git_command()
+        .args(["rebase", "-i", "--update-refs", "--exec", "false", "main"])
+        .current_dir(&stacked)
+        .env("GIT_SEQUENCE_EDITOR", "true")
+        .run()
+        .unwrap();
+    assert!(!rebase.status.success(), "the rebase should be paused");
+    std::fs::write(repo.root_path().join(".git/worktrees/.DS_Store"), "").unwrap();
+    repo.run_git(&["branch", "merged"]);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "prune", "--yes", "--min-age=0s", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let branches: Vec<_> = items.iter().map(|item| item["branch"].as_str()).collect();
+    assert_eq!(branches, [Some("merged")]);
+}
+
 /// Stale candidate + young worktrees: shows both the candidate and skipped count.
 ///
 /// A stale worktree (directory deleted) bypasses the age check because it goes
