@@ -1343,6 +1343,12 @@ impl<'a> WorkingTree<'a> {
         self.temp_index()?.write_tree()
     }
 
+    /// Write the tree a commit staged with `mode` would record, without
+    /// changing the real index.
+    pub fn write_staged_tree(&self, mode: crate::config::StageMode) -> anyhow::Result<String> {
+        self.staged_temp_index(mode)?.write_tree()
+    }
+
     /// Determine whether there are staged changes in the index.
     ///
     /// Returns `Ok(true)` when staged changes are present, `Ok(false)` otherwise.
