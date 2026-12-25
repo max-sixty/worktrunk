@@ -114,12 +114,21 @@ fn test_nested_worktree_is_not_a_change(mut repo: TestRepo) {
 }
 
 /// Removing a worktree takes along any worktree inside it, so an untracked one
-/// still needs `--force`. The backup would hold none of it, so with nothing
-/// else to back up there is none.
+/// needs `--force`, which names it with whatever else is discarded.
 #[rstest]
-fn test_remove_needs_force_over_nested_worktree(mut repo: TestRepo) {
+#[case::nested_only(false, "?? inner/")]
+#[case::other_changes(true, "?? inner/\n  ?? notes.txt")]
+fn test_remove_needs_force_over_nested_worktree(
+    mut repo: TestRepo,
+    #[case] other_changes: bool,
+    #[case] listed: &str,
+) {
     let outer = repo.add_worktree("outer");
     let inner = repo.add_worktree_at_path("inner", &outer.join("inner"));
+    fs::write(inner.join("work.txt"), "work").unwrap();
+    if other_changes {
+        fs::write(outer.join("notes.txt"), "notes").unwrap();
+    }
 
     let (code, _, stderr) = wt(&repo, &["remove", "outer"]);
     assert_eq!(code, Some(2), "{stderr}");
@@ -128,7 +137,8 @@ fn test_remove_needs_force_over_nested_worktree(mut repo: TestRepo) {
 
     let (code, _, stderr) = wt(&repo, &["remove", "outer", "--force", "--foreground"]);
     assert_eq!(code, Some(0), "{stderr}");
-    assert!(!stderr.contains("Backup created"), "{stderr}");
+    let warning = format!("▲ Discarding uncommitted changes (--force):\n  {listed}\n");
+    assert!(stderr.contains(&warning), "{stderr}");
     assert!(!outer.exists());
 }
 

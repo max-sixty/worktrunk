@@ -735,10 +735,16 @@ impl<'a> WorkingTree<'a> {
     ///
     /// Leaves out an untracked worktree nested in this one, as
     /// [`Self::stage`] does. A caller about to remove the directory needs
-    /// [`Self::ensure_clean`] instead.
+    /// [`Self::ensure_clean`] or [`Self::files_lost_by_removal`] instead.
     pub fn dirty_files(&self) -> anyhow::Result<Vec<String>> {
         let stdout = self.status_without_nested_worktrees(&STATUS_ARGS)?;
         Ok(status_lines(&stdout))
+    }
+
+    /// [`Self::dirty_files`] with any untracked worktree nested in this one,
+    /// which goes along when this directory is removed.
+    pub fn files_lost_by_removal(&self) -> anyhow::Result<Vec<String>> {
+        Ok(status_lines(&self.run_command_bytes(&STATUS_ARGS)?))
     }
 
     /// Get the root directory of this worktree (top-level of the working tree).
@@ -1165,8 +1171,7 @@ impl<'a> WorkingTree<'a> {
         branch: Option<&str>,
         force_hint: bool,
     ) -> anyhow::Result<()> {
-        let status = self.run_command_bytes(&STATUS_ARGS)?;
-        refuse_dirty(status_lines(&status), action, branch, force_hint)
+        refuse_dirty(self.files_lost_by_removal()?, action, branch, force_hint)
     }
 
     /// Ensure this worktree has no uncommitted changes, for an action that
@@ -1427,10 +1432,11 @@ impl<'a> WorkingTree<'a> {
     /// Like [`Self::create_safety_backup`], but the snapshot is what `git add
     /// -A` would stage — staged, unstaged and untracked files — written through
     /// a [`TempIndex`] so the real index is untouched. Ignored files are not
-    /// captured. The parent is `HEAD`, or none on an unborn branch, so the
+    /// captured, and of an untracked nested worktree only the commit it is at. The parent is `HEAD`, or none on an unborn branch, so the
     /// backup also retains the branch tip after the branch is deleted.
     pub fn create_removal_backup(&self, message: &str) -> anyhow::Result<SafetyBackup> {
-        let index = self.staged_temp_index(crate::config::StageMode::All)?;
+        let index = self.temp_index()?;
+        index.stage(crate::config::StageMode::All, Vec::new())?;
         let tree = index.write_tree()?;
         let parent = self.head_sha()?;
         self.record_backup(&tree, parent.as_deref(), message)
