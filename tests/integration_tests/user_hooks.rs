@@ -2177,6 +2177,40 @@ notify = "echo 'USER_POST_COMMIT_RAN' > user_postcommit.txt"
     );
 }
 
+/// `wt step squash` with uncommitted changes and no commits makes an ordinary
+/// commit, which runs `post-commit` as a squash of several commits does.
+#[rstest]
+fn test_squash_without_commits_runs_post_commit(mut repo: TestRepo) {
+    let feature_wt = repo.add_worktree("feature");
+    fs::write(feature_wt.join("new_file.txt"), "content").unwrap();
+    repo.write_test_config(
+        r#"post-commit = "echo {{ commit }} > post_commit.txt"
+"#,
+    );
+
+    let output = repo
+        .wt_command()
+        .args(["step", "squash"])
+        .current_dir(&feature_wt)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let marker_file = feature_wt.join("post_commit.txt");
+    wait_for_file_content(&marker_file);
+    assert_eq!(
+        fs::read_to_string(&marker_file).unwrap().trim(),
+        repo.git_command()
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&feature_wt)
+            .run()
+            .map(|output| String::from_utf8(output.stdout).unwrap())
+            .unwrap()
+            .trim(),
+        "the hook should see the new commit"
+    );
+}
+
 #[rstest]
 fn test_user_post_commit_skipped_with_no_hooks(mut repo: TestRepo) {
     // Create feature worktree with staged changes

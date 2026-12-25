@@ -205,6 +205,14 @@ pub fn handle_squash_in(
     let project_append = approve_guidance()?;
     let generator = CommitGenerator::new(&resolved.commit_generation, project_append.as_deref());
 
+    let mut register_post_commit = || -> anyhow::Result<()> {
+        if hooks.run() {
+            let extra_vars = template_vars.as_extra_vars();
+            announcer.register(&ctx, HookType::PostCommit, &extra_vars, None)?;
+        }
+        Ok(())
+    };
+
     if commit_count == 0 && has_staged {
         // Just staged changes, no commits - commit them directly (no squashing needed)
         let CommitOutcome {
@@ -220,11 +228,15 @@ pub fn handle_squash_in(
                     stage_mode: outcome.stage_mode,
                 })
             })?;
-        return Ok(SquashResult::Squashed {
+        let result = SquashResult::Squashed {
             sha,
             message,
             stage_mode,
-        });
+        };
+        return match register_post_commit() {
+            Ok(()) => Ok(result),
+            Err(error) => Err(crate::output::CommandFailure::with_result(error, result)),
+        };
     }
 
     // Either multiple commits OR single commit with staged changes - squash them
@@ -400,11 +412,7 @@ pub fn handle_squash_in(
             "{}",
             success_message(cformat!("Squashed @ <dim>{commit_hash}</>"))
         );
-        if hooks.run() {
-            let extra_vars = template_vars.as_extra_vars();
-            announcer.register(&ctx, HookType::PostCommit, &extra_vars, None)?;
-        }
-        Ok(())
+        register_post_commit()
     })();
     match completion {
         Ok(()) => Ok(result),
