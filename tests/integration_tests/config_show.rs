@@ -6889,7 +6889,8 @@ fn test_plugins_claude_install_statusline_already_configured(repo: TestRepo, tem
 }
 
 /// A foreign statusline that happens to spell `wt ` is still foreign, so
-/// install proceeds instead of reporting the statusline as already configured.
+/// install proceeds instead of reporting the statusline as already configured,
+/// and prints the one it replaces: no other copy is kept.
 #[rstest]
 fn test_plugins_claude_install_statusline_foreign_command(repo: TestRepo, temp_home: TempDir) {
     let claude_dir = temp_home.path().join(".claude");
