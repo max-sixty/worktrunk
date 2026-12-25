@@ -148,7 +148,7 @@ Worktrunk stores repository state, caches, and logs under `.git/`:
 | `.git/wt/logs/diagnostic.md` | Diagnostic report for issue reporting (leads with the performance profile) | Running with `-vv` |
 | `.git/wt/trash/<name>-<timestamp>` | Staged worktree contents pending background deletion | `wt remove` |
 | `.git/wt/trash.lock` | Lock for background trash deletion | `wt remove` |
-| `.git/wt/staging/relocate/`, `.git/wt/staging/promote/` | Worktrees and ignored files parked while they move; removed when the move completes, and left in place by a promote that fails partway, which the next promote reports | `wt step relocate`, `wt step promote` |
+| `.git/wt/staging/relocate/`, `.git/wt/staging/promote/` | Worktrees and ignored files parked while they move; removed when the command finishes. A command that fails partway can leave a live worktree or the only copy of ignored files here | `wt step relocate`, `wt step promote` |
 
 None of this is tracked by git or pushed to remotes.
 
