@@ -2731,6 +2731,30 @@ fn test_vars_clear_single_key(repo: TestRepo) {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "");
 }
 
+/// Hooks set and clear variables, and hooks of worktrees created at once share
+/// the repository's `config.lock`, so these writes wait for it as marker writes
+/// do.
+#[rstest]
+#[case::set("set", &["env=staging"], "staging")]
+#[case::clear("clear", &["env"], "")]
+#[case::clear_all("clear", &["--all"], "")]
+fn test_vars_writes_wait_for_config_lock(
+    repo: TestRepo,
+    #[case] action: &str,
+    #[case] args: &[&str],
+    #[case] stored: &str,
+) {
+    repo.run_git(&["config", "worktrunk.state.main.vars.env", "dev"]);
+    let output =
+        output_with_config_lock_held(&repo, wt_state_cmd(&repo, "vars", action, args), b"");
+    assert!(output.status.success(), "{output:?}");
+
+    let output = wt_state_cmd(&repo, "vars", "get", &["env"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), stored);
+}
+
 #[rstest]
 fn test_vars_clear_requires_key_or_all(repo: TestRepo) {
     let output = wt_state_cmd(&repo, "vars", "clear", &[]).output().unwrap();
