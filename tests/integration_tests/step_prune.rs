@@ -1102,6 +1102,77 @@ fn test_prune_skips_operation_in_progress(mut repo: TestRepo) {
     assert!(!merged.exists());
 }
 
+/// The worktree list doesn't name the branch being bisected, so it looks like one
+/// without a worktree. Prune keeps the branch, as `git branch -d` does: `git
+/// bisect reset` returns to it, even once the worktree has switched to another
+/// branch or its directory has gone for a while.
+#[rstest]
+#[case::bisecting("bisecting")]
+#[case::switched_since("switched")]
+#[case::directory_gone("gone")]
+fn test_prune_keeps_branch_being_bisected(mut repo: TestRepo, #[case] state: &str) {
+    let good = repo.git_output(&["rev-parse", "HEAD"]);
+    repo.commit("middle");
+    repo.commit("latest");
+    let bisecting = repo.add_worktree("bisecting");
+    repo.run_git_in(&bisecting, &["bisect", "start", "HEAD", &good]);
+    let away = bisecting.with_file_name("away");
+    match state {
+        "switched" => repo.run_git_in(&bisecting, &["switch", "-c", "other"]),
+        "gone" => std::fs::rename(&bisecting, &away).unwrap(),
+        _ => {}
+    }
+    repo.run_git(&["branch", "merged"]);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "prune", "--yes", "--min-age=0s", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let branches: Vec<_> = items.iter().map(|item| item["branch"].as_str()).collect();
+    assert_eq!(branches, [Some("merged")]);
+
+    if state == "gone" {
+        std::fs::rename(&away, &bisecting).unwrap();
+    }
+    repo.run_git_in(&bisecting, &["bisect", "reset"]);
+}
+
+/// `git rebase --update-refs` moves the branches stacked under the one it
+/// rebases when it finishes, and the worktree list doesn't name those either.
+/// The stray file is one `git worktree list` ignores.
+#[rstest]
+fn test_prune_keeps_branch_a_rebase_will_update(mut repo: TestRepo) {
+    let stacked = repo.add_worktree_with_commit("lower", "a.txt", "a", "a");
+    repo.commit_in_worktree(&stacked, "b.txt", "b", "b");
+    repo.run_git_in(&stacked, &["switch", "-c", "upper"]);
+    repo.commit_in_worktree(&stacked, "c.txt", "c", "c");
+    repo.run_git(&["merge", "--squash", "lower"]);
+    repo.run_git(&["commit", "-m", "squash lower"]);
+    let rebase = repo
+        .git_command()
+        .args(["rebase", "-i", "--update-refs", "--exec", "false", "main"])
+        .current_dir(&stacked)
+        .env("GIT_SEQUENCE_EDITOR", "true")
+        .run()
+        .unwrap();
+    assert!(!rebase.status.success(), "the rebase should be paused");
+    std::fs::write(repo.root_path().join(".git/worktrees/.DS_Store"), "").unwrap();
+    repo.run_git(&["branch", "merged"]);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "prune", "--yes", "--min-age=0s", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let branches: Vec<_> = items.iter().map(|item| item["branch"].as_str()).collect();
+    assert_eq!(branches, [Some("merged")]);
+}
+
 /// Stale candidate + young worktrees: shows both the candidate and skipped count.
 ///
 /// A stale worktree (directory deleted) bypasses the age check because it goes

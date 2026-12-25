@@ -403,8 +403,8 @@ struct CheckOutcome {
     /// `prune_entry`; execution performs it), which is what lets this scan
     /// double as `--dry-run` and plan every source. `None` means not
     /// removable (dirty, locked, primary, or partway through a git operation —
-    /// filtered silently, never reported as "younger than") — except detached stale entries, which need no
-    /// plan: `try_remove` prunes them directly.
+    /// filtered silently, never reported as "younger than") — except detached
+    /// stale entries, which need no plan: `try_remove` prunes them directly.
     plan: Option<RemovalPlan>,
     /// Whether the item passed the removability gate (see `plan`).
     removable: bool,
@@ -684,8 +684,11 @@ fn gather_check_items(
             .iter()
             .filter_map(|wt| wt.branch.as_deref())
             .collect();
+        // `git branch -d` refuses to delete these, so they aren't orphans here
+        // either, though the worktree list doesn't name them.
+        let awaited = repo.branches_awaited_by_operations()?;
         for branch in repo.all_branches().context("listing branches")? {
-            if seen_branches.contains(branch.as_str()) {
+            if seen_branches.contains(branch.as_str()) || awaited.contains(&branch) {
                 continue;
             }
             if default_branch == Some(branch.as_str()) {

@@ -42,6 +42,16 @@ fn list_remaining_entries(path: &Path) -> Option<Vec<String>> {
     (!entries.is_empty()).then_some(entries)
 }
 
+/// The contents of a file git keeps during an operation, empty when there is no
+/// such file, or no longer a git dir to hold it.
+fn read_state_file(path: &Path) -> anyhow::Result<String> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read_to_string(path) {
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(String::new()),
+        result => result.with_context(|| format!("Failed to read {}", path.display())),
+    }
+}
+
 impl Repository {
     /// List all worktrees for this repository.
     ///
@@ -335,6 +345,37 @@ impl Repository {
                 format_path_for_display(&registration)
             )
         })
+    }
+
+    /// Branches that a bisect or a rebase in some worktree will come back to,
+    /// though no worktree has them checked out: where `git bisect reset`
+    /// returns, and the branches `git rebase --update-refs` will move.
+    ///
+    /// Reads every worktree's git dir, as `git branch -d` does before it
+    /// deletes a branch. A stale worktree's operation survives until the entry
+    /// is pruned, and a worktree can switch branches without ending its bisect,
+    /// so the worktree list can't answer this.
+    pub fn branches_awaited_by_operations(&self) -> anyhow::Result<HashSet<String>> {
+        let common_dir = self.git_common_dir();
+        let mut git_dirs = vec![common_dir.to_path_buf()];
+        if let Ok(entries) = std::fs::read_dir(common_dir.join("worktrees")) {
+            git_dirs.extend(entries.flatten().map(|entry| entry.path()));
+        }
+        let mut branches = HashSet::new();
+        for git_dir in git_dirs {
+            // A branch name, or a commit SHA when HEAD was detached.
+            let start = read_state_file(&git_dir.join("BISECT_START"))?;
+            branches.extend(start.lines().map(String::from));
+            // Three lines per ref: its name, then the old and new commits.
+            let update_refs = read_state_file(&git_dir.join("rebase-merge/update-refs"))?;
+            branches.extend(
+                update_refs
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("refs/heads/"))
+                    .map(String::from),
+            );
+        }
+        Ok(branches)
     }
 
     /// What unregistering the stale worktree at `path` would destroy that
