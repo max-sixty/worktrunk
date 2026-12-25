@@ -1275,12 +1275,65 @@ impl<'a> WorkingTree<'a> {
     /// a [`TempIndex`] so the real index is untouched. Ignored files are not
     /// captured. The parent is `HEAD`, or none on an unborn branch, so the
     /// backup also retains the branch tip after the branch is deleted.
+    ///
+    /// Errors over a nested clone with work of its own, which the snapshot can't
+    /// hold.
     pub fn create_removal_backup(&self, message: &str) -> anyhow::Result<SafetyBackup> {
         let index = self.temp_index()?;
         index.stage(crate::config::StageMode::All)?;
+        self.ensure_no_clone_with_own_work(&index)?;
         let tree = index.write_tree()?;
         let parent = self.head_sha()?;
         self.record_backup(&tree, parent.as_deref(), message)
+    }
+
+    /// Refuse a repository inside this worktree whose uncommitted changes, or
+    /// commits on none of its remotes, exist nowhere else. `index` records it as
+    /// a gitlink, which is only a commit id.
+    ///
+    /// Two kinds of gitlink are left out: a submodule, whose contents `--force`
+    /// is documented to discard, and a worktree of this repository, whose
+    /// commits outlive it. Both keep their git dir in this repository's.
+    fn ensure_no_clone_with_own_work(&self, index: &TempIndex) -> anyhow::Result<()> {
+        let root = self.root()?;
+        let entries = index.run_command_output(["ls-files", "--stage", "-z"])?;
+        for entry in entries.stdout.split(|byte| *byte == 0) {
+            let Some(tab) = entry.iter().position(|byte| *byte == b'\t') else {
+                continue;
+            };
+            let path = root.join(super::super::git_path_from_bytes(&entry[tab + 1..])?);
+            if !entry.starts_with(b"160000 ") || !path.join(".git").exists() {
+                continue;
+            }
+            // Not `Repository::at`, which honours an inherited `GIT_DIR`.
+            let clone = self.repo.worktree_at(&path);
+            let git_dir = clone.git_dir()?;
+            if git_dir.starts_with(self.repo.git_common_dir()) {
+                continue;
+            }
+            let reaches_local_commit = |args: &[&str]| -> anyhow::Result<bool> {
+                let args = [&["rev-list", "--max-count=1"], args].concat();
+                Ok(!clone.run_command(&args)?.is_empty())
+            };
+            // A worktree of another repository leaves its commits there. A tag
+            // accounts for HEAD, since a clone made at one has no remote branch,
+            // but not for a branch, whose commits may be tagged before a push.
+            // `refs/stash` as a glob would mean `refs/stash/*`.
+            let has_local_commits = git_dir.starts_with(&root)
+                && (reaches_local_commit(&[
+                    "--branches",
+                    "--glob=refs/stas[h]",
+                    "--not",
+                    "--remotes",
+                ])? || reaches_local_commit(&["HEAD", "--not", "--remotes", "--tags"])?);
+            if has_local_commits || !clone.dirty_files()?.is_empty() {
+                bail!(
+                    "{} is a separate Git repository with changes or commits of its own; to continue, move it elsewhere or delete it",
+                    crate::path::format_path_for_display(&path)
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Commit `tree` with `parent` and record it in the reflog of

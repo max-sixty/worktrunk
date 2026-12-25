@@ -1718,6 +1718,106 @@ fn test_remove_force_with_untracked_files(mut repo: TestRepo) {
     );
 }
 
+/// Git records a clone inside the worktree as a bare commit id, so the
+/// `--force` backup can't hold its contents. Work that exists only in the clone
+/// refuses the removal; a clone with nothing of its own doesn't.
+#[rstest]
+#[case::uncommitted("uncommitted", true)]
+#[case::unpushed("unpushed", true)]
+#[case::unpushed_and_tagged("tagged", true)]
+#[case::stashed("stashed", true)]
+#[case::detached("detached", true)]
+#[case::staged_in_outer("staged", true)]
+#[case::pristine("pristine", false)]
+#[case::cloned_at_a_tag("at tag", false)]
+#[case::worktree_of_another_repository("other worktree", false)]
+fn test_remove_force_with_nested_clone(
+    mut repo: TestRepo,
+    #[case] state: &str,
+    #[case] refused: bool,
+) {
+    // No branch reaches the tag, but it comes with a clone, so isn't its own work.
+    repo.run_git(&["commit", "--allow-empty", "-m", "Release"]);
+    repo.run_git(&["tag", "v1"]);
+    repo.run_git(&["reset", "--hard", "HEAD~"]);
+    let worktree_path = repo.add_worktree("feature-clone");
+    let source = repo.root_path().to_str().unwrap();
+    let clone = worktree_path.join("vendor-lib");
+    if state == "other worktree" {
+        let other = repo.home_path().join("other");
+        repo.run_git(&["clone", "--quiet", source, other.to_str().unwrap()]);
+        repo.run_git_in(&other, &["commit", "--allow-empty", "-m", "Local"]);
+        repo.run_git_in(&other, &["worktree", "add", clone.to_str().unwrap()]);
+    } else {
+        let url = format!("file://{source}");
+        let at_tag: &[&str] = match state {
+            "at tag" => &["--depth=1", "--branch=v1", &url, "vendor-lib"],
+            _ => &[source, "vendor-lib"],
+        };
+        repo.run_git_in(&worktree_path, &[&["clone", "--quiet"], at_tag].concat());
+    }
+    match state {
+        "unpushed" => repo.run_git_in(&clone, &["commit", "--allow-empty", "-m", "Local"]),
+        "tagged" => {
+            repo.run_git_in(&clone, &["commit", "--allow-empty", "-m", "Local"]);
+            repo.run_git_in(&clone, &["tag", "v2"]);
+        }
+        "stashed" => {
+            fs::write(clone.join("file.txt"), "stashed").unwrap();
+            repo.run_git_in(&clone, &["stash"]);
+        }
+        "detached" => {
+            repo.run_git_in(&clone, &["checkout", "--detach"]);
+            repo.run_git_in(&clone, &["commit", "--allow-empty", "-m", "Local"]);
+        }
+        "pristine" | "at tag" | "other worktree" => {}
+        _ => fs::write(clone.join("work.txt"), "only copy").unwrap(),
+    }
+    if state == "staged" {
+        repo.run_git_in(&worktree_path, &["add", "vendor-lib"]);
+    }
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--force", "--foreground", "feature-clone"])
+        // As git sets it for `git wt` through an alias.
+        .env("GIT_DIR", repo.root_path().join(".git"))
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.success(), !refused, "{stderr}");
+    assert_eq!(clone.exists(), refused, "{stderr}");
+    assert_eq!(stderr.contains("Backup created"), !refused, "{stderr}");
+    assert_eq!(
+        stderr.contains("is a separate Git repository"),
+        refused,
+        "{stderr}"
+    );
+}
+
+/// The clone is found at a path that isn't UTF-8 too.
+#[cfg(target_os = "linux")]
+#[rstest]
+fn test_remove_force_with_nested_clone_at_non_utf8_path(mut repo: TestRepo) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let worktree_path = repo.add_worktree("feature-clone");
+    let clone = worktree_path.join(std::ffi::OsStr::from_bytes(b"clone-\xe9"));
+    fs::create_dir(&clone).unwrap();
+    repo.run_git_in(&clone, &["init", "--quiet"]);
+    repo.run_git_in(&clone, &["commit", "--allow-empty", "-m", "Local"]);
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--force", "--foreground", "feature-clone"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(clone.exists());
+}
+
 /// A concurrent sweep must preserve the index of a suspended removal backup.
 /// Git accepts a missing index as an empty tree, so losing it can otherwise
 /// produce a successful, empty backup immediately before deleting user data.
@@ -5153,6 +5253,24 @@ fn add_worktree_with_submodule(repo: &mut TestRepo, branch: &str) -> PathBuf {
         "Submodule should be initialized"
     );
     worktree_path
+}
+
+/// `--force` discards changes inside a submodule, unlike those of a clone that
+/// isn't one.
+#[rstest]
+fn test_remove_force_discards_submodule_changes(mut repo: TestRepo) {
+    let worktree_path = add_worktree_with_submodule(&mut repo, "feature-submod-dirty");
+    fs::write(worktree_path.join("submod/new.txt"), "discarded").unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--force", "--foreground", "feature-submod-dirty"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!worktree_path.exists(), "{stderr}");
 }
 
 /// Regression: `Repository::remove_worktree(path, force=false)` synthesizes
