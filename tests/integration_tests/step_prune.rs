@@ -697,6 +697,49 @@ fn test_prune_current_worktree(mut repo: TestRepo) {
     crate::common::assert_worktree_removed(&wt_path);
 }
 
+/// Checking whether a branch under `merge=union` landed runs a merge driver, and
+/// git writes the driver's input files where it runs. In the current worktree,
+/// the check for uncommitted changes beside it took them for untracked files.
+#[rstest]
+fn test_prune_merge_driver_leaves_current_worktree_clean(mut repo: TestRepo) {
+    let logs: Vec<_> = (0..6).map(|i| format!("CHANGELOG-{i}")).collect();
+    let write = |dir: &std::path::Path, name: &str, content: &str| {
+        std::fs::write(dir.join(name), content).unwrap();
+    };
+    let root = repo.root_path().to_path_buf();
+    write(&root, ".gitattributes", "CHANGELOG-* merge=union\n");
+    for log in &logs {
+        write(&root, log, "- old\n");
+    }
+    repo.commit("base");
+    let mut paths = Vec::new();
+    for log in &logs {
+        let path = repo.add_worktree(&log.to_lowercase());
+        write(&path, log, "- mine\n- old\n");
+        repo.run_git_in(&path, &["commit", "-am", "Entry"]);
+        paths.push(path);
+    }
+    for log in &logs {
+        write(&root, log, "- theirs\n- mine\n- old\n");
+    }
+    repo.commit("Every entry, squashed, beside another");
+
+    let output = repo
+        .wt_command()
+        .args([
+            "step",
+            "prune",
+            "--dry-run",
+            "--min-age=0s",
+            "--format=json",
+        ])
+        .current_dir(&paths[0])
+        .output()
+        .unwrap();
+    let pruned: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(pruned.as_array().unwrap().len(), 6, "{output:?}");
+}
+
 /// Prune handles stale/prunable worktrees (directory deleted but git metadata remains)
 #[rstest]
 fn test_prune_stale_worktree(mut repo: TestRepo) {

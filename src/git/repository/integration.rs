@@ -6,6 +6,7 @@
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
+use super::temp_dir::{OwnedTempDir, TempDirKind};
 use super::{RefSnapshot, Repository};
 use crate::git::merge_tree_probe::{self, MergeTreeOutcome};
 use crate::git::{IntegrationReason, PlumbingDiff, check_integration, compute_integration_lazy};
@@ -94,7 +95,8 @@ pub struct BranchDiffSpec {
 ///
 /// Encapsulates the two-step sequence: first try `merge-tree --write-tree` to
 /// check if merging would add anything, then fall back to patch-id matching
-/// when merge-tree conflicts.
+/// when merge-tree conflicts. A merge that adds nothing is confirmed without the
+/// user's merge drivers, and that merge can conflict too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeProbeResult {
     /// Whether merging the branch into target would change the target's tree.
@@ -383,6 +385,99 @@ impl Repository {
         }
     }
 
+    /// Confirm a merge that adds nothing without the user's merge drivers.
+    ///
+    /// A driver may resolve a file without taking the branch's change:
+    /// `merge=ours` always keeps the target's, and git's own `merge=union` keeps
+    /// lines the branch deleted. The merge then adds nothing although the change
+    /// never landed, and the branch would be deleted. So merge again with git's
+    /// text merge standing in for every driver, but for `union` where the branch
+    /// deleted no lines: it hides nothing there, and a landed changelog entry
+    /// would conflict with its neighbours.
+    ///
+    /// The outcome is recorded with the probe's, by the caller: if wt exits
+    /// first, the next run repeats this merge.
+    ///
+    /// Returns as [`Self::would_merge_add_to_target`] does.
+    fn text_merge_adds_to_target(
+        &self,
+        branch: &str,
+        target: &str,
+    ) -> anyhow::Result<Option<bool>> {
+        const UNION: &str = "merge.union.driver";
+        // Read where the merge runs: a linked worktree can have its own config.
+        let config_args = [
+            "config",
+            "--name-only",
+            "-z",
+            "--get-regexp",
+            r"^merge\..*\.driver$",
+        ];
+        let output = self.run_command_output(&config_args)?;
+        let keys = match output.status.code() {
+            Some(0) => String::from_utf8_lossy(&output.stdout).into_owned(),
+            Some(1) => String::new(),
+            _ => {
+                return Err(crate::git::CommandError::from_failed_output(
+                    "git",
+                    &config_args,
+                    &output,
+                )
+                .into());
+            }
+        };
+        // `-c` can't name a key that contains `=`, so leave it to the patch-ids.
+        if keys.contains('=') {
+            return Ok(None);
+        }
+        // `union` is built in, and a configured driver of the same name wins.
+        // Exit 1 is a conflict; `merge-file` counts them, or exits 255 on a
+        // binary file, which git would take for a broken driver.
+        let drivers: Vec<String> = keys
+            .split_terminator('\0')
+            .map(|key| format!("{key}=git merge-file -q %A %O %B || exit 1"))
+            .chain(
+                (!keys.split_terminator('\0').any(|key| key == UNION)).then(|| {
+                    format!(
+                        r#"{UNION}=git diff --no-index --numstat %O %B | {{ read -r added deleted path; case $deleted in 0) git merge-file -q --union %A %O %B ;; *) git merge-file -q %A %O %B ;; esac; }} || exit 1"#
+                    )
+                }),
+            )
+            .collect();
+        // Git writes a driver's input files where it runs, and a parallel `git
+        // status` would take them for untracked files of the worktree.
+        let common_dir = self.git_common_dir();
+        let scratch = OwnedTempDir::create(TempDirKind::Merge, common_dir)?;
+        let git_dir = self.worktree_at(&self.discovery_path).git_dir()?;
+        let git_dir = format!("--git-dir={}", git_dir.display());
+        let work_tree = format!("--work-tree={}", scratch.path().display());
+        let attributes = format!("--attr-source={target}");
+        let args: Vec<&str> = drivers
+            .iter()
+            .flat_map(|driver| ["-c", driver])
+            .chain([git_dir.as_str(), &work_tree, &attributes])
+            .chain(["merge-tree", "--write-tree", target, branch])
+            .collect();
+        let output = self
+            .with_object_store_env(
+                Cmd::new("git")
+                    .args(args.iter().copied())
+                    .current_dir(scratch.path())
+                    .context(self.logging_context()),
+            )
+            .run()
+            .context("Failed to execute: git merge-tree")?;
+        match output.status.code() {
+            Some(0) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let tree = stdout.lines().next().unwrap_or("").trim();
+                Ok(Some(tree != self.commit_to_tree_sha(target)?))
+            }
+            Some(1) => Ok(None),
+            _ => Err(crate::git::CommandError::from_failed_output("git", &args, &output).into()),
+        }
+    }
+
     /// Detect squash merges via patch-id matching.
     ///
     /// Computes the combined diff of the entire branch (`diff-tree -p merge-base branch`)
@@ -531,7 +626,10 @@ impl Repository {
             return Ok(result);
         }
 
-        let merge_result = self.would_merge_add_to_target(branch_sha, target_sha)?;
+        let mut merge_result = self.would_merge_add_to_target(branch_sha, target_sha)?;
+        if merge_result == Some(false) {
+            merge_result = self.text_merge_adds_to_target(branch_sha, target_sha)?;
+        }
         let result = match merge_result {
             Some(would_add) => MergeProbeResult {
                 would_merge_add: would_add,
@@ -1230,6 +1328,89 @@ mod patch_id_tests {
             check_integration(&signals),
             Some(IntegrationReason::PatchIdMatch),
             "squash merge must be detected via patch-id regardless of diff.* config"
+        );
+    }
+
+    /// A `merge=ours` driver keeps the target's file whatever the branch did to
+    /// it, and `merge=union` keeps lines the branch deleted, so a merge that adds
+    /// nothing under them doesn't show that the branch's change landed. One that
+    /// did land is still recognised.
+    #[rstest::rstest]
+    #[case::ours("ours", "FEATURE\n", false)]
+    #[case::ours_landed("ours", "FEATURE\n", true)]
+    #[case::union("union", "", false)]
+    #[case::union_landed("union", "", true)]
+    #[case::name_with_equals_sign("a=b", "FEATURE\n", false)]
+    fn merge_driver_does_not_hide_an_unlanded_change(
+        #[case] driver: &str,
+        #[case] change: &str,
+        #[case] landed: bool,
+    ) {
+        let test = TestRepo::with_initial_commit();
+        let base: String = (1..=60).map(|i| format!("l{i}\n")).collect();
+        let feature = base.replace("l10\n", change);
+        let write = |content: &str, message: &str| {
+            std::fs::write(test.path().join("settings"), content).unwrap();
+            test.run_git(&["add", "."]);
+            test.run_git(&["commit", "-m", message]);
+        };
+        if driver != "union" {
+            // In the worktree's own config, which the common directory's omits.
+            test.run_git(&["config", "extensions.worktreeConfig", "true"]);
+            let key = format!("merge.{driver}.driver");
+            test.run_git(&["config", "--worktree", &key, "true"]);
+        }
+        let attributes = format!("settings merge={driver}\n");
+        std::fs::write(test.path().join(".gitattributes"), attributes).unwrap();
+        write(&base, "Base");
+        test.run_git(&["checkout", "-b", "feature"]);
+        write(&feature, "Change settings");
+        test.run_git(&["checkout", "main"]);
+        if landed {
+            write(&feature, "Change settings (#1)");
+        }
+        let current = if landed { &feature } else { &base };
+        let line = if landed { "l50\n" } else { "l10\n" };
+        write(&current.replace(line, "MAIN\n"), "Other change");
+
+        let repo = Repository::at(test.path()).unwrap();
+        let snapshot = repo.capture_refs().unwrap();
+        let signals = compute_integration_lazy(&repo, &snapshot, "feature", "main").unwrap();
+
+        assert_eq!(
+            check_integration(&signals),
+            landed.then_some(IntegrationReason::MergeAddsNothing)
+        );
+    }
+
+    /// Under `merge=union`, as changelogs often have, a landed entry stays landed
+    /// once the target adds its own in the same place, where text would conflict.
+    #[test]
+    fn union_merge_recognizes_a_landed_entry_beside_a_later_one() {
+        let test = TestRepo::with_initial_commit();
+        let commit = |content: &str, message: &str| {
+            std::fs::write(test.path().join("CHANGELOG"), content).unwrap();
+            test.run_git(&["add", "."]);
+            test.run_git(&["commit", "-m", message]);
+        };
+        std::fs::write(
+            test.path().join(".gitattributes"),
+            "CHANGELOG merge=union\n",
+        )
+        .unwrap();
+        commit("# Log\n\n- old\n", "Base");
+        test.run_git(&["checkout", "-b", "feature"]);
+        commit("# Log\n\n- mine\n- old\n", "Mine");
+        test.run_git(&["checkout", "main"]);
+        commit("# Log\n\n- theirs\n- old\n", "Theirs");
+        commit("# Log\n\n- theirs\n- mine\n- old\n", "Mine (#1)");
+
+        let repo = Repository::at(test.path()).unwrap();
+        let snapshot = repo.capture_refs().unwrap();
+        let signals = compute_integration_lazy(&repo, &snapshot, "feature", "main").unwrap();
+        assert_eq!(
+            check_integration(&signals),
+            Some(IntegrationReason::MergeAddsNothing)
         );
     }
 
