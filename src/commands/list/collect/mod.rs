@@ -1479,7 +1479,11 @@ pub fn collect(
         && let Some(template) = &url_template
         && let Some(e) = list_url_error(
             template,
-            all_items.iter().filter_map(ListItem::branch),
+            // Only a worktree's row has a URL.
+            all_items
+                .iter()
+                .filter(|item| item.worktree_data().is_some_and(|data| !data.is_prunable()))
+                .filter_map(ListItem::branch),
             repo,
         )
     {

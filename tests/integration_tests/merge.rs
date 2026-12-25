@@ -4018,7 +4018,7 @@ fn test_step_commit_template_typo(repo: TestRepo, #[case] setting: &str) {
         " Failed to expand commit.generation.template-append: undefined variable brnch @ line 1
   On {{ brnch }}
 ↳ Did you mean branch?
-↳ Available variables: branch, commit_details, git_diff, git_diff_stat, recent_commits, repo, target_branch
+↳ Available variables: branch, commit_details, git_diff, git_diff_stat, project_guidance, recent_commits, repo, target_branch, user_guidance
 "
     };
     assert_eq!(error, expected);

@@ -1473,32 +1473,40 @@ pub fn vars_map_to_value(entries: &std::collections::BTreeMap<String, String>) -
     Value::from(vars_map)
 }
 
-/// Why the `[list] url` `template` gives no URL for any of `branches`, unless
-/// all it lacks is a var those branches don't set.
+/// Why the `[list] url` `template` gives no URL for any of `branches`.
 ///
 /// The template expands with real branches, as one that parses the branch name
-/// can fail for some and work for others.
+/// can fail for some and work for others. One that reads `vars` as well can
+/// fail for want of a var, so only a name that doesn't exist is reported.
 pub fn list_url_error<'a>(
     template: &str,
     branches: impl IntoIterator<Item = &'a str>,
     repo: &Repository,
 ) -> Option<TemplateExpandError> {
+    let reads = referenced_vars(template);
+    let env = template_environment(repo);
+    let is_supplied = |var: &str| {
+        matches!(var, "branch" | "vars") || env.globals().any(|(global, _)| global == var)
+    };
+    if reads.contains("vars") && reads.iter().all(|var| is_supplied(var)) {
+        return None;
+    }
     let mut error = None;
     for branch in branches {
         let vars = HashMap::from([("branch", branch)]);
-        let mode = (ShellEscapeMode::Literal, VarsMode::Resolve);
-        match render_template(template, &vars, mode.0, repo, "list.url", mode.1) {
+        match render_template(
+            template,
+            &vars,
+            ShellEscapeMode::Literal,
+            repo,
+            "list.url",
+            VarsMode::Resolve,
+        ) {
             Ok(_) => return None,
             Err(e) => error = error.or(Some(e)),
         }
     }
-    // Only an undefined input lists the variables there are.
-    let missing_input = |e: &TemplateExpandError| !e.available_vars.is_empty();
-    let env = template_environment(repo);
-    let reads_only_supplied = referenced_vars(template).iter().all(|var| {
-        matches!(var.as_str(), "branch" | "vars") || env.globals().any(|(key, _)| key == var)
-    });
-    error.filter(|e| !(missing_input(e) && reads_only_supplied))
+    error
 }
 
 /// A stand-in for the `vars` / `git.branch` maps that answers every key

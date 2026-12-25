@@ -174,6 +174,7 @@ fn test_list_url_template_error(mut repo: TestRepo) {
         "http://{{ host | default('localhost') }}:3000",
         "http://localhost:{{ vars.port }}",
         "http://localhost:{{ vars.app.port + 1 }}",
+        "http://localhost:{{ vars.port + 1 }}",
     ] {
         let (_, warning) = list(url, &[]);
         assert!(!warning.contains('▲'), "{warning}");
