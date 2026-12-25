@@ -609,7 +609,8 @@ project-deps = "echo deps"
 /// The `varsy` command pins the one variable a preview deliberately leaves
 /// alone: `vars.*` is read from git config when the step runs, so it renders
 /// back as itself even though a value is set here, while `{{ branch }}` beside
-/// it still expands.
+/// it still expands. So does anything computed from it, or chosen by it: the
+/// result for an unknown value would be a command that never runs.
 #[rstest]
 fn test_hook_show_expanded_matches_dry_run(repo: TestRepo, temp_home: TempDir) {
     let global_config_dir = temp_home.path().join(".config").join("worktrunk");
@@ -622,6 +623,10 @@ fn test_hook_show_expanded_matches_dry_run(repo: TestRepo, temp_home: TempDir) {
 [pre-commit]
 context = "echo type={{ hook_type }} name={{ hook_name }} args=[{{ args }}]"
 varsy = "deploy --branch={{ branch }} --env={{ vars.env }}"
+computed = "serve {{ branch }} --port {{ vars.env | hash_port }} {{ vars['env'] | default('dev') }}"
+chosen = "{% if vars.env == 'prod' %}deploy {{ branch }}{% elif branch %}echo dry{% endif %} {{ branch }}"
+assigned = "{% set env = vars.env %}deploy {{ branch }} {{ env }}"
+nested = "{% if branch == 'main' %}deploy {{ branch }} {{ vars.env }}{% endif %}"
 "#,
     )
     .unwrap();
@@ -646,6 +651,15 @@ varsy = "deploy --branch={{ branch }} --env={{ vars.env }}"
         serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("valid JSON");
     assert_eq!(parsed[0]["expanded"], expected);
     assert_eq!(parsed[1]["expanded"], expected_varsy);
+    let rest = [
+        "serve main --port {{ vars.env | hash_port }} {{ vars['env'] | default('dev') }}",
+        "{% if vars.env == 'prod' %}deploy {{ branch }}{% elif branch %}echo dry{% endif %} main",
+        "{% set env = vars.env %}deploy {{ branch }} {{ env }}",
+        "deploy main {{ vars.env }}",
+    ];
+    for (index, expected) in rest.iter().enumerate() {
+        assert_eq!(parsed[index + 2]["expanded"], *expected);
+    }
 
     let mut dry_run = wt_command();
     repo.configure_wt_cmd(&mut dry_run);
