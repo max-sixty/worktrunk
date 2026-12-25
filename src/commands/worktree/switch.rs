@@ -83,7 +83,11 @@ enum SwitchDestination {
         branch: Option<String>,
     },
     /// A branch with no worktree, or one `--create` is about to make.
-    New { branch: String },
+    New {
+        branch: String,
+        /// The remote named by a `<remote>/<branch>` argument.
+        source_remote: Option<String>,
+    },
 }
 
 impl SwitchTarget {
@@ -106,8 +110,8 @@ impl SwitchTarget {
         create: bool,
         remote_ref: Option<ResolvedTarget>,
     ) -> anyhow::Result<Self> {
-        let resolved = match &remote_ref {
-            Some(target) => repo.resolve_selector(&target.selector)?,
+        let (resolved, source_remote) = match &remote_ref {
+            Some(target) => (repo.resolve_selector(&target.selector)?, None),
             // Under `--create` the argument names a branch that does not exist
             // yet: not a worktree, a path, or a remote-tracking name.
             None if create => {
@@ -117,7 +121,10 @@ impl SwitchTarget {
                     .token()
                     .to_string();
                 return Ok(Self {
-                    destination: SwitchDestination::New { branch },
+                    destination: SwitchDestination::New {
+                        branch,
+                        source_remote: None,
+                    },
                     remote_ref,
                 });
             }
@@ -127,7 +134,10 @@ impl SwitchTarget {
             ResolvedWorktree::Worktree { path, branch, .. } => {
                 SwitchDestination::Existing { path, branch }
             }
-            ResolvedWorktree::BranchOnly { branch, .. } => SwitchDestination::New { branch },
+            ResolvedWorktree::BranchOnly { branch, .. } => SwitchDestination::New {
+                branch,
+                source_remote,
+            },
             // Nothing is registered there, and a path is all the argument
             // could have been, so there is no destination to switch to,
             // create, or describe to the hooks.
@@ -145,7 +155,7 @@ impl SwitchTarget {
     fn branch(&self) -> Option<&str> {
         match &self.destination {
             SwitchDestination::Existing { branch, .. } => branch.as_deref(),
-            SwitchDestination::New { branch } => Some(branch),
+            SwitchDestination::New { branch, .. } => Some(branch),
         }
     }
 
@@ -161,23 +171,30 @@ impl SwitchTarget {
 /// through, `@` resolving by path — plus one rewrite: a remote-tracking name
 /// such as `origin/feature`, which the picker passes for a remote branch,
 /// names the local branch `feature` unless a local branch is literally called
-/// `origin/feature`.
+/// `origin/feature`. The remote it named is returned beside the resolution.
 fn resolve_switch_argument(
     repo: &Repository,
     identifier: &str,
-) -> anyhow::Result<ResolvedWorktree> {
+) -> anyhow::Result<(ResolvedWorktree, Option<String>)> {
     let resolved = repo
         .resolve_worktree(identifier)
         .context("Failed to resolve branch name")?;
     if let ResolvedWorktree::BranchOnly { branch, .. } = &resolved
         && !repo.branch(branch).exists_locally()?
-        && let Some(local_name) = repo.strip_remote_prefix(branch)
+        && let Some(remote_branch) = repo
+            .remote_branches()?
+            .iter()
+            .find(|r| r.short_name == *branch)
     {
         // A rewrite like any other: `origin/foo` may have been a path the user
         // typed, but `foo` is one nobody did.
-        return repo.resolve_selector(&Selector::rewritten_to(local_name));
+        let selector = Selector::rewritten_to(remote_branch.local_name.clone());
+        return Ok((
+            repo.resolve_selector(&selector)?,
+            Some(remote_branch.remote_name.clone()),
+        ));
     }
-    Ok(resolved)
+    Ok((resolved, None))
 }
 
 /// Format PR/MR context for gutter display after fetching.
@@ -346,13 +363,14 @@ fn resolve_remote_ref(
         resolve_fork_ref(repo, forge, number, &info)?
     } else {
         // Same-repo ref: fetch the branch to ensure remote tracking refs exist
-        fetch_same_repo_branch(repo, &info)?;
+        let remote = fetch_same_repo_branch(repo, &info)?;
         (
             Selector::rewritten_to(info.source_branch),
             CreationMethod::Regular {
                 create_branch: false,
                 base_branch: None,
                 base_pr_upstream: None,
+                source_remote: Some(remote),
             },
         )
     };
@@ -407,6 +425,7 @@ fn resolve_fork_ref(
                     create_branch: false,
                     base_branch: None,
                     base_pr_upstream: None,
+                    source_remote: None,
                 },
             ));
         }
@@ -441,6 +460,7 @@ fn resolve_fork_ref(
                             create_branch: false,
                             base_branch: None,
                             base_pr_upstream: None,
+                            source_remote: None,
                         },
                     ));
                 }
@@ -532,7 +552,7 @@ fn resolve_fork_ref(
 /// Fetch a same-repo PR/MR's source branch with an explicit refspec so the
 /// remote-tracking ref exists locally even in repos with limited fetch
 /// refspecs (single-branch clones, bare repos).
-fn fetch_same_repo_branch(repo: &Repository, info: &RemoteRefInfo) -> anyhow::Result<()> {
+fn fetch_same_repo_branch(repo: &Repository, info: &RemoteRefInfo) -> anyhow::Result<String> {
     let remote = remote_ref::find_remote(repo, info)?;
     let branch = &info.source_branch;
     eprintln!(
@@ -543,7 +563,7 @@ fn fetch_same_repo_branch(repo: &Repository, info: &RemoteRefInfo) -> anyhow::Re
     // Use -- to prevent branch names starting with - from being interpreted as flags
     repo.run_command(&["fetch", "--", &remote, &refspec])
         .with_context(|| cformat!("Failed to fetch branch <bold>{}</> from {}", branch, remote))?;
-    Ok(())
+    Ok(remote)
 }
 
 /// Parse a `pr:N` / `mr:N` shortcut into its ref type and number, first
@@ -649,8 +669,7 @@ fn resolve_remote_ref_as_base(
     eprintln!("{}", format_with_gutter(&format_ref_context(&info), None));
 
     if !info.is_cross_repo {
-        fetch_same_repo_branch(repo, &info)?;
-        let remote = remote_ref::find_remote(repo, &info)?;
+        let remote = fetch_same_repo_branch(repo, &info)?;
         let branch = &info.source_branch;
         // The fetch above writes only `refs/remotes/<remote>/<branch>`, so a
         // source branch nobody has checked out locally resolves only under its
@@ -728,6 +747,7 @@ fn creation_method(
     branch: &str,
     create: bool,
     base: Option<&str>,
+    source_remote: Option<String>,
 ) -> anyhow::Result<CreationMethod> {
     // Resolve and validate base (only used with --create)
     let (resolved_base, base_pr_upstream) = match base {
@@ -801,6 +821,7 @@ fn creation_method(
         create_branch: create,
         base_branch,
         base_pr_upstream,
+        source_remote,
     })
 }
 
@@ -1043,7 +1064,7 @@ fn plan_switch(
 
     // Phase 1: an existing worktree answers without the ~7 git commands
     // `compute_worktree_path` runs.
-    let branch = match destination {
+    let (branch, source_remote) = match destination {
         SwitchDestination::Existing { path, branch } => {
             let name = branch
                 .clone()
@@ -1071,14 +1092,20 @@ fn plan_switch(
                 new_previous,
             });
         }
-        SwitchDestination::New { branch } => branch,
+        SwitchDestination::New {
+            branch,
+            source_remote,
+        } => (branch, source_remote),
     };
 
     // Phase 2: how to create it (validates --create/--base; `pr:`/`mr:`
     // arrived with the forge's answer)
     let (method, ref_identity) = match remote_ref {
         Some(target) => (target.method, Some(target.ref_identity)),
-        None => (creation_method(repo, &branch, create, base)?, None),
+        None => (
+            creation_method(repo, &branch, create, base, source_remote)?,
+            None,
+        ),
     };
 
     // Phase 3: Compute expected path. `--path` replaces the template outright.
@@ -1247,6 +1274,7 @@ fn execute_switch(
                 CreationMethod::Regular {
                     create_branch,
                     base_branch,
+                    source_remote,
                     ..
                 } => {
                     // Check if local branch exists BEFORE git worktree add (for DWIM detection)
@@ -1305,12 +1333,17 @@ fn execute_switch(
                         args.push(&branch);
                         base_branch.as_deref()
                     } else if !local_branch_existed {
-                        // Explicit -b when there's exactly one remote tracking ref.
+                        // Explicit -b when the argument named the remote, or
+                        // there's exactly one remote tracking ref.
                         // Git's DWIM relies on the fetch refspec including this branch,
                         // which may not hold in single-branch clones or bare repos.
                         let remotes = branch_handle.remotes().unwrap_or_default();
-                        if remotes.len() == 1 {
-                            tracking_ref = format!("{}/{}", remotes[0], branch);
+                        let source = match (source_remote, remotes.as_slice()) {
+                            (Some(remote), _) | (None, [remote]) => Some(remote),
+                            _ => None,
+                        };
+                        if let Some(remote) = source {
+                            tracking_ref = format!("{remote}/{branch}");
                             args.extend(["-b", &branch]);
                             Some(tracking_ref.as_str())
                         } else {
