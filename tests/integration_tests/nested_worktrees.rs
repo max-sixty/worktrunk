@@ -148,6 +148,22 @@ fn test_ignored_nested_worktree(mut repo: TestRepo) {
     assert_eq!(code, Some(0), "{stderr}");
 }
 
+/// Files where a registered worktree used to be are changes like any other, so
+/// the `--force` backup holds them.
+#[rstest]
+fn test_files_in_place_of_nested_worktree(mut repo: TestRepo) {
+    let outer = repo.add_worktree("outer");
+    let inner = repo.add_worktree_at_path("inner", &outer.join("tools"));
+    fs::rename(&inner, repo.root_path().parent().unwrap().join("moved")).unwrap();
+    fs::create_dir(&inner).unwrap();
+    fs::write(inner.join("build.sh"), "build").unwrap();
+
+    let (code, _, stderr) = wt(&repo, &["remove", "outer", "--force", "--foreground"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let backup = committed_paths(&repo, "refs/wt-backup/outer");
+    assert!(backup.contains(&"tools/build.sh".into()), "{backup:?}");
+}
+
 /// A gitlink that an earlier `wt` committed stays a change that `wt` can commit.
 #[rstest]
 fn test_recorded_nested_worktree_stays_tracked(mut repo: TestRepo) {

@@ -1003,7 +1003,9 @@ impl<'a> WorkingTree<'a> {
         let stdout = self.run_command_with_pathspecs(&args, nested)?;
         Ok(String::from_utf8_lossy(&stdout)
             .split_terminator('\0')
-            .map(|path| path.trim_end_matches('/').to_owned())
+            // Only a repository is listed as a directory. Files at a path whose
+            // worktree is gone are listed one by one, and are changes.
+            .filter_map(|path| path.strip_suffix('/').map(str::to_owned))
             .collect())
     }
 
