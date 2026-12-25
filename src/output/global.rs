@@ -327,6 +327,20 @@ pub fn withdraw_missing_cd_target() {
     }
 }
 
+/// Keep the shell where it is after a refused removal, whose
+/// [`change_directory`] and [`mark_cwd_removed`] came before the refusal. A
+/// directory requested earlier, by a previous step of an alias, isn't restored.
+pub fn withdraw_directory_change() {
+    let mode = {
+        let mut state = state().lock().expect("OUTPUT_STATE lock poisoned");
+        state.cwd_removed = false;
+        state.mode.clone()
+    };
+    if let DirectiveMode::ShellIntegration { cd_file } = mode {
+        let _ = std::fs::File::create(cd_file);
+    }
+}
+
 /// Mark that the current working directory's worktree has been removed.
 ///
 /// Called by the removal handler (e.g., during `wt merge`) when it knows the

@@ -2046,7 +2046,6 @@ fn handle_named_removed_worktree_background(
     if let Some(shared) = ctx.branch_checked_out_at {
         print_branch_checked_out_elsewhere(branch_name, shared);
     }
-    print_switch_message_if_changed(ctx.changed_directory, ctx.main_path)?;
 
     // Planner predicted retention when the user asked to keep, or when the
     // integration check at planning time returned no reason — `print_hints`
@@ -2079,6 +2078,7 @@ fn handle_named_removed_worktree_background(
         return fate;
     }
     let finish = spawn_hooks_after_remove(repo, ctx, Some(branch_name), announcer)
+        .and_then(|()| print_switch_message_if_changed(ctx.changed_directory, ctx.main_path))
         .and_then(|()| stderr().flush().map_err(Into::into));
     fate.and_then(|fate| {
         finish
@@ -2133,16 +2133,32 @@ fn handle_removed_worktree_output(
 
     prepare_remove_directory_change(ctx.main_path, ctx.worktree_path, ctx.changed_directory)?;
 
-    // Handle detached HEAD case (no branch known)
-    let Some(branch_name) = ctx.branch_name else {
-        return handle_detached_removed_worktree_output(&repo, &ctx, announcer);
+    let result = match ctx.branch_name {
+        // Detached HEAD, so no branch is known.
+        None => handle_detached_removed_worktree_output(&repo, &ctx, announcer),
+        Some(branch_name) if matches!(ctx.execution, RemovalExecution::Foreground) => {
+            handle_named_removed_worktree_foreground(&repo, &ctx, branch_name, announcer)
+        }
+        Some(branch_name) => {
+            handle_named_removed_worktree_background(&repo, &ctx, branch_name, announcer)
+        }
     };
 
-    if matches!(ctx.execution, RemovalExecution::Foreground) {
-        handle_named_removed_worktree_foreground(&repo, &ctx, branch_name, announcer)
-    } else {
-        handle_named_removed_worktree_background(&repo, &ctx, branch_name, announcer)
+    // The directory change goes out before the removal, so that the shell has
+    // somewhere to be if wt is interrupted partway. Take it back if the worktree
+    // is still there; a failed `git worktree remove` can leave its directory
+    // without one.
+    if ctx.changed_directory
+        && let Err(failure) = &result
+        && failure.result.is_none()
+        && repo
+            .worktree_at(ctx.worktree_path)
+            .ensure_holds_this_worktree()
+            .is_ok()
+    {
+        super::withdraw_directory_change();
     }
+    result
 }
 
 /// Remove a [`RemovalPlan::Worktree`] target with no terminal output — the
