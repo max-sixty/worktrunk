@@ -551,6 +551,14 @@ pub enum GitError {
         branch: String,
         path: PathBuf,
         occupant: Option<String>,
+        /// The branch exists, and the worktree at its path is on a branch whose
+        /// own path is elsewhere, most likely moved there by a `git switch`
+        /// that another would undo. Otherwise the hint suggests another path:
+        /// the worktree may be where it belongs, or there may be no branch to
+        /// switch it to.
+        displaced: bool,
+        /// The path came from `--path`; see [`Self::WorktreePathExists`].
+        from_path_flag: bool,
     },
     WorktreePathExists {
         branch: String,
@@ -917,6 +925,7 @@ impl GitError {
                 branch,
                 path,
                 occupant,
+                ..
             } => {
                 let path_display = format_path_for_display(path);
                 match occupant {
@@ -1311,20 +1320,30 @@ impl GitError {
                 )
             }
 
-            GitError::WorktreePathOccupied { branch, path, .. } => {
+            GitError::WorktreePathOccupied {
+                branch,
+                path,
+                displaced,
+                from_path_flag,
+                ..
+            } => {
                 let title = self.title();
-                let path_display = format_path_for_display(path);
-                let escaped_path = escape(path.to_string_lossy());
-                let escaped_branch = escape(Cow::Borrowed(branch.as_str()));
-                let command = format!("cd {escaped_path} && git switch {escaped_branch}");
-                write!(
-                    f,
-                    "{}\n{}",
-                    error_message(&title),
-                    hint_message(cformat!(
+                let hint = if *from_path_flag {
+                    cformat!(
+                        "To place the worktree elsewhere, choose a different <underline>--path</>"
+                    )
+                } else if *displaced {
+                    let path_display = format_path_for_display(path);
+                    let escaped_path = escape(path.to_string_lossy());
+                    let escaped_branch = escape(Cow::Borrowed(branch.as_str()));
+                    let command = format!("cd {escaped_path} && git switch {escaped_branch}");
+                    cformat!(
                         "To switch the worktree at <underline>{path_display}</> to <underline>{branch}</>, run <underline>{command}</>"
-                    ))
-                )
+                    )
+                } else {
+                    cformat!("To place the worktree elsewhere, add <underline>--path</>")
+                };
+                write!(f, "{}\n{}", error_message(&title), hint_message(hint))
             }
 
             GitError::WorktreePathExists {
@@ -2638,6 +2657,8 @@ mod tests {
             branch: "feature".into(),
             path: PathBuf::from("/tmp/repo"),
             occupant: Some("main".into()),
+            displaced: true,
+            from_path_flag: false,
         };
         assert_snapshot!(err.render(), @"
         [31m✗[39m [31mCannot switch to [1mfeature[22m — there's a worktree at the expected path [1m/tmp/repo[22m on branch [1mmain[22m[39m
@@ -2648,6 +2669,8 @@ mod tests {
             branch: "feature".into(),
             path: PathBuf::from("/tmp/repo"),
             occupant: None,
+            displaced: true,
+            from_path_flag: false,
         };
         assert_snapshot!(err.render(), @"
         [31m✗[39m [31mCannot switch to [1mfeature[22m — there's a detached worktree at the expected path [1m/tmp/repo[22m[39m
@@ -2662,6 +2685,8 @@ mod tests {
             branch: "feature/my branch".into(),
             path: PathBuf::from("/tmp/my repo"),
             occupant: Some("main".into()),
+            displaced: true,
+            from_path_flag: false,
         };
         let output = err.render();
         // The hint command must quote the path and branch for safe shell execution

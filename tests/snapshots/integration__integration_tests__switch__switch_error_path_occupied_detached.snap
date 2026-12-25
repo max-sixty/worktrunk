@@ -63,5 +63,5 @@ exit_code: 6
 
 ----- stderr -----
 [31m✗[39m [31mCannot switch to [1mfeature[22m — there's a detached worktree at the expected path [1m_REPO_.feature[22m[39m
-[2m↳[22m [2mTo switch the worktree at [4m_REPO_.feature[24m to [4mfeature[24m, run [4mcd _REPO_.feature && git switch feature[24m[22m
+[2m↳[22m [2mTo place the worktree elsewhere, add [4m--path[24m[22m
 [0m
