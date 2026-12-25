@@ -5485,6 +5485,8 @@ fn test_switch_pr_fork_existing_same_pr(#[from(repo_with_remote)] repo: TestRepo
 enum PrHistory {
     /// The author pushed another commit.
     Advanced,
+    /// The author pushed another commit, and a Git hook won't let the branch move.
+    AdvancedWhileRefused,
     /// The author pushed another commit, and the branch still has its worktree.
     AdvancedWhileCheckedOut,
     /// The author replaced the commit the branch holds.
@@ -5498,6 +5500,10 @@ enum PrHistory {
 /// moves nothing; otherwise the switch says it is behind.
 #[rstest]
 #[case::advanced(PrHistory::Advanced, "Fast-forwarded patch-1 to PR #42 (1 commit)")]
+#[case::refused(
+    PrHistory::AdvancedWhileRefused,
+    "Branch patch-1 is 1 commit behind PR #42"
+)]
 #[case::checked_out(
     PrHistory::AdvancedWhileCheckedOut,
     "Branch patch-1 is 1 commit behind PR #42"
@@ -5525,7 +5531,9 @@ fn test_switch_pr_again_after_update(
     let local = child(&first, "reviewer's own");
     let (held, pr_head, expected) = match history {
         PrHistory::Advanced => (&first, &second, &second),
-        PrHistory::AdvancedWhileCheckedOut => (&first, &second, &first),
+        PrHistory::AdvancedWhileRefused | PrHistory::AdvancedWhileCheckedOut => {
+            (&first, &second, &first)
+        }
         PrHistory::ForcePushed => (&first, &rewritten, &first),
         PrHistory::LocalCommit => (&local, &first, &local),
     };
@@ -5547,6 +5555,18 @@ fn test_switch_pr_again_after_update(
     let worktree = repo.root_path().parent().unwrap().join("repo.patch-1");
     if matches!(history, PrHistory::AdvancedWhileCheckedOut) {
         repo.run_git(&["worktree", "add", worktree.to_str().unwrap(), "patch-1"]);
+    }
+
+    if matches!(history, PrHistory::AdvancedWhileRefused) {
+        let hook = repo.root_path().join(".git/hooks/reference-transaction");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let script = format!("#!/bin/sh\n! grep -q '{second} refs/heads/patch-1'\n");
+        fs::write(&hook, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     // The fast-forward names a SHA, which pruning would take for a gone branch.
@@ -5580,7 +5600,9 @@ fn test_switch_pr_again_after_update(
     // The shell may still be in another worktree, where the command would move
     // the wrong branch.
     let command = match history {
-        PrHistory::AdvancedWhileCheckedOut => Some("merge --ff-only"),
+        PrHistory::AdvancedWhileRefused | PrHistory::AdvancedWhileCheckedOut => {
+            Some("merge --ff-only")
+        }
         PrHistory::ForcePushed => Some("reset --keep"),
         PrHistory::Advanced | PrHistory::LocalCommit => None,
     };
