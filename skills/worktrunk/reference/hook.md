@@ -21,10 +21,10 @@ The most common creation hook is `post-start` — it runs background tasks (dev 
 | Hook | Purpose |
 |------|---------|
 | `pre-switch` | Runs in the source worktree before switching — creating, switching to existing, or staying on current |
-| `post-switch` | Triggers on all switch results: creating, switching to existing, or staying on current |
+| `post-switch` | Triggers on all switch results: creating, switching to existing, staying on current, or leaving a removed worktree |
 | `pre-start` | Runs once when a new worktree is created, blocking `post-start`/`--execute` until complete: dependency install, env file generation |
 | `post-start` | Runs once when a new worktree is created, in the background: dev servers, long builds, file watchers, copying caches |
-| `pre-commit` | Formatters, linters, type checking — runs before any Worktrunk commit (`wt step commit`, `wt step squash`, and the commit `wt merge` makes) |
+| `pre-commit` | Formatters, linters, type checking — runs before the commits `wt step commit`, `wt step squash`, and `wt merge` make |
 | `post-commit` | CI triggers, notifications, background linting |
 | `pre-merge` | Tests, security scans, build verification — runs after rebase, before merge to target |
 | `post-merge` | Deployment, notifications, installing updated binaries. Runs in the target branch worktree if it exists, otherwise the primary worktree |
@@ -60,7 +60,7 @@ Manage approvals with `wt config approvals add` and `wt config approvals clear`.
 
 # Configuration
 
-Hooks can be defined in project config (`.config/wt.toml`) or user config (`~/.config/worktrunk/config.toml`). Both use the same format. The project config is read from the worktree the command ran in.
+Hooks can be defined in project config (`.config/wt.toml`) or user config (`~/.config/worktrunk/config.toml`). Both use the same format. The project config is read from the worktree the command ran in, or the one `--branch` names.
 
 ## Hook forms
 
@@ -128,7 +128,7 @@ Hooks can use template variables that expand at runtime:
 | operation | `{{ base }}`                  | Base branch name (switch/create only) |
 |           | `{{ base_worktree_path }}`    | Base worktree path |
 |           | `{{ target }}`                | Target branch name |
-|           | `{{ target_worktree_path }}`  | Target worktree path (when target has a worktree) |
+|           | `{{ target_worktree_path }}`  | Target worktree path (when target has a worktree; not in commit hooks) |
 |           | `{{ pr_number }}`             | PR/MR number (switch and create hooks; when switching via `pr:N` / `mr:N`) |
 |           | `{{ pr_url }}`                | PR/MR web URL (switch and create hooks; when switching via `pr:N` / `mr:N`) |
 | repo      | `{{ repo }}`                  | Repository directory name |
@@ -151,7 +151,7 @@ Bare variables (`branch`, `worktree_path`, `commit`) refer to the branch the ope
 
 | Operation | Bare vars | `base` | `target` |
 |-----------|-----------|--------|----------|
-| switch/create | destination | where you came from | = bare vars |
+| switch/create | destination | where you came from; once created, the branch it started from | = bare vars |
 | commit (during merge/squash) | worktree being squashed | unset | integration target |
 | merge | feature being merged | unset | merge target |
 | remove | branch being removed | unset | where you end up |
@@ -161,7 +161,7 @@ All hooks share the same perspective — `{{ branch | hash_port }}` produces the
 `cwd` is the worktree root where the hook command runs. It equals `worktree_path` except in three cases:
 
 - `pre-switch`: hook runs in the source worktree; `worktree_path` is the destination, or the source when the switch creates a new worktree (use `pre-start` to work in the new worktree)
-- `post-remove`: the active worktree is gone, so the hook runs in the primary worktree
+- `post-remove`: the active worktree is gone, so the hook runs in the primary worktree (after `wt merge`, in the target branch's worktree if it has one)
 - `post-merge`: the hook runs in the target branch's worktree (the primary worktree if the target has none)
 
 Undefined variables error — use conditionals or defaults for optional behavior:
@@ -182,7 +182,7 @@ Variables use dot access and the `default` filter for missing keys. JSON object/
 ```toml
 # .config/wt.toml
 [post-start]
-dev = "ENV={{ vars.env | default('development') }} npm start -- --port {{ vars.config.port | default('3000') }}"
+dev = "ENV={{ vars.env | default('development') }} npm start -- --port {{ (vars.config | default({})).port | default('3000') }}"
 ```
 
 The `tojson` filter renders a whole object or array as JSON, for commands that take JSON input:
@@ -231,7 +231,7 @@ The `hash` filter is the bare 3-character base36 digest, useful for composing yo
 ```toml
 # ~/.config/worktrunk/config.toml
 # Truncated branch slug + hash: collisions remain disambiguated even when prefixes match
-worktree-path = "/tmp/{{ (branch | sanitize)[:20] }}_{{ branch | sanitize | hash }}"
+worktree-path = "/tmp/{{ (branch | sanitize)[:20] }}_{{ branch | hash }}"
 ```
 
 The `dirname` and `basename` filters traverse paths. They're useful for bare repos in a hidden directory like `myproject/.git`, where `{{ repo }}` resolves to `.git`:
@@ -320,6 +320,8 @@ $ wt hook pre-merge --yes        # Skip approval prompts (for CI)
 $ wt hook pre-start --branch=feature/test    # Override a template variable
 $ wt hook pre-merge -- --extra args     # Forward tokens into {{ args }}
 ```
+
+Run this way, merge hooks get the current branch as `{{ target }}`; pass `--target=main` to test a merge into `main`.
 
 The `user:` and `project:` prefixes filter by source. Use `user:` or `project:` alone to run all hooks from that source, or `user:name` / `project:name` to run a specific hook. A name that matches no configured hook is an error, and nothing runs, even if other filters match; a bare `user:` or `project:` with no hooks only warns, so use it for hooks that may be absent.
 

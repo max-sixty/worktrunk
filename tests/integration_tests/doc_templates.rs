@@ -559,6 +559,55 @@ fn test_doc_example_dev_server(repo: TestRepo) {
     );
 }
 
+/// Expand a documented template on `branch`, with no vars set beyond the
+/// repository's own git config.
+fn expand_on_branch(repo: &TestRepo, branch: &str, template: &str) -> String {
+    let repository = Repository::at(repo.root_path()).unwrap();
+    let vars = HashMap::from([("branch", branch)]);
+    expand_template(
+        template,
+        &vars,
+        ShellEscapeMode::Literal,
+        &repository,
+        "test",
+    )
+    .unwrap()
+}
+
+#[rstest]
+fn test_doc_example_nested_var_default(repo: TestRepo) {
+    // From docs/src/content/docs/hook.md, "Template variables"
+    let template = "npm start -- --port {{ (vars.config | default({})).port | default('3000') }}";
+    assert_eq!(
+        expand_on_branch(&repo, "main", template),
+        "npm start -- --port 3000"
+    );
+
+    repo.run_git(&[
+        "config",
+        "worktrunk.state.main.vars.config",
+        r#"{"port": 4000}"#,
+    ]);
+    assert_eq!(
+        expand_on_branch(&repo, "main", template),
+        "npm start -- --port 4000"
+    );
+}
+
+#[rstest]
+fn test_doc_example_truncated_worktree_path(repo: TestRepo) {
+    // From docs/src/content/docs/hook.md, "Worktrunk filters"
+    let template = "/tmp/{{ (branch | sanitize)[:20] }}_{{ branch | hash }}";
+    assert_eq!(
+        expand_on_branch(&repo, "feature/foo", template),
+        "/tmp/feature-foo_7cj"
+    );
+    assert_eq!(
+        expand_on_branch(&repo, "feature-foo", template),
+        "/tmp/feature-foo_ys7"
+    );
+}
+
 #[rstest]
 fn test_doc_example_vars_tojson(repo: TestRepo) {
     // From docs/src/content/docs/hook.md, "Template variables":
