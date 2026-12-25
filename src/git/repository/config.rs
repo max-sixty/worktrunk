@@ -6,10 +6,12 @@ use std::time::Duration;
 use anyhow::Context;
 use color_print::cformat;
 
+use crate::cache;
 use crate::config::{LoadError, ProjectConfig};
 
 use crate::git::CommandError;
 use crate::path::format_path_for_display;
+use crate::utils::epoch_now;
 
 use super::{DefaultBranchName, GitError, Repository, Selector};
 
@@ -24,24 +26,23 @@ use super::{DefaultBranchName, GitError, Repository, Selector};
 /// two cases without a judgement call.
 const REMOTE_DETECTION_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long after an unanswered query the remote is left alone.
+const REMOTE_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
+
 /// Outcome of the remote half of default-branch detection.
 enum RemoteDetection {
     /// The remote — or git's local `<remote>/HEAD` cache for it — named a branch.
     Found(String),
-    /// There is no remote, or the query failed — no HEAD, no such repository,
-    /// an offline laptop. Whatever the local branches say stands in, and it is
-    /// cached: `ls-remote` exits 128 for all of those alike, so telling a
-    /// down network from a remote that simply has no HEAD would mean reading
-    /// git's error text, and re-querying on every command is the cost the
-    /// cache exists to avoid. Only a timeout separates cleanly, via
-    /// `ErrorKind::TimedOut`.
+    /// There is no remote, or it answered without naming a branch, as an empty
+    /// repository does: `ls-remote` then exits 0. Whatever the local branches
+    /// say stands in, and it is cached.
     Unavailable,
-    /// The query hit [`REMOTE_DETECTION_TIMEOUT`]. The default branch is
-    /// unknown rather than absent, so local inference answers this invocation
-    /// but is not written to `worktrunk.default-branch`: a guess made while
-    /// the network was down would otherwise outlive the outage, and the
-    /// persisted cache is exactly what stops later calls from re-detecting.
-    TimedOut,
+    /// The query hit [`REMOTE_DETECTION_TIMEOUT`], git reported a failure (a down
+    /// network, a refused login, a deleted repository; it exits 128 for all
+    /// alike), or one of these happened within [`REMOTE_RETRY_DELAY`]. The default
+    /// branch is unknown rather than absent, so local inference answers this
+    /// invocation without being cached, and a later one asks the remote again.
+    Unanswered,
 }
 
 /// Whether a command failed by exceeding its [`crate::shell_exec::Cmd::timeout`].
@@ -539,9 +540,9 @@ impl Repository {
     /// 4. Infer from local branches if no remote
     ///
     /// Detection results are cached to `worktrunk.default-branch` for future
-    /// calls, except when step 3 timed out — see `RemoteDetection::TimedOut`.
+    /// calls, except when step 3 got no answer — see `RemoteDetection::Unanswered`.
     /// Result is also cached in the shared repo cache (shared across all
-    /// worktrees), timeouts included: one invocation waits out the bound once,
+    /// worktrees), failures included: one invocation waits for the query once,
     /// not once per caller.
     ///
     /// To minimize latency on the rare cold-clone case:
@@ -571,10 +572,10 @@ impl Repository {
 
                 // Detect: try remote, then local inference
                 let remote = self.detect_from_remote();
-                let persist = !matches!(remote, RemoteDetection::TimedOut);
+                let persist = !matches!(remote, RemoteDetection::Unanswered);
                 let detected = match remote {
                     RemoteDetection::Found(branch) => Some(branch),
-                    RemoteDetection::Unavailable | RemoteDetection::TimedOut => self
+                    RemoteDetection::Unavailable | RemoteDetection::Unanswered => self
                         .infer_default_branch_locally()
                         .inspect_err(|e| tracing::debug!(error = %e, "Local inference failed: {e}"))
                         .ok(),
@@ -593,6 +594,11 @@ impl Repository {
             .clone()
     }
 
+    /// Holds when the remote last left the default-branch query unanswered.
+    fn unanswered_query_path(&self) -> PathBuf {
+        cache::cache_dir(self, "default-branch").join("unanswered.json")
+    }
+
     /// Try to detect default branch from remote.
     fn detect_from_remote(&self) -> RemoteDetection {
         let Ok(remote) = self.primary_remote() else {
@@ -604,18 +610,28 @@ impl Repository {
             return RemoteDetection::Found(branch);
         }
 
+        // A remote that didn't answer a moment ago is not asked again yet: every
+        // command, a shell prompt's included, would pay for the query.
+        if cache::read_json::<u64>(&self.unanswered_query_path())
+            .is_some_and(|at| epoch_now().saturating_sub(at) < REMOTE_RETRY_DELAY.as_secs())
+        {
+            return RemoteDetection::Unanswered;
+        }
+
         // Query remote directly (may be slow)
         match self.query_remote_default_branch(&remote) {
             Ok(branch) => RemoteDetection::Found(branch),
-            Err(e) if timed_out(&e) => {
+            Err(e) if timed_out(&e) || CommandError::find_in(&e).is_some() => {
                 tracing::debug!(
-                    "Remote default-branch query exceeded {REMOTE_DETECTION_TIMEOUT:?}; \
-                     falling back to local inference without caching it"
+                    error = %e,
+                    "Remote default-branch query got no answer; \
+                     falling back to local inference without caching it: {e}"
                 );
-                RemoteDetection::TimedOut
+                cache::write_json(&self.unanswered_query_path(), &epoch_now());
+                RemoteDetection::Unanswered
             }
             Err(e) => {
-                tracing::debug!(error = %e, "Remote default-branch query failed: {e}");
+                tracing::debug!(error = %e, "Remote named no default branch: {e}");
                 RemoteDetection::Unavailable
             }
         }
@@ -896,13 +912,15 @@ impl Repository {
 
     /// Clear the default branch cache.
     ///
-    /// Clears worktrunk's cache (`worktrunk.default-branch`). The next call to
+    /// Clears worktrunk's cache (`worktrunk.default-branch`), and the record of a
+    /// query the remote left unanswered. The next call to
     /// `default_branch()` will re-detect (using git's cache or querying remote).
     ///
     /// Returns `true` if cache was cleared, `false` if no cache existed.
     /// Propagates actual git config errors (corrupt config, permission denied).
     pub fn clear_default_branch_cache(&self) -> anyhow::Result<bool> {
-        self.unset_config_value("worktrunk.default-branch")
+        let unanswered = cache::clear_one(&self.unanswered_query_path())?;
+        Ok(self.unset_config_value("worktrunk.default-branch")? || unanswered)
     }
 
     /// Read the persisted default-branch cache without detecting or writing.

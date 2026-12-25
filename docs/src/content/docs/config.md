@@ -1315,9 +1315,9 @@ Worktrunk detects the default branch automatically:
 1. **Worktrunk cache** — Checks `git config worktrunk.default-branch`
 2. **Git cache** — Detects primary remote and checks its HEAD (e.g., `origin/HEAD`)
 3. **Remote query** — If not cached, queries `git ls-remote`, giving up after 10s
-4. **Local inference** — If no remote, or the query was abandoned, infers from local branches
+4. **Local inference** — If no remote, or the query failed or was abandoned, infers from local branches
 
-Once detected, the result is cached in `worktrunk.default-branch` — except a value inferred after the remote query was abandoned, so an outage can't make a guess permanent. A later change to `origin/HEAD` isn't picked up automatically: `wt config state` flags the mismatch, `set` adopts the new branch, and `clear` re-detects.
+Once detected, the result is cached in `worktrunk.default-branch` — except a value inferred after the remote query failed or was abandoned, so an outage can't make a guess permanent. The remote is asked again after five minutes. A later change to `origin/HEAD` isn't picked up automatically: `wt config state` flags the mismatch, `set` adopts the new branch, and `clear` re-detects.
 
 The local inference fallback uses these heuristics in order:
 - If only one local branch exists, uses it

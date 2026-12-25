@@ -120,22 +120,27 @@ fn test_default_branch_unreachable_remote_is_bounded_and_not_cached(
     );
 }
 
-/// A remote that fails fast — a deleted upstream, an offline laptop — falls
-/// back to local inference too, and that answer *is* cached. `ls-remote` exits
-/// 128 whether the network is down or the remote simply has no HEAD, so the
-/// two aren't separable without reading git's error text, and re-querying on
-/// every command is what the cache exists to avoid.
+/// A remote that fails fast, such as a refused connection, falls back to local
+/// inference as a slow one does, and that guess isn't cached either. A remote
+/// that answers without naming a branch, as an empty repository does, leaves
+/// nothing better to wait for, so the local answer is cached.
 #[rstest]
-fn test_default_branch_unresolvable_remote_falls_back_and_caches(
+#[case::failed_query("no-such-remote", None)]
+#[case::no_remote_head("empty-remote", Some("main"))]
+fn test_default_branch_unresolvable_remote_falls_back(
     #[from(repo_with_remote)] repo: TestRepo,
+    #[case] remote: &str,
+    #[case] expected_cache: Option<&str>,
 ) {
     repo.clear_origin_head();
     let _ = repo
         .git_command()
         .args(["config", "--unset", "worktrunk.default-branch"])
         .run();
-    let gone = repo.root_path().join("no-such-remote");
-    repo.run_git(&["config", "remote.origin.url", &gone.to_string_lossy()]);
+    let empty = repo.root_path().join("empty-remote");
+    repo.run_git(&["init", "--bare", &empty.to_string_lossy()]);
+    let url = repo.root_path().join(remote);
+    repo.run_git(&["config", "remote.origin.url", &url.to_string_lossy()]);
 
     let branch = Repository::at(repo.root_path()).unwrap().default_branch();
     assert_eq!(branch.as_deref(), Some("main"));
@@ -145,7 +150,48 @@ fn test_default_branch_unresolvable_remote_falls_back_and_caches(
         .args(["config", "--get", "worktrunk.default-branch"])
         .run()
         .unwrap();
-    assert_eq!(String::from_utf8_lossy(&cached.stdout).trim(), "main");
+    assert_eq!(
+        String::from_utf8_lossy(&cached.stdout).lines().next(),
+        expected_cache
+    );
+}
+
+/// After a failed query the remote is left alone for a while, so that a dead one
+/// doesn't slow every command. Then it is asked again, and its answer is cached.
+#[rstest]
+fn test_default_branch_remote_is_asked_again_after_a_failure(
+    #[from(repo_with_remote)] mut repo: TestRepo,
+    #[values("expiry", "clear")] ends_by: &str,
+) {
+    repo.run_git(&["branch", "develop"]);
+    repo.run_git(&["remote", "remove", "origin"]);
+    repo.setup_custom_remote("upstream", "develop");
+    repo.run_git(&["remote", "set-head", "upstream", "--delete"]);
+    let url = repo.git_output(&["config", "remote.upstream.url"]);
+    let default_branch = || Repository::at(repo.root_path()).unwrap().default_branch();
+
+    let gone = repo.root_path().join("no-such-remote");
+    repo.run_git(&["config", "remote.upstream.url", &gone.to_string_lossy()]);
+    assert_eq!(default_branch().as_deref(), Some("main"));
+
+    repo.run_git(&["config", "remote.upstream.url", &url]);
+    assert_eq!(default_branch().as_deref(), Some("main"), "asked too soon");
+
+    if ends_by == "expiry" {
+        let failed_at = repo
+            .root_path()
+            .join(".git/wt/cache/default-branch/unanswered.json");
+        assert!(failed_at.exists());
+        std::fs::write(failed_at, "0").unwrap();
+    } else {
+        let repo = Repository::at(repo.root_path()).unwrap();
+        assert!(repo.clear_default_branch_cache().unwrap());
+    }
+    assert_eq!(default_branch().as_deref(), Some("develop"));
+    assert_eq!(
+        repo.git_output(&["config", "worktrunk.default-branch"]),
+        "develop"
+    );
 }
 
 #[rstest]
