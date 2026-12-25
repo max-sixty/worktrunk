@@ -1880,6 +1880,46 @@ fn test_remove_force_refuses_when_backup_fails(mut repo: TestRepo) {
     );
 }
 
+/// Older backups can block both names a `--force` backup may take:
+/// `feature` blocks `feature/login`, and `feature+login+/x` blocks the
+/// `feature+login+` fallback. The removal is refused and nothing is lost.
+#[rstest]
+fn test_remove_force_refuses_when_both_backup_names_conflict(mut repo: TestRepo) {
+    let worktree_path = repo.add_worktree("feature/login");
+    std::fs::write(worktree_path.join("untracked.txt"), "precious").unwrap();
+    let tip = repo.git_output(&["rev-parse", "refs/heads/feature/login"]);
+    for older in ["feature", "feature+login+/x"] {
+        repo.run_git(&["update-ref", &format!("refs/wt-backup/{older}"), "HEAD"]);
+    }
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--force", "--foreground", "feature/login"])
+        .current_dir(repo.root_path())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+    for expected in [
+        "Failed to back up uncommitted changes; worktree not removed",
+        "Failed to create backup ref",
+        // Git's refusal of the usual name, not of the fallback
+        "refs/wt-backup/feature/login",
+    ] {
+        assert!(stderr.contains(expected), "missing {expected:?}: {stderr}");
+    }
+    assert!(!stderr.contains("feature+login+"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(worktree_path.join("untracked.txt")).unwrap(),
+        "precious"
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "refs/heads/feature/login"]),
+        tip
+    );
+}
+
 /// --force allows removal of dirty worktrees (issue #658)
 /// This test: modified tracked file, branch ahead of main (unmerged)
 #[rstest]
