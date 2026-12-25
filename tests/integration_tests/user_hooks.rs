@@ -2207,6 +2207,39 @@ notify = "echo 'USER_POST_COMMIT_RAN' > user_postcommit.txt"
     );
 }
 
+/// A branch with uncommitted changes but no commits of its own makes
+/// `wt step squash` commit directly instead of squashing. That commit runs
+/// `post-commit` like every other squash path.
+#[rstest]
+fn test_user_post_commit_runs_when_squash_commits_without_squashing(mut repo: TestRepo) {
+    let feature_wt = repo.add_worktree("feature");
+    fs::write(feature_wt.join("new_file.txt"), "content").unwrap();
+
+    repo.write_test_config(
+        r#"[post-commit]
+notify = "echo 'USER_POST_COMMIT_RAN' > user_postcommit.txt"
+"#,
+    );
+
+    let settings = setup_snapshot_settings(&repo);
+    settings.bind(|| {
+        let mut cmd = make_snapshot_cmd(&repo, "step", &["squash"], Some(&feature_wt));
+        cmd.env(
+            "WORKTRUNK_COMMIT__GENERATION__COMMAND",
+            "cat >/dev/null && echo 'feat: test commit'",
+        );
+        assert_cmd_snapshot!("user_post_commit_squash_without_commits", cmd);
+    });
+
+    let marker_file = feature_wt.join("user_postcommit.txt");
+    wait_for_file_content(&marker_file);
+    let contents = fs::read_to_string(&marker_file).unwrap();
+    assert!(
+        contents.contains("USER_POST_COMMIT_RAN"),
+        "User post-commit hook should have run, got: {contents}"
+    );
+}
+
 #[rstest]
 fn test_user_post_commit_failure_does_not_block_commit(mut repo: TestRepo) {
     // Create feature worktree with staged changes
