@@ -192,7 +192,7 @@ fi
 """
 ```
 
-`{{ target }}` is the branch being merged into. `post-merge` runs in the target's worktree (or the primary worktree if target has none), so deploy commands see the merged code.
+`{{ target }}` is the branch being merged into. `post-merge` runs in the target's worktree, so deploy commands see the merged code. A target without a worktree gets no checkout: the hook runs in the primary worktree, on whatever that has checked out. Create a worktree for each branch you deploy this way (`wt switch staging`).
 
 ## Per-worktree services
 
@@ -343,7 +343,8 @@ proxy = """
 proxy = "curl -sf -X DELETE http://localhost:2019/id/wt:{{ (repo ~ '-' ~ branch) | sanitize_db }} || true"
 
 [list]
-url = "http://{{ branch | sanitize }}.{{ repo }}.localhost:8080"
+# Write the repository's directory name here: `{{ branch }}` is the only variable a URL has
+url = "http://{{ branch | sanitize }}.myproject.localhost:8080"
 ```
 
 **How it works:**

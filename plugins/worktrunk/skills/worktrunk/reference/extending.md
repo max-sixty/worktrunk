@@ -156,16 +156,23 @@ if git diff --quiet HEAD && test -z "$(git ls-files --others --exclude-standard)
   wt switch --create {{ to }} --execute sh -- -c \
     'if [ "$#" -gt 0 ]; then exec "$@"; fi' worktrunk-move {{ args }}
 else
+  older=$(git rev-parse --verify --quiet refs/stash)
   git stash push --include-untracked --quiet || exit
+  stash=$(git rev-parse --verify --quiet refs/stash)
+  if [ "$stash" = "$older" ]; then echo 'git stash saved nothing' >&2; exit 1; fi
   wt switch --create {{ to }} --execute sh -- -c \
-    'git stash pop --index || exit; if [ "$#" -gt 0 ]; then exec "$@"; fi' worktrunk-move {{ args }}
+    'git stash pop --index || exit; if [ "$#" -gt 0 ]; then exec "$@"; fi' worktrunk-move {{ args }} || {
+    status=$?
+    if [ "$(git rev-parse --verify --quiet refs/stash)" = "$stash" ]; then git stash pop --index --quiet; fi
+    exit $status
+  }
 fi
 '''
 ```
 
-Run with `wt move-changes --to=feature-xyz`. The guard skips the stash when nothing is in flight; otherwise `git stash push` captures everything and the explicit `sh -c` step pops it in the new worktree with the staged/unstaged split intact. Anything after `--` is forwarded as argv and runs in the new worktree after pop. For example, `wt move-changes --to=feature-xyz -- claude` opens Claude there.
+Run with `wt move-changes --to=feature-xyz`. The guard skips the stash when nothing is in flight; otherwise `git stash push` captures everything and the explicit `sh -c` step pops it in the new worktree with the staged/unstaged split intact. If the switch or the pop fails, for example because the branch exists, the changes go back where they were. Anything after `--` is forwarded as argv and runs in the new worktree after pop. For example, `wt move-changes --to=feature-xyz -- claude` opens Claude there.
 
-To copy instead of move, add `git stash apply --index --quiet` right after the push.
+To copy instead of move, add `git stash apply --index --quiet` after the `if` line that follows the push, and in the last block run `git stash drop --quiet` in place of the pop.
 
 ### Recipe: tail a specific hook log
 

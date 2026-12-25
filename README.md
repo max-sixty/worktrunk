@@ -186,7 +186,7 @@ When done, either:
 **PR workflow** — commit, push, open a PR, merge via GitHub/GitLab, then clean up:
 
 ```bash
-wt step commit                    # commit staged changes
+wt step commit                    # stage and commit all changes
 gh pr create                      # or glab mr create
 wt remove                         # after PR is merged
 ```

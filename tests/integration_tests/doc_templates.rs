@@ -12,8 +12,9 @@ use rstest::rstest;
 use worktrunk::config::expand_template;
 use worktrunk::git::Repository;
 use worktrunk::shell_exec::ShellEscapeMode;
+use worktrunk::testing::prepend_path;
 
-use crate::common::{TestRepo, repo};
+use crate::common::{TestRepo, repo, wt_bin};
 
 /// Helper to compute hash_port for a string.
 ///
@@ -383,7 +384,7 @@ fn test_doc_hash_port_concatenation_precedence(repo: TestRepo) {
 fn test_doc_hash_port_repo_branch_concatenation(repo: TestRepo) {
     // From docs/src/content/docs/hook.md, "Worktrunk filters"
     // ("Hash any string, including concatenations"):
-    // dev = "npm run dev --port {{ (repo ~ '-' ~ branch) | hash_port }}"
+    // dev = "npm run dev -- --port {{ (repo ~ '-' ~ branch) | hash_port }}"
 
     let repository = Repository::at(repo.root_path()).unwrap();
     let mut vars = HashMap::new();
@@ -764,4 +765,146 @@ fn test_worktree_path_of_branch_shell_escape(repo: TestRepo) {
         "--force",
         worktree_path.to_str().unwrap(),
     ]);
+}
+
+// =============================================================================
+// Examples read from the published pages
+// =============================================================================
+
+fn doc_page(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/src/content/docs")
+        .join(name);
+    std::fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+}
+
+/// The first TOML fence on the page that contains `needle`.
+fn doc_toml(page: &str, needle: &str) -> String {
+    doc_page(page)
+        .split("```toml\n")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("\n```").map(|(block, _)| block))
+        .find(|block| block.contains(needle))
+        .unwrap_or_else(|| panic!("no TOML example containing {needle:?} in {page}"))
+        .to_owned()
+}
+
+/// From docs: the `default` filter covers missing keys, nested ones included.
+#[rstest]
+fn test_doc_nested_vars_default(repo: TestRepo) {
+    let repository = Repository::at(repo.root_path()).unwrap();
+    let config: toml::Table = doc_toml("hook.md", "vars.config").parse().unwrap();
+    let template = config["post-start"]["dev"].as_str().unwrap();
+    let vars = HashMap::from([("branch", "main")]);
+    assert_eq!(
+        expand_template(template, &vars, ShellEscapeMode::Posix, &repository, "test").unwrap(),
+        "ENV=development npm start -- --port 3000"
+    );
+
+    repo.run_git(&[
+        "config",
+        "worktrunk.state.main.vars.config",
+        r#"{"port": 8080}"#,
+    ]);
+    let repository = Repository::at(repo.root_path()).unwrap();
+    assert_eq!(
+        expand_template(template, &vars, ShellEscapeMode::Posix, &repository, "test").unwrap(),
+        "ENV=development npm start -- --port 8080"
+    );
+}
+
+/// `[list] url` expands with `branch` alone, and `wt list` shows an empty cell
+/// for a template that needs anything else.
+#[rstest]
+fn test_doc_list_url_examples(repo: TestRepo) {
+    let repository = Repository::at(repo.root_path()).unwrap();
+    let page = doc_page("tips-patterns.md");
+    let urls: Vec<&str> = page
+        .lines()
+        .filter_map(|line| line.strip_prefix("url = \"")?.strip_suffix('"'))
+        .collect();
+    assert!(!urls.is_empty());
+    for url in urls {
+        expand_template(
+            url,
+            &HashMap::from([("branch", "feature/auth")]),
+            ShellEscapeMode::Literal,
+            &repository,
+            "test",
+        )
+        .unwrap_or_else(|err| panic!("{url}: {err}"));
+    }
+}
+
+/// Run the documented `move-changes` recipe, with the built `wt` on `PATH` for
+/// the alias body to call.
+fn move_changes(repo: &TestRepo, args: &[&str]) -> std::process::Output {
+    repo.write_test_config(&doc_toml("extending.md", "move-changes = "));
+    let mut cmd = repo.wt_command();
+    prepend_path(&mut cmd, wt_bin().parent().unwrap());
+    cmd.arg("move-changes").args(args).output().unwrap()
+}
+
+/// The `move-changes` recipe puts the changes back when the switch fails, here
+/// because the branch exists.
+#[rstest]
+fn test_doc_move_changes_restores_on_failure(repo: TestRepo) {
+    repo.create_branch("taken");
+    let root = repo.root_path();
+    std::fs::write(root.join("staged.txt"), "staged").unwrap();
+    repo.run_git(&["add", "staged.txt"]);
+    std::fs::write(root.join("untracked.txt"), "untracked").unwrap();
+    let status = || repo.git_output(&["status", "--porcelain"]);
+    let before = status();
+
+    let output = move_changes(&repo, &["--to=taken"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("already exists"), "{stderr}");
+    assert_eq!(status(), before, "{stderr}");
+    assert_eq!(repo.git_output(&["stash", "list"]), "");
+}
+
+/// `git stash` leaves a change inside a submodule alone, so there may be nothing
+/// to move but an older stash that isn't the recipe's to pop.
+#[rstest]
+fn test_doc_move_changes_leaves_older_stash_when_nothing_is_saved(repo: TestRepo) {
+    let root = repo.root_path();
+    let module = root.join("module");
+    std::fs::create_dir(&module).unwrap();
+    repo.run_git_in(&module, &["init", "--quiet"]);
+    std::fs::write(module.join("file.txt"), "one").unwrap();
+    repo.run_git_in(&module, &["add", "."]);
+    repo.run_git_in(&module, &["commit", "--quiet", "--message", "module"]);
+    repo.run_git(&["add", "module"]);
+    repo.run_git(&["commit", "--quiet", "--message", "module"]);
+    std::fs::write(root.join("older.txt"), "older").unwrap();
+    repo.run_git(&["stash", "push", "--include-untracked", "--quiet"]);
+    std::fs::write(module.join("file.txt"), "two").unwrap();
+
+    let output = move_changes(&repo, &["--to=fresh"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("git stash saved nothing"), "{stderr}");
+    assert_eq!(repo.git_output(&["stash", "list"]).lines().count(), 1);
+    assert_eq!(repo.git_output(&["branch", "--list", "fresh"]), "");
+}
+
+/// The recipe's own success path, and its command's failure: neither pops a
+/// stash that was there before.
+#[rstest]
+fn test_doc_move_changes_moves_and_keeps_older_stash(repo: TestRepo) {
+    let root = repo.root_path();
+    std::fs::write(root.join("older.txt"), "older").unwrap();
+    repo.run_git(&["stash", "push", "--include-untracked", "--quiet"]);
+    std::fs::write(root.join("untracked.txt"), "untracked").unwrap();
+
+    let output = move_changes(&repo, &["--to=fresh", "--", "false"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(!root.join("untracked.txt").exists(), "{stderr}");
+    assert!(!root.join("older.txt").exists(), "{stderr}");
+    let moved = root.parent().unwrap().join("repo.fresh/untracked.txt");
+    assert_eq!(std::fs::read_to_string(moved).unwrap(), "untracked");
+    assert_eq!(repo.git_output(&["stash", "list"]).lines().count(), 1);
 }

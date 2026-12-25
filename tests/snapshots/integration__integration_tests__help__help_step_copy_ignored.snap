@@ -152,12 +152,12 @@ Without either, the command is a no-op (it reports that nothing was copied and w
 
 [1m[32mCommon patterns[0m
 
-       Type                           Patterns                    
- ───────────────── ────────────────────────────────────────────── 
- Dependencies      [2mnode_modules/[0m, [2m.venv/[0m, [2mtarget/[0m, [2mvendor/[0m, [2mPods/[0m 
- Build caches      [2m.cache/[0m, [2m.next/[0m, [2m.parcel-cache/[0m, [2m.turbo/[0m       
- Generated assets  Images, ML models, binaries too large for git  
- Environment files [2m.env[0m (if not generated per-worktree)           
+       Type                          Patterns                    
+ ───────────────── ───────────────────────────────────────────── 
+ Dependencies      [2mnode_modules/[0m, [2mtarget/[0m, [2mvendor/[0m, [2mPods/[0m        
+ Build caches      [2m.cache/[0m, [2m.next/[0m, [2m.parcel-cache/[0m, [2m.turbo/[0m      
+ Generated assets  Images, ML models, binaries too large for git 
+ Environment files [2m.env[0m (if not generated per-worktree)          
 
 [1m[32mCopy-on-write[0m
 
