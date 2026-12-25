@@ -170,6 +170,7 @@ impl GitError {
             | GitError::OperationInProgress { .. }
             | GitError::UnmergedPaths { .. }
             | GitError::UncommittedChanges { .. }
+            | GitError::LocalSubmoduleCommits { .. }
             | GitError::BranchAlreadyExists { .. }
             | GitError::BranchNotFound { .. }
             | GitError::InvalidBranchName { .. }

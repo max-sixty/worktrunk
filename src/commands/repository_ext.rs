@@ -373,6 +373,7 @@ impl RepositoryCliExt for Repository {
 
         if !force_worktree {
             target_wt.ensure_clean("remove worktree", branch_name.as_deref(), true)?;
+            target_wt.ensure_no_local_submodule_commits(branch_name.as_deref())?;
         }
 
         // main_path: where post-remove hooks run from and background removal

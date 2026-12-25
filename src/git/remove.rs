@@ -26,7 +26,8 @@
 //!
 //! 1. **Lock and clean checks**. A `git worktree lock` is refused
 //!    unconditionally (matching `git worktree remove`; `--force` does not
-//!    override it). The dirty-worktree gate is skipped with
+//!    override it). The dirty-worktree gate, which also refuses submodule
+//!    commits that exist only in this worktree, is skipped with
 //!    [`RemoveOptions::force_worktree`], which reports the current uncommitted
 //!    paths, or why they could not be read, before deletion instead, and
 //!    backs those changes up to `refs/wt-backup/<branch>` (ignored files
@@ -546,6 +547,7 @@ pub fn stage_worktree_removal(
         }
     } else {
         worktree.ensure_clean("remove worktree", branch, true)?;
+        worktree.ensure_no_local_submodule_commits(branch)?;
     }
 
     stop_fsmonitor_daemon(&repo.worktree_at(worktree_path));

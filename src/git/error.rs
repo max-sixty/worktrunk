@@ -476,6 +476,13 @@ pub enum GitError {
         /// Empty vec is allowed (nothing extra rendered).
         dirty_files: Vec<String>,
     },
+    /// Removal would delete the only copy of commits made in submodules.
+    LocalSubmoduleCommits {
+        branch: Option<String>,
+        path: PathBuf,
+        /// Submodule paths within the worktree. Never empty.
+        submodules: Vec<String>,
+    },
     BranchAlreadyExists {
         branch: String,
     },
@@ -784,6 +791,29 @@ pub fn format_unresolved_conflicts(count: usize) -> String {
     format!("{count} {paths} with unresolved conflicts")
 }
 
+/// "submodules a, b have commits on no remote-tracking branch", shared by the refusal to
+/// remove a worktree and by `wt merge`, which keeps one.
+pub fn format_local_submodule_commits(submodules: &[String]) -> String {
+    let (noun, verb) = if submodules.len() == 1 {
+        ("submodule", "has")
+    } else {
+        ("submodules", "have")
+    };
+    let names = submodules
+        .iter()
+        .map(|name| cformat!("<bold>{name}</>"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{noun} {names} {verb} commits on no remote-tracking branch")
+}
+
+/// The ways out of [`GitError::LocalSubmoduleCommits`].
+pub fn local_submodule_commits_hint(branch: Option<&str>, path: &Path) -> String {
+    let path = path.to_string_lossy();
+    let cmd = suggest_command("remove", &[branch.unwrap_or(&path)], &["--force"]);
+    cformat!("Push them from the submodule first, or to lose them, run <underline>{cmd}</>")
+}
+
 /// The operation's name as a message reads it ("a rebase in progress").
 fn operation_noun(operation: InProgressOperation) -> &'static str {
     match operation {
@@ -852,6 +882,13 @@ impl GitError {
                 (None, Some(b)) => cformat!("<bold>{b}</> has uncommitted changes"),
                 (None, None) => "Working tree has uncommitted changes".to_string(),
             },
+
+            GitError::LocalSubmoduleCommits { submodules, .. } => {
+                cformat!(
+                    "Cannot remove worktree: {}",
+                    format_local_submodule_commits(submodules)
+                )
+            }
 
             GitError::BranchAlreadyExists { branch } => {
                 cformat!("Branch <bold>{branch}</> already exists")
@@ -1165,6 +1202,16 @@ impl GitError {
                     write!(f, "\n{}", format_with_gutter(&joined, None))?;
                 }
                 write!(f, "\n{}", hint_message(hint))
+            }
+
+            GitError::LocalSubmoduleCommits { branch, path, .. } => {
+                let title = self.title();
+                write!(
+                    f,
+                    "{}\n{}",
+                    error_message(&title),
+                    hint_message(local_submodule_commits_hint(branch.as_deref(), path))
+                )
             }
 
             GitError::BranchAlreadyExists { branch } => {

@@ -2115,18 +2115,21 @@ fn handle_removed_worktree_output(
         return remove_removed_worktree_silently(&repo, &ctx, announcer);
     }
 
-    // `--force` already consents to losing what the worktree holds.
+    // Commits that a submodule's branches or HEAD hold refuse the removal, so
+    // what is left to warn about is in its reflogs alone. `--force`
+    // already consents to losing what the worktree holds.
     let local_submodules = if ctx.force_worktree {
         Vec::new()
     } else {
-        repo.worktree_at(ctx.worktree_path)
-            .submodules_with_local_commits()?
+        let worktree = repo.worktree_at(ctx.worktree_path);
+        worktree.ensure_no_local_submodule_commits(ctx.branch_name)?;
+        worktree.submodules_with_unpushed_history()?
     };
     for submodule in local_submodules {
         eprintln!(
             "{}",
             warning_message(cformat!(
-                "Submodule <bold>{submodule}</> has commits on no remote; removing the worktree deletes them"
+                "Submodule <bold>{submodule}</> has commits on no branch or remote; removing the worktree deletes them"
             ))
         );
     }

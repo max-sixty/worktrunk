@@ -23,8 +23,10 @@ use std::path::Path;
 
 use worktrunk::HookType;
 use worktrunk::config::UserConfig;
-use worktrunk::git::{BranchDeletionMode, Repository};
-use worktrunk::styling::{eprintln, info_message};
+use worktrunk::git::{
+    BranchDeletionMode, Repository, format_local_submodule_commits, local_submodule_commits_hint,
+};
+use worktrunk::styling::{eprintln, hint_message, info_message, warning_message};
 
 use super::types::{RemovalPlan, SharedBranchCheckout};
 use crate::commands::command_executor::{CommandContext, ForegroundStdin};
@@ -140,10 +142,31 @@ pub fn finish_after_merge(
         // like the guards above rather than failing after the fact.
         eprintln!("{}", info_message("Worktree preserved (default branch)"));
         false
-    } else {
+    } else if let Some(submodules) = {
         let current_wt = repo.current_worktree();
         current_wt.ensure_clean("remove worktree after merge", Some(current_branch), false)?;
-
+        Some(current_wt.submodules_blocking_removal()?).filter(|names| !names.is_empty())
+    } {
+        // The merge can have pinned these commits on the target, with this
+        // worktree holding the only copy. It already landed, so preserve the
+        // worktree like the guards above.
+        eprintln!(
+            "{}",
+            warning_message(format!(
+                "Worktree preserved; {}",
+                format_local_submodule_commits(&submodules)
+            ))
+        );
+        eprintln!(
+            "{}",
+            hint_message(local_submodule_commits_hint(
+                Some(current_branch),
+                &env.worktree_path
+            ))
+        );
+        false
+    } else {
+        let current_wt = repo.current_worktree();
         let worktree_root = current_wt.root()?;
 
         // Merge reaches the same ref deletion `wt remove` does, so it asks the

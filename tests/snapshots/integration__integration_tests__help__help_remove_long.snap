@@ -27,6 +27,7 @@ info:
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
@@ -172,6 +173,8 @@ Worktrunk has two force flags for different situations:
 [107m [0m [2m[0m[2m[34mwt[0m[2m remove feature [0m[2m[36m--force[0m[2m [0m[2m[36m-D[0m[2m    # Both[0m
 
 Before [2m--force[0m discards uncommitted changes, Worktrunk saves them (except ignored files and changes inside submodules) to [2mrefs/wt-backup/<branch>[0m and prints a command to recover them in a new worktree.
+
+Removal also refuses without [2m--force[0m when a submodule has commits on no remote, since the worktree may hold their only copy. [2mwt merge[0m merges and keeps such a worktree.
 
 Use [2m--no-delete-branch[0m to keep the branch regardless of merge status.
 

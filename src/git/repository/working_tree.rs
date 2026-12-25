@@ -127,6 +127,130 @@ fn has_initialized_submodules_from_status(status: &str) -> bool {
     })
 }
 
+/// A submodule's repository, which goes with the worktree holding it.
+struct SubmoduleStore {
+    /// Its path in the worktree, or its name when it isn't checked out.
+    label: String,
+    git_dir: PathBuf,
+}
+
+impl SubmoduleStore {
+    fn run(&self, args: &[&str]) -> anyhow::Result<String> {
+        // `core.worktree` names a directory that is gone once the submodule is
+        // no longer checked out, and git fails trying to enter it. None of
+        // these commands reads the work tree, so name one that exists.
+        let mut git_dir = OsString::from("--git-dir=");
+        git_dir.push(&self.git_dir);
+        let mut work_tree = OsString::from("--work-tree=");
+        work_tree.push(&self.git_dir);
+        let output = Cmd::new("git")
+            .args([git_dir, work_tree])
+            .args(args.iter().copied())
+            .current_dir(&self.git_dir)
+            .context(path_to_logging_context(&self.git_dir))
+            .scrub_git_discovery_env()
+            .run()
+            .with_context(|| format!("Failed to execute: git {}", args.join(" ")))?;
+        if !output.status.success() {
+            return Err(CommandError::from_failed_output("git", args, &output).into());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Whether commits that `scope` selects are under no remote-tracking ref,
+    /// less the pins that [`pins_fetched_by_id`](Self::pins_fetched_by_id)
+    /// recognizes.
+    fn has_local_commits(&self, scope: &[&str]) -> anyhow::Result<bool> {
+        let mut args = vec!["rev-list", "--max-count=1"];
+        args.extend(scope);
+        args.extend(["--not", "--remotes"]);
+        if self.run(&args)?.is_empty() {
+            return Ok(false);
+        }
+        let pins = self.pins_fetched_by_id();
+        if pins.is_empty() {
+            return Ok(true);
+        }
+        args.extend(pins.iter().map(String::as_str));
+        Ok(!self.run(&args)?.is_empty())
+    }
+
+    /// Commits that `git submodule update` fetched by id to check out a pin.
+    ///
+    /// A shallow submodule pinned behind its branch's tip, or a pin on no
+    /// branch, is under no remote-tracking ref, though a remote holds it.
+    /// Reachability can't tell it from a commit made here, and `FETCH_HEAD`
+    /// names only the last fetch, but the `HEAD` reflog can: `submodule update`
+    /// checks the pin out by its full id, while a commit made here enters the
+    /// log as a `commit`, `merge`, `rebase` or the like, before any checkout
+    /// can return to it. One made on a branch in another worktree of the
+    /// submodule is in that branch's reflog instead; one made there on a
+    /// detached HEAD, and then checked out here by id, passes for a pin. The `checkout:` entry is the one git itself
+    /// parses to resolve `@{-1}`, so its form is fixed and untranslated.
+    ///
+    /// Errs towards local: when the log no longer goes back to the clone, since
+    /// an expired entry could be the one that made the commit, and for a pin
+    /// that something other than a plain `submodule update` checked out, such
+    /// as `git pull` with `submodule.recurse`.
+    fn pins_fetched_by_id(&self) -> Vec<String> {
+        // `rev-list -g` is the plumbing, but leaves `%gs` empty.
+        let reflog = |of: &str| {
+            let args = ["log", "-g", "--no-show-signature", "--format=%H %gs", of];
+            self.run(&args).unwrap_or_default()
+        };
+        let log = reflog("HEAD");
+        let mut entries = log.lines().rev().filter_map(|line| line.split_once(' '));
+        if !entries
+            .next()
+            .is_some_and(|(_, action)| action.starts_with("clone: "))
+        {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut pins: Vec<String> = entries
+            .filter(|(id, action)| {
+                seen.insert(*id)
+                    && action.starts_with("checkout: moving from ")
+                    && action.ends_with(&format!(" to {id}"))
+            })
+            .map(|(id, _)| id.to_string())
+            .collect();
+        if !pins.is_empty() {
+            let branches = reflog("--branches");
+            let made: HashSet<&str> = branches
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .filter(|(_, action)| !action.starts_with("branch: "))
+                .map(|(id, _)| id)
+                .collect();
+            pins.retain(|pin| !made.contains(pin.as_str()));
+        }
+        pins
+    }
+}
+
+/// Repositories under a git dir's `modules/`, at any depth: git names a store
+/// after its submodule, whose name can contain `/`, and nests the stores of a
+/// submodule's own submodules inside it.
+fn collect_module_stores(modules: &Path, prefix: &str, found: &mut Vec<SubmoduleStore>) {
+    for entry in std::fs::read_dir(modules).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let label = format!("{prefix}{}", entry.file_name().to_string_lossy());
+        if path.join("HEAD").exists() {
+            collect_module_stores(&path.join("modules"), &format!("{label}/"), found);
+            found.push(SubmoduleStore {
+                label,
+                git_dir: path,
+            });
+        } else {
+            collect_module_stores(&path, &format!("{label}/"), found);
+        }
+    }
+}
+
 /// A git operation a worktree is partway through, detected from the state files
 /// git writes under its git dir (`MERGE_HEAD`, `rebase-merge/`, `BISECT_LOG`, …).
 ///
@@ -1219,19 +1343,79 @@ impl<'a> WorkingTree<'a> {
         Ok(has_initialized_submodules_from_status(&output))
     }
 
-    /// Initialized submodules, recursively, holding commits that no
-    /// remote-tracking ref reaches, by display path. Reflog-only commits
-    /// count: removing the worktree deletes a module store along with them.
-    /// A shallow or SHA-fetched pin can report commits a remote does hold.
-    pub fn submodules_with_local_commits(&self) -> anyhow::Result<Vec<String>> {
+    /// Submodule repositories that go with this worktree: those checked out in
+    /// it, recursively, and the stores `git submodule deinit` or `git rm` left
+    /// in its git dir.
+    fn submodule_stores(&self) -> anyhow::Result<Vec<SubmoduleStore>> {
         let output = self.run_command(&[
             "submodule",
             "foreach",
             "--quiet",
             "--recursive",
-            r#"test -z "$(git rev-list --all --reflog --not --remotes --max-count=1)" || echo "$displaypath""#,
+            r#"git rev-parse --absolute-git-dir && echo "$displaypath""#,
         ])?;
-        Ok(output.lines().map(String::from).collect())
+        let mut lines = output.lines();
+        let mut stores = Vec::new();
+        while let (Some(git_dir), Some(label)) = (lines.next(), lines.next()) {
+            stores.push(SubmoduleStore {
+                label: label.to_string(),
+                git_dir: PathBuf::from(git_dir),
+            });
+        }
+        let mut left = Vec::new();
+        collect_module_stores(&self.git_dir()?.join("modules"), "", &mut left);
+        left.retain(|store| {
+            !stores
+                .iter()
+                .any(|checked_out| paths_match(&checked_out.git_dir, &store.git_dir))
+        });
+        stores.extend(left);
+        Ok(stores)
+    }
+
+    fn submodules_with_local_commits(&self, scope: &[&str]) -> anyhow::Result<Vec<String>> {
+        let mut submodules = Vec::new();
+        for store in self.submodule_stores()? {
+            if store.has_local_commits(scope)? {
+                submodules.push(store.label);
+            }
+        }
+        Ok(submodules)
+    }
+
+    /// Submodules with commits on no remote that something still uses: `HEAD`,
+    /// a branch or the stash. Tags don't count, since a clone fetches them all,
+    /// and one can point at a commit on no branch.
+    ///
+    /// Costs nothing in a worktree without `.gitmodules` or module stores.
+    pub fn submodules_blocking_removal(&self) -> anyhow::Result<Vec<String>> {
+        if !self.path.join(".gitmodules").exists() && !self.git_dir()?.join("modules").exists() {
+            return Ok(Vec::new());
+        }
+        self.submodules_with_local_commits(&["--exclude=refs/tags/*", "--all"])
+    }
+
+    /// Submodules with commits on no remote that only a reflog may hold, such
+    /// as one an amend replaced. A tag made here is on one of these.
+    pub fn submodules_with_unpushed_history(&self) -> anyhow::Result<Vec<String>> {
+        self.submodules_with_local_commits(&["--exclude=refs/tags/*", "--all", "--reflog"])
+    }
+
+    /// Refuse to remove a worktree holding the only copy of submodule commits.
+    ///
+    /// `git worktree remove` refuses any worktree with initialized submodules.
+    /// Worktrunk removes those, so it makes the check that matters itself.
+    pub fn ensure_no_local_submodule_commits(&self, branch: Option<&str>) -> anyhow::Result<()> {
+        let submodules = self.submodules_blocking_removal()?;
+        if submodules.is_empty() {
+            return Ok(());
+        }
+        Err(GitError::LocalSubmoduleCommits {
+            branch: branch.map(String::from),
+            path: self.path.clone(),
+            submodules,
+        }
+        .into())
     }
 
     /// Back up the index, as a squash is about to commit it, to `refs/wt-backup/<branch>`.

@@ -84,6 +84,8 @@ $ wt remove feature --force -D    # Both
 
 Before `--force` discards uncommitted changes, Worktrunk saves them (except ignored files and changes inside submodules) to `refs/wt-backup/<branch>` and prints a command to recover them in a new worktree.
 
+Removal also refuses without `--force` when a submodule has commits on no remote, since the worktree may hold their only copy. `wt merge` merges and keeps such a worktree.
+
 Use `--no-delete-branch` to keep the branch regardless of merge status.
 
 ## Background removal

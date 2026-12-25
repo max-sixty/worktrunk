@@ -142,7 +142,9 @@ pub use error::{
     // Wrap a HookCommandFailed-bearing error with a --no-hooks hint
     add_hook_skip_hint,
     // Shared phrasing for an unmerged index ("1 path with unresolved conflicts")
+    format_local_submodule_commits,
     format_unresolved_conflicts,
+    local_submodule_commits_hint,
     process_exit_description,
     // Render a single error via Diagnostic if it implements one
     try_render_diagnostic,
