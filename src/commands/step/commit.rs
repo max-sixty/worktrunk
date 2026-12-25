@@ -98,11 +98,7 @@ fn preview_commit(
     let stage_mode = stage.unwrap_or(env.resolved().commit.stage());
     let temp_index = if dry_run {
         (stage_mode != StageMode::None)
-            .then(|| {
-                let temp = wt.temp_index()?;
-                temp.stage(stage_mode)?;
-                Ok::<_, anyhow::Error>(temp)
-            })
+            .then(|| wt.staged_temp_index(stage_mode))
             .transpose()?
     } else {
         None

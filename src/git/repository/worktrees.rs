@@ -111,15 +111,20 @@ impl Repository {
             .map(Vec::as_slice)
     }
 
-    /// A registered checkout inside `path`, from this repository's inventory
-    /// ([`Self::list_worktrees`]). Moving `path` would carry that checkout
-    /// along and leave its registration prunable. Canonical paths catch
-    /// registrations made through symlinks; a checkout whose directory is gone
-    /// has nothing to carry, while any other resolution error fails closed.
+    /// The first registered checkout inside `path`, if any.
+    pub fn worktree_nested_in(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+        Ok(self.worktrees_nested_in(path)?.into_iter().next())
+    }
+
+    /// The registered checkouts inside `path`, from this repository's inventory
+    /// ([`Self::list_worktrees`]). Moving `path` would carry them along and
+    /// leave their registrations prunable. Canonical paths catch registrations
+    /// made through symlinks; a checkout whose directory is gone has nothing to
+    /// carry, while any other resolution error fails closed.
     ///
     /// Checkouts are resolved once per inventory, however many paths are
     /// checked against it.
-    pub fn worktree_nested_in(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+    pub(super) fn worktrees_nested_in(&self, path: &Path) -> anyhow::Result<Vec<PathBuf>> {
         use std::ops::Bound::{Excluded, Unbounded};
 
         let root = canonicalize(path)
@@ -145,12 +150,12 @@ impl Repository {
             anyhow::Ok(checkouts)
         })?;
         // `Path` orders by component, so the paths inside `root` sort directly
-        // after it: the next one either lies inside or nothing does.
+        // after it.
         Ok(checkouts
             .range::<Path, _>((Excluded(root.as_path()), Unbounded))
-            .next()
-            .filter(|next| next.starts_with(&root))
-            .cloned())
+            .take_while(|next| next.starts_with(&root))
+            .cloned()
+            .collect())
     }
 
     /// Find the worktree path for a given branch, if one exists.
