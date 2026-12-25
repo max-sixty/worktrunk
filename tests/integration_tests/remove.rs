@@ -1627,6 +1627,34 @@ fn test_remove_stash_advice_preserves_untracked(mut repo: TestRepo, #[case] mixe
     }
 }
 
+/// A `pre-remove` hook that leaves a file behind stops the removal, so the
+/// error doesn't claim the current directory is gone.
+#[rstest]
+fn test_refused_removal_keeps_current_directory(
+    mut repo: TestRepo,
+    #[values(true, false)] foreground: bool,
+) {
+    repo.write_project_config("pre-remove = 'printf data > saved.txt'");
+    repo.commit("hook");
+    let worktree = repo.add_worktree("feature");
+    let mut cmd = repo.wt_command();
+    cmd.current_dir(&worktree).args(["remove", "--yes"]);
+    if foreground {
+        cmd.arg("--foreground");
+    }
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(worktree.join("saved.txt").exists());
+    assert!(stderr.contains("has uncommitted changes"), "{stderr}");
+    assert!(
+        !stderr.contains("Current directory was removed"),
+        "{stderr}"
+    );
+}
+
 /// Force-discard disclosure observes changes made by an approved pre-remove
 /// hook, and runs only after that hook succeeds.
 #[rstest]
