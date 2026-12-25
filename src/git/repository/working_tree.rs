@@ -1246,15 +1246,35 @@ impl<'a> WorkingTree<'a> {
     /// remote-tracking ref reaches, by display path. Reflog-only commits
     /// count: removing the worktree deletes a module store along with them.
     /// A shallow or SHA-fetched pin can report commits a remote does hold.
+    ///
+    /// `git submodule foreach` fails on a gitlink that `.gitmodules` doesn't map.
+    /// That matters only when some gitlink holds a repository: with none, there
+    /// are no commits to lose.
     pub fn submodules_with_local_commits(&self) -> anyhow::Result<Vec<String>> {
-        let output = self.run_command(&[
+        let result = self.run_command(&[
             "submodule",
             "foreach",
             "--quiet",
             "--recursive",
             r#"test -z "$(git rev-list --all --reflog --not --remotes --max-count=1)" || echo "$displaypath""#,
-        ])?;
-        Ok(output.lines().map(String::from).collect())
+        ]);
+        crate::signal_forwarder::check_cancelled()?;
+        match result {
+            Ok(output) => Ok(output.lines().map(String::from).collect()),
+            Err(error) if self.has_populated_gitlink()? => Err(error),
+            Err(_) => Ok(Vec::new()),
+        }
+    }
+
+    /// Whether any gitlink in the index has a repository checked out at its path.
+    fn has_populated_gitlink(&self) -> anyhow::Result<bool> {
+        let root = self.root()?;
+        let entries = self.run_command(&["ls-files", "--stage", "-z", "--", ":/"])?;
+        Ok(entries
+            .split('\0')
+            .filter(|entry| entry.starts_with("160000 "))
+            .filter_map(|entry| entry.split_once('\t'))
+            .any(|(_, path)| root.join(path).join(".git").exists()))
     }
 
     /// Back up the index, as a squash is about to commit it, to `refs/wt-backup/<branch>`.
