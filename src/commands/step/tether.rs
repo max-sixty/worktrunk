@@ -10,10 +10,19 @@
 //! every descendant reachable for one teardown call.
 //!
 //! Removal detection is a poll, not a kqueue/inotify watch: a `symlink_metadata`
-//! of one path is portable, has no arm-time race, behaves identically on every
+//! is portable, has no arm-time race, behaves identically on every
 //! platform, and registers no filesystem watcher — the proliferation of which
 //! is the very problem this command exists to avoid. The 250ms interval bounds
 //! teardown latency for an already-orphaned server, which no one observes.
+//!
+//! The directory alone is not proof that the worktree is there. Removal renames
+//! it away while the server still runs, and a server that writes a cache by
+//! absolute path (Vite's `.vite`) recreates the directory before the next poll,
+//! as a script that adds the worktree again does. So on Unix the poll compares
+//! the directory's device and inode with those it started with. The supervisor's
+//! own working directory keeps that inode from being used again. Windows has
+//! neither in std, so there the poll also watches the worktree's `.git`, which a
+//! server doesn't recreate.
 //!
 //! Fire and forget: no stop command, no rendezvous file, no `pre-remove` hook.
 //! State lives only in this supervisor process, which dies with CMD.
@@ -26,7 +35,7 @@
 //! server runs" case), but a child that detaches *after* CMD self-exits can
 //! outlive it — Windows neither reparents to a single init nor offers a pgid.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -56,7 +65,7 @@ pub(crate) fn step_tether(command: &[String], working_dir: Option<&Path>) -> Res
     // never a false teardown. Captured before applying `-C` to the child so
     // the reaper watches the worktree root even when the command runs in a
     // subdirectory.
-    let worktree = std::env::current_dir().ok();
+    let worktree = std::env::current_dir().and_then(WatchedDir::new).ok();
 
     // Direct exec, no implicit shell, same as `wt step for-each`.
     let mut cmd = Cmd::new(&command[0]).args(&command[1..]);
@@ -95,7 +104,7 @@ pub(crate) fn step_tether(command: &[String], working_dir: Option<&Path>) -> Res
     if worktree.is_some() || cfg!(unix) {
         let torn_down = Arc::clone(&torn_down);
         std::thread::spawn(move || {
-            while !worktree.as_deref().is_some_and(worktree_gone) && !interrupted() {
+            while !worktree.as_ref().is_some_and(WatchedDir::is_gone) && !interrupted() {
                 std::thread::sleep(POLL_INTERVAL);
             }
             torn_down.store(true, Ordering::SeqCst);
@@ -144,14 +153,64 @@ fn interrupted() -> bool {
     false
 }
 
-/// The worktree path no longer resolves. Only `NotFound` counts as gone; a
-/// transient stat error (`EACCES`, `EIO`) is not a removal, so the reaper
-/// keeps waiting rather than tearing down a live server.
-fn worktree_gone(worktree: &Path) -> bool {
-    matches!(
-        std::fs::symlink_metadata(worktree),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound
-    )
+/// The directory `tether` started in, with what tells it from another one that
+/// is at the same path later.
+struct WatchedDir {
+    path: PathBuf,
+    /// Device and inode.
+    #[cfg(unix)]
+    id: (u64, u64),
+    /// The `.git` of the worktree holding the directory, if it is in one.
+    #[cfg(windows)]
+    git_entry: Option<PathBuf>,
+}
+
+impl WatchedDir {
+    #[cfg(unix)]
+    fn new(path: PathBuf) -> std::io::Result<Self> {
+        let id = file_id(&path)?;
+        Ok(Self { path, id })
+    }
+
+    #[cfg(windows)]
+    fn new(path: PathBuf) -> std::io::Result<Self> {
+        let git_entry = path
+            .ancestors()
+            .map(|ancestor| ancestor.join(".git"))
+            .find(|entry| entry.exists());
+        Ok(Self { path, git_entry })
+    }
+
+    /// Whether the worktree was removed. Of the errors only `NotFound` says so;
+    /// a transient one (`EACCES`, `EIO`) keeps the reaper waiting rather than
+    /// tearing down a live server.
+    #[cfg(unix)]
+    fn is_gone(&self) -> bool {
+        match file_id(&self.path) {
+            Ok(id) => id != self.id,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    #[cfg(windows)]
+    fn is_gone(&self) -> bool {
+        std::iter::once(&self.path)
+            .chain(&self.git_entry)
+            .any(|path| {
+                matches!(
+                    path.symlink_metadata(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                )
+            })
+    }
+}
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = path.symlink_metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
 }
 
 /// Put the child at the head of a new process group so a single teardown call
