@@ -112,8 +112,10 @@ when the case looks rare or the diff is otherwise correct.
   is dropped or swallowed instead of propagated with context.
 - **A state nobody reaches.** When the fix covers a state found by testing
   rather than by a user report, find the sequence of ordinary Git or Worktrunk
-  commands that produces it. If none exists, the new guard, public error
-  variant, or doc prose costs more than the case is worth.
+  commands that produces it. A command interrupted partway through, or two
+  commands racing on the same repository, counts as such a sequence. If none
+  exists, the new guard, public error variant, or doc prose costs more than the
+  case is worth.
 
 **Duplication search patterns (Rust-specific):**
 
