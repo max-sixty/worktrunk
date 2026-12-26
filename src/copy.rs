@@ -644,10 +644,13 @@ pub fn copy_dir_recursive(
     force: bool,
     progress: &Progress,
 ) -> anyhow::Result<usize> {
-    copy_dir_recursive_with_mode(src, dest, root, force, CopyMode::Auto, progress)
+    copy_dir_recursive_with_mode(src, dest, root, force, CopyMode::Auto, &|_| false, progress)
 }
 
 /// Like [`copy_dir_recursive`], honoring `mode` for every regular file leaf.
+///
+/// `keep` sees each destination path below `dest` before anything is written
+/// there. Returning true leaves that path, and everything under it, as it is.
 #[must_use = "a caller that deletes the source must refuse on a non-zero skip count"]
 pub fn copy_dir_recursive_with_mode(
     src: &Path,
@@ -655,6 +658,7 @@ pub fn copy_dir_recursive_with_mode(
     root: Option<&Path>,
     force: bool,
     mode: CopyMode,
+    keep: &dyn Fn(&Path) -> bool,
     progress: &Progress,
 ) -> anyhow::Result<usize> {
     // Phase 1: Walk directories iteratively, creating dest dirs and collecting leaves.
@@ -716,7 +720,9 @@ pub fn copy_dir_recursive_with_mode(
             let src_path = entry.path();
             let dest_path = dest_dir.join(entry.file_name());
 
-            if file_type.is_dir() {
+            if keep(&dest_path) {
+                skipped += 1;
+            } else if file_type.is_dir() {
                 dir_stack.push((src_path, dest_path, false));
             } else if file_type.is_file() || file_type.is_symlink() {
                 leaves.push(CopyLeaf {

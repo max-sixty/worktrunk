@@ -1,6 +1,8 @@
 //! Integration tests for `wt step copy-ignored`
 
 use crate::common::{TestRepo, make_snapshot_cmd, make_snapshot_cmd_with_global_flags, repo};
+#[cfg(unix)]
+use ansi_str::AnsiStr;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 use std::fs;
@@ -1069,6 +1071,192 @@ fn test_copy_ignored_force_no_existing(mut repo: TestRepo) {
         fs::read_to_string(feature_path.join(".env")).unwrap(),
         "SECRET=value",
         "With --force, file should be copied even when dest doesn't exist"
+    );
+}
+
+/// `--force` leaves alone what the destination's branch tracks: a file ignored
+/// in the source may hold uncommitted work there, at the top level or inside a
+/// copied directory. Everything else is still replaced.
+#[rstest]
+fn test_copy_ignored_force_keeps_tracked_files(mut repo: TestRepo) {
+    let feature_path = repo.add_worktree("feature");
+    let write = |root: &std::path::Path, content: &str| {
+        fs::create_dir_all(root.join("target/nested")).unwrap();
+        for file in [
+            ".env",
+            "target/nested/tracked",
+            "target/untracked",
+            "target/deleted",
+        ] {
+            fs::write(root.join(file), content).unwrap();
+        }
+    };
+
+    write(&feature_path, "committed");
+    repo.git_command()
+        .args(["add", ".env", "target/nested/tracked", "target/deleted"])
+        .current_dir(&feature_path)
+        .run()
+        .unwrap();
+    repo.git_command()
+        .args(["commit", "-m", "Track files the source ignores"])
+        .current_dir(&feature_path)
+        .run()
+        .unwrap();
+    write(&feature_path, "uncommitted work");
+    fs::remove_file(feature_path.join("target/deleted")).unwrap();
+
+    write(repo.root_path(), "source");
+    fs::write(repo.root_path().join(".gitignore"), ".env\ntarget/\n").unwrap();
+
+    let read = |file: &str| fs::read_to_string(feature_path.join(file)).unwrap();
+
+    // The preview names the files it would leave out.
+    let output = repo
+        .wt_command()
+        .args([
+            "step",
+            "copy-ignored",
+            "--force",
+            "--dry-run",
+            "--format=json",
+        ])
+        .current_dir(&feature_path)
+        .output()
+        .unwrap();
+    let preview: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        preview["entries"],
+        serde_json::json!([{"path": "target", "kind": "dir"}])
+    );
+    insta::assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"
+    [33m▲[39m [33mNot overwriting 2 paths tracked in the destination:[39m
+    [107m [0m .env
+    [107m [0m target/nested/tracked
+    ");
+
+    assert_cmd_snapshot!(snapshot_cmd(
+        &repo,
+        "step",
+        &["copy-ignored", "--force"],
+        Some(&feature_path),
+    ), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    [33m▲[39m [33mNot overwriting 2 paths tracked in the destination:[39m
+    [107m [0m .env
+    [107m [0m target/nested/tracked
+    [32m✓[39m [32mCopied 2 files · 12 B[39m [90m(reflinked, no extra disk)[39m
+    ");
+    assert_eq!(read(".env"), "uncommitted work");
+    assert_eq!(read("target/nested/tracked"), "uncommitted work");
+    assert_eq!(read("target/untracked"), "source");
+    assert_eq!(read("target/deleted"), "source");
+
+    // With nothing else to copy, the warning is the whole answer.
+    fs::remove_dir_all(repo.root_path().join("target")).unwrap();
+    assert_cmd_snapshot!(snapshot_cmd(
+        &repo,
+        "step",
+        &["copy-ignored", "--force"],
+        Some(&feature_path),
+    ), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    [33m▲[39m [33mNot overwriting 1 path tracked in the destination:[39m
+    [107m [0m .env
+    ");
+    assert_eq!(read(".env"), "uncommitted work");
+}
+
+/// `--force` finds a tracked file through a symlinked directory too, and keeps a
+/// tracked symlink.
+#[rstest]
+#[cfg(unix)]
+fn test_copy_ignored_force_keeps_tracked_files_behind_symlinks(mut repo: TestRepo) {
+    use std::os::unix::fs::symlink;
+
+    let feature_path = repo.add_worktree("feature");
+    fs::create_dir(feature_path.join("real")).unwrap();
+    fs::write(feature_path.join("real/file"), "work").unwrap();
+    symlink("elsewhere", feature_path.join("tracked-link")).unwrap();
+    repo.git_command()
+        .args(["add", "real/file", "tracked-link"])
+        .current_dir(&feature_path)
+        .run()
+        .unwrap();
+    symlink("real", feature_path.join("alias")).unwrap();
+
+    fs::create_dir(repo.root_path().join("alias")).unwrap();
+    fs::write(repo.root_path().join("alias/file"), "source").unwrap();
+    fs::write(repo.root_path().join("tracked-link"), "source").unwrap();
+    fs::write(
+        repo.root_path().join(".gitignore"),
+        "alias/\ntracked-link\n",
+    )
+    .unwrap();
+
+    for extra in [&["--dry-run"][..], &[]] {
+        let output = repo
+            .wt_command()
+            .args(["step", "copy-ignored", "--force"])
+            .args(extra)
+            .current_dir(&feature_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr)
+            .ansi_strip()
+            .into_owned();
+        assert!(
+            stderr.starts_with(
+                "▲ Not overwriting 2 paths tracked in the destination:\n  alias/file\n  tracked-link\n"
+            ),
+            "{stderr}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(feature_path.join("real/file")).unwrap(),
+        "work"
+    );
+    assert_eq!(
+        fs::read_link(feature_path.join("tracked-link")).unwrap(),
+        PathBuf::from("elsewhere")
+    );
+}
+
+/// Where git ignores case, a file can be on disk in another case than in the
+/// index, and `--force` still finds it tracked.
+#[rstest]
+fn test_copy_ignored_force_keeps_tracked_file_in_another_case(mut repo: TestRepo) {
+    let feature_path = repo.add_worktree("feature");
+    repo.run_git(&["config", "core.ignoreCase", "true"]);
+    fs::write(feature_path.join("Local.env"), "work").unwrap();
+    repo.run_git_in(&feature_path, &["add", "Local.env"]);
+    fs::rename(
+        feature_path.join("Local.env"),
+        feature_path.join("local.env"),
+    )
+    .unwrap();
+    fs::write(repo.root_path().join("local.env"), "source").unwrap();
+    fs::write(repo.root_path().join(".gitignore"), "local.env\n").unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["step", "copy-ignored", "--force"])
+        .current_dir(&feature_path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(feature_path.join("local.env")).unwrap(),
+        "work"
     );
 }
 
