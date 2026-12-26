@@ -93,6 +93,7 @@
 //!         target_branch: Some("main".into()),
 //!         force_worktree: false,
 //!     },
+//!     || Ok(()),
 //! )?;
 //!
 //! // Caller cleans up the staged trash entry (sync or background).
@@ -387,12 +388,14 @@ pub fn remove_worktree_with_cleanup(
     snapshot: &crate::git::RefSnapshot,
     worktree_path: &Path,
     options: RemoveOptions,
+    before_removal: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<RemovalOutput> {
     let staged_path = stage_worktree_removal(
         repo,
         worktree_path,
         options.branch.as_deref(),
         options.force_worktree,
+        before_removal,
     )?;
     if staged_path.is_none() {
         repo.remove_worktree(worktree_path, options.force_worktree)?;
@@ -447,6 +450,10 @@ pub fn remove_worktree_with_cleanup(
 /// fall back to a direct `git worktree remove`. Either way the caller owns the
 /// staged directory and must eventually delete it.
 ///
+/// `before_removal` runs once every gate has passed, while the worktree is still
+/// in place: a shell inside it is told to leave there, so that a refusal leaves
+/// it where it is and an interrupted removal doesn't strand it.
+///
 /// # Why this order
 ///
 /// The gate runs **before** the daemon stop because the fsmonitor daemon
@@ -490,6 +497,7 @@ pub fn stage_worktree_removal(
     worktree_path: &Path,
     branch: Option<&str>,
     force_worktree: bool,
+    before_removal: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<Option<PathBuf>> {
     let worktree = repo.worktree_at(worktree_path);
     let git_dir = worktree.ensure_holds_this_worktree()?;
@@ -561,6 +569,7 @@ pub fn stage_worktree_removal(
         worktree.ensure_own_work_kept(branch)?;
     }
 
+    before_removal()?;
     stop_fsmonitor_daemon(&repo.worktree_at(worktree_path));
 
     Ok(rename_into_trash(repo, worktree_path, &git_dir))
@@ -974,7 +983,7 @@ mod tests {
         for (branch, path) in &worktrees {
             let git_dir = repo.worktree_at(path).git_dir().unwrap();
             let registration = git_dir.file_name().unwrap().to_string_lossy();
-            let staged = stage_worktree_removal(&repo, path, Some(branch), false)
+            let staged = stage_worktree_removal(&repo, path, Some(branch), false, || Ok(()))
                 .unwrap()
                 .expect("each worktree must stage successfully");
             assert!(!path.exists());
@@ -1002,8 +1011,8 @@ mod tests {
         test.lock_worktree("feature", Some("keep"));
         let repo = Repository::at(test.root_path()).unwrap();
 
-        let err =
-            stage_worktree_removal(&repo, &worktree_path, Some("feature"), false).unwrap_err();
+        let err = stage_worktree_removal(&repo, &worktree_path, Some("feature"), false, || Ok(()))
+            .unwrap_err();
         assert!(
             matches!(
                 err.downcast_ref::<GitError>(),
@@ -1026,7 +1035,8 @@ mod tests {
         test.lock_worktree("feature", None);
         let repo = Repository::at(test.root_path()).unwrap();
 
-        let err = stage_worktree_removal(&repo, &worktree_path, Some("feature"), true).unwrap_err();
+        let err = stage_worktree_removal(&repo, &worktree_path, Some("feature"), true, || Ok(()))
+            .unwrap_err();
         match err.downcast_ref::<GitError>() {
             Some(GitError::WorktreeLocked { reason: None, .. }) => {}
             other => panic!("expected WorktreeLocked without a reason, got {other:?}"),
@@ -1046,7 +1056,13 @@ mod tests {
 
         let registry_guard = repo.worktree_registry_write();
         let worker = std::thread::spawn(move || {
-            stage_worktree_removal(&worker_repo, &worker_path, Some("feature"), false)
+            stage_worktree_removal(
+                &worker_repo,
+                &worker_path,
+                Some("feature"),
+                false,
+                || Ok(()),
+            )
         });
 
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
