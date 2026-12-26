@@ -3192,7 +3192,7 @@ fn test_prune_failed_hook_leaves_only_its_worktree(mut repo: TestRepo) {
     cmd.env("RAYON_NUM_THREADS", "1"); // deterministic output order
     // Windows can still have the current directory when the hint is chosen, and
     // then names another command.
-    let mut settings = setup_snapshot_settings(&repo);
+    let mut settings = insta::Settings::clone_current();
     settings.add_filter(r"(Current directory was removed); .*", "$1");
     settings.bind(|| assert_cmd_snapshot!(cmd));
 
