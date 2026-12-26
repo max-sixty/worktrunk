@@ -68,8 +68,8 @@ const KIND: &str = "picker-preview";
 ///
 /// The Log render has two time-varying inputs that must be recomputed on
 /// every call rather than baked into the cache: the dim/bright split (from
-/// `merge-base(default_branch, head)` + `rev-list --right-only`, which
-/// shifts as `main` advances) and the relative-time strings ("5m", "2h",
+/// `merge-base(comparison_base, head)` + `rev-list --right-only`, which
+/// shifts as `main` or its upstream advances) and the relative-time strings ("5m", "2h",
 /// "3d", computed against `epoch_now()`). To keep the cache key simple
 /// (just `(branch_head_sha, w, h)` — main's SHA stays out so a `git fetch`
 /// doesn't invalidate every entry), we cache the SHA-deterministic
