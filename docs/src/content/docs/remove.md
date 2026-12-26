@@ -4,7 +4,7 @@ description: "Remove worktree; delete branch if merged. Defaults to the current 
 sidebar:
   order: 13
 ---
-<!-- ⚠️ AUTO-GENERATED from `wt remove --help-page` — edit src/cli/mod.rs to update -->
+<!-- ⚠️ AUTO-GENERATED from `wt remove --help-page` — edit src/cli/ to update -->
 
 Remove worktree; delete branch if merged. Defaults to the current worktree.
 

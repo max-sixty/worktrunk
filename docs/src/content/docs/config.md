@@ -4,7 +4,7 @@ description: "Manage user & project configs. Includes shell integration, hooks, 
 sidebar:
   order: 15
 ---
-<!-- ⚠️ AUTO-GENERATED from `wt config --help-page` — edit src/cli/mod.rs to update -->
+<!-- ⚠️ AUTO-GENERATED from `wt config --help-page` — edit src/cli/ to update -->
 
 Manage user & project configs. Includes shell integration, hooks, and saved state.
 

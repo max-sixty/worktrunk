@@ -4,7 +4,7 @@ description: "Run configured hooks."
 sidebar:
   order: 17
 ---
-<!-- ⚠️ AUTO-GENERATED from `wt hook --help-page` — edit src/cli/mod.rs to update -->
+<!-- ⚠️ AUTO-GENERATED from `wt hook --help-page` — edit src/cli/ to update -->
 
 Run configured hooks.
 

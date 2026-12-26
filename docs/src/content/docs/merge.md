@@ -4,7 +4,7 @@ description: "Merge a branch into the target branch. Squash & rebase, fast-forwa
 sidebar:
   order: 12
 ---
-<!-- ⚠️ AUTO-GENERATED from `wt merge --help-page` — edit src/cli/mod.rs to update -->
+<!-- ⚠️ AUTO-GENERATED from `wt merge --help-page` — edit src/cli/ to update -->
 
 Merge a branch into the target branch. Squash & rebase, fast-forward the target branch, remove the worktree.
 
