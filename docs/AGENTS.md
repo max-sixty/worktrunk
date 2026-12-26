@@ -12,7 +12,7 @@ Canonical Markdown is in docs/src/content/docs/. The homepage renders worktrunk.
 
 Run cargo test --test integration test_docs_are_in_sync. It regenerates mirrors and fails if they changed; review the diff and run it again.
 
-- Command pages: src/cli/mod.rs is primary for config, hook, list, merge, remove, step, and switch. The test updates their generated regions in the site and skills/worktrunk/reference/.
+- Command pages: src/cli/ is primary for config, hook, list, merge, remove, step, and switch; each subcommand's help lives in mod.rs or its own module (config.rs, list.rs, step.rs). The test updates their generated regions in the site and skills/worktrunk/reference/.
 - Other site pages: docs/src/content/docs/ is primary and generates the skill copy.
 - Skill-only pages: skills/worktrunk/reference/ is primary. Mark new authored pages linguist-generated=false in .gitattributes.
 - plugins/worktrunk/skills/ is a generated mirror of repo-root skills/.
@@ -27,7 +27,7 @@ USER_CONFIG_START and PROJECT_CONFIG_START blocks also generate commented TOML. 
 
 ## Snapshot examples
 
-Command placeholders in src/cli/mod.rs expand from snapshots owned by tests/integration_tests/readme_sync.rs. Update the owning test and snapshot, then run the sync test twice. The sync also writes terminal-styles.json from ANSI spans. Keep portable Markdown plain text; src/plugins/worktrunk-terminal.mjs supplies site-only styling and command-copy behavior.
+Command placeholders in src/cli/ expand from snapshots owned by tests/integration_tests/readme_sync.rs. Update the owning test and snapshot, then run the sync test twice. The sync also writes terminal-styles.json from ANSI spans. Keep portable Markdown plain text; src/plugins/worktrunk-terminal.mjs supplies site-only styling and command-copy behavior.
 
 ## Code-block convention
 

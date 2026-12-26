@@ -25,6 +25,7 @@ const publicRoutes = [
   '/llm-commits/',
   '/merge/',
   '/remove/',
+  '/shell-integration/',
   '/step/',
   '/switch/',
   '/tips-patterns/',

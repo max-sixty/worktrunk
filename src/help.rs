@@ -106,7 +106,7 @@ impl PageMode {
     fn emit_header(self, subcommand: &str) {
         match self {
             Self::Web => println!(
-                "{MARKER_OPEN_PREFIX}`wt {subcommand} --help-page` — edit src/cli/mod.rs to update -->"
+                "{MARKER_OPEN_PREFIX}`wt {subcommand} --help-page` — edit src/cli/ to update -->"
             ),
             Self::Plain => println!("# wt {subcommand}"),
         }
@@ -491,7 +491,7 @@ Commands with schemas: list"
 /// Output format (web mode; plain mode replaces the marker comment with a
 /// `# wt <command>` heading, uses a bare fence, and omits the end marker):
 /// ```markdown
-/// <!-- ⚠️ AUTO-GENERATED from `wt merge --help-page` — edit src/cli/mod.rs to update -->
+/// <!-- ⚠️ AUTO-GENERATED from `wt merge --help-page` — edit src/cli/ to update -->
 ///
 /// [after_long_help content - the conceptual docs]
 ///

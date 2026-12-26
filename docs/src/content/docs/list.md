@@ -4,7 +4,7 @@ description: "List worktrees and their status."
 sidebar:
   order: 11
 ---
-<!-- ⚠️ AUTO-GENERATED from `wt list --help-page` — edit src/cli/mod.rs to update -->
+<!-- ⚠️ AUTO-GENERATED from `wt list --help-page` — edit src/cli/ to update -->
 
 List worktrees and their status.
 

@@ -4,7 +4,7 @@ description: "Switch to a worktree; create if needed."
 sidebar:
   order: 10
 ---
-<!-- ⚠️ AUTO-GENERATED from `wt switch --help-page` — edit src/cli/mod.rs to update -->
+<!-- ⚠️ AUTO-GENERATED from `wt switch --help-page` — edit src/cli/ to update -->
 
 Switch to a worktree; create if needed.
 

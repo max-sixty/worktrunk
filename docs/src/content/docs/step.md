@@ -4,7 +4,7 @@ description: "Run individual operations. The building blocks of wt merge — com
 sidebar:
   order: 16
 ---
-<!-- ⚠️ AUTO-GENERATED from `wt step --help-page` — edit src/cli/mod.rs to update -->
+<!-- ⚠️ AUTO-GENERATED from `wt step --help-page` — edit src/cli/ to update -->
 
 Run individual operations. The building blocks of wt merge — commit, squash, rebase, push — plus standalone utilities.
 

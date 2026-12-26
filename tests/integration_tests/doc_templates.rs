@@ -416,20 +416,18 @@ fn test_doc_hash_port_repo_branch_concatenation(repo: TestRepo) {
 #[rstest]
 fn test_doc_example_database_vars(repo: TestRepo) {
     // From docs/src/content/docs/tips-patterns.md, "Database per worktree" —
-    // the `set-vars` step that derives the container name and port:
-    //   wt config state vars set container='{{ repo }}-{{ branch | sanitize }}-postgres' &&
-    //   wt config state vars set port='{{ ('db-' ~ branch) | hash_port }}'
+    // the container name the `set-vars` step stores:
+    //   container=postgres-{{ (repo ~ '-' ~ branch) | sanitize_db }}
+    // The parentheses make `sanitize_db` apply to the joined name, not to
+    // `branch` alone.
 
     let repository = Repository::at(repo.root_path()).unwrap();
     let mut vars = HashMap::new();
     vars.insert("repo", "myproject");
-    vars.insert("branch", "feature-auth");
-
-    let template = r#"wt config state vars set container='{{ repo }}-{{ branch | sanitize }}-postgres' &&
-wt config state vars set port='{{ ('db-' ~ branch) | hash_port }}'"#;
+    vars.insert("branch", "feature/auth");
 
     let result = expand_template(
-        template,
+        "postgres-{{ (repo ~ '-' ~ branch) | sanitize_db }}",
         &vars,
         ShellEscapeMode::Literal,
         &repository,
@@ -437,23 +435,22 @@ wt config state vars set port='{{ ('db-' ~ branch) | hash_port }}'"#;
     )
     .unwrap();
 
-    // Check the container name uses sanitized branch
-    assert!(
-        result.contains("container='myproject-feature-auth-postgres'"),
-        "Container name should use sanitized branch, got: {result}"
+    assert_eq!(
+        result,
+        format!(
+            "postgres-{}",
+            worktrunk::config::sanitize_db("myproject-feature/auth")
+        )
     );
-
-    // Check the port is a hash of "db-feature-auth"
-    let expected_port = hash_port("db-feature-auth");
     assert!(
-        result.contains(&format!("port='{expected_port}'")),
-        "Port should be hash of 'db-feature-auth', expected {expected_port}, got: {result}"
+        result.starts_with("postgres-myproject_feature_auth_"),
+        "Container name should sanitize the joined repo and branch, got: {result}"
     );
 }
 
 /// Runs the "Database per worktree" `set-vars` step exactly as the docs write
 /// it (read from the page, not copied here), through a `wt` alias so templates
-/// expand as in a hook. The expansion test above can't catch a command `wt`
+/// expand as in a hook. An expansion test can't catch a command `wt`
 /// rejects — the recipe once passed three pairs to one `vars set`, which takes
 /// a single `KEY=VALUE`.
 #[cfg(unix)]
