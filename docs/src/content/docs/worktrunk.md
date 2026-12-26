@@ -88,7 +88,7 @@ git branch -d feat</code></pre></td>
     <tr>
       <td>List with status</td>
       <td data-label="Worktrunk"><code>wt list</code></td>
-      <td data-label="Plain git"><span class="cmd-compare-value"><code>git worktree list</code> (paths only)</span></td>
+      <td data-label="Plain git"><code>git worktree list</code> (paths only)</td>
     </tr>
   </tbody>
 </table>
