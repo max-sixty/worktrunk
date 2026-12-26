@@ -725,6 +725,11 @@ pub enum GitError {
         /// than inferred at display time — see the hint below.
         occupant_registered_at: Option<PathBuf>,
     },
+    /// The repository itself is inside the worktree to remove.
+    WorktreeHoldsRepository {
+        path: PathBuf,
+        git_dir: PathBuf,
+    },
     /// --create flag used with pr:/mr: syntax (conflict - branch already exists)
     RefCreateConflict {
         ref_type: RefType,
@@ -1062,6 +1067,14 @@ impl GitError {
                 let path_display = format_path_for_display(path);
                 cformat!(
                     "Directory @ <bold>{path_display}</> does not hold the worktree registered there"
+                )
+            }
+
+            GitError::WorktreeHoldsRepository { path, git_dir } => {
+                let path = format_path_for_display(path);
+                let git_dir = format_path_for_display(git_dir);
+                cformat!(
+                    "Cannot remove worktree @ <bold>{path}</>; its repository is inside it @ <bold>{git_dir}</>"
                 )
             }
 
@@ -1825,6 +1838,18 @@ impl GitError {
                     error_message(&title),
                     hint_message(cformat!(
                         "Add the remote: <underline>git remote add upstream {suggested_url}</>"
+                    ))
+                )
+            }
+
+            GitError::WorktreeHoldsRepository { path, .. } => {
+                let path = format_path_for_display(path);
+                write!(
+                    f,
+                    "{}\n{}",
+                    error_message(self.title()),
+                    hint_message(cformat!(
+                        "Move the repository elsewhere, then run <underline>git worktree repair {path}</> there"
                     ))
                 )
             }

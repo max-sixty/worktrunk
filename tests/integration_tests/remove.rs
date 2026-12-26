@@ -1466,6 +1466,33 @@ exec {real_git} "$@"
     assert!(!later.exists(), "{stderr}");
 }
 
+/// The repository itself can be inside one of its worktrees, where removing the
+/// directory would delete every branch.
+#[rstest]
+#[case::plain(&[])]
+#[case::force(&["--force"])]
+fn test_remove_refuses_worktree_containing_repository(mut repo: TestRepo, #[case] args: &[&str]) {
+    fs::write(repo.root_path().join(".git/info/exclude"), "nested/\n").unwrap();
+    let outer = repo.add_worktree("outer");
+    fs::create_dir(outer.join("nested")).unwrap();
+    let moved = outer.join("nested/repo");
+    fs::rename(repo.root_path(), &moved).unwrap();
+    repo.run_git_in(&moved, &["worktree", "repair", outer.to_str().unwrap()]);
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--foreground", "outer"])
+        .args(args)
+        .current_dir(&moved)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("its repository is inside it"), "{stderr}");
+    assert!(moved.join(".git/HEAD").exists(), "{stderr}");
+}
+
 #[rstest]
 fn test_remove_by_name_dirty_target(mut repo: TestRepo) {
     let worktree_path = repo.add_worktree("feature-dirty");
