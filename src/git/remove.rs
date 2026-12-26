@@ -30,7 +30,8 @@
 //!    [`RemoveOptions::force_worktree`], which reports the current uncommitted
 //!    paths, or why they could not be read, before deletion instead, and
 //!    backs those changes up to `refs/wt-backup/<branch>` (ignored files
-//!    excepted); a failed backup refuses the removal. Why the
+//!    excepted); a failed backup refuses the removal. A detached worktree whose
+//!    commits are on no ref is gated, waived and backed up the same way. Why the
 //!    dirty gate precedes the stop below: [`stage_worktree_removal`], "Why this order".
 //! 2. **fsmonitor daemon stopped** (best effort). [`stop_fsmonitor_daemon`]
 //!    runs against the target worktree before its path disappears: it sends
@@ -107,6 +108,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use color_print::cformat;
 
 use crate::git::repository::WorkingTree;
 use crate::git::{
@@ -479,8 +481,8 @@ pub fn remove_worktree_with_cleanup(
 ///
 /// # Errors
 ///
-/// The ownership, lock, and dirty-worktree gates error, as does a failed
-/// `--force` backup of uncommitted changes. A
+/// The ownership, lock, dirty-worktree and unreferenced-commit gates error, as
+/// does a failed `--force` backup. A
 /// failed rename is reported as `None`, not an error, and the daemon stop is
 /// best-effort throughout.
 pub fn stage_worktree_removal(
@@ -510,6 +512,8 @@ pub fn stage_worktree_removal(
     }
 
     if force_worktree {
+        let name = branch.unwrap_or_else(|| path_dir_name(worktree_path));
+        back_up_unreferenced_commits(repo, &worktree, name)?;
         // A worktree Git can't read is still removed, with the failure
         // disclosed. A status that a signal killed says nothing about the
         // worktree, whose changes would go without their backup.
@@ -519,20 +523,29 @@ pub fn stage_worktree_removal(
                 // failed backup refuses the removal rather than lose the
                 // changes it was meant to keep, so the discard is announced
                 // only once the backup exists.
-                let name = branch.unwrap_or_else(|| path_dir_name(worktree_path));
                 let backup = worktree
                     .create_removal_backup(&format!("{name} (remove --force)"))
                     .context("Failed to back up uncommitted changes; worktree not removed")?;
+                // The backup holds a submodule only as the id of its commit.
+                let changed_submodules = worktree.submodules_with_uncommitted_changes()?;
                 eprintln!(
                     "{}",
                     warning_message("Discarding uncommitted changes (--force):")
                 );
                 eprintln!("{}", format_with_gutter(&dirty_files.join("\n"), None));
                 backup.print_recovery_hints(repo)?;
+                for submodule in changed_submodules {
+                    eprintln!(
+                        "{}",
+                        warning_message(cformat!(
+                            "Backup leaves out uncommitted changes in submodule <bold>{submodule}</>"
+                        ))
+                    );
+                }
             }
             Ok(_) => {}
             Err(error) => {
-                if CommandError::find_in(&error).is_some_and(|error| error.signal.is_some()) {
+                if killed_by_signal(&error) {
                     return Err(error);
                 }
                 eprintln!(
@@ -545,12 +558,55 @@ pub fn stage_worktree_removal(
             }
         }
     } else {
-        worktree.ensure_clean("remove worktree", branch, true)?;
+        worktree.ensure_own_work_kept(branch)?;
     }
 
     stop_fsmonitor_daemon(&repo.worktree_at(worktree_path));
 
     Ok(rename_into_trash(repo, worktree_path, &git_dir))
+}
+
+/// Whether a signal ended the git command behind `error`, which then says
+/// nothing about the worktree.
+fn killed_by_signal(error: &anyhow::Error) -> bool {
+    CommandError::find_in(error).is_some_and(|error| error.signal.is_some())
+}
+
+/// Keep a detached worktree's commits under `refs/wt-backup/` when `--force`
+/// removes the only thing holding them, or when whether it does can't be told.
+fn back_up_unreferenced_commits(
+    repo: &Repository,
+    worktree: &WorkingTree<'_>,
+    name: &str,
+) -> anyhow::Result<()> {
+    let tips = worktree.detached_tips()?;
+    let (tips, reason) = match worktree.unreferenced_among(tips.clone()) {
+        Ok(None) => return Ok(()),
+        Ok(Some(commits)) => {
+            let reason = commits.description();
+            (commits.tips, reason)
+        }
+        Err(error) if killed_by_signal(&error) => return Err(error),
+        Err(_) => (tips, "may have commits on no branch or tag".to_string()),
+    };
+    // HEAD comes first, so it is backed up last and the ref ends up on it. The
+    // ref's reflog holds the others.
+    let backups = tips
+        .iter()
+        .rev()
+        .map(|tip| worktree.create_commit_backup(tip, &format!("{name} (remove --force)")))
+        .collect::<anyhow::Result<Vec<_>>>()
+        .context("Failed to back up commits; worktree not removed")?;
+    eprintln!(
+        "{}",
+        warning_message(format!(
+            "Removing the worktree though it {reason} (--force)"
+        ))
+    );
+    for backup in backups {
+        backup.print_recovery_hints(repo)?;
+    }
+    Ok(())
 }
 
 /// Rename a worktree into `<git-common-dir>/wt/trash/` and prune git metadata.

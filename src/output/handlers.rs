@@ -2115,12 +2115,19 @@ fn handle_removed_worktree_output(
         return remove_removed_worktree_silently(&repo, &ctx, announcer);
     }
 
-    // `--force` already consents to losing what the worktree holds.
-    let local_submodules = if ctx.force_worktree {
-        Vec::new()
-    } else {
-        repo.worktree_at(ctx.worktree_path)
-            .submodules_with_local_commits()?
+    // Under `--force` too, whose backup holds none of these. That still removes a
+    // worktree with a broken submodule.
+    let local_submodules = match repo
+        .worktree_at(ctx.worktree_path)
+        .submodules_with_local_commits()
+    {
+        Err(error) if ctx.force_worktree => {
+            #[cfg(unix)]
+            worktrunk::signal_forwarder::check_cancelled()?;
+            tracing::debug!("Cannot check submodules for local commits: {error:#}");
+            Vec::new()
+        }
+        submodules => submodules?,
     };
     for submodule in local_submodules {
         eprintln!(

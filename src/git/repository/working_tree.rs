@@ -1393,6 +1393,34 @@ impl<'a> WorkingTree<'a> {
         Ok(output.lines().map(String::from).collect())
     }
 
+    /// Submodules holding modified or untracked files, by path. Nothing recorded
+    /// in this worktree's index can hold those: a submodule is staged as the
+    /// commit it has checked out.
+    pub fn submodules_with_uncommitted_changes(&self) -> anyhow::Result<Vec<String>> {
+        let output = self.run_command(&[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-renames",
+            "--untracked-files=no",
+            "--ignore-submodules=none",
+        ])?;
+        // `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>`, where `<sub>` is `N...`,
+        // or `S<c><m><u>` for a submodule. Without renames, only an unmerged
+        // entry (`u`) differs, with two more fields.
+        Ok(output
+            .split('\0')
+            .filter_map(|entry| {
+                let fields = if entry.starts_with('u') { 11 } else { 9 };
+                let mut fields = entry.splitn(fields, ' ');
+                let submodule = fields.nth(2)?.strip_prefix('S')?;
+                submodule.contains(['M', 'U']).then(|| fields.last())?
+            })
+            .map(String::from)
+            .collect())
+    }
+
     /// Back up the index, as a squash is about to commit it, to `refs/wt-backup/<branch>`.
     ///
     /// Writes the index as a commit whose parent is `HEAD`, so one commit holds
@@ -1431,15 +1459,26 @@ impl<'a> WorkingTree<'a> {
     ///
     /// Like [`Self::create_safety_backup`], but the snapshot is what `git add
     /// -A` would stage — staged, unstaged and untracked files — written through
-    /// a [`TempIndex`] so the real index is untouched. Ignored files are not
-    /// captured, and of an untracked nested worktree only the commit it is at. The parent is `HEAD`, or none on an unborn branch, so the
-    /// backup also retains the branch tip after the branch is deleted.
+    /// a [`TempIndex`] so the real index is untouched. Ignored files and changes
+    /// inside submodules are not captured, and of an untracked nested worktree
+    /// only the commit it is at. The parent is `HEAD`, or none on an unborn
+    /// branch, so the backup also retains the branch tip after the branch is
+    /// deleted.
     pub fn create_removal_backup(&self, message: &str) -> anyhow::Result<SafetyBackup> {
         let index = self.temp_index()?;
         index.stage(crate::config::StageMode::All, Vec::new())?;
         let tree = index.write_tree()?;
         let parent = self.head_sha()?;
         self.record_backup(&tree, parent.as_deref(), message)
+    }
+
+    /// Keep `commit`, as `wt remove --force` is about to discard the worktree.
+    pub fn create_commit_backup(
+        &self,
+        commit: &str,
+        message: &str,
+    ) -> anyhow::Result<SafetyBackup> {
+        self.record_backup_ref(commit.to_string(), message)
     }
 
     /// Commit `tree` with `parent` and record it in the reflog of
@@ -1460,7 +1499,11 @@ impl<'a> WorkingTree<'a> {
             .context("Failed to create backup commit")?
             .trim()
             .to_string();
+        self.record_backup_ref(backup_sha, message)
+    }
 
+    /// Point `refs/wt-backup/<branch>` at `backup_sha`, with a reflog entry.
+    fn record_backup_ref(&self, backup_sha: String, message: &str) -> anyhow::Result<SafetyBackup> {
         // Read fresh rather than through the cached `branch()`: HEAD can have
         // moved since it was cached. Detached HEAD backs up to
         // `refs/wt-backup/HEAD`.
