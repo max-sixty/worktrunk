@@ -3190,7 +3190,11 @@ fn test_prune_failed_hook_leaves_only_its_worktree(mut repo: TestRepo) {
         Some(&repo.worktrees["merged-c"]),
     );
     cmd.env("RAYON_NUM_THREADS", "1"); // deterministic output order
-    assert_cmd_snapshot!(cmd);
+    // Windows can still have the current directory when the hint is chosen, and
+    // then names another command.
+    let mut settings = setup_snapshot_settings(&repo);
+    settings.add_filter(r"(Current directory was removed); .*", "$1");
+    settings.bind(|| assert_cmd_snapshot!(cmd));
 
     assert!(!repo.worktrees["merged-a"].exists());
     assert!(repo.worktrees["merged-b"].join(".git").exists());
