@@ -1494,14 +1494,15 @@ pub fn list_url_error<'a>(
     let all_supplied = reads.iter().all(|var| {
         matches!(var.as_str(), "branch" | "vars") || env.globals().any(|(global, _)| global == var)
     });
+    let mut all_vars = if reads_vars {
+        repo.all_vars_entries()
+    } else {
+        Default::default()
+    };
     let mut error = None;
     for branch in branches {
         let render = |vars: Value| tmpl.render(minijinja::context! { branch, vars });
-        let entries = if reads_vars {
-            repo.vars_entries(branch)
-        } else {
-            Default::default()
-        };
+        let entries = all_vars.remove(branch).unwrap_or_default();
         if render(vars_map_to_value(&entries)).is_ok() {
             return None;
         }
