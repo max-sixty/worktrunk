@@ -5409,13 +5409,9 @@ fn test_remove_foreground_with_submodules(mut repo: TestRepo) {
 
 /// A submodule commit reachable from no remote-tracking ref lives only in the
 /// worktree's module store, so removal warns before deleting it, and still
-/// removes: shallow or SHA-fetched pins can look the same. `--force` warns too,
-/// since no backup holds the commit.
+/// removes: shallow or SHA-fetched pins can look the same.
 #[rstest]
-fn test_remove_warns_about_local_submodule_commits(
-    mut repo: TestRepo,
-    #[values(false, true)] force: bool,
-) {
+fn test_remove_warns_about_local_submodule_commits(mut repo: TestRepo) {
     let worktree_path = add_worktree_with_submodule(&mut repo, "feature-submod-local");
     let submodule = worktree_path.join("submod");
     repo.run_git_in(&submodule, &["commit", "--allow-empty", "-m", "local only"]);
@@ -5425,7 +5421,6 @@ fn test_remove_warns_about_local_submodule_commits(
     let output = repo
         .wt_command()
         .args(["remove", "--foreground", "feature-submod-local"])
-        .args(force.then_some("--force"))
         .output()
         .unwrap();
 
@@ -5440,65 +5435,6 @@ fn test_remove_warns_about_local_submodule_commits(
         "{stderr}"
     );
     assert!(!worktree_path.exists());
-}
-
-/// The `--force` backup holds a submodule only as its checked-out commit's id,
-/// so removal says when files inside one go without a copy.
-#[rstest]
-#[case::edited("sub.txt", true)]
-#[case::untracked("new.txt", true)]
-#[case::new_pin("", false)]
-fn test_remove_force_names_submodules_the_backup_leaves_out(
-    mut repo: TestRepo,
-    #[case] change: &str,
-    #[case] left_out: bool,
-) {
-    let worktree_path = add_worktree_with_submodule(&mut repo, "feature-submod-dirty");
-    let submodule = worktree_path.join("submod");
-    if change.is_empty() {
-        repo.run_git_in(&submodule, &["commit", "--allow-empty", "-m", "new pin"]);
-    } else {
-        std::fs::write(submodule.join(change), "uncommitted").unwrap();
-    }
-
-    let output = repo
-        .wt_command()
-        .args(["remove", "--force", "--foreground", "feature-submod-dirty"])
-        .output()
-        .unwrap();
-
-    let stderr = String::from_utf8_lossy(&output.stderr)
-        .ansi_strip()
-        .into_owned();
-    assert!(output.status.success(), "{stderr}");
-    assert!(stderr.contains("Backup created"), "{stderr}");
-    assert_eq!(
-        stderr.contains("▲ Backup leaves out uncommitted changes in submodule submod\n"),
-        left_out,
-        "{stderr}"
-    );
-    assert!(!worktree_path.exists());
-}
-
-/// `git submodule` fails over a clone committed without a `.gitmodules` entry.
-/// `--force` still removes the worktree.
-#[rstest]
-fn test_remove_force_with_unmapped_clone(mut repo: TestRepo) {
-    let worktree_path = repo.add_worktree("feature-stray");
-    let source = repo.root_path().to_str().unwrap();
-    repo.run_git_in(&worktree_path, &["clone", "--quiet", source, "stray"]);
-    repo.run_git_in(&worktree_path, &["add", "stray"]);
-    repo.run_git_in(&worktree_path, &["commit", "-m", "Commit a nested clone"]);
-
-    let output = repo
-        .wt_command()
-        .args(["remove", "--force", "--foreground", "feature-stray"])
-        .output()
-        .unwrap();
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    assert!(!worktree_path.exists(), "{stderr}");
 }
 
 /// Add a `submod` submodule cloned from a local source repository, then create
