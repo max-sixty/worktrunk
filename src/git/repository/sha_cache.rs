@@ -8,7 +8,7 @@
 //! logic, only a per-kind LRU size bound to prevent unbounded growth.
 //!
 //! Layout: `.git/wt/cache/{kind}/{key}.json` where `kind` is one of
-//! `merge-tree`, `merge-add-probe`, `is-ancestor`, `has-added-changes`,
+//! `merge-tree`, `integration-probe`, `is-ancestor`, `has-added-changes`,
 //! `diff-stats`, `ahead-behind`, or `merge-base`.
 //! Symmetric kinds sort the SHA pair so `(A, B)` and `(B, A)` hit the same
 //! entry; asymmetric kinds preserve ordering. See [`crate::cache`] for
@@ -30,7 +30,7 @@ use crate::git::merge_tree_probe::MergeTreeOutcome;
 const MAX_ENTRIES_PER_KIND: usize = 5000;
 
 const KIND_MERGE_TREE: &str = "merge-tree";
-const KIND_MERGE_ADD_PROBE: &str = "merge-add-probe";
+const KIND_MERGE_ADD_PROBE: &str = "integration-probe";
 const KIND_IS_ANCESTOR: &str = "is-ancestor";
 const KIND_HAS_ADDED_CHANGES: &str = "has-added-changes";
 const KIND_DIFF_STATS: &str = "diff-stats";
@@ -50,8 +50,9 @@ const ALL_KINDS: &[&str] = &[
 
 /// Kinds earlier releases wrote and nothing reads any more. Their entries
 /// stay on disk until the user clears state, so [`clear_all`] and
-/// [`count_all`] still cover them.
-const RETIRED_KINDS: &[&str] = &["merge-tree-conflicts", "merge-add-stats"];
+/// [`count_all`] still cover them. `merge-add-probe` recorded a branch as
+/// landed on the word of a merge driver.
+const RETIRED_KINDS: &[&str] = &["merge-tree-conflicts", "merge-add-stats", "merge-add-probe"];
 
 /// Build a symmetric filename from a SHA pair (order-independent).
 fn symmetric_key(sha1: &str, sha2: &str) -> String {

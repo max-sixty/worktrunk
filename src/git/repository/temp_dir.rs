@@ -1,13 +1,15 @@
 //! Worktrunk's private temporary directories, and the sweep that removes the
 //! ones a process left behind.
 //!
-//! Two kinds of directory live in the system temp directory, or under a Git
+//! Three kinds of directory live in the system temp directory, or under a Git
 //! directory when that is unavailable:
 //!
 //! - `worktrunk-temp-index-*` holds a copy of a worktree's index (`TempIndex`),
 //!   so staging leaves the real index unchanged.
 //! - `worktrunk-list-objects-*` is the object database `wt list` writes its
 //!   merge probes' objects into (`Repository::redirect_objects_for_observation`).
+//! - `worktrunk-merge-*` is where a merge probe that runs merge drivers has git
+//!   write their input files (`Repository::text_merge_adds_to_target`).
 //!
 //! Each directory holds an `owner` file that its process keeps locked, and
 //! dropping the [`OwnedTempDir`] removes the directory. A process that exits
@@ -40,6 +42,7 @@ const MAX_AGE: Duration = Duration::from_secs(60 * 60);
 pub(super) enum TempDirKind {
     Index,
     ListObjects,
+    Merge,
 }
 
 impl TempDirKind {
@@ -47,6 +50,7 @@ impl TempDirKind {
         match self {
             Self::Index => "worktrunk-temp-index-",
             Self::ListObjects => "worktrunk-list-objects-",
+            Self::Merge => "worktrunk-merge-",
         }
     }
 
@@ -56,6 +60,9 @@ impl TempDirKind {
             Self::Index => "temporary index in the system temp directory or Git directory",
             Self::ListObjects => {
                 "temporary object database in the system temp directory or Git common directory"
+            }
+            Self::Merge => {
+                "temporary merge directory in the system temp directory or Git common directory"
             }
         }
     }
@@ -168,7 +175,7 @@ fn remove_abandoned(entry: &DirEntry, kind: TempDirKind) -> io::Result<()> {
         // age alone. Worktrunk makes no other file here.
         return match kind {
             TempDirKind::Index => std::fs::remove_file(path),
-            TempDirKind::ListObjects => Ok(()),
+            TempDirKind::ListObjects | TempDirKind::Merge => Ok(()),
         };
     }
     match OpenOptions::new()
