@@ -22,7 +22,6 @@
 //!   emits its rendered output.
 
 use super::error_class::{ErrorCategory, ErrorClass};
-use super::repository::UnreferencedCommits;
 use crate::config::HookSource;
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -600,13 +599,6 @@ pub enum GitError {
         path: PathBuf,
         reason: Option<String>,
     },
-    /// Removing a detached worktree would lose commits that no ref holds.
-    UnreferencedCommits {
-        /// The worktree's branch, or its directory name.
-        name: String,
-        path: PathBuf,
-        commits: Box<UnreferencedCommits>,
-    },
     WorktreeContainsWorktree {
         /// The path `--clobber` would back up, formatted for display.
         name: String,
@@ -724,11 +716,6 @@ pub enum GitError {
         /// The two remedies differ, which is why the case is carried rather
         /// than inferred at display time — see the hint below.
         occupant_registered_at: Option<PathBuf>,
-    },
-    /// The repository itself is inside the worktree to remove.
-    WorktreeHoldsRepository {
-        path: PathBuf,
-        git_dir: PathBuf,
     },
     /// --create flag used with pr:/mr: syntax (conflict - branch already exists)
     RefCreateConflict {
@@ -986,11 +973,6 @@ impl GitError {
                 cformat!("Cannot remove <bold>{branch}</>, worktree is locked{reason_text}")
             }
 
-            GitError::UnreferencedCommits { name, commits, .. } => {
-                let has_commits = commits.description();
-                cformat!("Cannot remove <bold>{name}</>; it {has_commits}")
-            }
-
             GitError::WorktreeContainsWorktree { name, nested } => {
                 let nested = format_path_for_display(nested);
                 cformat!("Cannot back up <bold>{name}</>; contains worktree @ <bold>{nested}</>")
@@ -1067,14 +1049,6 @@ impl GitError {
                 let path_display = format_path_for_display(path);
                 cformat!(
                     "Directory @ <bold>{path_display}</> does not hold the worktree registered there"
-                )
-            }
-
-            GitError::WorktreeHoldsRepository { path, git_dir } => {
-                let path = format_path_for_display(path);
-                let git_dir = format_path_for_display(git_dir);
-                cformat!(
-                    "Cannot remove worktree @ <bold>{path}</>; its repository is inside it @ <bold>{git_dir}</>"
                 )
             }
 
@@ -1515,24 +1489,6 @@ impl GitError {
                 )
             }
 
-            GitError::UnreferencedCommits { path, commits, .. } => {
-                let path = format_path_for_display(path);
-                let start = match &commits.start {
-                    Some(start) => format!(" {start}"),
-                    None => String::new(),
-                };
-                let them = if commits.count == 1 { "it" } else { "them" };
-                write!(
-                    f,
-                    "{}\n{}\n{}",
-                    error_message(self.title()),
-                    format_with_gutter(&commits.log, None),
-                    hint_message(cformat!(
-                        "To keep {them}, run <underline>git -C {path} branch NAME{start}</>; to discard {them}, run <underline>wt remove --force {path}</>"
-                    ))
-                )
-            }
-
             GitError::WorktreeContainsWorktree { nested, .. } => {
                 let title = self.title();
                 let nested = format_path_for_display(nested);
@@ -1838,18 +1794,6 @@ impl GitError {
                     error_message(&title),
                     hint_message(cformat!(
                         "Add the remote: <underline>git remote add upstream {suggested_url}</>"
-                    ))
-                )
-            }
-
-            GitError::WorktreeHoldsRepository { path, .. } => {
-                let path = format_path_for_display(path);
-                write!(
-                    f,
-                    "{}\n{}",
-                    error_message(self.title()),
-                    hint_message(cformat!(
-                        "Move the repository elsewhere, then run <underline>git worktree repair {path}</> there"
                     ))
                 )
             }

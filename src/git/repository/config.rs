@@ -1,8 +1,7 @@
 //! Git config, hints, marker, and default branch operations for Repository.
 
 use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Context;
 use color_print::cformat;
@@ -93,51 +92,10 @@ impl Repository {
     /// key `config_last` looks up. Without this, a later `--list -z`
     /// populate would emit the canonical form while this insert would leave
     /// behind a stale duplicate under the literal form.
-    ///
-    /// Waits while another process holds `config.lock`: agents and their hooks
-    /// write markers and variables for worktrees that share the repository's
-    /// config.
     pub(super) fn set_config_value(&self, key: &str, value: &str) -> anyhow::Result<()> {
-        let args = ["config", key, value];
-        let output = self.write_config(&args)?;
-        if !output.status.success() {
-            return Err(CommandError::from_failed_output("git", &args, &output).into());
-        }
+        self.run_command(&["config", key, value])?;
         self.cache_config_value(key, Some(value));
         Ok(())
-    }
-
-    /// Run a `git config` write, again while another process holds `config.lock`.
-    ///
-    /// Git 2.56 waits for the lock itself, for `core.configLockTimeout` (1s by
-    /// default); older Gits fail at once. Trying until the same 1s deadline gives
-    /// older Gits Git's own default and adds no wait on top of a newer Git's.
-    ///
-    /// Git exits with -1 (255 on Unix) whenever it can't take the lock, also in a
-    /// repository the user can't write to. That one has no lock file, so a few
-    /// tries that find none, as a lock just released can too, are enough.
-    fn write_config(&self, args: &[&str]) -> anyhow::Result<Output> {
-        let config = self.git_common_dir().join("config");
-        let mut lock = dunce::canonicalize(&config)
-            .unwrap_or(config)
-            .into_os_string();
-        lock.push(".lock");
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let mut unheld = 0;
-        loop {
-            let output = self.run_command_output(args)?;
-            if !matches!(output.status.code(), Some(255 | -1))
-                || unheld == 3
-                || Instant::now() >= deadline
-            {
-                return Ok(output);
-            }
-            if Path::new(&lock).exists() {
-                std::thread::sleep(Duration::from_millis(25));
-            } else {
-                unheld += 1;
-            }
-        }
     }
 
     /// Mirror a known on-disk value for `key` into the bulk config map, if
@@ -172,7 +130,7 @@ impl Repository {
         // --unset also returns 5 for repeated values without removing them.
         // --unset-all makes 5 unambiguously mean that the key was absent.
         let args = ["config", "--unset-all", key];
-        let output = self.write_config(&args)?;
+        let output = self.run_command_output(&args)?;
         let existed = if output.status.success() {
             true
         } else if output.status.code() == Some(5) {

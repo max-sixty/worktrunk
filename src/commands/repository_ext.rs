@@ -372,7 +372,7 @@ impl RepositoryCliExt for Repository {
         target_wt.ensure_holds_this_worktree()?;
 
         if !force_worktree {
-            target_wt.ensure_own_work_kept(branch_name.as_deref())?;
+            target_wt.ensure_clean("remove worktree", branch_name.as_deref(), true)?;
         }
 
         // main_path: where post-remove hooks run from and background removal
@@ -695,9 +695,9 @@ fn warn_about_untracked_files(wt: &WorkingTree) -> anyhow::Result<()> {
     const MAX_ROWS: usize = 10;
 
     let status = wt
-        .status_without_nested_worktrees(&["status", "--porcelain", "-z", "-unormal"])
+        .run_command(&["status", "--porcelain", "-z", "-unormal"])
         .context("Failed to get status")?;
-    let files = parse_untracked_files(&String::from_utf8_lossy(&status));
+    let files = parse_untracked_files(&status);
     if files.is_empty() {
         return Ok(());
     }

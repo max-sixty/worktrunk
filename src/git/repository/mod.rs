@@ -167,7 +167,6 @@ mod diff;
 mod integration;
 mod ref_snapshot;
 mod remotes;
-mod removal_loss;
 pub mod sha_cache;
 mod temp_dir;
 mod working_tree;
@@ -179,7 +178,6 @@ pub use branch::is_valid_branch_name;
 pub use diff::{CommitMessageDetail, PreparedDiff};
 pub use integration::{BranchDiffSpec, IntegrationTargets, select_comparison_base};
 pub use ref_snapshot::RefSnapshot;
-pub use removal_loss::UnreferencedCommits;
 use temp_dir::{OwnedTempDir, TempDirKind};
 pub(super) use working_tree::path_to_logging_context;
 use working_tree::registration_worktree_path;
@@ -1720,7 +1718,7 @@ impl Repository {
     ///
     /// Returns `Err` only when the bulk config read itself fails. A missing
     /// key is `Ok(false)`, matching git's own behaviour for unset booleans.
-    pub fn config_bool(&self, key: &str) -> anyhow::Result<bool> {
+    pub(super) fn config_bool(&self, key: &str) -> anyhow::Result<bool> {
         Ok(self
             .config_last(key)?
             .as_deref()

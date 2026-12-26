@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use dashmap::mapref::entry::Entry;
 
-use path_slash::PathExt as _;
-
 use crate::path::{canonicalize_with_parents, paths_match};
 use crate::shell_exec::Cmd;
 use crate::styling::{eprintln, hint_message, suggest_command};
@@ -18,50 +16,6 @@ use dunce::canonicalize;
 use super::temp_dir::{OwnedTempDir, TempDirKind, pathspecs_without_temp_dirs};
 use super::{GitError, LineDiff, Repository, WorktreeInfo};
 use crate::git::{CommandError, NULL_OID, PlumbingDiff, rebase_branch};
-
-/// The `git status` behind the clean checks, whatever the user's display
-/// preferences.
-const STATUS_ARGS: [&str; 4] = [
-    "status",
-    "--porcelain",
-    "--untracked-files=normal",
-    "--ignore-submodules=none",
-];
-
-/// `args` limited to the paths `exclusions` leaves, or unchanged when it is empty.
-fn args_excluding(args: &[&str], exclusions: Vec<String>) -> Vec<String> {
-    let mut args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    if !exclusions.is_empty() {
-        args.extend(["--".to_string(), ":(top)".to_string()]);
-        args.extend(exclusions);
-    }
-    args
-}
-
-fn status_lines(stdout: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
-
-fn refuse_dirty(
-    dirty_files: Vec<String>,
-    action: &str,
-    branch: Option<&str>,
-    force_hint: bool,
-) -> anyhow::Result<()> {
-    if dirty_files.is_empty() {
-        return Ok(());
-    }
-    Err(GitError::UncommittedChanges {
-        action: Some(action.into()),
-        branch: branch.map(String::from),
-        force_hint,
-        dirty_files,
-    }
-    .into())
-}
 
 /// A safety backup: an immutable snapshot of uncommitted changes and the ref
 /// whose reflog retains it. The backup commit's parent is the HEAD the changes
@@ -656,8 +610,7 @@ impl<'a> WorkingTree<'a> {
         }))
     }
 
-    /// Return cached `git status --porcelain -z` bytes for this worktree,
-    /// without its untracked nested worktrees.
+    /// Return cached `git status --porcelain -z` bytes for this worktree.
     ///
     /// Keyed by worktree path in the shared `RepoCache`, so parallel tasks that
     /// each want porcelain (e.g., working-tree diff + conflict detection during
@@ -691,7 +644,7 @@ impl<'a> WorkingTree<'a> {
                 } else {
                     "--untracked-files=normal"
                 };
-                let stdout = self.status_without_nested_worktrees(&[
+                let stdout = self.run_command_bytes(&[
                     "--no-optional-locks",
                     "status",
                     "--porcelain",
@@ -721,30 +674,31 @@ impl<'a> WorkingTree<'a> {
     ///
     /// Untracked files and dirty submodules are always included, regardless of
     /// the user's `status.showUntrackedFiles` or `submodule.<name>.ignore`
-    /// display preferences. An untracked nested worktree isn't a change; see
-    /// [`Self::dirty_files`].
+    /// display preferences.
     pub fn is_dirty(&self) -> anyhow::Result<bool> {
-        Ok(!self.dirty_files()?.is_empty())
+        let stdout = self.run_command(&[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ])?;
+        Ok(!stdout.trim().is_empty())
     }
 
     /// Return the raw `git status --porcelain` lines for a dirty working tree
     /// (one entry per line, trailing newline stripped, in git's order). Returns
     /// an empty vec when the tree is clean. Use this where the error message
-    /// should tell the user *what* is dirty. The same caveats as
-    /// [`Self::is_dirty`] apply (skip-worktree files are invisible).
-    ///
-    /// Leaves out an untracked worktree nested in this one, as
-    /// [`Self::stage`] does. A caller about to remove the directory needs
-    /// [`Self::ensure_clean`] or [`Self::files_lost_by_removal`] instead.
+    /// should tell the user *what* is dirty — e.g., when constructing
+    /// [`GitError::UncommittedChanges`] in [`Self::ensure_clean`]. The same
+    /// caveats as [`Self::is_dirty`] apply (skip-worktree files are invisible).
     pub fn dirty_files(&self) -> anyhow::Result<Vec<String>> {
-        let stdout = self.status_without_nested_worktrees(&STATUS_ARGS)?;
-        Ok(status_lines(&stdout))
-    }
-
-    /// [`Self::dirty_files`] with any untracked worktree nested in this one,
-    /// which goes along when this directory is removed.
-    pub fn files_lost_by_removal(&self) -> anyhow::Result<Vec<String>> {
-        Ok(status_lines(&self.run_command_bytes(&STATUS_ARGS)?))
+        let stdout = self.run_command(&[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ])?;
+        Ok(stdout.lines().map(str::to_owned).collect())
     }
 
     /// Get the root directory of this worktree (top-level of the working tree).
@@ -958,119 +912,9 @@ impl<'a> WorkingTree<'a> {
     pub fn stage(&self, mode: crate::config::StageMode) -> anyhow::Result<()> {
         self.ensure_no_unmerged_paths("commit")?;
         if let Some(args) = mode.add_args() {
-            self.run_command_excluding(args, self.nested_worktree_exclusions()?)
-                .context("Failed to stage changes")?;
+            self.run_command(args).context("Failed to stage changes")?;
         }
         Ok(())
-    }
-
-    /// The repository's other worktrees that git lists as untracked in this one,
-    /// as paths from its root.
-    ///
-    /// Git treats a linked worktree in an unignored directory, as the
-    /// `.worktrees/{{ branch | sanitize }}` layout places them, as an untracked
-    /// embedded repository: `git add -A` would record it as a gitlink. One that
-    /// is ignored, or recorded already, isn't listed.
-    pub fn untracked_nested_worktrees(&self) -> anyhow::Result<Vec<String>> {
-        let root = self.root()?;
-        let nested: Vec<String> = self
-            .repo
-            .worktrees_nested_in(&root)?
-            .into_iter()
-            // Git doesn't look inside a repository on the way, whether another
-            // nested worktree or a submodule, and refuses a pathspec in one.
-            .filter(|nested| {
-                !nested
-                    .ancestors()
-                    .skip(1)
-                    .take_while(|dir| *dir != root)
-                    .any(|dir| dir.join(".git").exists())
-            })
-            .filter_map(|nested| {
-                let nested = nested.strip_prefix(&root).ok()?;
-                Some(format!(":(top,literal){}", nested.to_slash_lossy()))
-            })
-            .collect();
-        if nested.is_empty() {
-            return Ok(Vec::new());
-        }
-        let args = [
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "--full-name",
-            "-z",
-            "--",
-        ];
-        let stdout = self.run_command_with_pathspecs(&args, nested)?;
-        Ok(String::from_utf8_lossy(&stdout)
-            .split_terminator('\0')
-            // Only a repository is listed as a directory. Files at a path whose
-            // worktree is gone are listed one by one, and are changes.
-            .filter_map(|path| path.strip_suffix('/').map(str::to_owned))
-            .collect())
-    }
-
-    /// Pathspecs excluding [`Self::untracked_nested_worktrees`], for a command
-    /// that also names what to include. Git refuses to add when an exclusion
-    /// names an ignored path, so an ignored worktree must not be among them.
-    pub(super) fn nested_worktree_exclusions(&self) -> anyhow::Result<Vec<String>> {
-        Ok(self
-            .untracked_nested_worktrees()?
-            .into_iter()
-            .map(|nested| format!(":(top,exclude,literal){nested}"))
-            .collect())
-    }
-
-    /// Run a `git status` that leaves out untracked nested worktrees.
-    ///
-    /// Only an untracked directory can hold one, so a status that lists none
-    /// is the answer already, without reading the worktree inventory.
-    pub fn status_without_nested_worktrees(&self, args: &[&str]) -> anyhow::Result<Vec<u8>> {
-        let stdout = self.run_command_bytes(args)?;
-        let lists_directory = stdout
-            .split(|byte| matches!(byte, b'\n' | b'\0'))
-            .any(|record| {
-                // Git quotes an unusual name unless `-z` is passed.
-                record.starts_with(b"?? ") && (record.ends_with(b"/") || record.ends_with(b"/\""))
-            });
-        if !lists_directory {
-            return Ok(stdout);
-        }
-        let exclusions = self.nested_worktree_exclusions()?;
-        if exclusions.is_empty() {
-            return Ok(stdout);
-        }
-        self.run_command_excluding(args, exclusions)
-    }
-
-    /// Run a whole-worktree git command without the paths `exclusions` names,
-    /// and return its raw stdout.
-    fn run_command_excluding(
-        &self,
-        args: &[&str],
-        exclusions: Vec<String>,
-    ) -> anyhow::Result<Vec<u8>> {
-        self.run_command_with_pathspecs(&[], args_excluding(args, exclusions))
-    }
-
-    /// [`Self::run_command_bytes`] for `args` followed by magic pathspecs, which
-    /// an inherited `GIT_LITERAL_PATHSPECS` would disable.
-    fn run_command_with_pathspecs(
-        &self,
-        args: &[&str],
-        pathspecs: Vec<String>,
-    ) -> anyhow::Result<Vec<u8>> {
-        let args: Vec<String> = args
-            .iter()
-            .map(|arg| arg.to_string())
-            .chain(pathspecs)
-            .collect();
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let command = self
-            .git_command(&arg_refs)
-            .env_remove("GIT_LITERAL_PATHSPECS");
-        Ok(run_checked(command, &args)?.stdout)
     }
 
     /// Check if this is a linked worktree (vs the main worktree).
@@ -1127,9 +971,6 @@ impl<'a> WorkingTree<'a> {
     /// worktree": prunable is the half git notices, this is the half it does
     /// not.
     ///
-    /// A linked worktree whose directory holds the common dir is refused too:
-    /// the repository would go with the directory.
-    ///
     /// Returns the git dir that answers for this worktree: the common dir for
     /// the main worktree, its registration under `<common>/worktrees/`
     /// otherwise.
@@ -1151,13 +992,6 @@ impl<'a> WorkingTree<'a> {
                 .as_deref()
                 .is_some_and(|recorded| paths_match(recorded, &self.path))
         {
-            if common_dir.starts_with(canonicalize(&self.path)?) {
-                return Err(GitError::WorktreeHoldsRepository {
-                    path: self.path.clone(),
-                    git_dir: common_dir.to_path_buf(),
-                }
-                .into());
-            }
             return Ok(registration);
         }
 
@@ -1168,10 +1002,9 @@ impl<'a> WorkingTree<'a> {
         .into())
     }
 
-    /// Ensure this worktree is clean before removing its directory: no
-    /// uncommitted changes, and no untracked worktree nested in it.
+    /// Ensure this worktree is clean (no uncommitted changes).
     ///
-    /// Returns an error if there are any.
+    /// Returns an error if there are uncommitted changes.
     /// - `action` describes what was blocked (e.g., "remove worktree").
     /// - `branch` identifies which branch for multi-worktree operations.
     /// - `force_hint` when true, the error hint mentions `--force` as an alternative.
@@ -1181,13 +1014,18 @@ impl<'a> WorkingTree<'a> {
         branch: Option<&str>,
         force_hint: bool,
     ) -> anyhow::Result<()> {
-        refuse_dirty(self.files_lost_by_removal()?, action, branch, force_hint)
-    }
+        let dirty_files = self.dirty_files()?;
+        if !dirty_files.is_empty() {
+            return Err(GitError::UncommittedChanges {
+                action: Some(action.into()),
+                branch: branch.map(String::from),
+                force_hint,
+                dirty_files,
+            }
+            .into());
+        }
 
-    /// Ensure this worktree has no uncommitted changes, for an action that
-    /// keeps its directory, and so any worktree nested in it, in place.
-    pub fn ensure_committed(&self, action: &str, branch: Option<&str>) -> anyhow::Result<()> {
-        refuse_dirty(self.dirty_files()?, action, branch, false)
+        Ok(())
     }
 
     /// Get line diff statistics for working tree changes (unstaged + staged).
@@ -1214,7 +1052,6 @@ impl<'a> WorkingTree<'a> {
             .map(String::from)
             .into_iter()
             .chain(pathspecs_without_temp_dirs())
-            .chain(self.nested_worktree_exclusions()?)
             .collect();
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         // A user's exported literal setting would disable the exclusions.
@@ -1310,14 +1147,6 @@ impl<'a> WorkingTree<'a> {
         })
     }
 
-    /// A temporary copy of this worktree's index, with the paths `mode` selects
-    /// staged as [`Self::stage`] would, minus its unmerged-paths gate.
-    pub fn staged_temp_index(&self, mode: crate::config::StageMode) -> anyhow::Result<TempIndex> {
-        let index = self.temp_index()?;
-        index.stage(mode, self.nested_worktree_exclusions()?)?;
-        Ok(index)
-    }
-
     /// Write a tree containing the index plus tracked working-tree changes.
     ///
     /// A temporary index keeps the user's staging state unchanged. The conflict
@@ -1374,7 +1203,9 @@ impl<'a> WorkingTree<'a> {
             crate::config::StageMode::None => self.has_staged_changes(),
             crate::config::StageMode::All | crate::config::StageMode::Tracked => {
                 let base = self.index_base()?;
-                self.staged_temp_index(mode)?.has_staged_changes(&base)
+                let index = self.temp_index()?;
+                index.stage(mode)?;
+                index.has_staged_changes(&base)
             }
         }
     }
@@ -1401,34 +1232,6 @@ impl<'a> WorkingTree<'a> {
             r#"test -z "$(git rev-list --all --reflog --not --remotes --max-count=1)" || echo "$displaypath""#,
         ])?;
         Ok(output.lines().map(String::from).collect())
-    }
-
-    /// Submodules holding modified or untracked files, by path. Nothing recorded
-    /// in this worktree's index can hold those: a submodule is staged as the
-    /// commit it has checked out.
-    pub fn submodules_with_uncommitted_changes(&self) -> anyhow::Result<Vec<String>> {
-        let output = self.run_command(&[
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--no-renames",
-            "--untracked-files=no",
-            "--ignore-submodules=none",
-        ])?;
-        // `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>`, where `<sub>` is `N...`,
-        // or `S<c><m><u>` for a submodule. Without renames, only an unmerged
-        // entry (`u`) differs, with two more fields.
-        Ok(output
-            .split('\0')
-            .filter_map(|entry| {
-                let fields = if entry.starts_with('u') { 11 } else { 9 };
-                let mut fields = entry.splitn(fields, ' ');
-                let submodule = fields.nth(2)?.strip_prefix('S')?;
-                submodule.contains(['M', 'U']).then(|| fields.last())?
-            })
-            .map(String::from)
-            .collect())
     }
 
     /// Back up the index, as a squash is about to commit it, to `refs/wt-backup/<branch>`.
@@ -1469,26 +1272,15 @@ impl<'a> WorkingTree<'a> {
     ///
     /// Like [`Self::create_safety_backup`], but the snapshot is what `git add
     /// -A` would stage — staged, unstaged and untracked files — written through
-    /// a [`TempIndex`] so the real index is untouched. Ignored files and changes
-    /// inside submodules are not captured, and of an untracked nested worktree
-    /// only the commit it is at. The parent is `HEAD`, or none on an unborn
-    /// branch, so the backup also retains the branch tip after the branch is
-    /// deleted.
+    /// a [`TempIndex`] so the real index is untouched. Ignored files are not
+    /// captured. The parent is `HEAD`, or none on an unborn branch, so the
+    /// backup also retains the branch tip after the branch is deleted.
     pub fn create_removal_backup(&self, message: &str) -> anyhow::Result<SafetyBackup> {
         let index = self.temp_index()?;
-        index.stage(crate::config::StageMode::All, Vec::new())?;
+        index.stage(crate::config::StageMode::All)?;
         let tree = index.write_tree()?;
         let parent = self.head_sha()?;
         self.record_backup(&tree, parent.as_deref(), message)
-    }
-
-    /// Keep `commit`, as `wt remove --force` is about to discard the worktree.
-    pub fn create_commit_backup(
-        &self,
-        commit: &str,
-        message: &str,
-    ) -> anyhow::Result<SafetyBackup> {
-        self.record_backup_ref(commit.to_string(), message)
     }
 
     /// Commit `tree` with `parent` and record it in the reflog of
@@ -1509,11 +1301,7 @@ impl<'a> WorkingTree<'a> {
             .context("Failed to create backup commit")?
             .trim()
             .to_string();
-        self.record_backup_ref(backup_sha, message)
-    }
 
-    /// Point `refs/wt-backup/<branch>` at `backup_sha`, with a reflog entry.
-    fn record_backup_ref(&self, backup_sha: String, message: &str) -> anyhow::Result<SafetyBackup> {
         // Read fresh rather than through the cached `branch()`: HEAD can have
         // moved since it was cached. Detached HEAD backs up to
         // `refs/wt-backup/HEAD`.
@@ -1585,18 +1373,15 @@ impl TempIndex {
         &self.temp
     }
 
-    /// Stage the paths selected by `mode` into this temporary index, leaving
-    /// out `exclusions`.
-    fn stage(&self, mode: crate::config::StageMode, exclusions: Vec<String>) -> anyhow::Result<()> {
+    /// Stage the paths selected by `mode` into this temporary index.
+    ///
+    /// Uses the same `git add` mode as [`WorkingTree::stage`], minus its
+    /// unmerged-paths gate.
+    pub fn stage(&self, mode: crate::config::StageMode) -> anyhow::Result<()> {
         let Some(add_args) = mode.add_args() else {
             return Ok(());
         };
-        let args = args_excluding(add_args, exclusions);
-        // A user's exported literal setting would disable the exclusions.
-        let command = self
-            .command(args.iter().cloned())
-            .env_remove("GIT_LITERAL_PATHSPECS");
-        run_checked(command, &args)?;
+        self.run_command(add_args.iter().copied())?;
         Ok(())
     }
 
@@ -1631,9 +1416,7 @@ impl TempIndex {
     ///
     /// [`pathspecs_without_temp_dirs`] leaves out other commands' temporary
     /// directories when the system temp directory is inside the worktree.
-    ///
-    /// `exclusions` are further pathspecs to leave out.
-    pub(super) fn register_untracked(&self, exclusions: Vec<String>) -> anyhow::Result<()> {
+    pub(super) fn register_untracked(&self) -> anyhow::Result<()> {
         let args: Vec<String> = [
             "add",
             "--intent-to-add",
@@ -1646,7 +1429,6 @@ impl TempIndex {
         .map(String::from)
         .into_iter()
         .chain(pathspecs_without_temp_dirs())
-        .chain(exclusions)
         .collect();
         // A user's exported literal setting would disable the exclusions.
         let command = self
@@ -2427,7 +2209,7 @@ mod tests {
         let repo = Repository::at(test.root_path()).unwrap();
         let idx = repo.current_worktree().temp_index().unwrap();
         let err = idx
-            .stage(crate::config::StageMode::All, Vec::new())
+            .stage(crate::config::StageMode::All)
             .expect_err("temporary staging must mirror real git add -A");
         let cmd_err = crate::git::CommandError::find_in(&err)
             .expect("sparse-boundary refusal should remain a CommandError");
@@ -2496,8 +2278,7 @@ mod tests {
 
         // (b) git add -A against the resulting temp index produces a tree
         // containing the working-tree files.
-        idx.stage(crate::config::StageMode::All, Vec::new())
-            .unwrap();
+        idx.stage(crate::config::StageMode::All).unwrap();
         let tree_sha = idx.write_tree().unwrap();
         let ls_tree = Cmd::new("git")
             .args(["ls-tree", "-r", "--name-only", &tree_sha])

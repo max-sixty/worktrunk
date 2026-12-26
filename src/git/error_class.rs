@@ -185,7 +185,6 @@ impl GitError {
             | GitError::CannotRemoveMainWorktree
             | GitError::CannotRemoveDefaultBranch { .. }
             | GitError::WorktreeLocked { .. }
-            | GitError::UnreferencedCommits { .. }
             | GitError::WorktreeContainsWorktree { .. }
             | GitError::ConflictingChanges { .. }
             | GitError::NotFastForward { .. }
@@ -198,7 +197,6 @@ impl GitError {
             | GitError::WorktreeSelectorNotFound { .. }
             | GitError::WorktreeNotFoundAtPath { .. }
             | GitError::WorktreePathNotOurs { .. }
-            | GitError::WorktreeHoldsRepository { .. }
             | GitError::RefCreateConflict { .. }
             | GitError::RefBaseConflict { .. }
             | GitError::BranchTracksDifferentRef { .. }

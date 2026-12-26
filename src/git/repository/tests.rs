@@ -2972,22 +2972,3 @@ fn worktree_nested_in_refuses_unresolvable_checkout() {
         "{err:?}"
     );
 }
-
-/// A `config.lock` that stays, as a killed git leaves, ends the wait with git's
-/// error.
-#[test]
-fn config_write_gives_up_on_a_held_lock() {
-    let test = crate::testing::TestRepo::with_initial_commit();
-    let repo = Repository::at(test.root_path()).unwrap();
-    test.run_git(&["config", "core.configLockTimeout", "0"]);
-    std::fs::write(repo.git_common_dir().join("config.lock"), "").unwrap();
-
-    let start = std::time::Instant::now();
-    let error = repo.set_config("worktrunk.test", "value").unwrap_err();
-
-    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
-    assert!(
-        crate::git::CommandError::find_in(&error).is_some(),
-        "{error:?}"
-    );
-}
