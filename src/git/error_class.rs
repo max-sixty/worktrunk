@@ -198,7 +198,6 @@ impl GitError {
             | GitError::WorktreeSelectorNotFound { .. }
             | GitError::WorktreeNotFoundAtPath { .. }
             | GitError::WorktreePathNotOurs { .. }
-            | GitError::WorktreeHoldsRepository { .. }
             | GitError::RefCreateConflict { .. }
             | GitError::RefBaseConflict { .. }
             | GitError::BranchTracksDifferentRef { .. }
