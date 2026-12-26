@@ -174,8 +174,7 @@ fn spawn_background_removal(
         )
         .map(|_| ())
     };
-    let outcome =
-        execute_instant_removal_or_fallback(repo, main_path, removal, fallback_mode, spawn)?;
+    let outcome = execute_instant_removal_or_fallback(repo, removal, fallback_mode, spawn)?;
     let branch_fate = outcome.branch_fate.map_err(|error| {
         CommandFailure::with_result(error, BranchFate::Retained(RetainedReason::Failed))
     });
@@ -225,7 +224,6 @@ fn spawn_background_removal(
 /// the caller spawns only deferred removal plans after command preparation.
 fn execute_instant_removal_or_fallback(
     repo: &Repository,
-    main_path: &Path,
     removal: &BackgroundRemoval<'_>,
     fallback_mode: BackgroundFallbackMode,
     spawn_cleanup: impl Fn(&[OsString], InternalOp) -> anyhow::Result<()>,
@@ -244,8 +242,7 @@ fn execute_instant_removal_or_fallback(
     // (instant on same filesystem) — the same prelude the synchronous
     // `remove_worktree_with_cleanup` runs. On the fast path the background
     // process is then just a trash drain.
-    let leave = || leave_removed_worktree(main_path, worktree_path, changed_directory);
-    if stage_worktree_removal(repo, worktree_path, branch_name, force_worktree, leave)?.is_some() {
+    if stage_worktree_removal(repo, worktree_path, branch_name, force_worktree)?.is_some() {
         if changed_directory {
             // Keep the shell's PWD valid until its cd directive is consumed.
             let _ = std::fs::create_dir(worktree_path);
@@ -1856,9 +1853,7 @@ fn execute_pre_remove_hooks_if_needed(
     )
 }
 
-/// Move the shell out of the worktree about to be removed. Runs as
-/// [`stage_worktree_removal`]'s `before_removal`.
-fn leave_removed_worktree(
+fn prepare_remove_directory_change(
     main_path: &Path,
     worktree_path: &Path,
     changed_directory: bool,
@@ -1910,7 +1905,6 @@ fn handle_detached_removed_worktree_output(
                 target_branch: ctx.target_branch.map(String::from),
                 force_worktree: ctx.force_worktree,
             },
-            || leave_removed_worktree(ctx.main_path, ctx.worktree_path, ctx.changed_directory),
         )?;
         let (files, bytes) = output
             .staged_path
@@ -1994,7 +1988,6 @@ fn handle_named_removed_worktree_foreground(
             target_branch: ctx.target_branch.map(String::from),
             force_worktree: ctx.force_worktree,
         },
-        || leave_removed_worktree(ctx.main_path, ctx.worktree_path, ctx.changed_directory),
     )?;
     let stats = output
         .staged_path
@@ -2053,6 +2046,7 @@ fn handle_named_removed_worktree_background(
     if let Some(shared) = ctx.branch_checked_out_at {
         print_branch_checked_out_elsewhere(branch_name, shared);
     }
+    print_switch_message_if_changed(ctx.changed_directory, ctx.main_path)?;
 
     // Planner predicted retention when the user asked to keep, or when the
     // integration check at planning time returned no reason — `print_hints`
@@ -2085,7 +2079,6 @@ fn handle_named_removed_worktree_background(
         return fate;
     }
     let finish = spawn_hooks_after_remove(repo, ctx, Some(branch_name), announcer)
-        .and_then(|()| print_switch_message_if_changed(ctx.changed_directory, ctx.main_path))
         .and_then(|()| stderr().flush().map_err(Into::into));
     fate.and_then(|fate| {
         finish
@@ -2145,6 +2138,8 @@ fn handle_removed_worktree_output(
         );
     }
 
+    prepare_remove_directory_change(ctx.main_path, ctx.worktree_path, ctx.changed_directory)?;
+
     // Handle detached HEAD case (no branch known)
     let Some(branch_name) = ctx.branch_name else {
         return handle_detached_removed_worktree_output(&repo, &ctx, announcer);
@@ -2178,8 +2173,7 @@ fn remove_removed_worktree_silently(
         target_branch: ctx.target_branch.map(String::from),
         force_worktree: ctx.force_worktree,
     };
-    let output =
-        remove_worktree_with_cleanup(repo, &snapshot, ctx.worktree_path, options, || Ok(()))?;
+    let output = remove_worktree_with_cleanup(repo, &snapshot, ctx.worktree_path, options)?;
     if let Some(staged) = output.staged_path {
         // Best-effort, same as the fast-path cleanup in the foreground handler
         // but without the TTY spinner (`cleanup_staged_with_progress`).
@@ -2472,7 +2466,6 @@ mod tests {
         std::fs::write(&trash, "block staging").unwrap();
         let outcome = execute_instant_removal_or_fallback(
             &repo,
-            repo.git_common_dir(),
             &BackgroundRemoval {
                 worktree_path: &checkout,
                 branch_name: Some("feature"),
@@ -2521,7 +2514,6 @@ mod tests {
         std::fs::write(registration.join("gitdir"), &backlink).unwrap();
         execute_instant_removal_or_fallback(
             &repo,
-            repo.git_common_dir(),
             &BackgroundRemoval {
                 worktree_path: &checkout,
                 branch_name: Some("feature"),
