@@ -1383,24 +1383,64 @@ impl<'a> WorkingTree<'a> {
     ///
     /// Uses `git submodule status --recursive` and parses its stable single-character
     /// status prefix instead of relying on human-readable git error messages.
+    /// That fails on a gitlink that `.gitmodules` doesn't map; see
+    /// [`Self::submodules_with_local_commits`].
     pub fn has_initialized_submodules(&self) -> anyhow::Result<bool> {
-        let output = self.run_command(&["submodule", "status", "--recursive"])?;
-        Ok(has_initialized_submodules_from_status(&output))
+        match self.run_command(&["submodule", "status", "--recursive"]) {
+            Ok(output) => Ok(has_initialized_submodules_from_status(&output)),
+            Err(error) => self.unless_gitlinks_are_empty(error).map(|()| false),
+        }
     }
 
     /// Initialized submodules, recursively, holding commits that no
     /// remote-tracking ref reaches, by display path. Reflog-only commits
     /// count: removing the worktree deletes a module store along with them.
     /// A shallow or SHA-fetched pin can report commits a remote does hold.
+    ///
+    /// `git submodule foreach` fails on a gitlink that `.gitmodules` doesn't map.
+    /// That matters only when some gitlink's directory holds something: with all
+    /// of them empty, there are no commits to lose.
     pub fn submodules_with_local_commits(&self) -> anyhow::Result<Vec<String>> {
-        let output = self.run_command(&[
+        let result = self.run_command(&[
             "submodule",
             "foreach",
             "--quiet",
             "--recursive",
             r#"test -z "$(git rev-list --all --reflog --not --remotes --max-count=1)" || echo "$displaypath""#,
-        ])?;
-        Ok(output.lines().map(String::from).collect())
+        ]);
+        match result {
+            Ok(output) => Ok(output.lines().map(String::from).collect()),
+            Err(error) => self.unless_gitlinks_are_empty(error).map(|()| Vec::new()),
+        }
+    }
+
+    /// Forgive a failed `git submodule` command if every gitlink's directory is
+    /// empty, so there is nothing it could have reported. Git never looks inside
+    /// one without a repository, so files put there count here or nowhere.
+    fn unless_gitlinks_are_empty(&self, error: anyhow::Error) -> anyhow::Result<()> {
+        #[cfg(unix)]
+        crate::signal_forwarder::check_cancelled()?;
+        let holds_something =
+            |dir: &Path| std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
+        if self.any_gitlink(holds_something)? {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whether `test` holds for the directory of any gitlink in the index, mapped
+    /// by `.gitmodules` or not.
+    fn any_gitlink(&self, test: impl Fn(&Path) -> bool) -> anyhow::Result<bool> {
+        let root = self.root()?;
+        let entries =
+            self.run_command(&["ls-files", "--stage", "--full-name", "-z", "--", ":/"])?;
+        Ok(entries
+            .split('\0')
+            .filter(|entry| entry.starts_with("160000 "))
+            .filter_map(|entry| entry.split_once('\t'))
+            // A name that isn't UTF-8 can't be looked up as decoded.
+            .any(|(_, path)| path.contains(char::REPLACEMENT_CHARACTER) || test(&root.join(path))))
     }
 
     /// Submodules holding modified or untracked files, by path. Nothing recorded
