@@ -11,18 +11,14 @@
 //! Git worktree-registry reads and teardowns themselves, so status checks,
 //! fsmonitor shutdown, and trash renames still overlap. One FIFO queue carrying
 //! both removals and skip lines means a single worker (`RAYON_NUM_THREADS=1`)
-//! reproduces the serial total order the deterministic-output tests pin.
-//!
-//! A removal that fails concerns its own candidate, so the others go on, as the
-//! targets of `wt remove` do. Failures are reported once the queue has drained,
-//! followed by the candidates left in place. Two things flip an abort flag that
-//! drains the remaining queue unexecuted: a failed check, since checks read
-//! repository state every candidate depends on, and a signal wt receives, which
-//! also stops admission before the running hooks finish. The current worktree is
-//! removed last, after the fan-out, because its removal cd's the shell to the
-//! primary. Completed removals travel with execution errors through the worker
-//! channel, so a failure preserves confirmed results in the final command
-//! response.
+//! reproduces the serial total order the deterministic-output tests pin. The
+//! first failing removal
+//! flips an abort flag that drains the remaining queue unexecuted; a signal wt
+//! receives also stops admission, before the running hooks finish. The
+//! current worktree is removed last, after the fan-out, because its removal
+//! cd's the shell to the primary. Completed removals travel with execution
+//! errors through the worker channel, so aborting a scan or removal preserves
+//! confirmed results in the final command response.
 
 use crate::commands::command_executor::ForegroundStdin;
 
@@ -40,13 +36,11 @@ use rayon::prelude::*;
 use worktrunk::HookType;
 use worktrunk::config::{Approvals, ProjectConfig, ProjectId, UserConfig};
 use worktrunk::git::{
-    BranchDeletionMode, ErrorExt, IntegrationReason, RefSnapshot, Repository, WorktreeInfo,
-    WorktrunkError,
+    BranchDeletionMode, IntegrationReason, RefSnapshot, Repository, WorktreeInfo,
 };
 use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{
     eprintln, format_with_gutter, hint_message, info_message, println, success_message,
-    warning_message,
 };
 use worktrunk::trace::Span;
 
@@ -98,15 +92,6 @@ impl Candidate {
         self.fate = Some(fate);
     }
 
-    /// What to call the candidate where nothing else identifies it. Several
-    /// detached worktrees can share a commit, and so a label.
-    fn name(&self) -> String {
-        match (&self.branch, &self.path) {
-            (None, Some(path)) => format_path_for_display(path),
-            _ => self.label.clone(),
-        }
-    }
-
     /// Error context for `try_remove` failures: distinguishes branch-only
     /// removals (no worktree exists) from worktree removals.
     fn removal_context(&self) -> String {
@@ -116,47 +101,6 @@ impl Candidate {
             CandidateKind::Current | CandidateKind::Other => {
                 format!("removing worktree for {}", self.label)
             }
-        }
-    }
-}
-
-/// Why the run failed at one candidate.
-struct RemovalFailure {
-    check_idx: usize,
-    /// The candidate's name, and whether it was removed before the failure, as
-    /// when a `post-remove` hook can't run. `None` for a failed check.
-    candidate: Option<(String, bool)>,
-    error: anyhow::Error,
-}
-
-/// What became of the candidates.
-#[derive(Default)]
-struct Outcomes {
-    removed: Vec<Candidate>,
-    /// Those a failure or an aborted run left in place.
-    left: Vec<Candidate>,
-    failures: Vec<RemovalFailure>,
-}
-
-impl Outcomes {
-    fn record(&mut self, mut candidate: Candidate, result: CommandResult<Option<BranchFate>>) {
-        let (fate, error) = match result {
-            Ok(fate) => (fate, None),
-            Err(failure) => (failure.result.and_then(|fate| *fate), Some(failure.error)),
-        };
-        let failed = error.is_some();
-        if let Some(error) = error {
-            self.failures.push(RemovalFailure {
-                check_idx: candidate.check_idx,
-                candidate: Some((candidate.name(), fate.is_some())),
-                error: error.context(candidate.removal_context()),
-            });
-        }
-        if let Some(fate) = fate {
-            candidate.record_fate(fate);
-            self.removed.push(candidate);
-        } else if failed {
-            self.left.push(candidate);
         }
     }
 }
@@ -1315,8 +1259,9 @@ pub fn step_prune(
         hook_plan: &hook_plan,
         output_lock: &output_lock,
     };
-    // Flipped by a failed check or an interrupt: the rest of the queue drains
-    // without executing, and the error propagates after the workers finish.
+    // Flipped by the first failing removal: the rest of the queue drains
+    // without executing (matching the serial loop's abort-on-first-error),
+    // and the error propagates after the workers finish.
     let abort = AtomicBool::new(false);
 
     // Streaming live path: scans run in parallel and the main thread queues a
@@ -1328,7 +1273,7 @@ pub fn step_prune(
     let scan_span = Span::new("prune-scan");
     // The checks read the git config while the workers delete branches.
     let config_cleanup = repo.defer_branch_config_cleanup();
-    let (mut outcomes, deferred_current) = std::thread::scope(|s| {
+    let (removed, deferred_current, mut first_err) = std::thread::scope(|s| {
         let (tx, rx) = chan::unbounded::<(usize, anyhow::Result<CheckOutcome>)>();
         // Pre-shadow with references so `move` on s.spawn moves only `tx`
         // (so it's dropped when the spawn ends and `rx` can terminate),
@@ -1368,7 +1313,7 @@ pub fn step_prune(
         // so draining it below also waits out all in-flight printing.
         let (job_tx, job_rx) = chan::unbounded::<RemovalJob>();
         let (done_tx, done_rx) =
-            chan::unbounded::<(Candidate, Option<CommandResult<Option<BranchFate>>>)>();
+            chan::unbounded::<(Candidate, CommandResult<Option<BranchFate>>)>();
         let abort_ref = &abort;
         let removal_ctx_ref = &removal_ctx;
         // Empty check_items → zero workers, correctly: no jobs can queue.
@@ -1380,20 +1325,21 @@ pub fn step_prune(
                 for job in job_rx {
                     match job {
                         RemovalJob::Remove { candidate, plan } => {
-                            // Leave it once the run is aborting; queued skip
-                            // lines below still print — they were discovered
-                            // before that.
+                            // Skip (not print, not remove) once a sibling
+                            // failed; queued skip lines below still print
+                            // — they were discovered before the failure.
                             if abort_ref.load(Ordering::Relaxed) {
-                                let _ = done_tx.send((candidate, None));
                                 continue;
                             }
-                            let result = try_remove(&candidate, *plan, removal_ctx_ref);
-                            if let Err(failure) = &result
-                                && failure.error.interrupt_signal().is_some()
-                            {
-                                abort_ref.store(true, Ordering::Relaxed);
-                            }
-                            if done_tx.send((candidate, Some(result))).is_err() {
+                            let result = try_remove(&candidate, *plan, removal_ctx_ref).map_err(
+                                |mut failure| {
+                                    failure.error =
+                                        failure.error.context(candidate.removal_context());
+                                    abort_ref.store(true, Ordering::Relaxed);
+                                    failure
+                                },
+                            );
+                            if done_tx.send((candidate, result)).is_err() {
                                 return;
                             }
                         }
@@ -1415,22 +1361,15 @@ pub fn step_prune(
         drop(done_tx);
 
         let mut deferred_current: Option<DeferredCurrent> = None;
-        let mut outcomes = Outcomes::default();
+        let mut first_err: Option<anyhow::Error> = None;
         for (idx, outcome) in &rx {
             // A failed check stops new removals, but drain both channels
             // so the response retains every removal already completed.
             let outcome = match outcome.context("checking branch integration") {
                 Ok(outcome) => outcome,
                 Err(error) => {
-                    // The other checks usually fail for the same reason, so
-                    // the first speaks for them.
-                    if !abort_ref.swap(true, Ordering::Relaxed) {
-                        outcomes.failures.push(RemovalFailure {
-                            check_idx: idx,
-                            candidate: None,
-                            error,
-                        });
-                    }
+                    abort_ref.store(true, Ordering::Relaxed);
+                    first_err.get_or_insert(error);
                     continue;
                 }
             };
@@ -1507,60 +1446,54 @@ pub fn step_prune(
         }
         drop(job_tx);
 
-        for (candidate, result) in &done_rx {
-            match result {
-                Some(result) => outcomes.record(candidate, result),
-                None => outcomes.left.push(candidate),
+        let mut removed: Vec<Candidate> = Vec::new();
+        for (mut candidate, result) in &done_rx {
+            let completed = match result {
+                Ok(completed) => completed,
+                Err(failure) => {
+                    if first_err.is_none() {
+                        first_err = Some(failure.error);
+                    } else {
+                        tracing::debug!(
+                            error = %failure.error,
+                            "additional removal failure for {}: {:#}",
+                            candidate.label,
+                            failure.error,
+                        );
+                    }
+                    failure.result.and_then(|result| *result)
+                }
+            };
+            if let Some(fate) = completed {
+                candidate.record_fate(fate);
+                removed.push(candidate);
             }
         }
-        (outcomes, deferred_current)
+        (removed, deferred_current, first_err)
     });
     drop(config_cleanup);
     drop(scan_span);
 
+    let mut removed = removed;
     // Deterministic order for `--format=json` regardless of which worker
     // finished first (the dry-run path sorts the same way); the deferred
     // current worktree stays last.
-    outcomes.removed.sort_by_key(|c| c.check_idx);
+    removed.sort_by_key(|c| c.check_idx);
     // Remove deferred current worktree last (cd-to-primary happens here)
-    if let Some((current, plan)) = deferred_current {
-        if abort.load(Ordering::Relaxed) {
-            outcomes.left.push(current);
-        } else {
-            let result = try_remove(&current, plan, &removal_ctx);
-            outcomes.record(current, result);
+    if first_err.is_none()
+        && let Some((mut current, plan)) = deferred_current
+    {
+        let completed = match try_remove(&current, plan, &removal_ctx) {
+            Ok(completed) => completed,
+            Err(failure) => {
+                first_err = Some(failure.error.context(current.removal_context()));
+                failure.result.and_then(|result| *result)
+            }
+        };
+        if let Some(fate) = completed {
+            current.record_fate(fate);
+            removed.push(current);
         }
-    }
-    let Outcomes {
-        removed,
-        mut left,
-        mut failures,
-    } = outcomes;
-    left.sort_by_key(|c| c.check_idx);
-
-    // Workers finish in any order. The scan's order keeps the output, and which
-    // failure decides the exit status, the same from run to run.
-    failures.sort_by_key(|failure| failure.check_idx);
-
-    // main prints the interrupt as it ends the process. Each removal it stopped
-    // carries it, and those that had already removed a worktree say what
-    // remains, so the rest are printed here; a bare interrupt prints nothing.
-    let interrupted = failures
-        .iter()
-        .position(|failure| failure.error.interrupt_signal().is_some())
-        .map(|index| failures.remove(index).error);
-    for failure in &failures {
-        if let Some((name, removed)) = &failure.candidate
-            && failure.error.interrupt_signal().is_none()
-        {
-            let headline = if *removed {
-                cformat!("Failed after removing <bold>{name}</>:")
-            } else {
-                cformat!("Failed to remove <bold>{name}</>:")
-            };
-            eprintln!("{}", warning_message(headline));
-        }
-        crate::print_command_error(&failure.error);
     }
 
     if format == crate::cli::SwitchFormat::Json {
@@ -1577,13 +1510,11 @@ pub fn step_prune(
             .collect();
         print_json(&items)?;
     } else {
+        if let Some(error) = first_err {
+            return Err(error);
+        }
         if removed.is_empty() {
-            if left.is_empty()
-                && failures.is_empty()
-                && interrupted.is_none()
-                && skipped_young.is_empty()
-                && skipped_approval.is_empty()
-                && skipped_nesting.is_empty()
+            if skipped_young.is_empty() && skipped_approval.is_empty() && skipped_nesting.is_empty()
             {
                 eprintln!("{}", info_message("No merged worktrees to remove"));
             }
@@ -1593,17 +1524,6 @@ pub fn step_prune(
                 success_message(format!("Pruned {}", prune_summary(&removed)))
             );
         }
-    }
-
-    if !left.is_empty() {
-        let labels: Vec<String> = left
-            .iter()
-            .map(|c| cformat!("<bold>{}</>", c.name()))
-            .collect();
-        eprintln!(
-            "{}",
-            warning_message(format!("Not removed: {}", labels.join(", ")))
-        );
     }
 
     if !skipped_approval.is_empty() {
@@ -1618,12 +1538,8 @@ pub fn step_prune(
         }
     }
 
-    if let Some(error) = interrupted {
-        return Err(error);
-    }
-    // The first failure decides the exit status.
-    match failures.into_iter().next() {
-        Some(failure) => Err(failure.error.context(WorktrunkError::AlreadyDisplayed)),
+    match first_err {
+        Some(error) => Err(error),
         None => Ok(()),
     }
 }
