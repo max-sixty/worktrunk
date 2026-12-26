@@ -5436,14 +5436,16 @@ fn test_remove_foreground_with_submodules(mut repo: TestRepo) {
 
 /// A gitlink with no `.gitmodules` entry, left by committing a nested clone,
 /// fails `git submodule status`. Every worktree of that repository checks it
-/// out as an empty directory with no commits to lose, so removal goes ahead;
-/// one that does hold a repository with its own commit refuses.
+/// out as an empty directory with nothing to lose, so removal goes ahead. One
+/// that holds a repository with its own commit refuses, and so does one that
+/// holds a file, which `git status` never shows.
 #[rstest]
-#[case::empty(false)]
-#[case::holds_a_commit(true)]
+#[case::empty("")]
+#[case::holds_a_commit("commit")]
+#[case::holds_a_file("file")]
 fn test_remove_with_unmapped_gitlink(
     mut repo: TestRepo,
-    #[case] populated: bool,
+    #[case] holds: &str,
     #[values(false, true)] through_git: bool,
 ) {
     if through_git {
@@ -5457,8 +5459,10 @@ fn test_remove_with_unmapped_gitlink(
     std::fs::create_dir_all(repo.root_path().join("stray")).unwrap();
     repo.run_git(&["commit", "-m", "Commit a nested clone by mistake"]);
     let worktree_path = repo.add_worktree("feature-stray");
-    if populated {
-        let stray = worktree_path.join("stray");
+    let stray = worktree_path.join("stray");
+    if holds == "file" {
+        std::fs::write(stray.join("notes.txt"), "only copy").unwrap();
+    } else if holds == "commit" {
         let source = repo.root_path().to_str().unwrap();
         repo.run_git_in(&worktree_path, &["clone", "--quiet", source, "stray"]);
         repo.run_git_in(&stray, &["commit", "--allow-empty", "-m", "Only here"]);
@@ -5472,8 +5476,8 @@ fn test_remove_with_unmapped_gitlink(
         .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.success(), !populated, "{stderr}");
-    assert_eq!(worktree_path.exists(), populated, "{stderr}");
+    assert_eq!(output.status.success(), holds.is_empty(), "{stderr}");
+    assert_eq!(worktree_path.exists(), !holds.is_empty(), "{stderr}");
 }
 
 /// A submodule commit reachable from no remote-tracking ref lives only in the
