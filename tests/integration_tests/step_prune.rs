@@ -3071,20 +3071,19 @@ fi
     );
 }
 
-/// The first failing removal aborts the rest of the queue.
+/// A failing removal leaves the rest of the queue to go on.
 ///
-/// Three integrated orphan branches scan in sorted order (`abort-a` first)
-/// with a single worker (`RAYON_NUM_THREADS=1`), so the jobs run FIFO. A
-/// `git` shim makes `abort-a`'s CAS delete fail *after* deleting the ref
-/// (so `cas_delete_branch_outcome`'s re-check finds it gone and propagates
-/// the error rather than reporting `RetainedRaced`). The failure must flip
-/// the abort flag: the queued `abort-b`/`abort-c` removals never execute,
-/// their branches survive, no summary prints, and prune exits non-zero —
-/// the serial loop's abort-on-first-error, preserved across the fan-out.
-/// Unix-only for the same `CreateProcess` shim reason as the canary above.
+/// Integrated orphan branches scan in sorted order with a single worker
+/// (`RAYON_NUM_THREADS=1`), so the jobs run FIFO. A `git` shim makes
+/// `abort-a`'s CAS delete fail *after* deleting the ref (so
+/// `cas_delete_branch_outcome`'s re-check finds it gone and propagates the
+/// error rather than reporting `RetainedRaced`). The branches queued behind it
+/// are still deleted, and prune names the one it couldn't confirm and exits
+/// non-zero. Unix-only for the same `CreateProcess` shim reason as the canary
+/// above.
 #[cfg(unix)]
 #[rstest]
-fn test_prune_removal_failure_aborts_remaining_queue(repo: TestRepo) {
+fn test_prune_goes_on_past_a_failed_removal(repo: TestRepo) {
     repo.commit("initial");
 
     repo.create_branch("abort-0");
@@ -3116,26 +3115,125 @@ fn test_prune_removal_failure_aborts_remaining_queue(repo: TestRepo) {
             .contains("Failed to delete branch abort-a"),
         "the error should carry the failing candidate's context:\n{stderr}"
     );
-    assert!(
-        !stderr.contains("Pruned "),
-        "no summary after an aborted run:\n{stderr}"
-    );
     let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let completed = response.as_array().unwrap();
-    assert_eq!(completed.len(), 1, "{response}");
-    assert_eq!(completed[0]["branch"], "abort-0");
-    assert_eq!(completed[0]["branch_outcome"], "deleted");
+    let completed: Vec<_> = response
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["branch"].as_str().unwrap())
+        .collect();
+    assert_eq!(completed, ["abort-0", "abort-b", "abort-c"], "{response}");
     let branches = repo.git_output(&["branch", "--format=%(refname:short)"]);
-    assert!(
-        !branches.lines().any(|b| b == "abort-a"),
-        "the shim deleted abort-a's ref; branches:\n{branches}"
-    );
-    for name in ["abort-b", "abort-c"] {
-        assert!(
-            branches.lines().any(|b| b == name),
-            "{name} was queued behind the failure and must survive; branches:\n{branches}"
-        );
+    assert!(!branches.contains("abort-"), "{branches}");
+}
+
+/// Ctrl-C while the first of three hooks runs. Prune starts nothing more, and
+/// names every worktree it left, the current one included.
+#[cfg(unix)]
+#[rstest]
+fn test_prune_interrupt_names_what_was_left(
+    mut repo: TestRepo,
+    #[values(false, true)] current: bool,
+) {
+    use std::os::unix::process::ExitStatusExt;
+
+    repo.commit("initial");
+    for branch in ["merged-a", "merged-b", "merged-c"] {
+        repo.add_worktree(branch);
     }
+    repo.write_test_config(
+        r#"pre-remove = "if [ {{ branch }} = merged-a ]; then kill -INT $PPID; sleep 0.2; exit 1; fi""#,
+    );
+
+    let cwd = if current {
+        &repo.worktrees["merged-c"]
+    } else {
+        repo.root_path()
+    };
+    let output = repo
+        .wt_command()
+        .args(["step", "prune", "--yes", "--min-age=0s"])
+        .current_dir(cwd)
+        .env("RAYON_NUM_THREADS", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+
+    assert_eq!(output.status.signal(), Some(nix::libc::SIGINT), "{stderr}");
+    assert!(
+        stderr.contains("Not removed: merged-a, merged-b, merged-c"),
+        "{stderr}"
+    );
+    for branch in ["merged-a", "merged-b", "merged-c"] {
+        assert!(repo.worktrees[branch].join(".git").exists(), "{stderr}");
+    }
+}
+
+/// One worktree whose hook fails doesn't keep the others: prune removes them,
+/// the current one included, then reports the failure and what it left.
+#[rstest]
+fn test_prune_failed_hook_leaves_only_its_worktree(mut repo: TestRepo) {
+    repo.commit("initial");
+    for branch in ["merged-a", "merged-b", "merged-c"] {
+        repo.add_worktree(branch);
+    }
+    // Undefined in the detached worktree, so its hook can't expand.
+    repo.detach_head_in_worktree("merged-b");
+    repo.write_test_config(r#"pre-remove = "echo {{ branch }}""#);
+
+    let mut cmd = make_snapshot_cmd(
+        &repo,
+        "step",
+        &["prune", "--yes", "--min-age=0s"],
+        Some(&repo.worktrees["merged-c"]),
+    );
+    cmd.env("RAYON_NUM_THREADS", "1"); // deterministic output order
+    // Windows can still have the current directory when the hint is chosen, and
+    // then names another command.
+    let mut settings = insta::Settings::clone_current();
+    settings.add_filter(r"(Current directory was removed); .*", "$1");
+    settings.bind(|| assert_cmd_snapshot!(cmd));
+
+    assert!(!repo.worktrees["merged-a"].exists());
+    assert!(repo.worktrees["merged-b"].join(".git").exists());
+    assert!(!repo.worktrees["merged-c"].join(".git").exists());
+}
+
+/// A `post-remove` hook that can't run fails after its worktree is gone, and the
+/// failure is reported under that worktree's name.
+#[rstest]
+fn test_prune_names_the_worktree_whose_post_remove_failed(mut repo: TestRepo) {
+    repo.commit("initial");
+    for branch in ["merged-a", "merged-b"] {
+        repo.add_worktree(branch);
+    }
+    // Undefined in the detached worktree, so its hook can't expand.
+    repo.detach_head_in_worktree("merged-a");
+    repo.write_test_config(r#"post-remove = "echo {{ branch }}""#);
+
+    let output = repo
+        .wt_command()
+        .args(["step", "prune", "--yes", "--min-age=0s"])
+        .env("RAYON_NUM_THREADS", "1")
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    let failure = stderr
+        .split_once("▲ Failed after removing ")
+        .unwrap_or_else(|| panic!("{stderr}"))
+        .1;
+    assert!(
+        failure.lines().next().unwrap().ends_with("merged-a:"),
+        "{stderr}"
+    );
+    assert!(failure.contains("undefined variable branch"), "{stderr}");
+    assert!(!stderr.contains("Not removed"), "{stderr}");
 }
 
 /// Record the exact ref and expected SHA while letting shims intercept CAS.
@@ -3590,10 +3688,12 @@ fn test_prune_reap_no_processes(mut repo: TestRepo) {
 
 /// A default branch renamed after `worktrunk.default-branch` cached the old
 /// name: prune names the stale cache and how to reset it instead of git's
-/// `Needed a single revision`.
+/// `Needed a single revision`. It says so once, however many candidates the
+/// check fails for.
 #[rstest]
 fn test_prune_with_stale_default_branch_cache(mut repo: TestRepo) {
     let worktree_path = repo.add_worktree("feature");
+    repo.add_worktree("other");
     repo.run_git(&["config", "worktrunk.default-branch", "main"]);
     repo.run_git(&["branch", "-m", "main", "next"]);
 
@@ -3609,7 +3709,10 @@ fn test_prune_with_stale_default_branch_cache(mut repo: TestRepo) {
             .into_owned();
         assert!(!output.status.success(), "{stderr}");
         assert!(
-            stderr.contains("Default branch main does not exist locally")
+            stderr
+                .matches("Default branch main does not exist locally")
+                .count()
+                == 1
                 && stderr.contains("wt config state default-branch clear")
                 && !stderr.contains("Needed a single revision"),
             "{stderr}"
