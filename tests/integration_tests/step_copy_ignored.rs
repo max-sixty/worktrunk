@@ -1,6 +1,7 @@
 //! Integration tests for `wt step copy-ignored`
 
 use crate::common::{TestRepo, make_snapshot_cmd, make_snapshot_cmd_with_global_flags, repo};
+#[cfg(unix)]
 use ansi_str::AnsiStr;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
