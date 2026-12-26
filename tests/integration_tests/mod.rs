@@ -43,7 +43,6 @@ pub mod list_progressive;
 pub mod merge;
 pub mod merge_source;
 pub mod merge_tree_probe;
-pub mod nested_worktrees;
 pub mod output_system_guard;
 pub mod packaged_assets;
 pub mod post_start_commands;

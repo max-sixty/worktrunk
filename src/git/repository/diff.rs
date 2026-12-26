@@ -193,7 +193,7 @@ impl<'repo> WorkingTree<'repo> {
     /// the real index.
     pub fn temp_index_with_untracked(&self) -> anyhow::Result<TempIndex> {
         let index = self.temp_index()?;
-        index.register_untracked(self.nested_worktree_exclusions()?)?;
+        index.register_untracked()?;
         Ok(index)
     }
 
