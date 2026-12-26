@@ -586,6 +586,7 @@ fn fetch_tracked_ref(
     match fetched {
         Ok(head) => Ok(Some(head)),
         Err(e) => {
+            #[cfg(unix)]
             worktrunk::signal_forwarder::check_cancelled()?;
             eprintln!(
                 "{}\n{}",
@@ -646,6 +647,7 @@ impl RefHead {
             &format!("{}:refs/heads/{branch}", self.sha),
         ]);
         if let Err(e) = fetched {
+            #[cfg(unix)]
             worktrunk::signal_forwarder::check_cancelled()?;
             tracing::debug!(error = %e, "Could not fast-forward {branch}: {e:#}");
             return Ok(());
