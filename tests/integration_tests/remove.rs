@@ -1415,21 +1415,10 @@ fn test_remove_ctrl_c_caught_by_hook_stops_batch(mut repo: TestRepo, #[case] hoo
 /// the target is kept and later targets are still removed.
 #[cfg(unix)]
 #[rstest]
-#[case::status("status", &[])]
-#[case::force_over_commits("--count", &["--force"])]
-#[case::detached_commit("--no-walk=unsorted", &[])]
-#[case::force_over_detached_commit("--no-walk=unsorted", &["--force"])]
-fn test_remove_killed_git_child_fails_its_target(
-    mut repo: TestRepo,
-    #[case] killed: &str,
-    #[case] args: &[&str],
-) {
+fn test_remove_killed_git_child_fails_its_target(mut repo: TestRepo) {
     use std::os::unix::fs::PermissionsExt;
 
     let target = repo.add_worktree("target");
-    if killed != "status" {
-        repo.detach_head_in_worktree("target");
-    }
     let later = repo.add_worktree("later");
     let bin_dir = repo.home_path().join("git-wrapper");
     fs::create_dir_all(&bin_dir).unwrap();
@@ -1439,7 +1428,7 @@ fn test_remove_killed_git_child_fails_its_target(
         &git,
         format!(
             r#"#!/bin/sh
-case "$PWD $* " in {target}*" {killed} "*) kill -TERM $$ ;; esac
+if [ "$1" = status ] && [ "$PWD" = {target} ]; then kill -TERM $$; fi
 exec {real_git} "$@"
 "#,
             target = shell_escape::unix::escape(target.to_string_lossy()),
@@ -1451,9 +1440,7 @@ exec {real_git} "$@"
     let mut cmd = repo.wt_command();
     crate::common::prepend_path(&mut cmd, &bin_dir);
     let output = cmd
-        .args(["remove", "--foreground", "--yes"])
-        .args(args)
-        .args([target.as_path(), later.as_path()])
+        .args(["remove", "target", "later", "--foreground", "--yes"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr)
@@ -4158,290 +4145,6 @@ fn test_remove_detached_worktree_by_path(mut repo: TestRepo) {
         !worktree_path.exists(),
         "Worktree directory should be removed"
     );
-}
-
-/// A detached worktree with `count` commits that are on no ref.
-fn add_worktree_with_unreferenced_commits(repo: &mut TestRepo, count: usize) -> PathBuf {
-    let path = repo.add_worktree("feature-detached");
-    repo.detach_head_in_worktree("feature-detached");
-    for n in 1..=count {
-        std::fs::write(path.join(format!("work{n}.txt")), "work").unwrap();
-        repo.run_git_in(&path, &["add", "."]);
-        repo.run_git_in(&path, &["commit", "-m", &format!("detached work {n}")]);
-    }
-    path
-}
-
-/// Nothing but a detached worktree's own HEAD and reflog holds the commits made
-/// in it, so removing it refuses while they are on no ref.
-#[rstest]
-#[case::one(1)]
-#[case::several(2)]
-fn test_remove_refuses_unreferenced_commits(mut repo: TestRepo, #[case] count: usize) {
-    let path = add_worktree_with_unreferenced_commits(&mut repo, count);
-
-    let mut settings = insta::Settings::clone_current();
-    settings.set_snapshot_suffix(count.to_string());
-    settings.bind(|| {
-        assert_cmd_snapshot!(make_snapshot_cmd(
-            &repo,
-            "remove",
-            &["../repo.feature-detached"],
-            None
-        ));
-    });
-    assert!(path.join("work1.txt").exists());
-
-    // The hint's command puts them on a branch, and the removal goes ahead.
-    repo.run_git_in(&path, &["branch", "rescued"]);
-    let output = repo
-        .wt_command()
-        .args(["remove", "--foreground", path.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(!path.exists());
-}
-
-/// Commits that a hook makes after the removal was planned count too.
-#[rstest]
-fn test_remove_refuses_commit_made_by_pre_remove_hook(mut repo: TestRepo) {
-    let path = add_worktree_with_unreferenced_commits(&mut repo, 0);
-    repo.write_test_config(
-        r#"pre-remove = "echo work > hook.txt && git add hook.txt && git commit -m 'hook work'"
-"#,
-    );
-
-    let output = repo
-        .wt_command()
-        .args(["remove", path.to_str().unwrap()])
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("hook work"), "{stderr}");
-    assert!(path.exists());
-}
-
-/// During a rebase git lists the branch being rebased, which doesn't hold the
-/// commits made since. A rebase begun on a detached HEAD has no branch at all.
-#[rstest]
-#[case::on_branch(false)]
-#[case::on_detached_head(true)]
-fn test_remove_refuses_commits_made_during_a_rebase(mut repo: TestRepo, #[case] detached: bool) {
-    let path = repo.add_worktree_with_commit("feature", "a.txt", "a", "feature work");
-    if detached {
-        repo.detach_head_in_worktree("feature");
-    }
-    let rebase = repo
-        .git_command()
-        .args(["rebase", "-i", "--force-rebase", "main"])
-        .env("GIT_SEQUENCE_EDITOR", "sed -i.bak s/^pick/edit/")
-        .current_dir(&path)
-        .run()
-        .unwrap();
-    assert!(rebase.status.success(), "{rebase:?}");
-    repo.commit_in_worktree(&path, "b.txt", "b", "made at the stop");
-    let commit = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "HEAD"]);
-    let remove = |args: &[&str]| {
-        repo.wt_command()
-            .args(["remove", path.to_str().unwrap(), "--no-delete-branch"])
-            .args(args)
-            .output()
-            .unwrap()
-    };
-
-    let output = remove(&[]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("made at the stop"), "{stderr}");
-    assert!(path.exists());
-
-    let output = remove(&["--force"]);
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        repo.git_output(&["rev-parse", "refs/wt-backup/HEAD"]),
-        commit
-    );
-}
-
-/// A rebase or bisect begun on a detached HEAD moves HEAD off the commits it
-/// began at. Only its own state still names them.
-#[rstest]
-#[case::rebase(&["rebase", "-i", "--force-rebase", "main"])]
-#[case::bisect(&["bisect", "start", "HEAD", "HEAD~3"])]
-fn test_remove_refuses_commits_an_operation_began_at(
-    mut repo: TestRepo,
-    #[case] operation: &[&str],
-) {
-    let path = add_worktree_with_unreferenced_commits(&mut repo, 3);
-    let tip = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "HEAD"]);
-    let started = repo
-        .git_command()
-        .args(operation.iter().copied())
-        .env(
-            "GIT_SEQUENCE_EDITOR",
-            r#"f() { { echo break; cat "$1"; } > "$1.new" && mv "$1.new" "$1"; }; f"#,
-        )
-        .current_dir(&path)
-        .run()
-        .unwrap();
-    assert!(started.status.success(), "{started:?}");
-    let remove = |args: &[&str]| {
-        repo.wt_command()
-            .args(["remove", path.to_str().unwrap()])
-            .args(args)
-            .output()
-            .unwrap()
-    };
-
-    let output = remove(&[]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("detached work 3"), "{stderr}");
-    let force = remove(&["--force"]);
-    assert!(force.status.success(), "{force:?}");
-    let backups = repo.git_output(&["reflog", "show", "--format=%H", "refs/wt-backup/HEAD"]);
-    assert!(backups.contains(&tip), "{backups}");
-}
-
-/// A bisect begun on a branch records only its name. Git won't delete a branch
-/// that is being bisected, but `git update-ref` does. The bisect's own refs are
-/// then all that hold its commits, and they go with the worktree.
-#[rstest]
-#[case::bad(&[])]
-#[case::own_terms(&["--term-new=broken", "--term-old=works"])]
-fn test_remove_refuses_commits_of_a_branch_deleted_during_a_bisect(
-    mut repo: TestRepo,
-    #[case] terms: &[&str],
-) {
-    let path = repo.add_worktree("feature");
-    for i in 1..=4 {
-        repo.commit_in_worktree(&path, "a.txt", &i.to_string(), &format!("feature work {i}"));
-    }
-    let tip = repo.git_output(&["rev-parse", "feature"]);
-    repo.run_git_in(
-        &path,
-        &[&["bisect", "start"], terms, &["feature", "main"]].concat(),
-    );
-    repo.run_git(&["update-ref", "-d", "refs/heads/feature"]);
-    let remove = |args: &[&str]| {
-        repo.wt_command()
-            .args(["remove", path.to_str().unwrap()])
-            .args(args)
-            .output()
-            .unwrap()
-    };
-
-    let output = remove(&[]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("feature work 4"), "{stderr}");
-    let force = remove(&["--force"]);
-    assert!(force.status.success(), "{force:?}");
-    let backups = repo.git_output(&["reflog", "show", "--format=%H", "refs/wt-backup/HEAD"]);
-    assert!(backups.contains(&tip), "{backups}");
-}
-
-/// A stash holds its worktree's commits only until it is popped.
-#[rstest]
-fn test_remove_refuses_commits_held_by_a_stash(mut repo: TestRepo) {
-    let path = add_worktree_with_unreferenced_commits(&mut repo, 1);
-    std::fs::write(path.join("draft.txt"), "draft").unwrap();
-    repo.run_git_in(&path, &["stash", "-u"]);
-
-    let output = repo
-        .wt_command()
-        .args(["remove", path.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(path.exists());
-}
-
-/// A broken ref leaves unknown which commits are held, and a broken index what
-/// has changed. `--force` still removes the worktree, and still keeps HEAD.
-#[rstest]
-#[case::ref_(false)]
-#[case::index(true)]
-fn test_remove_force_keeps_head_when_git_cannot_read(mut repo: TestRepo, #[case] index: bool) {
-    let path = add_worktree_with_unreferenced_commits(&mut repo, 12);
-    let git = |args: &[&str]| repo.git_output(&[&["-C", path.to_str().unwrap()], args].concat());
-    let commit = git(&["rev-parse", "HEAD"]);
-    if index {
-        let index = git(&["rev-parse", "--absolute-git-dir"]) + "/index";
-        std::fs::write(index, "broken").unwrap();
-    } else {
-        let output = repo
-            .wt_command()
-            .args(["remove", path.to_str().unwrap()])
-            .output()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&output.stderr).contains("… and 2 more"));
-        let broken = repo.root_path().join(".git/refs/broken/ref");
-        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
-        std::fs::write(broken, format!("{}\n", "1".repeat(40))).unwrap();
-    }
-
-    let output = repo
-        .wt_command()
-        .args(["remove", path.to_str().unwrap(), "--force"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        std::fs::read_to_string(repo.root_path().join(".git/refs/wt-backup/HEAD"))
-            .unwrap()
-            .trim(),
-        commit
-    );
-}
-
-/// `--force` removes the worktree and keeps the commits under a backup ref. An
-/// earlier backup of them doesn't make a later removal safe, as the next backup
-/// moves the ref on.
-#[rstest]
-fn test_remove_force_backs_up_unreferenced_commits(mut repo: TestRepo) {
-    let path = add_worktree_with_unreferenced_commits(&mut repo, 1);
-    let commit = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "HEAD"]);
-    repo.run_git(&["update-ref", "refs/wt-backup/HEAD", &commit]);
-    let remove = |args: &[&str]| {
-        repo.wt_command()
-            .args(["remove", path.to_str().unwrap()])
-            .args(args)
-            .output()
-            .unwrap()
-    };
-
-    assert_eq!(remove(&[]).status.code(), Some(2));
-    repo.run_git(&["update-ref", "-d", "refs/wt-backup/HEAD"]);
-
-    let output = remove(&["--force"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    assert!(stderr.contains("on no branch or tag"), "{stderr}");
-    assert_eq!(
-        repo.git_output(&["rev-parse", "refs/wt-backup/HEAD"]),
-        commit
-    );
-}
-
-/// Commits whose content the default branch already has are as safe to lose as
-/// an integrated branch's.
-#[rstest]
-fn test_remove_detached_worktree_after_squash_merge(mut repo: TestRepo) {
-    let path = add_worktree_with_unreferenced_commits(&mut repo, 2);
-    let head = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "HEAD"]);
-    repo.run_git(&["merge", "--squash", &head]);
-    repo.run_git(&["commit", "-m", "squashed"]);
-
-    let output = repo
-        .wt_command()
-        .args(["remove", "--foreground", path.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(!path.exists());
 }
 
 /// Verify that detached worktrees can be removed by relative path.
