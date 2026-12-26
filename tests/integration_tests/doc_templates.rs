@@ -587,6 +587,76 @@ fn test_doc_example_vars_tojson(repo: TestRepo) {
     );
 }
 
+const FEATURES_ALIAS: &str = "cargo test --features {{ vars.features | default('default') }}";
+const ENV_HOOK: &str = "{{ vars.env | default('dev') }}";
+
+#[rstest]
+#[case::features_unset(FEATURES_ALIAS, "features", None, "cargo test --features default")]
+#[case::features_set(FEATURES_ALIAS, "features", Some("fast"), "cargo test --features fast")]
+#[case::env_unset(ENV_HOOK, "env", None, "dev")]
+#[case::env_set(ENV_HOOK, "env", Some("staging"), "staging")]
+fn test_doc_example_vars_default(
+    repo: TestRepo,
+    #[case] template: &str,
+    #[case] key: &str,
+    #[case] value: Option<&str>,
+    #[case] expected: &str,
+) {
+    // From docs/src/content/docs/tips-patterns.md:
+    // "`wt` aliases": test = "cargo test --features {{ vars.features | default('default') }}"
+    // "Per-branch variables": `wt config state vars set env=staging`, then
+    //   {{ vars.env | default('dev') }}
+    if let Some(value) = value {
+        let output = repo
+            .wt_command()
+            .args(["config", "state", "vars", "set", &format!("{key}={value}")])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "vars set failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let repository = Repository::at(repo.root_path()).unwrap();
+    let mut vars = HashMap::new();
+    vars.insert("branch", "main");
+
+    let result = expand_template(
+        template,
+        &vars,
+        ShellEscapeMode::Literal,
+        &repository,
+        "test",
+    )
+    .unwrap();
+    assert_eq!(result, expected);
+}
+
+#[rstest]
+fn test_doc_example_cmux_workspace_title(repo: TestRepo) {
+    // From docs/src/content/docs/tips-patterns.md, cmux recipe:
+    // jq -r --arg t {{ (repo | sanitize) ~ '/' ~ (branch | sanitize) }}
+
+    let repository = Repository::at(repo.root_path()).unwrap();
+    let mut vars = HashMap::new();
+    vars.insert("repo", r"my/repo");
+    vars.insert("branch", "feature/auth");
+
+    let result = expand_template(
+        "{{ (repo | sanitize) ~ '/' ~ (branch | sanitize) }}",
+        &vars,
+        ShellEscapeMode::Literal,
+        &repository,
+        "test",
+    )
+    .unwrap();
+    // Matches the `--name {{ repo | sanitize }}/{{ branch | sanitize }}` the
+    // recipe's pre-start hook gives the workspace.
+    assert_eq!(result, "my-repo/feature-auth");
+}
+
 #[rstest]
 fn test_doc_example_worktree_path_sanitize(repo: TestRepo) {
     // From docs/src/content/docs/tips-patterns.md, "Bare repository layout":
