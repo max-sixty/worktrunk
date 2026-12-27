@@ -38,6 +38,24 @@ other target and every other PR.
 
 `winget-releaser` (komac) fills each locale field from this repo where it can and otherwise copies the newest merged manifest's value. It derives `LicenseUrl` only from a root file whose name without extension is `license`, which `LICENSE-MIT` and `LICENSE-APACHE` are not, so that URL is copied forward. A bad copied value repeats every release until a corrected manifest merges upstream. When the cause is in this repo, fix it here too.
 
+## Checks a PR's CI poll skips
+
+Pass the three advisory `affected tests` legs as `--skip` on every
+`tend runtime poll-pr-checks` call for a PR:
+
+```bash
+--skip 'affected tests (linux, advisory)' \
+--skip 'affected tests (macos, advisory)' \
+--skip 'affected tests (windows, advisory)'
+```
+
+They run a subset of the required full `test (linux/macos/windows)` suite,
+with `continue-on-error`, to calibrate cargo-affected's selection, so they add
+nothing to a PR's verdict. The macOS leg often waits for a runner long after
+everything else has settled. A red leg you happen to see is still worth a
+look under **Non-required ≠ transient**, but don't hold a verdict, an
+approval, or a reply for one.
+
 ## Codecov Monitoring
 
 After required CI checks pass, poll `codecov/patch` — it is mandatory despite
