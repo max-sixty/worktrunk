@@ -2973,6 +2973,68 @@ fn worktree_nested_in_refuses_unresolvable_checkout() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn worktree_nested_in_refuses_unreadable_registrations() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let mut test = TestRepo::with_initial_commit();
+    let source = test.add_worktree("source");
+    let _nested = test.add_worktree_at_path("nested", &source.join("nested"));
+    let worktrees_dir = test.root_path().join(".git/worktrees");
+    let gitdir_file = worktrees_dir.join("nested/gitdir");
+
+    // Nonexistent root fails closed with a clear resolution context.
+    let missing_root = test.root_path().parent().unwrap().join("does-not-exist");
+    let err = Repository::at(test.root_path())
+        .unwrap()
+        .worktree_nested_in(&missing_root)
+        .unwrap_err();
+    assert!(err.to_string().contains("Failed to resolve"), "{err:?}");
+
+    // Worktree whose root disappeared after `root()` was cached fails closed.
+    let ephemeral = test.add_worktree("ephemeral");
+    let wt_repo = Repository::at(&ephemeral).unwrap();
+    let wt = wt_repo.current_worktree();
+    let _ = wt.root().unwrap();
+    std::fs::remove_dir_all(&ephemeral).unwrap();
+    let err = wt.untracked_nested_worktrees().unwrap_err();
+    assert!(err.to_string().contains("Failed to resolve"), "{err:?}");
+
+    // Unreadable `gitdir` registration file fails closed.
+    {
+        let _restore = RestoreMode(gitdir_file.clone(), 0o644);
+        std::fs::set_permissions(&gitdir_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = Repository::at(test.root_path())
+            .unwrap()
+            .worktree_nested_in(&source)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Failed to read worktree registration @"),
+            "{err:?}"
+        );
+    }
+
+    // Unreadable `<common>/worktrees` directory fails closed.
+    {
+        let _restore = RestoreMode(worktrees_dir.clone(), 0o755);
+        std::fs::set_permissions(&worktrees_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = Repository::at(test.root_path())
+            .unwrap()
+            .worktree_nested_in(&source)
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to read"), "{err:?}");
+    }
+}
+
 #[test]
 fn fresh_nested_worktree_scan_sees_newly_added_worktree_without_recreating_repo() {
     let mut test = TestRepo::with_initial_commit();
