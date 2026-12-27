@@ -10,13 +10,17 @@ info:
     CLICOLOR_FORCE: "1"
     COLUMNS: "500"
     GIT_ALLOW_PROTOCOL: file
-    GIT_CONFIG_COUNT: "2"
+    GIT_CONFIG_COUNT: "4"
     GIT_CONFIG_GLOBAL: /nonexistent/wt/gitconfig
     GIT_CONFIG_KEY_0: user.useConfigOnly
     GIT_CONFIG_KEY_1: rerere.enabled
+    GIT_CONFIG_KEY_2: core.excludesFile
+    GIT_CONFIG_KEY_3: core.attributesFile
     GIT_CONFIG_SYSTEM: /nonexistent/wt/gitconfig
     GIT_CONFIG_VALUE_0: "true"
     GIT_CONFIG_VALUE_1: "false"
+    GIT_CONFIG_VALUE_2: /nonexistent/wt/gitignore
+    GIT_CONFIG_VALUE_3: /nonexistent/wt/gitattributes
     LANG: C
     LC_ALL: C
     LLVM_PROFILE_FILE: "[LLVM_PROFILE_FILE]"
@@ -241,9 +245,12 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m# priority = 9                     # Optional drop order when the terminal narrows;[0m
 [107m [0m [2m#                                  # lower = kept longer (default: 9, the URL band)[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Templates may reference `{{ branch }}`, `{{ worktree_path }}`,[0m
-[107m [0m [2m# `{{ worktree_name }}` (empty for branch-only rows), and two per-branch[0m
-[107m [0m [2m# namespaces:[0m
+[107m [0m [2m# Templates share the same context as `[list] url`: active-branch and repository[0m
+[107m [0m [2m# variables (`{{ branch }}`, `{{ worktree_path }}`, `{{ worktree_name }}` — empty[0m
+[107m [0m [2m# for branch-only rows — `{{ commit }}`, `{{ short_commit }}`, `{{ upstream }}`,[0m
+[107m [0m [2m# `{{ repo }}`, `{{ repo_path }}`, `{{ owner }}`, `{{ remote_repo }}`,[0m
+[107m [0m [2m# `{{ primary_worktree_path }}`, `{{ default_branch }}`, `{{ remote }}`,[0m
+[107m [0m [2m# `{{ remote_url }}`) plus two per-branch namespaces:[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# - `{{ vars.* }}` — values stored with[0m
 [107m [0m [2m#   `wt config state vars set` (https://worktrunk.dev/config/#wt-config-state-vars).[0m
@@ -527,7 +534,9 @@ With [2m--project[0m, creates [2m.config/wt.toml[0m in the current repositor
 [107m [0m [2m#[0m
 [107m [0m [2m# ## Dev server URL[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# URL column in `wt list` (dimmed when port not listening):[0m
+[107m [0m [2m# URL column in `wt list` (dimmed when port not listening). Supports the same[0m
+[107m [0m [2m# variables as custom columns (https://worktrunk.dev/config/#custom-columns) (`branch`, `repo`,[0m
+[107m [0m [2m# `worktree_name`, `vars.*`, `git.branch.*`, …):[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# [list][0m
 [107m [0m [2m# url = "http://localhost:{{ branch | hash_port }}"[0m
