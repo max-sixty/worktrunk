@@ -255,6 +255,8 @@ pub(super) struct RepoCache {
     pub(super) repo_path: OnceCell<PathBuf>,
     /// Default branch (main, master, etc.)
     pub(super) default_branch: OnceCell<Option<String>>,
+    /// Explicit local comparison branch for one `wt list --base` invocation.
+    pub(super) list_base: Option<String>,
     /// Upstream-aware comparison base for the diff/summary preview panes —
     /// [`integration::IntegrationTargets::primary`], resolved once. Repo-wide
     /// like `default_branch`; builds a [`RefSnapshot`] from the branch

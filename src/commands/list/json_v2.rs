@@ -546,7 +546,7 @@ pub fn to_json_envelope(
     collected: Collected,
 ) -> JsonEnvelope {
     let mut all_vars = repo.all_vars_from_snapshot().unwrap_or_default();
-    let default_branch = repo.default_branch();
+    let default_branch = repo.list_base();
     let ci_provider_override = repo.configured_forge_platform();
 
     let json_items = items

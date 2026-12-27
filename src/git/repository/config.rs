@@ -886,6 +886,34 @@ impl Repository {
         DefaultBranchName::from_remote(&stdout).map(DefaultBranchName::into_string)
     }
 
+    /// Branch used for comparisons in this listing. Path and primary-worktree
+    /// detection still use the repository's actual default branch.
+    pub fn list_base(&self) -> Option<String> {
+        self.cache
+            .list_base
+            .clone()
+            .or_else(|| self.default_branch())
+    }
+
+    /// Select the local branch for this listing before sharing the repository
+    /// with the collector. Never write the override to Git config.
+    pub fn set_list_base(&mut self, branch: String) -> anyhow::Result<()> {
+        if self.local_branch(&branch)?.is_none() {
+            return Err(GitError::BranchNotFound {
+                branch,
+                show_create_hint: false,
+                last_fetch_ago: None,
+                pr_mr_platform: None,
+            }
+            .into());
+        }
+        let cache = std::sync::Arc::get_mut(&mut self.cache)
+            .context("Cannot change the comparison base of a shared repository")?;
+        cache.list_base = Some(branch);
+        cache.comparison_base.take();
+        Ok(())
+    }
+
     /// Set the default branch manually.
     ///
     /// This sets worktrunk's cache (`worktrunk.default-branch`). Use `clear` then

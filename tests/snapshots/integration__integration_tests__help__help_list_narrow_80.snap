@@ -9,13 +9,17 @@ info:
     CLICOLOR_FORCE: "1"
     COLUMNS: "80"
     GIT_ALLOW_PROTOCOL: file
-    GIT_CONFIG_COUNT: "2"
+    GIT_CONFIG_COUNT: "4"
     GIT_CONFIG_GLOBAL: /nonexistent/wt/gitconfig
     GIT_CONFIG_KEY_0: user.useConfigOnly
     GIT_CONFIG_KEY_1: rerere.enabled
+    GIT_CONFIG_KEY_2: core.excludesFile
+    GIT_CONFIG_KEY_3: core.attributesFile
     GIT_CONFIG_SYSTEM: /nonexistent/wt/gitconfig
     GIT_CONFIG_VALUE_0: "true"
     GIT_CONFIG_VALUE_1: "false"
+    GIT_CONFIG_VALUE_2: /nonexistent/wt/gitignore
+    GIT_CONFIG_VALUE_3: /nonexistent/wt/gitattributes
     LANG: C
     LC_ALL: C
     LLVM_PROFILE_FILE: "[LLVM_PROFILE_FILE]"
@@ -27,10 +31,11 @@ info:
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -38,6 +43,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
 ---
@@ -64,6 +70,9 @@ Usage: [1m[36mwt list[0m [36m[OPTIONS][0m
 
       [1m[36m--remotes[0m
           Include remote branches
+
+      [1m[36m--base[0m[36m [0m[36m<BRANCH>[0m
+          Compare against a local branch for this listing only
 
       [1m[36m--full[0m
           Show CI status and LLM summaries
@@ -141,6 +150,10 @@ Include CI status, LLM summaries, and branches without worktrees:
 [107m [0m [2m[0m[2m[34m/[0m[2m wip             /↕                 ↑1  ↓1   +33       Start API documentati[22m[2m…[0m
 [107m [0m [0m
 [107m [0m [2m[0m[2m[34m○[0m[2m Showing 4 worktrees, 2 branches, 1 with changes, 4 ahead, hidden: Path, Com[22m[2m…[0m
+
+For worktrees branched from [2mtopic[0m, [2mwt list --base topic[0m treats the local tip of 
+[2mtopic[0m as the default branch for this listing, including in JSON. It leaves the 
+repository's default branch unchanged.
 
 Output as JSON for scripting:
 

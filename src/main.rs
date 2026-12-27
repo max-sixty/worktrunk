@@ -685,7 +685,10 @@ fn handle_list_command(args: ListArgs) -> anyhow::Result<()> {
             commands::statusline::run(effective_format)
         }
         None => {
-            let (repo, _recovered) = current_or_recover()?;
+            let (mut repo, _recovered) = current_or_recover()?;
+            if let Some(base) = args.base {
+                repo.set_list_base(base)?;
+            }
             handle_list(
                 repo,
                 args.format,

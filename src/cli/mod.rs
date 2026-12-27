@@ -536,6 +536,10 @@ pub(crate) struct ListArgs {
     #[arg(long)]
     pub(crate) remotes: bool,
 
+    /// Compare against a local branch for this listing only
+    #[arg(long, value_name = "BRANCH", conflicts_with = "minimal", add = crate::completion::local_branches_completer(), value_parser = crate::cli::non_empty_branch)]
+    pub(crate) base: Option<String>,
+
     /// Show CI status and LLM summaries
     #[arg(long)]
     pub(crate) full: bool,
@@ -885,6 +889,8 @@ $ wt list --branches --full
 
 ○ Showing 4 worktrees, 2 branches, 1 with changes, 4 ahead, hidden: Path, Commit, Age, Message
 ```
+
+For worktrees branched from `topic`, `wt list --base topic` treats the local tip of `topic` as the default branch for this listing, including in JSON. It leaves the repository's default branch unchanged.
 
 Output as JSON for scripting:
 

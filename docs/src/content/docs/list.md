@@ -54,6 +54,8 @@ $ wt list --branches --full
 ○ Showing 4 worktrees, 2 branches, 1 with changes, 4 ahead, hidden: Path, Commit, Age, Message
 ```
 
+For worktrees branched from `topic`, `wt list --base topic` treats the local tip of `topic` as the default branch for this listing, including in JSON. It leaves the repository's default branch unchanged.
+
 Output as JSON for scripting:
 
 ```console
@@ -522,6 +524,9 @@ Options:
 
       --remotes
           Include remote branches
+
+      --base <BRANCH>
+          Compare against a local branch for this listing only
 
       --full
           Show CI status and LLM summaries

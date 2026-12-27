@@ -969,7 +969,7 @@ pub fn collect(
             let _ = repo.list_worktrees();
         });
         s.spawn(|_| {
-            let _ = default_branch_cell.set(repo.default_branch());
+            let _ = default_branch_cell.set(repo.list_base());
         });
         s.spawn(|_| {
             // Populate is_bare cache (value used later via repo_path)

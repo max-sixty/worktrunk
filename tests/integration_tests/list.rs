@@ -1514,6 +1514,54 @@ fn test_list_with_upstream_tracking(mut repo: TestRepo) {
     });
 }
 
+#[rstest]
+fn test_list_base_is_scoped_to_one_listing(mut repo: TestRepo) {
+    repo.run_git(&["config", "worktrunk.default-branch", "main"]);
+    let feature = repo.add_worktree_with_commit("feature", "parent.txt", "parent\n", "Parent");
+    repo.run_git_in(&feature, &["branch", "topic"]);
+    std::fs::write(feature.join("child.txt"), "child\n").unwrap();
+    repo.run_git_in(&feature, &["add", "child.txt"]);
+    repo.run_git_in(&feature, &["commit", "-m", "Child"]);
+    // An explicit base stays at its local tip even if its upstream is ahead.
+    repo.run_git(&["branch", "--set-upstream-to=feature", "topic"]);
+
+    for (args, base, count) in [(&["--base", "topic"][..], "topic", 1), (&[], "main", 2)] {
+        let output = repo
+            .wt_command()
+            .args(["list", "--format=json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["repo"]["default_branch"], base);
+        let rows = json["items"].as_array().unwrap();
+        let main = rows.iter().find(|row| row["branch"] == "main").unwrap();
+        assert_eq!(main["worktree"]["branch_mismatch"], false);
+        let feature = rows.iter().find(|row| row["branch"] == "feature").unwrap();
+        assert_eq!(feature["default_branch"]["ahead"], count);
+        assert_eq!(feature["default_branch"]["behind"], 0);
+        assert_eq!(feature["default_branch"]["diff"]["added"], count);
+    }
+}
+
+#[rstest]
+fn test_list_base_rejects_unknown_branch(repo: TestRepo) {
+    let output = repo
+        .wt_command()
+        .args(["list", "--base", "missing"])
+        .env("NO_COLOR", "1")
+        .env_remove("CLICOLOR_FORCE")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No branch named missing"));
+}
+
 /// When the local default branch lags its upstream (a fork whose `main` sits
 /// behind `origin/main`), the `^↕`/`^…±` columns must measure each
 /// branch against the upstream tip, not the stale local tip. Otherwise every

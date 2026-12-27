@@ -574,6 +574,13 @@ impl Repository {
     ///
     /// Returns `None` when the default branch cannot be determined.
     pub fn integration_targets(&self, snapshot: &RefSnapshot) -> Option<IntegrationTargets> {
+        // An explicit local tip must not move to its upstream, even if it lags.
+        if let Some(base) = &self.cache.list_base {
+            return Some(IntegrationTargets {
+                primary: base.clone(),
+                secondary: None,
+            });
+        }
         let target = self.default_branch()?;
         let upstream = snapshot.upstream_of(&target).map(str::to_string);
 
@@ -636,7 +643,7 @@ impl Repository {
 
     fn resolve_comparison_base(&self) -> Option<ComparisonBase> {
         // No default branch → no comparison base; skip the ref scan entirely.
-        self.default_branch()?;
+        self.list_base()?;
         let snapshot = self.inventory_snapshot().ok()?;
         self.comparison_base_from(&snapshot)
     }
@@ -647,7 +654,7 @@ impl Repository {
     /// select the base by the same [`select_comparison_base`] rule.
     fn comparison_base_from(&self, snapshot: &RefSnapshot) -> Option<ComparisonBase> {
         let targets = self.integration_targets(snapshot);
-        let default_branch = self.default_branch();
+        let default_branch = self.list_base();
         let name = select_comparison_base(targets.as_ref(), default_branch.as_deref())?.to_string();
         // No usable base if the name won't resolve (a stale
         // `worktrunk.default-branch` pointing at a deleted branch) — return
