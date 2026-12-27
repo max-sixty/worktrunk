@@ -1428,7 +1428,7 @@ fn test_remove_killed_git_child_fails_its_target(mut repo: TestRepo) {
         &git,
         format!(
             r#"#!/bin/sh
-if [ "$1" = status ] && [ "$PWD" = {target} ]; then kill -TERM $$; fi
+case " $* " in *" status "*) [ "$PWD" = {target} ] && kill -TERM $$ ;; esac
 exec {real_git} "$@"
 "#,
             target = shell_escape::unix::escape(target.to_string_lossy()),

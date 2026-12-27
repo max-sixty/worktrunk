@@ -776,14 +776,16 @@ fn test_vv_subprocess_log_headers_join_trace(repo: TestRepo) {
 
 /// A command that pipes stdin has it captured in its `subprocess.log` block
 /// under a `  < ` prefix, so the deep log shows what was fed in, not just what
-/// came out. `wt list --full` counts each worktree's diff including untracked
-/// files, staging them via `git add --pathspec-from-file=-` (stdin), which
-/// exercises the path.
+/// came out. A branch that conflicts with `main` triggers the patch-id
+/// fallback in `wt list --full`, which feeds target commit SHAs on stdin to
+/// `git diff-tree --stdin`.
 #[rstest]
-fn test_vv_subprocess_log_captures_stdin(repo: TestRepo) {
-    for path in repo.worktrees.values() {
-        std::fs::write(path.join("untracked-probe.txt"), "stdin probe\n").unwrap();
-    }
+fn test_vv_subprocess_log_captures_stdin(mut repo: TestRepo) {
+    let feature = repo.add_worktree("feature");
+    fs::write(feature.join("file.txt"), "feature change\n").unwrap();
+    repo.run_git_in(&feature, &["commit", "-am", "feature edit"]);
+    fs::write(repo.root_path().join("file.txt"), "main change\n").unwrap();
+    repo.run_git(&["commit", "-am", "main edit"]);
     repo.wt_command()
         .args(["list", "--full", "-vv"])
         .output()

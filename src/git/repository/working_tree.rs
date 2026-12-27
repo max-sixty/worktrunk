@@ -587,7 +587,7 @@ impl<'a> WorkingTree<'a> {
     /// Always passes `--no-optional-locks` so read-only queries never contend
     /// on `index.lock` or fail trying to save a refreshed index on a full disk
     /// or read-only `.git` directory. Includes untracked nested worktrees; use
-    /// [`Self::status_porcelain_without_nested`] when they should be excluded.
+    /// `Self::status_porcelain_without_nested` when they should be excluded.
     pub fn status_porcelain_raw(&self, extra_args: &[&str]) -> anyhow::Result<Vec<u8>> {
         let mut args = vec!["--no-optional-locks", "status", "--porcelain"];
         args.extend_from_slice(extra_args);
@@ -939,8 +939,8 @@ impl<'a> WorkingTree<'a> {
         Ok(())
     }
 
-    /// Pathspec exclusions for `mode`: only [`StageMode::All`] can stage
-    /// untracked nested worktrees. [`StageMode::Tracked`] (`git add -u`) never
+    /// Pathspec exclusions for `mode`: only [`crate::config::StageMode::All`] can stage
+    /// untracked nested worktrees. [`crate::config::StageMode::Tracked`] (`git add -u`) never
     /// touches untracked paths and exits 128 on an empty index if given
     /// pathspecs.
     fn stage_exclusions(&self, mode: crate::config::StageMode) -> anyhow::Result<Vec<String>> {

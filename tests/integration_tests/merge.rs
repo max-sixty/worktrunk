@@ -1425,7 +1425,11 @@ fn test_commit_stages_once_without_pre_commit_hook(
     let trace = fs::read_to_string(&trace_log).unwrap();
     let untracked_scans = trace
         .lines()
-        .filter(|line| line.contains("$ git status --porcelain -z -unormal"))
+        .filter(|line| {
+            line.contains(
+                "$ git --no-optional-locks status --porcelain -z --untracked-files=normal",
+            )
+        })
         .count();
     assert_eq!(untracked_scans, 1, "trace.log: {trace}");
 }
