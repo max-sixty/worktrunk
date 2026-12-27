@@ -3008,30 +3008,35 @@ fn worktree_nested_in_refuses_unreadable_registrations() {
     let err = wt.untracked_nested_worktrees().unwrap_err();
     assert!(err.to_string().contains("Failed to resolve"), "{err:?}");
 
-    // Unreadable `gitdir` registration file fails closed.
+    // Unreadable `gitdir` registration file fails closed. Probe first so
+    // running the test suite as root (which ignores mode bits) still passes.
     {
         let _restore = RestoreMode(gitdir_file.clone(), 0o644);
         std::fs::set_permissions(&gitdir_file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let err = Repository::at(test.root_path())
-            .unwrap()
-            .worktree_nested_in(&source)
-            .unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("Failed to read worktree registration @"),
-            "{err:?}"
-        );
+        if std::fs::read(&gitdir_file).is_err() {
+            let err = Repository::at(test.root_path())
+                .unwrap()
+                .worktree_nested_in(&source)
+                .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("Failed to read worktree registration @"),
+                "{err:?}"
+            );
+        }
     }
 
     // Unreadable `<common>/worktrees` directory fails closed.
     {
         let _restore = RestoreMode(worktrees_dir.clone(), 0o755);
         std::fs::set_permissions(&worktrees_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let err = Repository::at(test.root_path())
-            .unwrap()
-            .worktree_nested_in(&source)
-            .unwrap_err();
-        assert!(err.to_string().contains("Failed to read"), "{err:?}");
+        if std::fs::read_dir(&worktrees_dir).is_err() {
+            let err = Repository::at(test.root_path())
+                .unwrap()
+                .worktree_nested_in(&source)
+                .unwrap_err();
+            assert!(err.to_string().contains("Failed to read"), "{err:?}");
+        }
     }
 }
 
