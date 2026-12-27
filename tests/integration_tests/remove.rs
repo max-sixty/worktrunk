@@ -4499,6 +4499,60 @@ fn test_remove_force_backs_up_unreferenced_commits(mut repo: TestRepo, #[case] d
     }
 }
 
+/// Removing a dirty detached worktree mid-rebase (`--force`) backs up the
+/// pre-rebase `orig-head` and the dirty snapshot onto distinct `refs/wt-backup/`
+/// refs so neither overwrites the other and every printed hint stays accurate.
+#[rstest]
+fn test_remove_force_conflicted_rebase_keeps_distinct_backup_refs(mut repo: TestRepo) {
+    // Advance main with a conflicting edit to shared.txt
+    fs::write(repo.root_path().join("shared.txt"), "base\n").unwrap();
+    repo.run_git(&["add", "shared.txt"]);
+    repo.run_git(&["commit", "-m", "add shared.txt"]);
+
+    let path = repo.add_worktree("rebase-wt");
+    repo.run_git_in(&path, &["checkout", "--detach"]);
+    fs::write(path.join("shared.txt"), "side change\n").unwrap();
+    repo.run_git_in(&path, &["add", "shared.txt"]);
+    repo.run_git_in(&path, &["commit", "-m", "side commit"]);
+    let orig_head = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "HEAD"]);
+    let short_orig = repo.git_output(&["rev-parse", "--short", &orig_head]);
+
+    // Conflicting commit on main, then start a rebase in the detached worktree.
+    fs::write(repo.root_path().join("shared.txt"), "main change\n").unwrap();
+    repo.run_git(&["add", "shared.txt"]);
+    repo.run_git(&["commit", "-m", "main commit"]);
+    let rebase = repo
+        .git_command()
+        .current_dir(&path)
+        .args(["rebase", "main"])
+        .run()
+        .unwrap();
+    assert!(!rebase.status.success(), "expected rebase conflict");
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--force", "--foreground", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+
+    let extra_ref = format!("refs/wt-backup/HEAD-{short_orig}");
+    assert_eq!(repo.git_output(&["rev-parse", &extra_ref]), orig_head);
+    assert!(
+        stderr.contains(&format!("Backup created @ {extra_ref} ({short_orig})")),
+        "expected distinct backup ref hint for orig-head: {stderr}"
+    );
+    assert!(
+        stderr.contains("Backup created @ refs/wt-backup/HEAD ("),
+        "expected dirty snapshot hint on refs/wt-backup/HEAD: {stderr}"
+    );
+    let dirty_backup = repo.git_output(&["rev-parse", "refs/wt-backup/HEAD"]);
+    assert_ne!(dirty_backup, orig_head);
+}
+
 /// Commits whose content the default branch already has are as safe to lose as
 /// an integrated branch's.
 #[rstest]

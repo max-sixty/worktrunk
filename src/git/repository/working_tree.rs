@@ -1470,24 +1470,31 @@ impl<'a> WorkingTree<'a> {
             .context("Failed to create backup commit")?
             .trim()
             .to_string();
-        self.record_backup_ref(backup_sha, message)
+        self.record_backup_ref(backup_sha, message, None)
     }
 
-    /// Point `refs/wt-backup/<branch>` at `backup_sha`, with a reflog entry.
+    /// Point `refs/wt-backup/<branch>` (or `refs/wt-backup/<branch>-<suffix>`
+    /// when `suffix` keeps multiple backups from one removal on distinct refs)
+    /// at `backup_sha`, with a reflog entry.
     pub(crate) fn record_backup_ref(
         &self,
         backup_sha: String,
         message: &str,
+        suffix: Option<&str>,
     ) -> anyhow::Result<SafetyBackup> {
         // Read fresh rather than through the cached `branch()`: HEAD can have
         // moved since it was cached. Detached HEAD backs up to
         // `refs/wt-backup/HEAD`.
         let branch = self.read_branch().unwrap_or_else(|| "HEAD".to_string());
+        let label = match suffix {
+            Some(suffix) => format!("{branch}-{suffix}"),
+            None => branch,
+        };
 
         // Slashes are valid in ref names, so use the branch as-is —
         // flattening `/` to `-` would collide e.g. `a/b` with `a-b`.
         // --create-reflog creates the reflog without adding to the stash list.
-        let mut ref_name = format!("refs/wt-backup/{branch}");
+        let mut ref_name = format!("refs/wt-backup/{label}");
         let record = |ref_name: &str| {
             self.run_command(&[
                 "update-ref",
@@ -1503,7 +1510,7 @@ impl<'a> WorkingTree<'a> {
             crate::signal_forwarder::check_cancelled()?;
             // Git can't hold both `feature` and `feature/login`, and an old
             // backup outlives its branch. A name with no `/` avoids that.
-            ref_name = format!("refs/wt-backup/{}+", branch.replace('/', "+"));
+            ref_name = format!("refs/wt-backup/{}+", label.replace('/', "+"));
             if record(&ref_name).is_err() {
                 return Err(error.context("Failed to create backup ref"));
             }

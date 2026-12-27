@@ -599,8 +599,9 @@ pub fn stage_worktree_removal(
 
         // Back up any independent detached tips not covered by the uncommitted-
         // changes backup below (`create_removal_backup` parents on HEAD, so skip
-        // HEAD when dirty to write `refs/wt-backup/HEAD` once and leave it on
-        // the latest snapshot).
+        // HEAD when dirty). Give secondary backups a `-<short-sha>` ref suffix
+        // so `refs/wt-backup/HEAD` is written once and every hinted ref points
+        // at its own commit rather than being overwritten in the same removal.
         if let Some((tips, reason)) = worktree.unreferenced_commits_for_force()? {
             let tips_to_backup: Vec<&String> = tips
                 .iter()
@@ -609,8 +610,13 @@ pub fn stage_worktree_removal(
             if !tips_to_backup.is_empty() {
                 let backups = tips_to_backup
                     .into_iter()
-                    .rev()
-                    .map(|tip| worktree.record_backup_ref(tip.clone(), &backup_msg))
+                    .enumerate()
+                    .map(|(idx, tip)| {
+                        let suffix = (has_dirty || idx > 0)
+                            .then(|| repo.short_sha(tip))
+                            .transpose()?;
+                        worktree.record_backup_ref(tip.clone(), &backup_msg, suffix.as_deref())
+                    })
                     .collect::<anyhow::Result<Vec<_>>>()
                     .context("Failed to back up commits; worktree not removed")?;
                 notices.after_progress.push(
