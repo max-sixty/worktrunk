@@ -1452,26 +1452,6 @@ pub fn collect(
         summary: tasks.contains(&TaskKind::SummaryGenerate),
     };
 
-    // Validate `[list] url` when the URL column is planned. Unlike a broken
-    // custom column (user config), an invalid project-shared `list.url` warns
-    // once and drops the column instead of aborting `wt list`.
-    let (active_url_template, url_error) = if tasks.contains(&TaskKind::UrlStatus) {
-        match url_template.as_deref() {
-            Some(template) => match worktrunk::config::validate_template(
-                template,
-                worktrunk::config::ValidationScope::List,
-                repo,
-                "list.url",
-            ) {
-                Ok(()) => (Some(template), None),
-                Err(e) => (None, Some(e)),
-            },
-            None => (None, None),
-        }
-    } else {
-        (None, None)
-    };
-
     // Nothing to list. Only a bare repo with no linked worktrees reaches this —
     // any other shape has at least a main worktree — and then only when no
     // branch rows were requested or none survived filtering. There is no table
@@ -1484,10 +1464,6 @@ pub fn collect(
     // `items: []`. The narration is table-only: JSON says the same thing on
     // stdout, and the picker owns the terminal while collect runs.
     if all_items.is_empty() {
-        if let Some(e) = url_error {
-            let headline = warning_message(format!("URL column is empty: {e}")).to_string();
-            emit_warning(e.render_under(&headline));
-        }
         if render_table {
             eprintln!("{}", info_message("No worktrees"));
             // A `git clone --bare` reaches this with its branches intact, and
@@ -1507,6 +1483,25 @@ pub fn collect(
             collected,
         }));
     }
+
+    // Validate `[list] url` when the URL column is planned. Unlike a broken
+    // custom column (user config), an invalid project-shared `list.url` warns
+    // once and drops the column instead of aborting `wt list`.
+    let (active_url_template, url_error) = if tasks.contains(&TaskKind::UrlStatus)
+        && let Some(template) = url_template.as_deref()
+    {
+        match worktrunk::config::validate_template(
+            template,
+            worktrunk::config::ValidationScope::List,
+            repo,
+            "list.url",
+        ) {
+            Ok(()) => (Some(template), None),
+            Err(e) => (None, Some(e)),
+        }
+    } else {
+        (None, None)
+    };
 
     // Expand `[list.custom-columns]` and `[list] url` together before layout so
     // cells and URLs paint with the skeleton and column widths measure real
