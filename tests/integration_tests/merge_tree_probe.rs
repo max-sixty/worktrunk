@@ -229,9 +229,13 @@ fn test_list_reuses_abandoned_probe() {
         ),
     );
 
+    // The budget starts before `wt list` spawns the probe, so it must outlast
+    // that setup on a loaded runner: a deadline that fires first leaves no
+    // probe running and the driver never starts. The driver blocks until
+    // released, so the list always waits the full budget.
     let output = repo
         .wt_command()
-        .args(["--config-set", "list.timeout-ms = 1000", "list"])
+        .args(["--config-set", "list.timeout-ms = 5000", "list"])
         .env("TMPDIR", &tmp)
         .output()
         .unwrap();
