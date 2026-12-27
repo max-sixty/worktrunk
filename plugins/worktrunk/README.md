@@ -9,6 +9,7 @@ Requires `wt` v0.81.0 or later ([worktrunk.dev](https://worktrunk.dev)).
 1. **Configuration skill** — Guides LLM-powered commit message setup, project hooks (pre-start, pre-merge), and worktree path customization
 2. **Activity tracking** — Shows which branches have active Claude sessions via indicators in `wt list`
 3. **`/wt-switch-create` command** — Creates a worktrunk worktree and moves the current Claude session into it
+4. **`/wt-diff` pane** — Lists the worktrees the session has worked in, beside the conversation, with the selected one's `wt step diff` ([docs](https://worktrunk.dev/claude-code/#wt-diff-pane-claude-code-only))
 
 ## What the hooks run
 

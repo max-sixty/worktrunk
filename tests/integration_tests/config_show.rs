@@ -6002,10 +6002,12 @@ fn test_plugin_layout_is_consolidated() {
     // or stop. The worktree events must fail when `wt` does.
     //
     // Events that only set a marker run async, so Claude Code doesn't wait on
-    // the write. PermissionRequest stays synchronous because its output
-    // approves an EnterWorktree, and Claude Code drops an async hook's
-    // decision. SessionEnd and the worktree events stay synchronous too:
-    // Claude Code uses the worktree events' output and exit status.
+    // the write. Interrupt is the exception: Claude Code ignores `async` there
+    // and doesn't hold the next prompt for the hook anyway. PermissionRequest
+    // stays synchronous because its output approves an EnterWorktree, and
+    // Claude Code drops an async hook's decision. SessionEnd and the worktree
+    // events stay synchronous too: Claude Code uses the worktree events'
+    // output and exit status.
     const HOOK: &str = r#"bash "$CLAUDE_PLUGIN_ROOT/hooks/wt.sh" config plugins claude hook"#;
     let mut events: Vec<&str> = commands.iter().map(|(event, ..)| *event).collect();
     events.sort_unstable();
@@ -6033,12 +6035,7 @@ fn test_plugin_layout_is_consolidated() {
         assert_eq!(*command, expected, "{event} hook command drifted");
         let expected_async = matches!(
             *event,
-            "UserPromptSubmit"
-                | "Notification"
-                | "PreToolUse"
-                | "Stop"
-                | "StopFailure"
-                | "Interrupt"
+            "UserPromptSubmit" | "Notification" | "PreToolUse" | "Stop" | "StopFailure"
         );
         assert_eq!(*is_async, expected_async, "{event} hook async drifted");
     }
