@@ -5500,6 +5500,48 @@ fn test_switch_pr_same_repo_with_multiple_remotes(#[from(repo_with_remote)] repo
     assert_eq!(repo.git_output(&["rev-parse", "patch-1"]), upstream_commit);
 }
 
+/// A fork PR whose base repo matches no configured remote still adopts a local
+/// branch that already tracks `refs/pull/N/head`, warning that it could not fetch.
+#[rstest]
+fn test_switch_pr_fork_tracked_branch_warns_when_no_matching_remote(
+    #[from(repo_with_remote)] repo: TestRepo,
+) {
+    let first = repo.git_output(&["commit-tree", "-p", "main", "-m", "PR v1", "main^{tree}"]);
+    repo.run_git(&["branch", "patch-1", &first]);
+    repo.run_git(&["config", "branch.patch-1.remote", "origin"]);
+    repo.run_git(&["config", "branch.patch-1.merge", "refs/pull/42/head"]);
+
+    let gh_response = r#"{
+        "title": "Fix typo",
+        "author": {"login": "alice"},
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "patch-1",
+        "headRepository": {"name": "test-repo"},
+        "headRepositoryOwner": {"login": "alice"},
+        "isCrossRepository": true,
+        "url": "https://github.com/owner/test-repo/pull/42"
+    }"#;
+    let mock_bin = setup_mock_gh_for_pr(&repo, gh_response);
+    let mut cmd = repo.wt_command();
+    cmd.args(["switch", "pr:42", "--no-cd"]);
+    configure_mock_cli_env(&mut cmd, &mock_bin);
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Could not fetch PR #42; patch-1 may be out of date"),
+        "{stderr}"
+    );
+    let worktree = repo.root_path().parent().unwrap().join("repo.patch-1");
+    assert_eq!(
+        repo.git_output(&["-C", worktree.to_str().unwrap(), "rev-parse", "HEAD"]),
+        first
+    );
+}
+
 /// Test fork PR where branch already exists but tracks different PR
 /// Uses prefixed branch name `contributor/feature-fix` to avoid conflict
 #[rstest]

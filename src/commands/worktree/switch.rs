@@ -2382,11 +2382,7 @@ impl SwitchPipeline<'_> {
             {
                 #[cfg(unix)]
                 worktrunk::signal_forwarder::check_cancelled()?;
-                tracing::debug!(
-                    error = %e,
-                    "Could not compare {branch} against {}: {e:#}",
-                    head.label
-                );
+                tracing::debug!(error = %e, "Could not compare {branch} against {}", head.label);
             }
 
             // Build template vars for base/target context (used by both hooks and
@@ -2892,5 +2888,26 @@ mod tests {
         test.write_project_config("[forge]\nplatform = \"github\"\n");
 
         assert_eq!(choose_pr_forge(&test.repo).unwrap(), ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn ref_head_fast_forward_skips_checked_out_branch() {
+        let test = TestRepo::with_initial_commit();
+        let first = test.repo.rev_parse_commit("HEAD").unwrap();
+        let second = test
+            .repo
+            .run_command(&["commit-tree", "-p", &first, "-m", "v2", "HEAD^{tree}"])
+            .unwrap()
+            .trim()
+            .to_string();
+        let head = RefHead {
+            sha: second,
+            label: "PR #42".to_string(),
+        };
+        assert!(!head.fast_forward(&test.repo, "main").unwrap());
+        assert_eq!(
+            test.repo.rev_parse_commit("refs/heads/main").unwrap(),
+            first
+        );
     }
 }
