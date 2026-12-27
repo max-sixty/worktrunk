@@ -62,41 +62,31 @@ pub struct SafetyBackup {
 }
 
 impl SafetyBackup {
-    /// Print where the backup went and the command that recovers it.
-    pub fn print_recovery_hints(&self, repo: &Repository) -> anyhow::Result<()> {
+    /// Format where the backup went and the command that recovers it.
+    pub fn format_recovery_hints(&self, repo: &Repository) -> anyhow::Result<String> {
         let short_sha = repo.short_sha(&self.sha)?;
-        eprintln!(
-            "{}",
-            hint_message(cformat!(
-                "Backup created @ <underline>{}</> ({short_sha})",
-                self.ref_name
-            ))
-        );
         let command = suggest_command(
             "switch",
             &[&format!("recovery/{short_sha}")],
             &["--create", "--base", &self.sha, "--no-hooks"],
         );
-        eprintln!(
-            "{}",
+        Ok(format!(
+            "{}\n{}",
+            hint_message(cformat!(
+                "Backup created @ <underline>{}</> ({short_sha})",
+                self.ref_name
+            )),
             hint_message(cformat!(
                 "To recover in a new worktree, run <underline>{command}</>"
-            ))
-        );
+            )),
+        ))
+    }
+
+    /// Print where the backup went and the command that recovers it.
+    pub fn print_recovery_hints(&self, repo: &Repository) -> anyhow::Result<()> {
+        eprintln!("{}", self.format_recovery_hints(repo)?);
         Ok(())
     }
-}
-
-/// Parse `git submodule status` output and detect whether any submodule is initialized.
-///
-/// Status lines start with a one-character state marker:
-/// - `-` = not initialized
-/// - ` ` / `+` / `U` = initialized variants
-fn has_initialized_submodules_from_status(status: &str) -> bool {
-    status.lines().any(|line| match line.chars().next() {
-        Some('-') | None => false,
-        Some(_) => true,
-    })
 }
 
 /// A git operation a worktree is partway through, detected from the state files
@@ -1289,20 +1279,118 @@ impl<'a> WorkingTree<'a> {
         }
     }
 
-    /// Check whether this worktree has initialized submodules.
+    /// Paths (relative to the worktree root) of `160000` gitlink entries in the
+    /// index whose directory on disk is non-empty — whether or not `.gitmodules`
+    /// maps them.
     ///
-    /// Uses `git submodule status --recursive` and parses its stable single-character
-    /// status prefix instead of relying on human-readable git error messages.
-    pub fn has_initialized_submodules(&self) -> anyhow::Result<bool> {
-        let output = self.run_command(&["submodule", "status", "--recursive"])?;
-        Ok(has_initialized_submodules_from_status(&output))
+    /// Runs from the worktree root without a magic pathspec (so
+    /// `GIT_LITERAL_PATHSPECS=1` cannot hide gitlinks), decodes raw bytes via
+    /// `git_path_from_bytes`, and fails closed on unreadable directories.
+    pub fn populated_gitlinks(&self) -> anyhow::Result<Vec<PathBuf>> {
+        let root = self.root()?;
+        let stdout = self.repo.worktree_at(&root).run_command_bytes(&[
+            "ls-files",
+            "--stage",
+            "--full-name",
+            "-z",
+        ])?;
+        let mut populated = Vec::new();
+        for entry in stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+            let Some(rest) = entry.strip_prefix(b"160000 ") else {
+                continue;
+            };
+            let Some(tab) = rest.iter().position(|&b| b == b'\t') else {
+                continue;
+            };
+            let rel = super::super::git_path_from_bytes(&rest[tab + 1..])
+                .context("Failed to decode gitlink path")?;
+            let dir = root.join(&rel);
+            match std::fs::read_dir(&dir) {
+                Ok(mut entries) => {
+                    if entries.next().transpose()?.is_some() {
+                        populated.push(rel);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "Failed to read gitlink directory {}",
+                            format_path_for_display(&dir)
+                        )
+                    });
+                }
+            }
+        }
+        Ok(populated)
+    }
+
+    /// Whether git's own submodule gate (`git worktree remove` without `--force`
+    /// and `git worktree move`) treats this worktree as having submodules:
+    /// either a `<git_dir>/modules` directory (which `git submodule deinit`
+    /// leaves behind) or a populated gitlink.
+    pub fn has_submodules(&self) -> anyhow::Result<bool> {
+        if self.git_dir()?.join("modules").is_dir() {
+            return Ok(true);
+        }
+        Ok(!self.populated_gitlinks()?.is_empty())
+    }
+
+    /// Submodules with modified or untracked files inside them, which
+    /// [`Self::create_removal_backup`] cannot capture (a parent tree records
+    /// only the submodule commit OID).
+    ///
+    /// Pre-checks [`Self::populated_gitlinks`] so zero-submodule repos pay no
+    /// extra `git status` call under `--force`.
+    pub(crate) fn submodules_with_uncommitted_changes(&self) -> anyhow::Result<Vec<String>> {
+        if self.populated_gitlinks()?.is_empty() {
+            return Ok(Vec::new());
+        }
+        let stdout = self.run_command_bytes(&[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-renames",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ])?;
+        let text = String::from_utf8_lossy(&stdout);
+        let mut dirty = Vec::new();
+        for record in text.split('\0').filter(|r| !r.is_empty()) {
+            let field_count = if record.starts_with("1 ") {
+                9
+            } else if record.starts_with("u ") {
+                11
+            } else {
+                continue;
+            };
+            let mut fields = record.splitn(field_count, ' ');
+            let _kind = fields.next();
+            let _xy = fields.next();
+            if let Some(sub) = fields.next()
+                && sub.starts_with('S')
+                && sub.contains(['M', 'U'])
+                && let Some(path) = fields.last()
+            {
+                dirty.push(path.to_string());
+            }
+        }
+        Ok(dirty)
     }
 
     /// Initialized submodules, recursively, holding commits that no
     /// remote-tracking ref reaches, by display path. Reflog-only commits
     /// count: removing the worktree deletes a module store along with them.
     /// A shallow or SHA-fetched pin can report commits a remote does hold.
+    ///
+    /// Pre-checks [`Self::populated_gitlinks`] so repos without populated
+    /// submodules (including empty unmapped gitlinks) avoid spawning the
+    /// `git submodule` shell script.
     pub fn submodules_with_local_commits(&self) -> anyhow::Result<Vec<String>> {
+        if self.populated_gitlinks()?.is_empty() {
+            return Ok(Vec::new());
+        }
         let output = self.run_command(&[
             "submodule",
             "foreach",
@@ -1382,7 +1470,15 @@ impl<'a> WorkingTree<'a> {
             .context("Failed to create backup commit")?
             .trim()
             .to_string();
+        self.record_backup_ref(backup_sha, message)
+    }
 
+    /// Point `refs/wt-backup/<branch>` at `backup_sha`, with a reflog entry.
+    pub(crate) fn record_backup_ref(
+        &self,
+        backup_sha: String,
+        message: &str,
+    ) -> anyhow::Result<SafetyBackup> {
         // Read fresh rather than through the cached `branch()`: HEAD can have
         // moved since it was cached. Detached HEAD backs up to
         // `refs/wt-backup/HEAD`.
@@ -1588,7 +1684,6 @@ fn run_checked(command: Cmd, args: &[String]) -> anyhow::Result<std::process::Ou
 
 #[cfg(test)]
 mod tests {
-    use super::has_initialized_submodules_from_status;
     use crate::git::{LineDiff, Repository};
     use crate::shell_exec::Cmd;
     use crate::testing::TestRepo;
@@ -1743,32 +1838,6 @@ mod tests {
                 .unwrap(),
             "dirty submodule contents cannot be staged in the parent repository"
         );
-    }
-
-    #[test]
-    fn submodule_status_empty_is_not_initialized() {
-        assert!(!has_initialized_submodules_from_status(""));
-    }
-
-    #[test]
-    fn submodule_status_dash_is_not_initialized() {
-        assert!(!has_initialized_submodules_from_status(
-            "-9c8b8ff2fe89b8f1c5b8e17cb60f0d0df47f71e0 submod"
-        ));
-    }
-
-    #[test]
-    fn submodule_status_space_is_initialized() {
-        assert!(has_initialized_submodules_from_status(
-            " 9c8b8ff2fe89b8f1c5b8e17cb60f0d0df47f71e0 submod (heads/main)"
-        ));
-    }
-
-    #[test]
-    fn submodule_status_plus_is_initialized() {
-        assert!(has_initialized_submodules_from_status(
-            "+9c8b8ff2fe89b8f1c5b8e17cb60f0d0df47f71e0 submod (heads/main)"
-        ));
     }
 
     #[test]
@@ -2503,5 +2572,49 @@ mod tests {
                 .unwrap()
         );
         wt.stage(crate::config::StageMode::Tracked).unwrap();
+    }
+
+    #[test]
+    fn populated_gitlinks_from_subdir_and_fails_closed_on_unreadable_dir() {
+        let test = TestRepo::with_initial_commit();
+        let head = test.git_output(&["rev-parse", "HEAD"]);
+        test.run_git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{head},stray"),
+        ]);
+        let stray = test.root_path().join("stray");
+        std::fs::create_dir_all(&stray).unwrap();
+        let subdir = test.root_path().join("sub");
+        std::fs::create_dir_all(&subdir).unwrap();
+        test.run_git(&["commit", "-m", "Add unmapped gitlink"]);
+
+        let repo = Repository::at(&subdir).unwrap();
+        let wt = repo.current_worktree();
+        // Empty gitlink directory is ignored.
+        assert!(wt.populated_gitlinks().unwrap().is_empty());
+
+        // Populated gitlink is found even when queried from a subdirectory.
+        std::fs::write(stray.join("notes.txt"), "data").unwrap();
+        assert_eq!(
+            wt.populated_gitlinks().unwrap(),
+            vec![std::path::PathBuf::from("stray")]
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stray, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable = std::fs::read_dir(&stray).is_err();
+            if unreadable {
+                let err = wt.populated_gitlinks().unwrap_err();
+                assert!(
+                    err.to_string().contains("Failed to read gitlink directory"),
+                    "expected fail-closed error, got: {err:#}"
+                );
+            }
+            std::fs::set_permissions(&stray, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 }

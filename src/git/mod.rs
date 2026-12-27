@@ -151,15 +151,16 @@ pub use error_class::{ErrorCategory, ErrorClass, ErrorCode};
 pub use parse::{parse_porcelain_z, parse_untracked_files, porcelain_entries_z};
 pub use recover::{current_or_recover, cwd_removed_hint};
 pub use remove::{
-    BranchDeletionMode, BranchDeletionOutcome, BranchDeletionResult, RemovalOutput, RemoveOptions,
-    delete_branch_if_safe, drain_trash, execute_branch_deletion, remove_worktree_with_cleanup,
-    stage_worktree_removal, staged_trash_entries, stop_fsmonitor_daemon, trash_drain_running,
+    BranchDeletionMode, BranchDeletionOutcome, BranchDeletionResult, RemovalNotices, RemovalOutput,
+    RemoveOptions, StageOutcome, delete_branch_if_safe, drain_trash, execute_branch_deletion,
+    remove_worktree_with_cleanup, stage_worktree_removal, staged_trash_entries,
+    stop_fsmonitor_daemon, trash_drain_running,
 };
 pub use repository::sha_cache;
 pub use repository::{
     Branch, BranchDiffSpec, CommitMessageDetail, InProgressOperation, IntegrationTargets,
     PreparedDiff, RefSnapshot, Repository, ResolvedWorktree, SafetyBackup, Selector,
-    StaleWorktreeWork, TempIndex, WorkingTree, base_path, duplicated_branches,
+    StaleWorktreeWork, TempIndex, UnreferencedCommits, WorkingTree, base_path, duplicated_branches,
     is_valid_branch_name, normalize_selector, resolve_input_path, select_comparison_base,
     set_base_path,
 };

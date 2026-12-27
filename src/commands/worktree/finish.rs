@@ -160,6 +160,10 @@ pub fn finish_after_merge(
         false
     } else {
         let current_wt = repo.current_worktree();
+        // Check ownership before `ensure_clean_for_removal`, matching
+        // `prepare_worktree_removal`: a swapped directory reports foreign dirt
+        // otherwise.
+        current_wt.ensure_holds_this_worktree()?;
         current_wt.ensure_clean_for_removal(
             "remove worktree after merge",
             Some(current_branch),
