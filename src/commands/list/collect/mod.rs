@@ -1455,7 +1455,7 @@ pub fn collect(
     // Validate `[list] url` when the URL column is planned. Unlike a broken
     // custom column (user config), an invalid project-shared `list.url` warns
     // once and drops the column instead of aborting `wt list`.
-    let (active_url_template, mut url_error) = if tasks.contains(&TaskKind::UrlStatus) {
+    let (active_url_template, url_error) = if tasks.contains(&TaskKind::UrlStatus) {
         match url_template.as_deref() {
             Some(template) => match worktrunk::config::validate_template(
                 template,
@@ -1511,15 +1511,13 @@ pub fn collect(
     // Expand `[list.custom-columns]` and `[list] url` together before layout so
     // cells and URLs paint with the skeleton and column widths measure real
     // values (dropping columns that render empty for every row).
-    url_error = url_error.or_else(|| {
-        super::custom_columns::expand_list_templates(
-            &custom_columns,
-            active_url_template,
-            &mut all_items,
-            repo,
-        )
-    });
-    if let Some(e) = url_error {
+    let render_url_error = super::custom_columns::expand_list_templates(
+        &custom_columns,
+        active_url_template,
+        &mut all_items,
+        repo,
+    )?;
+    if let Some(e) = url_error.or(render_url_error) {
         let headline = warning_message(format!("URL column is empty: {e}")).to_string();
         emit_warning(e.render_under(&headline));
     }
@@ -2386,12 +2384,12 @@ pub fn populate_item(
     if options.tasks.contains(&TaskKind::UrlStatus)
         && let Some(url_template) = repo.url_template()
     {
-        super::custom_columns::expand_list_templates(
+        let _ = super::custom_columns::expand_list_templates(
             &[],
             Some(&url_template),
             std::slice::from_mut(item),
             repo,
-        );
+        )?;
     }
 
     // Create channel for task results

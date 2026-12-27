@@ -241,6 +241,83 @@ impl<'a> CommandContext<'a> {
     }
 }
 
+/// Populate repository-level template variables (`REPO_VARS`).
+///
+/// `cheap_scope` gates zero-I/O metadata (`repo`, `repo_path`, `owner`,
+/// `remote_repo`) while `expensive_scope` gates git/remote lookups
+/// (`default_branch`, `primary_worktree_path`, `remote`, `remote_url`).
+/// [`build_hook_context`] passes `VarScope::All` for `cheap_scope` so verbose
+/// alias/hook tables never label cheap vars `(unused)`, while
+/// [`crate::commands::list::custom_columns::expand_list_templates`] gates both
+/// to referenced variables (avoiding `to_posix_path`'s `cygpath` call on
+/// Windows when `repo_path` is unused).
+pub(crate) fn insert_repo_vars(
+    map: &mut HashMap<String, String>,
+    repo: &Repository,
+    cheap_scope: VarScope<'_>,
+    expensive_scope: VarScope<'_>,
+) {
+    if (cheap_scope.wants("repo") || cheap_scope.wants("repo_path"))
+        && let Ok(repo_root) = repo.repo_path()
+    {
+        if cheap_scope.wants("repo") {
+            let repo_name = repo_root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown");
+            map.insert("repo".into(), repo_name.into());
+        }
+        if cheap_scope.wants("repo_path") {
+            map.insert(
+                "repo_path".into(),
+                to_posix_path(&repo_root.to_string_lossy()),
+            );
+        }
+    }
+
+    if (cheap_scope.wants("owner") || cheap_scope.wants("remote_repo"))
+        && let Some(parsed_remote) = repo.primary_remote_parsed_url()
+    {
+        if cheap_scope.wants("owner") {
+            map.insert("owner".into(), parsed_remote.owner().to_string());
+        }
+        if cheap_scope.wants("remote_repo") {
+            map.insert("remote_repo".into(), parsed_remote.repo().to_string());
+        }
+    }
+
+    if expensive_scope.wants("default_branch") {
+        let _span = Span::new("var_default_branch");
+        if let Some(default_branch) = repo.default_branch() {
+            map.insert("default_branch".into(), default_branch);
+        }
+    }
+
+    if expensive_scope.wants("primary_worktree_path") {
+        let _span = Span::new("var_primary_worktree");
+        if let Ok(Some(path)) = repo.primary_worktree() {
+            map.insert(
+                "primary_worktree_path".into(),
+                to_posix_path(&path.to_string_lossy()),
+            );
+        }
+    }
+
+    if expensive_scope.wants("remote") || expensive_scope.wants("remote_url") {
+        let _span = Span::new("var_remote");
+        if let Ok(remote) = repo.primary_remote() {
+            if expensive_scope.wants("remote") {
+                map.insert("remote".into(), remote.clone());
+            }
+            if expensive_scope.wants("remote_url")
+                && let Some(url) = repo.remote_url(&remote)
+            {
+                map.insert("remote_url".into(), url);
+            }
+        }
+    }
+}
+
 /// Resolve the template variables for one command invocation.
 ///
 /// The sole producer of [`TemplateContext`], which owns what happens to the
@@ -277,87 +354,12 @@ impl<'a> CommandContext<'a> {
 /// neither case and still pass `All`: they expand and print one line per
 /// configured command, so filtering would be correct but saves nothing an
 /// interactive display would notice.
-/// Populate repository-level template variables (`REPO_VARS`) gated by `scope`.
-///
-/// Shared by [`build_hook_context`] and [`crate::commands::list::custom_columns::expand_list_templates`]
-/// so hooks, aliases, custom list columns, and `[list] url` resolve every
-/// repository variable identically.
-pub(crate) fn insert_repo_vars(
-    map: &mut HashMap<String, String>,
-    repo: &Repository,
-    scope: VarScope<'_>,
-) {
-    if (scope.wants("repo") || scope.wants("repo_path"))
-        && let Ok(repo_root) = repo.repo_path()
-    {
-        if scope.wants("repo") {
-            let repo_name = repo_root
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown");
-            map.insert("repo".into(), repo_name.into());
-        }
-        if scope.wants("repo_path") {
-            map.insert(
-                "repo_path".into(),
-                to_posix_path(&repo_root.to_string_lossy()),
-            );
-        }
-    }
-
-    if (scope.wants("owner") || scope.wants("remote_repo"))
-        && let Some(parsed_remote) = repo.primary_remote_parsed_url()
-    {
-        if scope.wants("owner") {
-            map.insert("owner".into(), parsed_remote.owner().to_string());
-        }
-        if scope.wants("remote_repo") {
-            map.insert("remote_repo".into(), parsed_remote.repo().to_string());
-        }
-    }
-
-    if scope.wants("default_branch") {
-        let _span = Span::new("var_default_branch");
-        if let Some(default_branch) = repo.default_branch() {
-            map.insert("default_branch".into(), default_branch);
-        }
-    }
-
-    if scope.wants("primary_worktree_path") {
-        let _span = Span::new("var_primary_worktree");
-        if let Ok(Some(path)) = repo.primary_worktree() {
-            map.insert(
-                "primary_worktree_path".into(),
-                to_posix_path(&path.to_string_lossy()),
-            );
-        }
-    }
-
-    if scope.wants("remote") || scope.wants("remote_url") {
-        let _span = Span::new("var_remote");
-        if let Ok(remote) = repo.primary_remote() {
-            if scope.wants("remote") {
-                map.insert("remote".into(), remote.clone());
-            }
-            if scope.wants("remote_url")
-                && let Some(url) = repo.remote_url(&remote)
-            {
-                map.insert("remote_url".into(), url);
-            }
-        }
-    }
-}
-
 pub fn build_hook_context(
     ctx: &CommandContext<'_>,
     extra_vars: &[(&str, &str)],
     scope: VarScope<'_>,
 ) -> Result<TemplateContext> {
-    let repo_root = ctx.repo.repo_path()?;
-    let repo_name = repo_root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("unknown");
+    let _ = ctx.repo.repo_path()?;
 
     // Convert paths to POSIX format for Git Bash compatibility on Windows.
     // This avoids shell escaping of `:` and `\` characters in Windows paths.
@@ -368,14 +370,7 @@ pub fn build_hook_context(
         .and_then(|n| n.to_str())
         .unwrap_or("unknown");
 
-    let repo_path = to_posix_path(&repo_root.to_string_lossy());
-
-    // Cheap vars (already in scope, no I/O) are populated unconditionally —
-    // skipping them saves no work and would just turn the verbose table's
-    // `(unused)` label into noise. Only the expensive blocks below
-    // (subprocesses, git config / remote lookups) consult `scope`.
     let mut map = HashMap::new();
-    map.insert("repo".into(), repo_name.into());
     // A detached worktree has no branch, so `branch` stays unset and
     // `{% if branch %}` guards it the way every other optional variable is
     // guarded. The old `HEAD` fallback was worse than useless: it is a string
@@ -386,15 +381,9 @@ pub fn build_hook_context(
         map.insert("branch".into(), branch.into());
     }
     map.insert("worktree_name".into(), worktree_name.into());
-    map.insert("repo_path".into(), repo_path);
     map.insert("worktree_path".into(), worktree);
 
-    if let Some(parsed_remote) = ctx.repo.primary_remote_parsed_url() {
-        map.insert("owner".into(), parsed_remote.owner().to_string());
-        map.insert("remote_repo".into(), parsed_remote.repo().to_string());
-    }
-
-    insert_repo_vars(&mut map, ctx.repo, scope);
+    insert_repo_vars(&mut map, ctx.repo, VarScope::All, scope);
 
     // Resolve commit from the Active branch, not HEAD at discovery path.
     // This ensures {{ commit }} follows the Active branch even when the

@@ -109,9 +109,9 @@ pub fn expand_list_templates(
     url_template: Option<&str>,
     items: &mut [ListItem],
     repo: &Repository,
-) -> Option<TemplateExpandError> {
+) -> anyhow::Result<Option<TemplateExpandError>> {
     if columns.is_empty() && url_template.is_none() {
-        return None;
+        return Ok(None);
     }
 
     let env = template_environment(repo);
@@ -148,14 +148,16 @@ pub fn expand_list_templates(
     );
 
     // Load bulk per-branch maps only when a template references them.
-    let all_vars = referenced
-        .contains("vars")
-        .then(|| repo.all_vars_from_snapshot().unwrap_or_default())
-        .unwrap_or_default();
-    let all_branch_config = referenced
-        .contains("git")
-        .then(|| repo.all_branch_config_from_snapshot().unwrap_or_default())
-        .unwrap_or_default();
+    let all_vars = if referenced.contains("vars") {
+        repo.all_vars_from_snapshot()?
+    } else {
+        HashMap::new()
+    };
+    let all_branch_config = if referenced.contains("git") {
+        repo.all_branch_config_from_snapshot()?
+    } else {
+        HashMap::new()
+    };
     let branch_values: HashMap<&str, Value> = all_vars
         .iter()
         .map(|(branch, entries)| (branch.as_str(), vars_map_to_value(entries)))
@@ -169,7 +171,8 @@ pub fn expand_list_templates(
     // Resolve repo-level `REPO_VARS` once for the whole table via the shared
     // hook/list helper, gated to variables the templates actually reference.
     let mut repo_strings = HashMap::new();
-    insert_repo_vars(&mut repo_strings, repo, VarScope::Referenced(&referenced));
+    let scope = VarScope::Referenced(&referenced);
+    insert_repo_vars(&mut repo_strings, repo, scope, scope);
     let repo_context: HashMap<String, Value> = repo_strings
         .into_iter()
         .map(|(k, v)| (k, Value::from(v)))
@@ -278,7 +281,7 @@ pub fn expand_list_templates(
         }
     }
 
-    if any_url { None } else { url_error }
+    Ok(if any_url { None } else { url_error })
 }
 
 /// Flatten a rendered value to one trimmed line: ANSI escape sequences are
@@ -431,7 +434,7 @@ mod tests {
             ListItem::new_branch("abc12345".to_string(), "feature".to_string()),
             ListItem::new_branch("abc12345".to_string(), "other".to_string()),
         ];
-        expand_list_templates(&columns, None, &mut items, &repo);
+        expand_list_templates(&columns, None, &mut items, &repo).unwrap();
 
         let repo_name = repo
             .repo_path()
@@ -481,7 +484,7 @@ mod tests {
             ListItem::new_branch("abc12345".to_string(), "feature".to_string()),
             ListItem::new_branch("abc12345".to_string(), "other".to_string()),
         ];
-        expand_list_templates(&columns, None, &mut items, &repo);
+        expand_list_templates(&columns, None, &mut items, &repo).unwrap();
 
         // The branch's own git config surfaces; the multi-line description is
         // reduced to its first line.
@@ -534,7 +537,8 @@ mod tests {
             Some("http://{{ branch | sanitize }}.{{ repo }}.{{ owner }}.localhost:8080"),
             &mut items,
             &repo,
-        );
+        )
+        .unwrap();
         assert!(err.is_none());
         assert_eq!(
             items[0].url.as_deref(),
@@ -551,6 +555,7 @@ mod tests {
             &mut items,
             &repo,
         )
+        .unwrap()
         .expect("non-numeric branch should report render error");
         assert!(err.message.contains("list.url"), "got: {}", err.message);
     }

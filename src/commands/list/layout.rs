@@ -735,8 +735,11 @@ impl Destination {
 ///
 /// A collapsed cell shows just the port (e.g. `:3000`), costing the port's
 /// width rather than the whole URL's. Only [`LinkStyle::Expanded`] has nowhere
-/// to put the URL, so it renders in full and stays copyable, and layout
-/// measures `format_url_cell` directly against each row's expanded `item.url`.
+/// to attach an OSC 8 link, so it formats the full URL instead of collapsing to
+/// `:port`, and layout measures `format_url_cell` directly against each row's
+/// expanded `item.url` (allowing `ColumnKind::Url` to shrink on narrow
+/// terminals so one unusually long branch name doesn't drop the column for
+/// shorter rows).
 ///
 /// The statusline passes [`LinkStyle::Linked`] whatever the terminal reports.
 /// It has no column to reserve — it fits a fixed-width line by dropping its
@@ -1862,8 +1865,8 @@ mod tests {
         item.url = Some("http://feature-auth.myproject.localhost:8080".to_string());
         let tasks = super::super::columns::all_tasks();
 
-        // Expanded mode measures the full rendered URL width (44 chars), never
-        // truncating a template-expanded URL like `{{ vars.url }}` or `{{ repo }}`.
+        // Expanded mode measures the full rendered URL width (44 chars) when
+        // space allows, instead of under-estimating from the raw template string.
         let expanded = calculate_layout_with_width(
             std::slice::from_ref(&item),
             &tasks,
