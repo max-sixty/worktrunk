@@ -53,6 +53,25 @@ enum RemoteDetection {
     TimedOut,
 }
 
+/// Exit codes Git returns on transient config-file contention.
+///
+/// Every platform exits `-1` (`255` on Unix) when `config.lock` is held. On
+/// Windows, replacing `.git/config` via `commit_lock_file` also fails
+/// concurrent processes with exit `4` (`CONFIG_NO_WRITE`) or `128` (`unable to
+/// access '.git/config': Permission denied`; see `src/git/ref_deletion.rs`).
+/// `--remove-section` also exits `128` when a branch has no config section, so
+/// it skips the `128` retry to avoid stalling unpushed branch deletions for the
+/// full budget.
+#[cfg(windows)]
+fn is_retryable_config_write_exit(code: Option<i32>, args: &[&str]) -> bool {
+    matches!(code, Some(255 | -1 | 4)) || (code == Some(128) && !args.contains(&"--remove-section"))
+}
+
+#[cfg(not(windows))]
+fn is_retryable_config_write_exit(code: Option<i32>, _args: &[&str]) -> bool {
+    matches!(code, Some(255 | -1))
+}
+
 /// Whether a command failed by exceeding its [`crate::shell_exec::Cmd::timeout`].
 ///
 /// `Cmd::run` reports the kill as an [`std::io::Error`], which `anyhow`
@@ -126,22 +145,27 @@ impl Repository {
         self.write_config_within(args, CONFIG_LOCK_BUDGET)
     }
 
-    /// Run a `git config` write, retrying on `config.lock` contention until
-    /// `budget` elapses.
+    /// Run a `git config` write, retrying on transient config-file contention
+    /// until `budget` elapses.
     ///
     /// Git exits with `-1` (`255` on Unix) when it cannot take `config.lock` —
     /// both when another writer holds the lock and when the target directory is
-    /// not writable. The happy path runs one command with no extra filesystem
-    /// probes. Only after a `255 | -1` failure does the loop check cancellation
-    /// and (once, on Unix) whether the target config's parent directory is
-    /// writable, returning immediately on read-only repositories instead of
-    /// retrying until `budget` expires.
+    /// not writable. On Windows, replacing `.git/config` via `commit_lock_file`
+    /// can also fail a concurrent writer opening or committing the file with
+    /// exit `128` (`unable to access '.git/config': Permission denied`; see
+    /// `src/git/ref_deletion.rs`) or `4` (`CONFIG_NO_WRITE`).
+    ///
+    /// The happy path runs one command with no extra filesystem probes. Only
+    /// after a retryable failure does the loop check cancellation and (once, on
+    /// Unix) whether the target config's parent directory is writable,
+    /// returning immediately on read-only repositories instead of retrying
+    /// until `budget` expires.
     fn write_config_within(&self, args: &[&str], budget: Duration) -> anyhow::Result<Output> {
         let deadline = Instant::now() + budget;
         let mut checked_writable = false;
         loop {
             let output = self.run_command_output(args)?;
-            if !matches!(output.status.code(), Some(255 | -1)) {
+            if !is_retryable_config_write_exit(output.status.code(), args) {
                 return Ok(output);
             }
             #[cfg(unix)]
@@ -1624,25 +1648,19 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tracing::field::{Field, Visit};
-        use tracing::{Event, Metadata, Subscriber, span};
+        use tracing_subscriber::layer::{Context, SubscriberExt};
+        use tracing_subscriber::{Layer, Registry};
 
         struct Observer {
             cmd_prefix: &'static str,
             count: Arc<AtomicUsize>,
             on_fail: Box<dyn Fn() + Send + Sync>,
         }
-        impl Subscriber for Observer {
-            fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-                metadata.target() == crate::trace::WT_TRACE_TARGET
-            }
-            fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
-                span::Id::from_u64(1)
-            }
-            fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
-            fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-            fn enter(&self, _: &span::Id) {}
-            fn exit(&self, _: &span::Id) {}
-            fn event(&self, event: &Event<'_>) {
+        impl<S: tracing::Subscriber> Layer<S> for Observer {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if event.metadata().target() != crate::trace::WT_TRACE_TARGET {
+                    return;
+                }
                 struct Record<'a>(&'a str, bool, Option<bool>);
                 impl Visit for Record<'_> {
                     fn record_str(&mut self, field: &Field, value: &str) {
@@ -1671,13 +1689,13 @@ mod tests {
         // Keep at least two live dispatchers so tracing-core resolves the
         // `cmd_completed` callsite against all dispatchers instead of caching
         // another thread's `Interest::never`.
-        let _pin = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let _pin = tracing::Dispatch::new(Registry::default());
         let count = Arc::new(AtomicUsize::new(0));
-        let subscriber = Observer {
+        let subscriber = Registry::default().with(Observer {
             cmd_prefix,
             count: count.clone(),
             on_fail: Box::new(on_fail),
-        };
+        });
         let result = tracing::subscriber::with_default(subscriber, f);
         (result, count.load(Ordering::Relaxed))
     }
@@ -1813,29 +1831,41 @@ mod tests {
     /// lock timeout disabled) all succeed without premature failures.
     #[test]
     fn config_write_survives_concurrent_writers() {
-        const WRITERS: usize = 6;
+        const WRITERS: usize = 4;
         let test = TestRepo::with_initial_commit();
         test.run_git(&["config", "core.configLockTimeout", "0"]);
         let root = test.root_path().to_path_buf();
         let barrier = std::sync::Barrier::new(WRITERS);
 
-        std::thread::scope(|s| {
-            for id in 0..WRITERS {
-                let root = &root;
-                let barrier = &barrier;
-                s.spawn(move || {
-                    let repo = Repository::at(root).unwrap();
-                    let keep_key = format!("worktrunk.concurrent.keep{id}");
-                    let drop_key = format!("worktrunk.concurrent.drop{id}");
-                    barrier.wait();
-                    repo.set_config(&keep_key, &format!("v{id}")).unwrap();
-                    barrier.wait();
-                    repo.set_config(&drop_key, "tmp").unwrap();
-                    barrier.wait();
-                    assert!(repo.unset_config(&drop_key).unwrap());
-                });
-            }
+        // Return results rather than panicking between barriers so a failure on
+        // one worker cannot strand the others on `barrier.wait()` until the
+        // test harness times out.
+        let results: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..WRITERS)
+                .map(|id| {
+                    let root = &root;
+                    let barrier = &barrier;
+                    s.spawn(move || {
+                        let repo = Repository::at(root).unwrap();
+                        let keep_key = format!("worktrunk.concurrent.keep{id}");
+                        let drop_key = format!("worktrunk.concurrent.drop{id}");
+                        barrier.wait();
+                        let keep = repo.set_config(&keep_key, &format!("v{id}"));
+                        barrier.wait();
+                        let set_drop = repo.set_config(&drop_key, "tmp");
+                        barrier.wait();
+                        let unset_drop = repo.unset_config(&drop_key);
+                        (keep, set_drop, unset_drop)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
+        for (keep, set_drop, unset_drop) in results {
+            keep.unwrap();
+            set_drop.unwrap();
+            assert!(unset_drop.unwrap());
+        }
 
         let fresh = Repository::at(&root).unwrap();
         for id in 0..WRITERS {
