@@ -346,16 +346,8 @@ pub(super) fn drain_results_with_timings(
                 // Wrap in Some() to indicate "loaded" (Some(None) = no CI, Some(Some(status)) = has CI)
                 item.pr_status = Some(pr_status);
             }
-            TaskResult::UrlStatus { url, active, .. } => {
-                // `work_items_for_worktree` sends the URL itself as an
-                // immediate `url: Some, active: None` result; the later
-                // health check sends `url: None` with the outcome.
-                if url.is_some() {
-                    item.url = url;
-                }
-                if active.is_some() {
-                    item.url_active = active;
-                }
+            TaskResult::UrlStatus { active, .. } => {
+                item.url_active = active;
             }
             TaskResult::SummaryGenerate { summary, .. } => {
                 item.summary = Some(summary);

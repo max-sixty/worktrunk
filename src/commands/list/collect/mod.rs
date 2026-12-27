@@ -558,10 +558,6 @@ pub struct CollectOptions {
     /// the tasks follow.
     pub tasks: std::collections::HashSet<TaskKind>,
 
-    /// URL template from project config (e.g., "http://localhost:{{ branch | hash_port }}").
-    /// Expanded per-item in task spawning (post-skeleton) to minimize time-to-skeleton.
-    pub url_template: Option<String>,
-
     /// LLM command for summary generation (from commit.generation config).
     /// None if not configured — SummaryGenerate task will be skipped.
     pub llm_command: Option<String>,
@@ -596,9 +592,8 @@ pub struct CollectOptions {
 impl CollectOptions {
     /// Build options whose task plan is derived from the columns that will
     /// render under `gates` — the canonical "declare the columns, get the tasks"
-    /// entry, so nothing hand-writes a task set. The context fields (url
-    /// template, llm command, snapshot, …) start empty; callers set what they
-    /// need (e.g. `CollectOptions { url_template, ..for_columns(cols, &gates) }`).
+    /// entry, so nothing hand-writes a task set. The context fields (llm command,
+    /// snapshot, …) start empty; callers set what they need.
     ///
     /// `collect` builds its options directly — it has the context fields already
     /// resolved — so this is for the single-item callers (statusline). They
@@ -614,7 +609,6 @@ impl CollectOptions {
                 super::columns::ColumnSource::Default,
                 gates,
             ),
-            url_template: None,
             llm_command: None,
             default_branch: None,
             integration_targets: None,
@@ -1310,12 +1304,11 @@ pub fn collect(
                 .as_deref()
                 .is_some_and(|branch| duplicated.contains(branch));
 
-            // URL expanded post-skeleton to minimize time-to-skeleton
             ListItem::new_worktree(worktree_ref.clone(), worktree_data)
         })
         .collect();
 
-    // Initialize branch items (local and remote) - URLs expanded post-skeleton
+    // Initialize branch items (local and remote)
     let branch_start_idx = all_items.len();
     all_items.extend(
         branches_without_worktrees
@@ -1370,17 +1363,6 @@ pub fn collect(
             }
             Err(e) => return Err(e),
         };
-    if !custom_columns.is_empty() {
-        let all_vars = repo.all_vars_from_snapshot()?;
-        let all_branch_config = repo.all_branch_config_from_snapshot()?;
-        super::custom_columns::expand_custom_columns(
-            &custom_columns,
-            &mut all_items,
-            &all_vars,
-            &all_branch_config,
-            repo,
-        );
-    }
 
     // `[list] columns` selects/reorders the columns to render. Names address
     // built-ins or custom columns (by header → resolved index), so the custom
@@ -1470,6 +1452,26 @@ pub fn collect(
         summary: tasks.contains(&TaskKind::SummaryGenerate),
     };
 
+    // Validate `[list] url` when the URL column is planned. Unlike a broken
+    // custom column (user config), an invalid project-shared `list.url` warns
+    // once and drops the column instead of aborting `wt list`.
+    let (active_url_template, mut url_error) = if tasks.contains(&TaskKind::UrlStatus) {
+        match url_template.as_deref() {
+            Some(template) => match worktrunk::config::validate_template(
+                template,
+                worktrunk::config::ValidationScope::List,
+                repo,
+                "list.url",
+            ) {
+                Ok(()) => (Some(template), None),
+                Err(e) => (None, Some(e)),
+            },
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+
     // Nothing to list. Only a bare repo with no linked worktrees reaches this —
     // any other shape has at least a main worktree — and then only when no
     // branch rows were requested or none survived filtering. There is no table
@@ -1482,6 +1484,10 @@ pub fn collect(
     // `items: []`. The narration is table-only: JSON says the same thing on
     // stdout, and the picker owns the terminal while collect runs.
     if all_items.is_empty() {
+        if let Some(e) = url_error {
+            let headline = warning_message(format!("URL column is empty: {e}")).to_string();
+            emit_warning(e.render_under(&headline));
+        }
         if render_table {
             eprintln!("{}", info_message("No worktrees"));
             // A `git clone --bare` reaches this with its branches intact, and
@@ -1500,6 +1506,22 @@ pub fn collect(
             custom_columns,
             collected,
         }));
+    }
+
+    // Expand `[list.custom-columns]` and `[list] url` together before layout so
+    // cells and URLs paint with the skeleton and column widths measure real
+    // values (dropping columns that render empty for every row).
+    url_error = url_error.or_else(|| {
+        super::custom_columns::expand_list_templates(
+            &custom_columns,
+            active_url_template,
+            &mut all_items,
+            repo,
+        )
+    });
+    if let Some(e) = url_error {
+        let headline = warning_message(format!("URL column is empty: {e}")).to_string();
+        emit_warning(e.render_under(&headline));
     }
 
     // The picker primes its CI cells from the local cache so the column paints
@@ -1546,7 +1568,6 @@ pub fn collect(
             // can track one, so `Remote⇅` drops instead of holding a blank
             // column open ahead of Path, Commit, Age and Message.
             has_remote: repo.primary_remote().is_ok(),
-            url_template: url_template.as_deref(),
             max_pr_number,
         },
     );
@@ -1562,7 +1583,6 @@ pub fn collect(
     // until the work-item generation phase below, so late population is safe.
     let mut options = CollectOptions {
         tasks,
-        url_template: url_template.clone(),
         llm_command,
         default_branch: default_branch.clone(),
         integration_targets: None,
@@ -1797,10 +1817,6 @@ pub fn collect(
         });
     }
 
-    // Note: URL template expansion is deferred to work-item generation (in
-    // work_items_for_worktree; branch-only rows have no URL), keeping it off
-    // the skeleton's critical path.
-
     // Create channel for task results
     let (tx, rx) = chan::unbounded::<Result<TaskResult, TaskError>>();
 
@@ -1838,7 +1854,6 @@ pub fn collect(
             idx,
             &options,
             &expected_results,
-            &tx,
             item,
         ));
     }
@@ -2366,6 +2381,19 @@ pub fn populate_item(
             .and_then(|s| repo.integration_targets(s));
     }
 
+    // Expand `[list] url` with the same shared list-template evaluator `wt list`
+    // uses (including `REPO_VARS`, `ACTIVE_VARS`, `vars.*`, and `git.branch.*`).
+    if options.tasks.contains(&TaskKind::UrlStatus)
+        && let Some(url_template) = repo.url_template()
+    {
+        super::custom_columns::expand_list_templates(
+            &[],
+            Some(&url_template),
+            std::slice::from_mut(item),
+            repo,
+        );
+    }
+
     // Create channel for task results
     let (tx, rx) = chan::unbounded::<Result<TaskResult, TaskError>>();
 
@@ -2382,7 +2410,6 @@ pub fn populate_item(
         0, // Single item, always index 0
         &options,
         &expected_results,
-        &tx,
         item,
     );
 
@@ -2748,7 +2775,6 @@ remove the file manually to continue.";
             },
             super::super::layout::RepoFacts {
                 has_remote: true,
-                url_template: None,
                 max_pr_number: None,
             },
         );

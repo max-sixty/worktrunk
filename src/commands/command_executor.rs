@@ -277,6 +277,77 @@ impl<'a> CommandContext<'a> {
 /// neither case and still pass `All`: they expand and print one line per
 /// configured command, so filtering would be correct but saves nothing an
 /// interactive display would notice.
+/// Populate repository-level template variables (`REPO_VARS`) gated by `scope`.
+///
+/// Shared by [`build_hook_context`] and [`crate::commands::list::custom_columns::expand_list_templates`]
+/// so hooks, aliases, custom list columns, and `[list] url` resolve every
+/// repository variable identically.
+pub(crate) fn insert_repo_vars(
+    map: &mut HashMap<String, String>,
+    repo: &Repository,
+    scope: VarScope<'_>,
+) {
+    if (scope.wants("repo") || scope.wants("repo_path"))
+        && let Ok(repo_root) = repo.repo_path()
+    {
+        if scope.wants("repo") {
+            let repo_name = repo_root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown");
+            map.insert("repo".into(), repo_name.into());
+        }
+        if scope.wants("repo_path") {
+            map.insert(
+                "repo_path".into(),
+                to_posix_path(&repo_root.to_string_lossy()),
+            );
+        }
+    }
+
+    if (scope.wants("owner") || scope.wants("remote_repo"))
+        && let Some(parsed_remote) = repo.primary_remote_parsed_url()
+    {
+        if scope.wants("owner") {
+            map.insert("owner".into(), parsed_remote.owner().to_string());
+        }
+        if scope.wants("remote_repo") {
+            map.insert("remote_repo".into(), parsed_remote.repo().to_string());
+        }
+    }
+
+    if scope.wants("default_branch") {
+        let _span = Span::new("var_default_branch");
+        if let Some(default_branch) = repo.default_branch() {
+            map.insert("default_branch".into(), default_branch);
+        }
+    }
+
+    if scope.wants("primary_worktree_path") {
+        let _span = Span::new("var_primary_worktree");
+        if let Ok(Some(path)) = repo.primary_worktree() {
+            map.insert(
+                "primary_worktree_path".into(),
+                to_posix_path(&path.to_string_lossy()),
+            );
+        }
+    }
+
+    if scope.wants("remote") || scope.wants("remote_url") {
+        let _span = Span::new("var_remote");
+        if let Ok(remote) = repo.primary_remote() {
+            if scope.wants("remote") {
+                map.insert("remote".into(), remote.clone());
+            }
+            if scope.wants("remote_url")
+                && let Some(url) = repo.remote_url(&remote)
+            {
+                map.insert("remote_url".into(), url);
+            }
+        }
+    }
+}
+
 pub fn build_hook_context(
     ctx: &CommandContext<'_>,
     extra_vars: &[(&str, &str)],
@@ -323,24 +394,7 @@ pub fn build_hook_context(
         map.insert("remote_repo".into(), parsed_remote.repo().to_string());
     }
 
-    // Default branch
-    if scope.wants("default_branch") {
-        let _span = Span::new("var_default_branch");
-        if let Some(default_branch) = ctx.repo.default_branch() {
-            map.insert("default_branch".into(), default_branch);
-        }
-    }
-
-    // Primary worktree path (where established files live)
-    if scope.wants("primary_worktree_path") {
-        let _span = Span::new("var_primary_worktree");
-        if let Ok(Some(path)) = ctx.repo.primary_worktree() {
-            map.insert(
-                "primary_worktree_path".into(),
-                to_posix_path(&path.to_string_lossy()),
-            );
-        }
-    }
+    insert_repo_vars(&mut map, ctx.repo, scope);
 
     // Resolve commit from the Active branch, not HEAD at discovery path.
     // This ensures {{ commit }} follows the Active branch even when the
@@ -382,25 +436,11 @@ pub fn build_hook_context(
         }
     }
 
-    if scope.wants("remote") || scope.wants("remote_url") || scope.wants("upstream") {
-        let _span = Span::new("var_remote");
-        if let Ok(remote) = ctx.repo.primary_remote() {
-            if scope.wants("remote") {
-                map.insert("remote".into(), remote.to_string());
-            }
-            // Add remote URL for conditional hook execution (e.g., GitLab vs GitHub)
-            if scope.wants("remote_url")
-                && let Some(url) = ctx.repo.remote_url(&remote)
-            {
-                map.insert("remote_url".into(), url);
-            }
-            if scope.wants("upstream")
-                && let Some(branch) = ctx.branch
-                && let Ok(Some(upstream)) = ctx.repo.branch(branch).upstream()
-            {
-                map.insert("upstream".into(), upstream);
-            }
-        }
+    if scope.wants("upstream")
+        && let Some(branch) = ctx.branch
+        && let Ok(Some(upstream)) = ctx.repo.branch(branch).upstream()
+    {
+        map.insert("upstream".into(), upstream);
     }
 
     // Execution directory — always where the hook command runs, even when

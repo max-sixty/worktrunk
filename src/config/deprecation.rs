@@ -111,20 +111,12 @@ static WARNED_UNKNOWN_PATHS: LazyLock<Mutex<HashSet<PathBuf>>> =
 /// `{% for c in commits %}{{ c }}` (see #2984 and `CommitDetailValue`).
 ///
 /// The rewrite happens at load, not on request, because an old name that
-/// reached a renderer would fail differently depending on where it sat. A
-/// hook, alias, or `worktree-path` template would fail its `SemiStrict`
-/// expansion with an undefined-variable error — loud, and fixable from the
-/// message. A squash template would render nothing at all: `build_prompt`
-/// renders under minijinja's default `UndefinedBehavior::Lenient`, which
-/// iterates an undefined value as an empty sequence, so the prompt would lose
-/// its commit list silently — the outcome #2984 opens by calling out.
+/// reached a renderer would fail its `SemiStrict` expansion with an
+/// undefined-variable error.
 ///
 /// TODO(retired-vars): revisit dropping these rows after 2026-12-16, three
 /// months on from the load-time rewrite (#4080). Dropping a row stops the
-/// rename, so the old name has to fail loudly on its own before it goes, and
-/// the split above is what makes the rows non-uniform: the `SemiStrict`
-/// surfaces already do, while `commits` can only go once `build_prompt`
-/// rejects the name itself (#2984).
+/// rename, and the old name then fails on its own, in `build_prompt` too.
 const RETIRED_VARS: &[(&str, &str)] = &[
     ("repo_root", "repo_path"),
     ("worktree", "worktree_path"),

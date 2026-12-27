@@ -738,15 +738,13 @@ fn compute_ci_status(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
 
 /// URL health check (port availability).
 ///
-/// The URL itself is sent immediately after template expansion (in spawning code)
-/// so it appears in normal styling right away. This task only checks if the port
-/// is listening, and if not, the URL dims.
+/// The URL itself is expanded pre-skeleton so it paints dimmed on the first
+/// frame. This task checks whether the port is listening so active URLs
+/// brighten.
 fn compute_url_status(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
-    // URL already sent in spawning code; this task only checks port availability
     let Some(ref url) = ctx.item_url else {
         return Ok(TaskResult::UrlStatus {
             item_idx: ctx.item_idx,
-            url: None,
             active: None,
         });
     };
@@ -770,10 +768,8 @@ fn compute_url_status(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
         })
     };
 
-    // Return only active status (url=None to avoid overwriting the already-sent URL)
     Ok(TaskResult::UrlStatus {
         item_idx: ctx.item_idx,
-        url: None,
         active,
     })
 }
@@ -971,7 +967,6 @@ mod tests {
             result,
             TaskResult::UrlStatus {
                 item_idx: 3,
-                url: None,
                 active: None,
             }
         ));

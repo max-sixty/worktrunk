@@ -16,7 +16,7 @@ use serde::Serialize;
 use worktrunk::HookType;
 use worktrunk::config::{
     HookSource, UserConfig, ValidationScope, VarScope, binds_cli_var,
-    referenced_vars_for_templates, template_references_var, validate_template,
+    referenced_vars_for_templates, validate_template,
 };
 use worktrunk::git::remote_ref::{self, RemoteRefInfo, parse_ref_url};
 use worktrunk::git::{
@@ -2451,13 +2451,6 @@ fn validate_switch_templates(
         ] {
             if let Some(cfg) = cfg {
                 for cmd in cfg.commands() {
-                    // Skip full validation for templates referencing {{ vars.X }} —
-                    // those values come from git config at execution time, after
-                    // prior pipeline steps set them. Syntax is still checked by
-                    // PreparedPipeline::validated.
-                    if template_references_var(&cmd.template, "vars") {
-                        continue;
-                    }
                     let name = source.hook_label(hook_type, cmd.name.as_deref());
                     validate_template(
                         &cmd.template,

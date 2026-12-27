@@ -4,14 +4,14 @@ use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
-use worktrunk::config::CommitGenerationConfig;
+use worktrunk::config::{CommitGenerationConfig, template_render_error};
 use worktrunk::git::{
     CommandError, CommitMessageDetail, ErrorExt, Repository, TempIndex, WorkingTree,
 };
 use worktrunk::shell_exec::{Cmd, ShellConfig};
 
-use minijinja::Environment;
 use minijinja::value::{Enumerator, Object, Value};
+use minijinja::{Environment, UndefinedBehavior};
 
 /// minijinja view of one squashed commit, exposed to squash templates as an
 /// element of `commit_details`.
@@ -584,10 +584,11 @@ fn build_prompt(
     context: &PromptContext<'_>,
 ) -> anyhow::Result<String> {
     // Get template source based on type
-    let (template, type_name) = match template_type {
+    let (template, type_name, key) = match template_type {
         TemplateType::Commit => (
             config.template.as_deref().unwrap_or(DEFAULT_TEMPLATE),
             "Template",
+            "commit.generation.template",
         ),
         TemplateType::Squash => (
             config
@@ -595,6 +596,7 @@ fn build_prompt(
                 .as_deref()
                 .unwrap_or(DEFAULT_SQUASH_TEMPLATE),
             "Squash template",
+            "commit.generation.squash-template",
         ),
     };
 
@@ -606,9 +608,22 @@ fn build_prompt(
         .into());
     }
 
-    // Render template with minijinja - all variables available to all templates
-    let env = Environment::new();
-    let tmpl = env.template_from_str(template)?;
+    // SemiStrict, matching hooks and list templates: a misspelled variable fails
+    // instead of sending the LLM a prompt without the diff or commits.
+    let mut env = Environment::new();
+    env.set_undefined_behavior(UndefinedBehavior::SemiStrict);
+    let render = |template: &str, key: &str, context: Value| -> anyhow::Result<String> {
+        env.render_str(template, &context).map_err(|e| {
+            let vars: Vec<String> = context
+                .try_iter()
+                .into_iter()
+                .flatten()
+                .map(|var| var.to_string())
+                .collect();
+            let vars: Vec<&str> = vars.iter().map(String::as_str).collect();
+            template_render_error(&e, &env, template, key, &vars).into()
+        })
+    };
 
     // Reverse commits so they're in chronological order (oldest first).
     //
@@ -658,17 +673,20 @@ fn build_prompt(
     // own config); the project fragment is gated upstream and arrives here
     // as `context.project_append` (or `None` if declined). Empty string when
     // a source is absent — the templates gate the block on truthiness.
-    let render_fragment = |fragment: &str| -> anyhow::Result<String> {
-        let frag_tmpl = env.template_from_str(fragment)?;
-        Ok(frag_tmpl.render(minijinja::context! {
-            git_diff => context.git_diff,
-            git_diff_stat => context.git_diff_stat,
-            branch => context.branch,
-            recent_commits => context.recent_commits.unwrap_or(&empty_commits),
-            repo => context.repo_name,
-            commit_details => &commit_details_chronological,
-            target_branch => context.target_branch.unwrap_or(""),
-        })?)
+    let render_fragment = |fragment: &str, name: &str| -> anyhow::Result<String> {
+        render(
+            fragment,
+            name,
+            minijinja::context! {
+                git_diff => context.git_diff,
+                git_diff_stat => context.git_diff_stat,
+                branch => context.branch,
+                recent_commits => context.recent_commits.unwrap_or(&empty_commits),
+                repo => context.repo_name,
+                commit_details => &commit_details_chronological,
+                target_branch => context.target_branch.unwrap_or(""),
+            },
+        )
     };
     let user_guidance = match config
         .template_append
@@ -676,27 +694,29 @@ fn build_prompt(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(fragment) => render_fragment(fragment)?,
+        Some(fragment) => render_fragment(fragment, "commit.generation.template-append")?,
         None => String::new(),
     };
     let project_guidance = match context.project_append {
-        Some(fragment) => render_fragment(fragment)?,
+        Some(fragment) => render_fragment(fragment, "commit.generation.template-append (project)")?,
         None => String::new(),
     };
 
-    let rendered = tmpl.render(minijinja::context! {
-        git_diff => context.git_diff,
-        git_diff_stat => context.git_diff_stat,
-        branch => context.branch,
-        recent_commits => context.recent_commits.unwrap_or(&empty_commits),
-        repo => context.repo_name,
-        commit_details => commit_details_chronological,
-        target_branch => context.target_branch.unwrap_or(""),
-        user_guidance => user_guidance,
-        project_guidance => project_guidance,
-    })?;
-
-    Ok(rendered)
+    render(
+        template,
+        key,
+        minijinja::context! {
+            git_diff => context.git_diff,
+            git_diff_stat => context.git_diff_stat,
+            branch => context.branch,
+            recent_commits => context.recent_commits.unwrap_or(&empty_commits),
+            repo => context.repo_name,
+            commit_details => commit_details_chronological,
+            target_branch => context.target_branch.unwrap_or(""),
+            user_guidance => user_guidance,
+            project_guidance => project_guidance,
+        },
+    )
 }
 
 /// `wt` is the worktree being committed — the diff, branch, and history all
@@ -2205,5 +2225,71 @@ index abc..def 100644
         // Shell metacharacters — needs wrapping
         let result = format_reproduction_command("git diff", "cmd1 && cmd2");
         assert_snapshot!(result, @"git diff | sh -c 'cmd1 && cmd2'");
+    }
+
+    #[test]
+    fn test_build_prompt_rejects_undefined_variables() {
+        use worktrunk::config::TemplateExpandError;
+
+        // Typo in main commit template fails with undefined variable and suggestion
+        let config = CommitGenerationConfig {
+            template: Some("Diff: {{ git_dif }}".to_string()),
+            ..Default::default()
+        };
+        let context = commit_context("diff", "feature", None, "repo");
+        let err = build_prompt(&config, TemplateType::Commit, &context).unwrap_err();
+        let expand = err
+            .downcast_ref::<TemplateExpandError>()
+            .expect("should return TemplateExpandError");
+        assert!(
+            expand.message.contains("undefined variable git_dif"),
+            "got: {}",
+            expand.message
+        );
+        assert_eq!(expand.suggestion.as_deref(), Some("git_diff"));
+
+        // `{{ vars }}` is NOT available in commit templates — must name `vars`
+        // rather than generic `undefined value`.
+        let config = CommitGenerationConfig {
+            template: Some("{{ vars }}".to_string()),
+            ..Default::default()
+        };
+        let err = build_prompt(&config, TemplateType::Commit, &context).unwrap_err();
+        let expand = err.downcast_ref::<TemplateExpandError>().unwrap();
+        assert!(
+            expand.message.contains("undefined variable vars"),
+            "got: {}",
+            expand.message
+        );
+
+        // `template-append` must not expose `user_guidance`/`project_guidance`
+        // (no dummy empty bindings).
+        let config = CommitGenerationConfig {
+            template_append: Some("{{ user_guidance }}".to_string()),
+            ..Default::default()
+        };
+        let err = build_prompt(&config, TemplateType::Commit, &context).unwrap_err();
+        let expand = err.downcast_ref::<TemplateExpandError>().unwrap();
+        assert!(
+            expand.message.contains("undefined variable user_guidance"),
+            "got: {}",
+            expand.message
+        );
+        assert!(!expand.available_vars.contains(&"user_guidance".to_string()));
+        assert!(
+            !expand
+                .available_vars
+                .contains(&"project_guidance".to_string())
+        );
+
+        // Retired `commits` fails cleanly in SemiStrict squash templates (when
+        // bypassing the deprecation rewrite).
+        let config = CommitGenerationConfig {
+            squash_template: Some("{% for c in commits %}{{ c }}{% endfor %}".to_string()),
+            ..Default::default()
+        };
+        let squash_ctx = squash_context("diff", "feature", None, "repo", &[], "main");
+        let err = build_prompt(&config, TemplateType::Squash, &squash_ctx).unwrap_err();
+        assert!(err.downcast_ref::<TemplateExpandError>().is_some());
     }
 }
