@@ -103,6 +103,8 @@ With the `/worktrunk` skill, the agent can help with:
 
 Claude Code is designed to load the skill automatically when it detects worktrunk-related questions.
 
+Other agent CLIs that load skills from a directory can use it without a plugin: copy the whole [`skills/worktrunk/`](https://github.com/max-sixty/worktrunk/tree/main/skills/worktrunk) directory into that CLI's skills directory. `SKILL.md` points the agent to the pages under `reference/`, so copying it alone leaves out most of the guidance.
+
 ## Activity tracking
 
 Every plugin tracks agent sessions with status markers in `wt list`:
