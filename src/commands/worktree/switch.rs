@@ -20,9 +20,9 @@ use worktrunk::config::{
 };
 use worktrunk::git::remote_ref::{self, RemoteRefInfo, parse_ref_url};
 use worktrunk::git::{
-    ErrorCategory, ForgeKind, GitError, GitRemoteUrl, RefType, Repository, ResolvedWorktree,
-    Selector, SwitchSuggestionCtx, WorktreeId, add_hook_retry_hint, branch_tracks_ref,
-    current_or_recover, resolve_input_path,
+    ErrorCategory, ErrorExt, ForgeKind, GitError, GitRemoteUrl, RefType, Repository,
+    ResolvedWorktree, Selector, SwitchSuggestionCtx, WorktreeId, add_hook_retry_hint,
+    branch_tracks_ref, current_or_recover, resolve_input_path,
 };
 use worktrunk::path::{canonicalize_with_parents, format_path_for_display};
 use worktrunk::shell_exec::{ShellEscapeMode, shell_cwd};
@@ -57,6 +57,8 @@ struct ResolvedTarget {
     /// Independent of `method`: a same-repo PR resolves to
     /// `CreationMethod::Regular` and still has an identity.
     ref_identity: RefIdentity,
+    /// The PR/MR's head, when a local branch may already stand elsewhere.
+    head: Option<RefHead>,
 }
 
 /// The switch argument resolved to its destination.
@@ -342,18 +344,23 @@ fn resolve_remote_ref(
         .into());
     }
 
-    let (selector, method) = if info.is_cross_repo {
+    let label = ref_type.display(number);
+    let (selector, method, head) = if info.is_cross_repo {
         resolve_fork_ref(repo, forge, number, &info)?
     } else {
         // Same-repo ref: fetch the branch to ensure remote tracking refs exist
-        fetch_same_repo_branch(repo, &info)?;
+        let remote = fetch_same_repo_branch(repo, &info)?;
+        let sha =
+            repo.rev_parse_commit(&format!("refs/remotes/{remote}/{}", info.source_branch))?;
         (
             Selector::rewritten_to(info.source_branch),
             CreationMethod::Regular {
                 create_branch: false,
                 base_branch: None,
                 base_pr_upstream: None,
+                remote: Some(remote),
             },
+            Some(sha),
         )
     };
 
@@ -364,16 +371,18 @@ fn resolve_remote_ref(
             number,
             url: info.url,
         },
+        head: head.map(|sha| RefHead { sha, label }),
     })
 }
 
-/// Resolve a fork (cross-repo) PR/MR.
+/// Resolve a fork (cross-repo) PR/MR. The last value is its head, fetched when a
+/// local branch already tracks it.
 fn resolve_fork_ref(
     repo: &Repository,
     forge: ForgeKind,
     number: u32,
     info: &RemoteRefInfo,
-) -> anyhow::Result<(Selector, CreationMethod)> {
+) -> anyhow::Result<(Selector, CreationMethod, Option<String>)> {
     let ref_type = forge.ref_type();
     let repo_root = repo.repo_path()?;
     let local_branch = info.source_branch.clone();
@@ -385,6 +394,33 @@ fn resolve_fork_ref(
             None
         }
     };
+    let adopt_tracked =
+        |branch: String| -> anyhow::Result<(Selector, CreationMethod, Option<String>)> {
+            let label = ref_type.display(number);
+            eprintln!(
+                "{}",
+                info_message(cformat!(
+                    "Branch <bold>{branch}</> already configured for {label}"
+                ))
+            );
+            let head = fetch_tracked_ref(
+                repo,
+                &branch,
+                &label,
+                &tracking_ref,
+                expected_remote.as_deref(),
+            )?;
+            Ok((
+                Selector::rewritten_to(branch),
+                CreationMethod::Regular {
+                    create_branch: false,
+                    base_branch: None,
+                    base_pr_upstream: None,
+                    remote: None,
+                },
+                head,
+            ))
+        };
 
     // Check if branch already exists and is tracking this ref
     if let Some(tracks_this) = branch_tracks_ref(
@@ -394,21 +430,7 @@ fn resolve_fork_ref(
         expected_remote.as_deref(),
     ) {
         if tracks_this {
-            eprintln!(
-                "{}",
-                info_message(cformat!(
-                    "Branch <bold>{local_branch}</> already configured for {}",
-                    ref_type.display(number)
-                ))
-            );
-            return Ok((
-                Selector::rewritten_to(local_branch),
-                CreationMethod::Regular {
-                    create_branch: false,
-                    base_branch: None,
-                    base_pr_upstream: None,
-                },
-            ));
+            return adopt_tracked(local_branch);
         }
 
         // GitLab defers project URL lookup until a new branch is needed.
@@ -428,21 +450,7 @@ fn resolve_fork_ref(
                 expected_remote.as_deref(),
             ) {
                 if prefixed_tracks {
-                    eprintln!(
-                        "{}",
-                        info_message(cformat!(
-                            "Branch <bold>{prefixed}</> already configured for {}",
-                            ref_type.display(number)
-                        ))
-                    );
-                    return Ok((
-                        Selector::rewritten_to(prefixed),
-                        CreationMethod::Regular {
-                            create_branch: false,
-                            base_branch: None,
-                            base_pr_upstream: None,
-                        },
-                    ));
+                    return adopt_tracked(prefixed);
                 }
                 // Prefixed branch exists but tracks something else - error
                 return Err(GitError::BranchTracksDifferentRef {
@@ -464,6 +472,7 @@ fn resolve_fork_ref(
                     fork_push_url: None,
                     remote,
                 },
+                None,
             ));
         }
 
@@ -526,13 +535,14 @@ fn resolve_fork_ref(
             fork_push_url,
             remote,
         },
+        None,
     ))
 }
 
 /// Fetch a same-repo PR/MR's source branch with an explicit refspec so the
 /// remote-tracking ref exists locally even in repos with limited fetch
 /// refspecs (single-branch clones, bare repos).
-fn fetch_same_repo_branch(repo: &Repository, info: &RemoteRefInfo) -> anyhow::Result<()> {
+fn fetch_same_repo_branch(repo: &Repository, info: &RemoteRefInfo) -> anyhow::Result<String> {
     let remote = remote_ref::find_remote(repo, info)?;
     let branch = &info.source_branch;
     eprintln!(
@@ -543,7 +553,189 @@ fn fetch_same_repo_branch(repo: &Repository, info: &RemoteRefInfo) -> anyhow::Re
     // Use -- to prevent branch names starting with - from being interpreted as flags
     repo.run_command(&["fetch", "--", &remote, &refspec])
         .with_context(|| cformat!("Failed to fetch branch <bold>{}</> from {}", branch, remote))?;
-    Ok(())
+    Ok(remote)
+}
+
+/// Fetch the head of a fork PR/MR that `branch` already tracks.
+///
+/// The branch is usable without it, so a failed fetch is a warning and `None`.
+fn fetch_tracked_ref(
+    repo: &Repository,
+    branch: &str,
+    label: &str,
+    tracking_ref: &str,
+    remote: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    let Some(remote) = remote else {
+        eprintln!(
+            "{}",
+            warning_message(cformat!(
+                "Could not fetch {label}; <bold>{branch}</> may be out of date"
+            ))
+        );
+        return Ok(None);
+    };
+    eprintln!(
+        "{}",
+        progress_message(cformat!(
+            "Fetching <bold>{tracking_ref}</> from {remote}..."
+        ))
+    );
+    let fetched = repo
+        .run_command(&["fetch", "--", remote, tracking_ref])
+        .and_then(|_| repo.rev_parse_commit("FETCH_HEAD"));
+    match fetched {
+        Ok(head) => Ok(Some(head)),
+        Err(e) => {
+            #[cfg(unix)]
+            worktrunk::signal_forwarder::check_cancelled()?;
+            eprintln!(
+                "{}\n{}",
+                warning_message(cformat!(
+                    "Could not fetch {label}; <bold>{branch}</> may be out of date"
+                )),
+                format_with_gutter(&e.display_message(), None)
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// The head commit of the PR/MR being switched to, against which a local branch
+/// left from an earlier switch may be out of date.
+#[derive(Clone)]
+struct RefHead {
+    sha: String,
+    /// "PR #42" or "MR !42"
+    label: String,
+}
+
+impl RefHead {
+    /// Local commit SHA and how many commits `branch` is ahead of and behind
+    /// the head, or `None` when there is no such local branch.
+    fn distance(
+        &self,
+        repo: &Repository,
+        branch: &str,
+    ) -> anyhow::Result<Option<(String, usize, usize)>> {
+        let Some(local) = repo.try_rev_parse_commit(&format!("refs/heads/{branch}"))? else {
+            return Ok(None);
+        };
+        if local == self.sha {
+            return Ok(Some((local, 0, 0)));
+        }
+        // Direct symmetric rev-list counts both sides in one call and stays
+        // accurate on orphan force-pushes (unlike `ahead_behind_by_sha`, which
+        // returns `(0, 0)` when there is no merge-base).
+        let output = repo.run_command(&[
+            "rev-list",
+            "--count",
+            "--left-right",
+            &format!("{local}...{}", self.sha),
+        ])?;
+        let (ahead, behind) = output
+            .trim()
+            .split_once('\t')
+            .context("Missing rev-list counts")?;
+        Ok(Some((local, ahead.parse()?, behind.parse()?)))
+    }
+
+    /// Fast-forward `branch`, which is about to get a worktree, to the head.
+    ///
+    /// Returns `true` when `branch` moved. This loses no commit and changes no
+    /// file: only strictly-behind unchecked-out branches advance, via plumbing
+    /// `update-ref` compare-and-swap against the observed commit. [`Self::report`]
+    /// covers a branch left where it was.
+    fn fast_forward(&self, repo: &Repository, branch: &str) -> anyhow::Result<bool> {
+        let Some((local, 0, behind @ 1..)) = self.distance(repo, branch)? else {
+            return Ok(false);
+        };
+        // Guard against a concurrent checkout between planning and execution.
+        if Repository::at(repo.discovery_path())?
+            .worktree_for_branch(branch)?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        let target_ref = format!("refs/heads/{branch}");
+        let reflog_msg = format!("wt switch: fast-forward to {}", self.label);
+        let updated = repo.run_command(&[
+            "update-ref",
+            "-m",
+            &reflog_msg,
+            &target_ref,
+            &self.sha,
+            &local,
+        ]);
+        if let Err(e) = updated {
+            #[cfg(unix)]
+            worktrunk::signal_forwarder::check_cancelled()?;
+            tracing::debug!(error = %e, "Could not fast-forward {branch}: {e:#}");
+            return Ok(false);
+        }
+        eprintln!(
+            "{}",
+            info_message(cformat!(
+                "Fast-forwarded <bold>{branch}</> to {} ({behind} {})",
+                self.label,
+                commits(behind)
+            ))
+        );
+        Ok(true)
+    }
+
+    /// Say how far `branch`, now switched to at `path`, stands from the head.
+    ///
+    /// A switch never changes the files of a worktree that was already there,
+    /// and only the user knows whether commits the PR/MR lacks are their own or
+    /// ones its author has replaced, so any update is left to them.
+    fn report(&self, repo: &Repository, branch: &str, path: &Path) -> anyhow::Result<()> {
+        let label = &self.label;
+        let (ahead, behind) = match self.distance(repo, branch)? {
+            None | Some((_, 0, 0)) => return Ok(()),
+            Some((_, ahead, 0)) => {
+                eprintln!(
+                    "{}",
+                    info_message(cformat!(
+                        "Branch <bold>{branch}</> has {ahead} {} that {label} doesn't",
+                        commits(ahead)
+                    ))
+                );
+                return Ok(());
+            }
+            Some((_, ahead, behind)) => (ahead, behind),
+        };
+        let git = format!(
+            "git -C {}",
+            format_path_for_display(&crate::output::to_logical_path(path))
+        );
+        let sha = repo.short_sha(&self.sha)?;
+        let (message, hint) = if ahead == 0 {
+            (
+                cformat!(
+                    "Branch <bold>{branch}</> is {behind} {} behind {label}",
+                    commits(behind)
+                ),
+                cformat!("To update, run <underline>{git} merge --ff-only {sha}</>"),
+            )
+        } else {
+            (
+                cformat!(
+                    "Branch <bold>{branch}</> has diverged from {label} ({ahead} ahead, {behind} behind)"
+                ),
+                cformat!(
+                    "To drop the {ahead} {} {label} doesn't have, run <underline>{git} reset --keep {sha}</>",
+                    commits(ahead)
+                ),
+            )
+        };
+        eprintln!("{}\n{}", warning_message(message), hint_message(hint));
+        Ok(())
+    }
+}
+
+fn commits(count: usize) -> &'static str {
+    if count == 1 { "commit" } else { "commits" }
 }
 
 /// Parse a `pr:N` / `mr:N` shortcut into its ref type and number, first
@@ -624,10 +816,11 @@ fn resolve_base_ref(
 }
 
 /// Resolve `pr:{N}` / `mr:{N}` for `--base`. Same-repo returns the source
-/// branch — under its own name, or `<remote>/<branch>` when no local branch
-/// has that name — plus the (remote, branch) the new branch should track; fork
-/// returns the PR head SHA so we don't create a tracking branch for a ref the
-/// user hasn't asked to check out.
+/// branch — under its own name when the local branch already matches the
+/// freshly fetched PR/MR head, or `<remote>/<branch>` when absent or out of
+/// date — plus the (remote, branch) the new branch should track; fork returns
+/// the PR head SHA so we don't create a tracking branch for a ref the user
+/// hasn't asked to check out.
 fn resolve_remote_ref_as_base(
     repo: &Repository,
     forge: ForgeKind,
@@ -649,16 +842,18 @@ fn resolve_remote_ref_as_base(
     eprintln!("{}", format_with_gutter(&format_ref_context(&info), None));
 
     if !info.is_cross_repo {
-        fetch_same_repo_branch(repo, &info)?;
-        let remote = remote_ref::find_remote(repo, &info)?;
+        let remote = fetch_same_repo_branch(repo, &info)?;
         let branch = &info.source_branch;
-        // The fetch above writes only `refs/remotes/<remote>/<branch>`, so a
-        // source branch nobody has checked out locally resolves only under its
-        // remote: git's rev-parse never expands a bare name to a
-        // remote-tracking ref, and the bare name would fail the base
-        // validation in `creation_method`. Same rule, same spelling as
-        // the remote-only base above.
-        let base = if repo.ref_exists(branch)? {
+        let remote_sha = repo.rev_parse_commit(&format!("refs/remotes/{remote}/{branch}"))?;
+        // The fetch above writes only `refs/remotes/<remote>/<branch>`, so use
+        // the bare local branch name only when it exists and already points at
+        // the freshly fetched PR/MR head; otherwise base on `<remote>/<branch>`
+        // so a stale local branch doesn't shadow the remote update.
+        let base = if repo
+            .try_rev_parse_commit(&format!("refs/heads/{branch}"))?
+            .as_deref()
+            == Some(remote_sha.as_str())
+        {
             branch.clone()
         } else {
             format!("{remote}/{branch}")
@@ -801,6 +996,7 @@ fn creation_method(
         create_branch: create,
         base_branch,
         base_pr_upstream,
+        remote: None,
     })
 }
 
@@ -1252,6 +1448,7 @@ fn execute_switch(
                 CreationMethod::Regular {
                     create_branch,
                     base_branch,
+                    remote,
                     ..
                 } => {
                     // Check if local branch exists BEFORE git worktree add (for DWIM detection)
@@ -1310,17 +1507,24 @@ fn execute_switch(
                         args.push(&branch);
                         base_branch.as_deref()
                     } else if !local_branch_existed {
-                        // Explicit -b when there's exactly one remote tracking ref.
-                        // Git's DWIM relies on the fetch refspec including this branch,
-                        // which may not hold in single-branch clones or bare repos.
-                        let remotes = branch_handle.remotes().unwrap_or_default();
-                        if remotes.len() == 1 {
-                            tracking_ref = format!("{}/{}", remotes[0], branch);
+                        // Prefer the already-resolved remote for same-repo PR/MR
+                        // switches, avoiding ambiguous multi-remote DWIM. Otherwise
+                        // use explicit `-b` when there's a single remote tracking
+                        // ref (DWIM fails in single-branch clones or bare repos).
+                        if let Some(remote) = remote {
+                            tracking_ref = format!("{remote}/{branch}");
                             args.extend(["-b", &branch]);
                             Some(tracking_ref.as_str())
                         } else {
-                            // Multiple or zero remotes: let git's DWIM handle (or error)
-                            Some(branch.as_str())
+                            let remotes = branch_handle.remotes().unwrap_or_default();
+                            if remotes.len() == 1 {
+                                tracking_ref = format!("{}/{}", remotes[0], branch);
+                                args.extend(["-b", &branch]);
+                                Some(tracking_ref.as_str())
+                            } else {
+                                // Multiple or zero remotes: let git's DWIM handle (or error)
+                                Some(branch.as_str())
+                            }
                         }
                     } else {
                         Some(branch.as_str())
@@ -2030,6 +2234,7 @@ impl SwitchPipeline<'_> {
         // carries no PR identity of its own, and the hooks on that path should
         // still see the same `pr_number` / `pr_url` as the creating run.
         let ref_identity = target.ref_identity().cloned();
+        let ref_head = target.remote_ref.as_ref().and_then(|t| t.head.clone());
 
         // Offer to fix worktree-path for bare repos with hidden directory names
         // (.git, .bare) before anything reads worktree-path config.
@@ -2089,6 +2294,11 @@ impl SwitchPipeline<'_> {
         // broken template doesn't leave behind a half-created worktree that
         // blocks re-running.
         validate_switch_templates(repo, config, &plan, execute, execute_args, hooks_approved)?;
+
+        let fast_forwarded = match (&ref_head, &plan) {
+            (Some(head), SwitchPlan::Create { branch, .. }) => head.fast_forward(repo, branch)?,
+            _ => false,
+        };
 
         let (result, branch_info) =
             match execute_switch(repo, plan, config, yes, hooks_approved, &hook_plan) {
@@ -2153,6 +2363,30 @@ impl SwitchPipeline<'_> {
             {
                 let skip_prompt = execute.is_some();
                 let _ = prompt_shell_integration(repo, config, binary_name, skip_prompt);
+            }
+
+            // Below the shell warning, whose own hint has to follow it.
+            // Best-effort: the switch has already completed, so an advisory
+            // comparison error must not skip post-switch hooks or `--execute`.
+            let created_from_remote = matches!(
+                &result,
+                SwitchResult::Created {
+                    from_remote: Some(_),
+                    ..
+                }
+            );
+            if !fast_forwarded
+                && !created_from_remote
+                && let (Some(head), Some(branch)) = (&ref_head, &branch_info.branch)
+                && let Err(e) = head.report(repo, branch, result.path())
+            {
+                #[cfg(unix)]
+                worktrunk::signal_forwarder::check_cancelled()?;
+                tracing::debug!(
+                    error = %e,
+                    "Could not compare {branch} against {}: {e:#}",
+                    head.label
+                );
             }
 
             // Build template vars for base/target context (used by both hooks and
