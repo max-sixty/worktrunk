@@ -339,7 +339,7 @@
 //! | Directory | Module | Key | Staleness |
 //! |-----------|--------|-----|-----------|
 //! | `merge-tree/` | `git::repository::sha_cache` | `{target_sha}-{branch_sha}.json` | Never — content-addressed |
-//! | `merge-add-probe/` | `git::repository::sha_cache` | `{branch_sha}-{target_sha}.json` | Never — content-addressed |
+//! | `integration-probe/` | `git::repository::sha_cache` | `{branch_sha}-{target_sha}.json` | Never — content-addressed |
 //! | `is-ancestor/` | `git::repository::sha_cache` | `{base_sha}-{head_sha}.json` | Never — content-addressed |
 //! | `has-added-changes/` | `git::repository::sha_cache` | `{branch_sha}-{target_sha}.json` | Never — content-addressed |
 //! | `diff-stats/` | `git::repository::sha_cache` | `{base_sha}-{head_sha}.json` | Never — content-addressed |
@@ -351,7 +351,7 @@
 //! ### Key schemes
 //!
 //! - **SHA-pair**: pure function of two commit SHAs. Never stale, no TTL, no invalidation.
-//!   Used by all `sha_cache` kinds (merge-tree outcomes, merge-add probes, ancestry
+//!   Used by all `sha_cache` kinds (merge-tree outcomes, integration probes, ancestry
 //!   checks, file-change probes, diff stats, ahead/behind counts, merge-base).
 //! - **Branch + TTL + HEAD**: external mutable state (CI API, remote refs). TTL bounds
 //!   staleness; the HEAD check invalidates early when the branch moves.
@@ -367,7 +367,7 @@
 //! |------|-------|
 //! | `MergeTreeConflicts` | `sha_cache` (merge-tree) |
 //! | `WorkingTreeConflicts` | `sha_cache` (merge-tree, tree-SHA keyed) |
-//! | `WouldMergeAdd` | `sha_cache` (merge-add-probe, then merge-tree) |
+//! | `WouldMergeAdd` | `sha_cache` (integration-probe, then merge-tree) |
 //! | `IsAncestor` | `sha_cache` (is-ancestor) |
 //! | `HasFileChanges` | `sha_cache` (has-added-changes) |
 //! | `BranchDiff` | `sha_cache` (merge-tree; diff-stats for the three-dot fallback on a conflicting merge; both skipped when sparse checkout is active) |
