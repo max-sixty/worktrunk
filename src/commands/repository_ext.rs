@@ -357,7 +357,7 @@ impl RepositoryCliExt for Repository {
         // Phase 5: Remaining worktree-level validation.
         let target_wt = self.worktree_at(&worktree_path);
 
-        // Ownership first: `ensure_clean` below runs `git status` in the
+        // Ownership first: `ensure_clean_for_removal` below runs `git status` in the
         // directory, so against a foreign occupant it reports that
         // repository's dirt as this worktree's and points at `--force`, the
         // one flag that would carry the removal through. Planning is also
@@ -372,7 +372,7 @@ impl RepositoryCliExt for Repository {
         target_wt.ensure_holds_this_worktree()?;
 
         if !force_worktree {
-            target_wt.ensure_clean("remove worktree", branch_name.as_deref(), true)?;
+            target_wt.ensure_clean_for_removal("remove worktree", branch_name.as_deref(), true)?;
         }
 
         // main_path: where post-remove hooks run from and background removal
@@ -467,7 +467,7 @@ impl RepositoryCliExt for Repository {
         // filenames with spaces and renames ("XY path\0" for normal files,
         // "XY new_path\0old_path\0" for renames/copies).
         let wt = self.worktree_at(wt_path);
-        let wt_status_output = wt.run_command_bytes(&["status", "--porcelain", "-z", "-uall"])?;
+        let wt_status_output = wt.status_porcelain_raw(&["-z", "-uall"])?;
         if wt_status_output.is_empty() {
             return Ok(());
         }
@@ -695,9 +695,9 @@ fn warn_about_untracked_files(wt: &WorkingTree) -> anyhow::Result<()> {
     const MAX_ROWS: usize = 10;
 
     let status = wt
-        .run_command(&["status", "--porcelain", "-z", "-unormal"])
+        .status_porcelain_z(false)
         .context("Failed to get status")?;
-    let files = parse_untracked_files(&status);
+    let files = parse_untracked_files(&String::from_utf8_lossy(&status));
     if files.is_empty() {
         return Ok(());
     }

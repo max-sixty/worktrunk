@@ -284,7 +284,7 @@ fn removal_needs_write(kind: CandidateKind, plan: &RemovalPlan, ctx: &RemovalCon
 /// `plan` is the scan-time `prepare_worktree_removal` result from
 /// [`check_one`]; only `StaleDetached` candidates arrive without one (their
 /// entry is pruned directly here — there is nothing to plan). Scan-time plans
-/// may be stale by execution; the pre-rename `ensure_clean` and the
+/// may be stale by execution; the pre-rename `ensure_clean_for_removal` and the
 /// branch-delete CAS re-validate what matters — and the returned
 /// [`BranchFate`] is how a CAS
 /// refusal reaches the summary.

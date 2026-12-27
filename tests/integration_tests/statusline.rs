@@ -301,9 +301,14 @@ fn test_statusline_json_directory_flag(mut repo: TestRepo) {
 
 /// The line describes one worktree, so no git command behind it covers the
 /// repository's other worktrees or branches, whose number its cost would
-/// otherwise follow.
+/// otherwise follow — including when the worktree has a plain untracked file.
 #[rstest]
-fn test_statusline_reads_only_its_own_worktree_and_branches(mut repo: TestRepo) {
+#[case::clean(false)]
+#[case::untracked_file(true)]
+fn test_statusline_reads_only_its_own_worktree_and_branches(
+    mut repo: TestRepo,
+    #[case] with_untracked_file: bool,
+) {
     use worktrunk::trace::{TraceEntryKind, emit::DIAGNOSTIC_CONTEXT, parse_lines};
 
     let feature_path = repo.add_worktree("feature");
@@ -315,9 +320,16 @@ fn test_statusline_reads_only_its_own_worktree_and_branches(mut repo: TestRepo) 
         ]);
         repo.run_git(&["branch", "-u", &format!("origin/{branch}"), branch]);
     }
+    if with_untracked_file {
+        std::fs::write(feature_path.join("notes.txt"), "untracked\n").unwrap();
+    }
 
     let output = run_statusline_from_dir(&repo, &["-vv"], None, &feature_path);
     assert!(output.contains("feature"), "{output}");
+    if with_untracked_file {
+        assert!(output.contains("?"), "{output}");
+        assert!(output.contains("+1"), "{output}");
+    }
 
     let trace = std::fs::read_to_string(repo.root_path().join(".git/wt/logs/trace.jsonl"))
         .expect("-vv should write trace.jsonl");
@@ -328,7 +340,11 @@ fn test_statusline_reads_only_its_own_worktree_and_branches(mut repo: TestRepo) 
             TraceEntryKind::Command { command, .. } => Some(command),
             _ => None,
         })
-        .filter(|command| command.contains("worktree list") || command.contains("for-each-ref"))
+        .filter(|command| {
+            command.contains("worktree list")
+                || command.contains("for-each-ref")
+                || command.contains("ls-files")
+        })
         .map(|command| {
             let arguments = command
                 .split(' ')
@@ -337,9 +353,10 @@ fn test_statusline_reads_only_its_own_worktree_and_branches(mut repo: TestRepo) 
         })
         .collect();
     inventories.sort();
-    assert_snapshot!(inventories.join("\n"), @"
-    git for-each-ref refs/heads/main refs/heads/feature
-    ");
+    assert_eq!(
+        inventories,
+        vec!["git for-each-ref refs/heads/main refs/heads/feature"]
+    );
 }
 
 // --- Claude Code Mode Tests ---
