@@ -826,6 +826,13 @@ mod tests {
             .unwrap();
         assert_eq!(error.interrupt_signal(), Some(SIGINT));
         test.run_git(&["rev-parse", "--verify", "refs/heads/candidate"]);
+        // Nor does a locked config write retry once cancelled.
+        test.run_git(&["config", "core.configLockTimeout", "0"]);
+        let lock = repo.git_common_dir().join("config.lock");
+        std::fs::write(&lock, "").unwrap();
+        let error = repo.set_config("worktrunk.test", "value").unwrap_err();
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(error.interrupt_signal(), Some(SIGINT));
         drop(operation);
 
         let next = CommandOperation::start().unwrap();
