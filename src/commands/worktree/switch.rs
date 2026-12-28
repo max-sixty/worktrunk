@@ -1016,6 +1016,7 @@ fn validate_worktree_creation(
     clobber: bool,
     method: &CreationMethod,
     from_path_flag: bool,
+    config: &UserConfig,
 ) -> anyhow::Result<bool> {
     // For regular switches without --create, validate branch exists
     if let CreationMethod::Regular {
@@ -1045,10 +1046,30 @@ fn validate_worktree_creation(
             let occupant_branch = occupant.unwrap_or_else(|| branch.to_string());
             return Err(GitError::worktree_missing(occupant_branch, &existing_path).into());
         }
+        use worktrunk::git::OccupiedPathRemedy::{AddPath, ChangePath, SwitchWorktree};
+        let remedy = match method {
+            _ if from_path_flag => ChangePath,
+            // Two branch names can share a path (`fix/login` and `fix-login`),
+            // in which case the worktree there is where it belongs. Suggest
+            // `git switch` when the worktree is detached or on a branch whose
+            // own path is elsewhere (e.g. main worktree on a feature branch, #327).
+            CreationMethod::Regular {
+                create_branch: false,
+                ..
+            } if occupant.as_deref().is_none_or(|occupant| {
+                compute_worktree_path(repo, occupant, config)
+                    .is_ok_and(|own| !same_worktree_path(&own, path))
+            }) =>
+            {
+                SwitchWorktree
+            }
+            _ => AddPath,
+        };
         return Err(GitError::WorktreePathOccupied {
             branch: branch.to_string(),
             path: path.to_path_buf(),
             occupant,
+            remedy,
         }
         .into());
     }
@@ -1300,6 +1321,7 @@ fn plan_switch(
         clobber,
         &method,
         from_path_flag,
+        config,
     )?;
 
     // Phase 5: Return the plan
