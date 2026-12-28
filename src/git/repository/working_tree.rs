@@ -1,10 +1,9 @@
 //! WorkingTree - a borrowed handle for worktree-specific git operations.
 
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use dashmap::mapref::entry::Entry;
 
 use crate::path::{canonicalize_with_parents, paths_match};
@@ -50,69 +49,6 @@ impl SafetyBackup {
         );
         Ok(())
     }
-}
-
-#[derive(Debug)]
-struct NumstatEntry {
-    diff: LineDiff,
-    paths: NumstatPaths,
-}
-
-#[derive(Debug)]
-enum NumstatPaths {
-    Single(Vec<u8>),
-    Rename { old: Vec<u8>, new: Vec<u8> },
-}
-
-impl NumstatEntry {
-    fn paths(&self) -> impl Iterator<Item = &[u8]> {
-        let (first, second) = match &self.paths {
-            NumstatPaths::Single(path) => (path.as_slice(), None),
-            NumstatPaths::Rename { old, new } => (old.as_slice(), Some(new.as_slice())),
-        };
-        [Some(first), second].into_iter().flatten()
-    }
-}
-
-fn take_numstat_field<'a>(input: &mut &'a [u8], separator: u8) -> anyhow::Result<&'a [u8]> {
-    let Some(index) = input.iter().position(|&byte| byte == separator) else {
-        bail!("Malformed git diff --numstat -z output")
-    };
-    let (field, remainder) = input.split_at(index);
-    *input = &remainder[1..];
-    Ok(field)
-}
-
-fn parse_numstat_count(field: &[u8]) -> anyhow::Result<usize> {
-    if field == b"-" {
-        return Ok(0);
-    }
-    std::str::from_utf8(field)
-        .context("Malformed git diff --numstat count")?
-        .parse()
-        .context("Malformed git diff --numstat count")
-}
-
-fn parse_numstat_entries(mut output: &[u8]) -> anyhow::Result<Vec<NumstatEntry>> {
-    let mut entries = Vec::new();
-    while !output.is_empty() {
-        let added = parse_numstat_count(take_numstat_field(&mut output, b'\t')?)?;
-        let deleted = parse_numstat_count(take_numstat_field(&mut output, b'\t')?)?;
-        let first_path = take_numstat_field(&mut output, 0)?;
-        let paths = if first_path.is_empty() {
-            NumstatPaths::Rename {
-                old: take_numstat_field(&mut output, 0)?.to_vec(),
-                new: take_numstat_field(&mut output, 0)?.to_vec(),
-            }
-        } else {
-            NumstatPaths::Single(first_path.to_vec())
-        };
-        entries.push(NumstatEntry {
-            diff: LineDiff { added, deleted },
-            paths,
-        });
-    }
-    Ok(entries)
 }
 
 /// Parse `git submodule status` output and detect whether any submodule is initialized.
@@ -610,6 +546,17 @@ impl<'a> WorkingTree<'a> {
         }))
     }
 
+    /// Run read-only `git --no-optional-locks status --porcelain` with `extra_args`.
+    ///
+    /// Always passes `--no-optional-locks` so read-only queries never contend
+    /// on `index.lock` or fail trying to save a refreshed index on a full disk
+    /// or read-only `.git` directory.
+    pub fn status_porcelain(&self, extra_args: &[&str]) -> anyhow::Result<Vec<u8>> {
+        let mut args = vec!["--no-optional-locks", "status", "--porcelain"];
+        args.extend_from_slice(extra_args);
+        self.run_command_bytes(&args)
+    }
+
     /// Return cached `git status --porcelain -z` bytes for this worktree.
     ///
     /// Keyed by worktree path in the shared `RepoCache`, so parallel tasks that
@@ -639,18 +586,12 @@ impl<'a> WorkingTree<'a> {
         {
             Entry::Occupied(e) => Ok(e.get().clone()),
             Entry::Vacant(e) => {
-                let untracked_flag = if untracked_files_all {
+                let untracked = if untracked_files_all {
                     "--untracked-files=all"
                 } else {
                     "--untracked-files=normal"
                 };
-                let stdout = self.run_command_bytes(&[
-                    "--no-optional-locks",
-                    "status",
-                    "--porcelain",
-                    "-z",
-                    untracked_flag,
-                ])?;
+                let stdout = self.status_porcelain(&["-z", untracked])?;
                 Ok(e.insert(stdout).clone())
             }
         }
@@ -676,13 +617,7 @@ impl<'a> WorkingTree<'a> {
     /// the user's `status.showUntrackedFiles` or `submodule.<name>.ignore`
     /// display preferences.
     pub fn is_dirty(&self) -> anyhow::Result<bool> {
-        let stdout = self.run_command(&[
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--ignore-submodules=none",
-        ])?;
-        Ok(!stdout.trim().is_empty())
+        Ok(!self.dirty_files()?.is_empty())
     }
 
     /// Return the raw `git status --porcelain` lines for a dirty working tree
@@ -692,13 +627,12 @@ impl<'a> WorkingTree<'a> {
     /// [`GitError::UncommittedChanges`] in [`Self::ensure_clean`]. The same
     /// caveats as [`Self::is_dirty`] apply (skip-worktree files are invisible).
     pub fn dirty_files(&self) -> anyhow::Result<Vec<String>> {
-        let stdout = self.run_command(&[
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--ignore-submodules=none",
-        ])?;
-        Ok(stdout.lines().map(str::to_owned).collect())
+        let stdout =
+            self.status_porcelain(&["--untracked-files=normal", "--ignore-submodules=none"])?;
+        Ok(String::from_utf8_lossy(&stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Get the root directory of this worktree (top-level of the working tree).
@@ -1045,69 +979,17 @@ impl<'a> WorkingTree<'a> {
     ///
     /// Untracked paths enter a temporary index as intent-to-add entries, which
     /// lets one diff pair them with tracked deletions as renames without writing
-    /// their contents as blobs. The real-index diff fills any tracked entry the
-    /// copied index misses because of racy stat data.
+    /// their contents as blobs.
     pub fn working_tree_diff_stats_with_untracked(&self) -> anyhow::Result<LineDiff> {
-        let args: Vec<String> = ["ls-files", "--others", "--exclude-standard", "-z", "--"]
-            .map(String::from)
-            .into_iter()
-            .chain(pathspecs_without_temp_dirs())
-            .collect();
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        // A user's exported literal setting would disable the exclusions.
-        let untracked_output = self
-            .git_command(&arg_refs)
-            .env_remove("GIT_LITERAL_PATHSPECS")
-            .run()
-            .with_context(|| format!("Failed to execute: git {}", args.join(" ")))?;
-        if !untracked_output.status.success() {
-            return Err(CommandError::from_failed_output("git", &args, &untracked_output).into());
-        }
-        if untracked_output.stdout.is_empty() {
-            return self.working_tree_diff_stats();
-        }
-
-        let numstat_args = PlumbingDiff::Index.args(&[
-            "--numstat",
-            "-z",
+        let idx = self.temp_index_with_untracked()?;
+        let stdout = idx.run_command(PlumbingDiff::Index.args(&[
+            "--shortstat",
             "--find-renames",
             "--end-of-options",
             "HEAD",
             "--",
-        ]);
-        let tracked_output = self.run_command_output(&numstat_args)?;
-        if !tracked_output.status.success() {
-            return Err(
-                CommandError::from_failed_output("git", &numstat_args, &tracked_output).into(),
-            );
-        }
-        let tracked_entries = parse_numstat_entries(&tracked_output.stdout)?;
-
-        let idx = self.temp_index()?;
-        idx.register_untracked_paths(untracked_output.stdout)?;
-        let combined_output = idx.run_command_output(numstat_args)?;
-        let combined_entries = parse_numstat_entries(&combined_output.stdout)?;
-
-        let mut stats = LineDiff::default();
-        for entry in &combined_entries {
-            stats.added += entry.diff.added;
-            stats.deleted += entry.diff.deleted;
-        }
-
-        // A copied index can trust stale stat data that the real index treats
-        // as racily clean. The combined diff owns rename pairing, while the
-        // real-index diff supplies tracked records absent from it.
-        let covered_paths: HashSet<&[u8]> = combined_entries
-            .iter()
-            .flat_map(NumstatEntry::paths)
-            .collect();
-        for entry in tracked_entries {
-            if entry.paths().all(|path| !covered_paths.contains(path)) {
-                stats.added += entry.diff.added;
-                stats.deleted += entry.diff.deleted;
-            }
-        }
-        Ok(stats)
+        ]))?;
+        Ok(LineDiff::from_shortstat(&stdout))
     }
 
     /// Open a working copy of this worktree's index for staging
@@ -1133,6 +1015,13 @@ impl<'a> WorkingTree<'a> {
             let mut temp_file =
                 std::fs::File::create_new(&temp).context("Failed to create temporary index")?;
             std::io::copy(real_index_file, &mut temp_file).context("Failed to copy index file")?;
+            // Git trusts the stat data of a file older than the index. Keep the
+            // index's own mtime, or git would trust an edit made in the same
+            // clock tick as the index and miss it.
+            real_index_file
+                .metadata()
+                .and_then(|metadata| temp_file.set_modified(metadata.modified()?))
+                .context("Failed to copy index file times")?;
         }
         // No real index means an empty index; let Git create it when needed.
 
@@ -1145,6 +1034,14 @@ impl<'a> WorkingTree<'a> {
                 |(directory, alternates)| (directory.to_path_buf(), alternates.to_os_string()),
             ),
         })
+    }
+
+    /// A temporary copy of this worktree's index, with the paths `mode` selects
+    /// staged as [`Self::stage`] would, minus its unmerged-paths gate.
+    pub fn staged_temp_index(&self, mode: crate::config::StageMode) -> anyhow::Result<TempIndex> {
+        let index = self.temp_index()?;
+        index.stage(mode)?;
+        Ok(index)
     }
 
     /// Write a tree containing the index plus tracked working-tree changes.
@@ -1203,9 +1100,7 @@ impl<'a> WorkingTree<'a> {
             crate::config::StageMode::None => self.has_staged_changes(),
             crate::config::StageMode::All | crate::config::StageMode::Tracked => {
                 let base = self.index_base()?;
-                let index = self.temp_index()?;
-                index.stage(mode)?;
-                index.has_staged_changes(&base)
+                self.staged_temp_index(mode)?.has_staged_changes(&base)
             }
         }
     }
@@ -1276,8 +1171,7 @@ impl<'a> WorkingTree<'a> {
     /// captured. The parent is `HEAD`, or none on an unborn branch, so the
     /// backup also retains the branch tip after the branch is deleted.
     pub fn create_removal_backup(&self, message: &str) -> anyhow::Result<SafetyBackup> {
-        let index = self.temp_index()?;
-        index.stage(crate::config::StageMode::All)?;
+        let index = self.staged_temp_index(crate::config::StageMode::All)?;
         let tree = index.write_tree()?;
         let parent = self.head_sha()?;
         self.record_backup(&tree, parent.as_deref(), message)
@@ -1434,32 +1328,6 @@ impl TempIndex {
         let command = self
             .command(args.iter().cloned())
             .env_remove("GIT_LITERAL_PATHSPECS");
-        run_checked(command, &args)?;
-        Ok(())
-    }
-
-    /// Register an exact NUL-separated set of untracked paths as intent-to-add.
-    ///
-    /// The paths are file names from `ls-files`, not pathspecs, so
-    /// `GIT_LITERAL_PATHSPECS` keeps a name like `:x` from parsing as magic and
-    /// `b[1].txt` from matching as a glob. Git refuses the literal setting
-    /// alongside the glob and icase ones, so a user's exported
-    /// `GIT_GLOB_PATHSPECS` or `GIT_ICASE_PATHSPECS` is dropped for this call.
-    fn register_untracked_paths(&self, paths: Vec<u8>) -> anyhow::Result<()> {
-        let args = [
-            "add",
-            "--intent-to-add",
-            "--sparse",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ]
-        .map(String::from);
-        let command = self
-            .command(args.iter().cloned())
-            .env_remove("GIT_GLOB_PATHSPECS")
-            .env_remove("GIT_ICASE_PATHSPECS")
-            .env("GIT_LITERAL_PATHSPECS", "1")
-            .stdin_bytes(paths);
         run_checked(command, &args)?;
         Ok(())
     }
@@ -2250,7 +2118,7 @@ mod tests {
         assert!(
             cmd_err
                 .command_string()
-                .starts_with("git diff-index --ignore-submodules=none --numstat -z --find-renames --end-of-options HEAD")
+                .starts_with("git diff-index --ignore-submodules=none --shortstat --find-renames --end-of-options HEAD")
         );
     }
 
@@ -2302,6 +2170,76 @@ mod tests {
         assert!(
             !temporary_directory.exists(),
             "dropping an index must remove its directory, including the open owner file"
+        );
+    }
+
+    /// Git compares the content of a file whose mtime isn't older than the
+    /// index's, since an edit in the same clock tick leaves its stat data alone.
+    /// A copied index newer than the original would skip that comparison and
+    /// miss the edit across every `TempIndex` caller.
+    #[test]
+    fn temp_index_callers_see_racy_same_tick_edit() {
+        let test = TestRepo::with_initial_commit();
+        // A test can't put the edit's ctime in the same tick.
+        test.run_git(&["config", "core.trustctime", "false"]);
+        let tick = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let backdate = |path: &Path| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(tick).unwrap();
+        };
+        let file = test.root_path().join("file.txt");
+
+        std::fs::write(&file, "before\n").unwrap();
+        backdate(&file);
+        test.run_git(&["add", "file.txt"]);
+        test.run_git(&["commit", "-m", "Add file"]);
+        backdate(&file);
+        test.run_git(&["update-index", "--refresh"]);
+
+        std::fs::write(&file, "edited\n").unwrap();
+        backdate(&file);
+        let repo = Repository::at(test.root_path()).unwrap();
+        let wt = repo.worktree_at(test.root_path());
+        backdate(&wt.git_dir().unwrap().join("index"));
+
+        assert!(
+            wt.has_committable_changes(crate::config::StageMode::Tracked)
+                .unwrap()
+        );
+        assert!(
+            wt.has_committable_changes(crate::config::StageMode::All)
+                .unwrap()
+        );
+
+        let tracked_tree = wt.write_tracked_worktree_tree().unwrap();
+        assert_eq!(
+            test.git_output(&["show", &format!("{tracked_tree}:file.txt")]),
+            "edited"
+        );
+
+        assert_eq!(
+            wt.working_tree_diff_stats_with_untracked().unwrap(),
+            LineDiff {
+                added: 1,
+                deleted: 1,
+            }
+        );
+
+        // Also when an untracked file causes `git add --intent-to-add` to
+        // rewrite the temporary index file.
+        std::fs::write(test.root_path().join("new.txt"), "one\ntwo\n").unwrap();
+        assert_eq!(
+            wt.working_tree_diff_stats_with_untracked().unwrap(),
+            LineDiff {
+                added: 3,
+                deleted: 1,
+            }
+        );
+
+        let backup = wt.create_removal_backup("main (remove --force)").unwrap();
+        assert_eq!(
+            test.git_output(&["show", &format!("{}:file.txt", backup.sha)]),
+            "edited"
         );
     }
 }

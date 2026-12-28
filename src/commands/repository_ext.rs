@@ -467,7 +467,7 @@ impl RepositoryCliExt for Repository {
         // filenames with spaces and renames ("XY path\0" for normal files,
         // "XY new_path\0old_path\0" for renames/copies).
         let wt = self.worktree_at(wt_path);
-        let wt_status_output = wt.run_command_bytes(&["status", "--porcelain", "-z", "-uall"])?;
+        let wt_status_output = wt.status_porcelain(&["-z", "-uall"])?;
         if wt_status_output.is_empty() {
             return Ok(());
         }
@@ -695,9 +695,9 @@ fn warn_about_untracked_files(wt: &WorkingTree) -> anyhow::Result<()> {
     const MAX_ROWS: usize = 10;
 
     let status = wt
-        .run_command(&["status", "--porcelain", "-z", "-unormal"])
+        .status_porcelain(&["-z", "--untracked-files=normal"])
         .context("Failed to get status")?;
-    let files = parse_untracked_files(&status);
+    let files = parse_untracked_files(&String::from_utf8_lossy(&status));
     if files.is_empty() {
         return Ok(());
     }

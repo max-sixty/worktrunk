@@ -1,10 +1,10 @@
-#[cfg(unix)]
-use crate::common::temp_home;
 use crate::common::{
     BareRepoTest, SLEEP_FOR_ABSENCE_CHECK, TestRepo, TestRepoBase, add_force_duplicate,
     configure_directive_file, directive_file, make_snapshot_cmd, repo, repo_with_remote,
     setup_snapshot_settings, setup_temp_snapshot_settings,
 };
+#[cfg(unix)]
+use crate::common::{temp_home, wt_bin};
 use ansi_str::AnsiStr;
 use insta::assert_snapshot;
 use insta_cmd::assert_cmd_snapshot;
@@ -1428,7 +1428,7 @@ fn test_remove_killed_git_child_fails_its_target(mut repo: TestRepo) {
         &git,
         format!(
             r#"#!/bin/sh
-if [ "$1" = status ] && [ "$PWD" = {target} ]; then kill -TERM $$; fi
+case " $* " in *" status "*) [ "$PWD" = {target} ] && kill -TERM $$ ;; esac
 exec {real_git} "$@"
 "#,
             target = shell_escape::unix::escape(target.to_string_lossy()),
@@ -1917,6 +1917,51 @@ fn test_remove_force_refuses_when_both_backup_names_conflict(mut repo: TestRepo)
     assert_eq!(
         repo.git_output(&["rev-parse", "refs/heads/feature/login"]),
         tip
+    );
+}
+
+/// On a full disk, `git status` fails when it tries to save the refreshed
+/// index, though it can read every change. `--force` must not take that for an
+/// unreadable worktree and delete the changes without a backup.
+#[cfg(unix)]
+#[rstest]
+fn test_remove_force_keeps_changes_when_disk_is_full(mut repo: TestRepo) {
+    let worktree_path = repo.add_worktree("feature-full-disk");
+    let tracked = worktree_path.join("file.txt");
+    std::fs::write(&tracked, "committed").unwrap();
+    repo.run_git_in(&worktree_path, &["add", "."]);
+    repo.run_git_in(&worktree_path, &["commit", "-m", "Add file"]);
+    // Give a tracked file a new mtime with the same content so `git status`
+    // has an index entry to refresh and tries to save the index.
+    std::fs::File::options()
+        .write(true)
+        .open(&tracked)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    std::fs::write(worktree_path.join("untracked.txt"), "only copy").unwrap();
+
+    // Run `wt` with every write failing, as on a full disk: with SIGXFSZ
+    // ignored, a zero file-size limit returns an error instead of a signal.
+    let mut cmd = std::process::Command::new("sh");
+    repo.configure_wt_cmd(&mut cmd);
+    let output = cmd
+        .args(["-c", r#"trap '' XFSZ; ulimit -f 0; exec "$0" "$@""#])
+        .arg(wt_bin())
+        .current_dir(repo.root_path())
+        .args(["remove", "--force", "--foreground", "feature-full-disk"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        worktree_path.join("untracked.txt").exists(),
+        "changes deleted without a backup: {stderr}"
+    );
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Failed to back up uncommitted changes; worktree not removed"),
+        "{stderr}"
     );
 }
 
