@@ -186,7 +186,6 @@ impl GitError {
             | GitError::CannotRemoveDefaultBranch { .. }
             | GitError::WorktreeLocked { .. }
             | GitError::UnreferencedCommits { .. }
-            | GitError::WorktreeContainsWorktree { .. }
             | GitError::ConflictingChanges { .. }
             | GitError::NotFastForward { .. }
             | GitError::RebaseConflict { .. }

@@ -27,7 +27,7 @@ repos:
         args: ["--all-targets", "--all-features", "--", "-D", "warnings"]
   # pre-commit autoupdate reverts to mutable nightly tag; update manually
   - repo: https://github.com/lycheeverse/lychee
-    rev: nightly
+    rev: lychee-v0.25.0
     hooks:
       # Check links using .config/lychee.toml exclusions. Build the docs first
       # so root-relative site links resolve against docs/dist.

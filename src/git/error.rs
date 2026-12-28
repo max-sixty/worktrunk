@@ -607,11 +607,6 @@ pub enum GitError {
         path: PathBuf,
         commits: Box<UnreferencedCommits>,
     },
-    WorktreeContainsWorktree {
-        /// The path `--clobber` would back up, formatted for display.
-        name: String,
-        nested: PathBuf,
-    },
 
     // Merge/push errors
     ConflictingChanges {
@@ -984,11 +979,6 @@ impl GitError {
             GitError::UnreferencedCommits { name, commits, .. } => {
                 let has_commits = commits.description();
                 cformat!("Cannot remove <bold>{name}</>; it {has_commits}")
-            }
-
-            GitError::WorktreeContainsWorktree { name, nested } => {
-                let nested = format_path_for_display(nested);
-                cformat!("Cannot back up <bold>{name}</>; contains worktree @ <bold>{nested}</>")
             }
 
             GitError::ConflictingChanges { target_branch, .. } => cformat!(
@@ -1515,19 +1505,6 @@ impl GitError {
                     format_with_gutter(&commits.log, None),
                     hint_message(cformat!(
                         "To save on a branch, run <underline>git -C {path} branch NAME{start}</>; to discard, run <underline>wt remove --force {path}</>"
-                    ))
-                )
-            }
-
-            GitError::WorktreeContainsWorktree { nested, .. } => {
-                let title = self.title();
-                let nested = format_path_for_display(nested);
-                write!(
-                    f,
-                    "{}\n{}",
-                    error_message(&title),
-                    hint_message(cformat!(
-                        "To remove the nested worktree first, run <underline>wt remove {nested}</>"
                     ))
                 )
             }
