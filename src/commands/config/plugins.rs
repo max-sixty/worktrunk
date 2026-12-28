@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use color_print::cformat;
 use worktrunk::git::{Repository, WorktrunkError};
-use worktrunk::path::paths_match;
+use worktrunk::path::{format_path_for_display, paths_match};
 use worktrunk::shell_exec::{Cmd, program_installed};
-use worktrunk::styling::{eprintln, info_message, println, progress_message, success_message};
+use worktrunk::styling::{
+    eprintln, info_message, println, progress_message, success_message, warning_message,
+};
 
 use crate::commands::is_worktree_at_expected_path;
 use crate::output::print_json;
@@ -50,7 +52,7 @@ fn claude_config_dir() -> Option<PathBuf> {
     worktrunk::path::home_dir().map(|home| home.join(".claude"))
 }
 
-/// Whether Claude Code's statusline runs worktrunk's.
+/// Whether a `statusLine` entry invokes worktrunk's statusline command.
 ///
 /// The question is which subcommand the configured command invokes, so it's
 /// asked of the adjacent tokens `list statusline` — the binary answers the
@@ -58,27 +60,33 @@ fn claude_config_dir() -> Option<PathBuf> {
 /// binary alone accepted any command that merely spelled `wt ` somewhere
 /// (`newt status`), which reported a foreign statusline as worktrunk's and
 /// left `install-statusline` refusing to install.
-pub(super) fn is_statusline_configured() -> bool {
-    let Some(config_dir) = claude_config_dir() else {
-        return false;
-    };
-
-    let settings_file = config_dir.join("settings.json");
-    let Ok(content) = std::fs::read_to_string(&settings_file) else {
-        return false;
-    };
-
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) else {
-        return false;
-    };
-
-    json.get("statusLine")
-        .and_then(|s| s.get("command"))
+fn is_wt_statusline(value: &serde_json::Value) -> bool {
+    value
+        .get("command")
         .and_then(|c| c.as_str())
         .is_some_and(|cmd| {
             let tokens: Vec<&str> = cmd.split_whitespace().collect();
             tokens.windows(2).any(|pair| pair == ["list", "statusline"])
         })
+}
+
+/// Claude Code's settings, empty where the file is missing or blank.
+fn read_settings(path: &Path) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+    let content = match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        read => read.context("Failed to read settings.json")?,
+    };
+    if content.trim().is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    serde_json::from_str(&content).context("Failed to parse settings.json")
+}
+
+/// Whether Claude Code's statusline runs worktrunk's.
+pub(super) fn is_statusline_configured() -> bool {
+    require_settings_path()
+        .and_then(|path| read_settings(&path))
+        .is_ok_and(|settings| settings.get("statusLine").is_some_and(is_wt_statusline))
 }
 
 /// Handle `wt config plugins claude install`
@@ -447,12 +455,30 @@ pub(super) fn is_marketplace_configured() -> Option<bool> {
 
 /// Handle `wt config plugins claude install-statusline`
 pub fn handle_claude_install_statusline(yes: bool) -> anyhow::Result<()> {
-    if is_statusline_configured() {
+    let settings_path = require_settings_path()?;
+    let mut settings = read_settings(&settings_path)?;
+
+    if settings.get("statusLine").is_some_and(is_wt_statusline) {
         eprintln!("{}", info_message("Statusline already configured"));
         return Ok(());
     }
 
-    let settings_path = require_settings_path()?;
+    let existing = settings.get("statusLine").cloned();
+
+    // Shown under `--yes` too: the settings file has no other copy of it.
+    if let Some(existing) = existing.as_ref().filter(|it| !it.is_null()) {
+        eprintln!(
+            "{}",
+            warning_message("This replaces the existing statusline:")
+        );
+        eprintln!(
+            "{}",
+            worktrunk::styling::format_with_gutter(&format!("{existing:#}"), None)
+        );
+        if !yes {
+            eprintln!();
+        }
+    }
 
     if !yes {
         match prompt_yes_no_preview(
@@ -475,25 +501,23 @@ pub fn handle_claude_install_statusline(yes: bool) -> anyhow::Result<()> {
             PromptResponse::Accepted => {}
             PromptResponse::Declined => return Ok(()),
         }
+
+        // Re-read after the prompt: Claude Code may have written unrelated
+        // settings while the prompt waited, which we preserve, while bailing if
+        // `statusLine` itself changed from what was previewed.
+        settings = read_settings(&settings_path)?;
+        if settings.get("statusLine") != existing.as_ref() {
+            bail!(cformat!(
+                "settings.json changed @ <bold>{}</> while waiting for confirmation; to configure the current settings, re-run <bold>wt config plugins claude install-statusline</>",
+                format_path_for_display(&settings_path)
+            ));
+        }
     }
 
     // Ensure parent directory exists
     if let Some(parent) = settings_path.parent() {
         std::fs::create_dir_all(parent).context("Failed to create Claude Code config directory")?;
     }
-
-    // Read existing settings or start with empty object
-    let mut settings: serde_json::Map<String, serde_json::Value> = if settings_path.exists() {
-        let content =
-            std::fs::read_to_string(&settings_path).context("Failed to read settings.json")?;
-        if content.trim().is_empty() {
-            serde_json::Map::new()
-        } else {
-            serde_json::from_str(&content).context("Failed to parse settings.json")?
-        }
-    } else {
-        serde_json::Map::new()
-    };
 
     // Merge in the statusLine config
     settings.insert(
