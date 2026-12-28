@@ -3553,7 +3553,6 @@ pub mod tests {
                 },
                 crate::commands::list::layout::RepoFacts {
                     has_remote: true,
-                    url_template: None,
                     max_pr_number: None,
                 },
             ));
@@ -4805,7 +4804,6 @@ pub mod tests {
             },
             crate::commands::list::layout::RepoFacts {
                 has_remote: true,
-                url_template: None,
                 max_pr_number: None,
             },
         );

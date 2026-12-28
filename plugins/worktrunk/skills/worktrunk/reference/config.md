@@ -251,9 +251,12 @@ priority = 9                     # Optional drop order when the terminal narrows
                                  # lower = kept longer (default: 9, the URL band)
 ```
 
-Templates may reference `{{ branch }}`, `{{ worktree_path }}`,
-`{{ worktree_name }}` (empty for branch-only rows), and two per-branch
-namespaces:
+Templates share the same context as `[list] url`: active-branch and repository
+variables (`{{ branch }}`, `{{ worktree_path }}`, `{{ worktree_name }}` — empty
+for branch-only rows — `{{ commit }}`, `{{ short_commit }}`, `{{ upstream }}`,
+`{{ repo }}`, `{{ repo_path }}`, `{{ owner }}`, `{{ remote_repo }}`,
+`{{ primary_worktree_path }}`, `{{ default_branch }}`, `{{ remote }}`,
+`{{ remote_url }}`) plus two per-branch namespaces:
 
 - `{{ vars.* }}` — values stored with
   [`wt config state vars set`](https://worktrunk.dev/config/#wt-config-state-vars).
@@ -563,7 +566,9 @@ pre-merge = "npm test"
 
 ## Dev server URL
 
-URL column in `wt list` (dimmed when port not listening):
+URL column in `wt list` (dimmed when port not listening). Supports the same
+variables as [custom columns](https://worktrunk.dev/config/#custom-columns) (`branch`, `repo`,
+`worktree_name`, `vars.*`, `git.branch.*`, …):
 
 ```toml
 [list]

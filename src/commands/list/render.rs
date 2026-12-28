@@ -363,16 +363,15 @@ impl LayoutConfig {
                         _ => StyledLine::new(),
                     };
                 }
-                // Age (Time) and Message carry no task — their data arrives in
-                // `item.commit` from the pre-skeleton commit batch, not from a
-                // task result. Render them through the canonical cell renderer
-                // so the post-skeleton commit paint (and the 200ms reveal) fill
-                // them the moment that batch is folded in, instead of leaving
-                // them on the placeholder until the row's first task result
-                // happens to redraw it. Before the batch lands (the very first
-                // skeleton paint) `item.commit` is `None`, and `render_cell`
+                // Url is expanded pre-skeleton (and dimmed until UrlStatus
+                // probes its port), while Age (Time) and Message come from the
+                // pre-skeleton commit batch rather than a per-row task. Render
+                // all three through the canonical cell renderer so the skeleton
+                // and post-skeleton commit paint show them immediately instead
+                // of waiting on another task to redraw the row. Before the
+                // commit batch lands, `item.commit` is `None`, and `render_cell`
                 // returns the same placeholder the `_` arm below would.
-                ColumnKind::Time | ColumnKind::Message => {
+                ColumnKind::Url | ColumnKind::Time | ColumnKind::Message => {
                     return col.render_cell(item, self, spinner);
                 }
                 _ => {

@@ -203,6 +203,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use ansi_str::AnsiStr;
 use anstyle::Style;
 use unicode_width::UnicodeWidthStr;
 use worktrunk::styling::{ADDITION, DELETION, Stream, supports_hyperlinks};
@@ -296,7 +297,7 @@ pub struct ColumnWidths {
 /// Facts about the repository that the layout needs and the items can't
 /// answer at skeleton time, when no task has reported yet.
 #[derive(Clone, Copy, Debug)]
-pub struct RepoFacts<'a> {
+pub struct RepoFacts {
     /// The repository has at least one remote configured, so a branch can
     /// have an upstream. With none, `Remote⇅` is blank on every row, and
     /// saying so here is what makes it drop before a populated column
@@ -305,10 +306,6 @@ pub struct RepoFacts<'a> {
     ///
     /// [`Repository::primary_remote`]: worktrunk::git::Repository::primary_remote
     pub has_remote: bool,
-
-    /// The project's `list.url` template, which sizes the URL column; `None`
-    /// when none is configured, and then the column renders nothing.
-    pub url_template: Option<&'a str>,
 
     /// Largest PR/MR number any previous fetch cached, which sizes the CI
     /// column before this run's fetch reports.
@@ -323,7 +320,6 @@ pub struct ColumnDataFlags {
     pub ahead_behind: bool,
     pub branch_diff: bool,
     pub upstream: bool,
-    pub url: bool,
     pub ci_status: bool,
     pub path: bool, // True if a worktree is off-template or shares its branch
 }
@@ -483,16 +479,16 @@ impl ColumnKind {
             ColumnKind::BranchDiff => flags.branch_diff,
             ColumnKind::Path => flags.path,
             ColumnKind::Upstream => flags.upstream,
-            ColumnKind::Url => flags.url,
+            // URL and custom values are final before layout (nothing arrives
+            // later), so all-empty columns are excluded from candidates
+            // instead of taking the EMPTY_PENALTY path built for still-loading
+            // data.
+            ColumnKind::Url | ColumnKind::Custom(_) => true,
             ColumnKind::Time => true,
             ColumnKind::CiStatus => flags.ci_status,
             ColumnKind::Commit => true,
             ColumnKind::Summary => true, // Placeholder shown until data arrives
             ColumnKind::Message => true,
-            // Custom values are final before layout (nothing arrives later),
-            // so all-empty columns are excluded from candidates instead of
-            // taking the EMPTY_PENALTY path built for still-loading data.
-            ColumnKind::Custom(_) => true,
         }
     }
 
@@ -739,9 +735,11 @@ impl Destination {
 ///
 /// A collapsed cell shows just the port (e.g. `:3000`), costing the port's
 /// width rather than the whole URL's. Only [`LinkStyle::Expanded`] has nowhere
-/// to put the URL, so it renders in full and stays copyable — and
-/// [`estimate_url_width`] reserves a column wide enough for that, which is why
-/// the two sit together and read the same style.
+/// to attach an OSC 8 link, so it formats the full URL instead of collapsing to
+/// `:port`, and layout measures `format_url_cell` directly against each row's
+/// expanded `item.url` (allowing `ColumnKind::Url` to shrink on narrow
+/// terminals so one unusually long branch name doesn't drop the column for
+/// shorter rows).
 ///
 /// The statusline passes [`LinkStyle::Linked`] whatever the terminal reports.
 /// It has no column to reserve — it fits a fixed-width line by dropping its
@@ -757,36 +755,6 @@ pub(crate) fn format_url_cell(url: &str, link: LinkStyle) -> String {
     }
 }
 
-/// Estimate URL column width using heuristics.
-///
-/// A cell that collapses to its port displays as `:PORT` (6 chars for 5-digit
-/// ports); an [`Expanded`](LinkStyle::Expanded) one needs the full URL width,
-/// estimated from the template structure.
-fn estimate_url_width(url_template: Option<&str>, link: LinkStyle) -> usize {
-    let Some(template) = url_template else {
-        return 0;
-    };
-
-    // A collapsed cell shows ":XXXXX" (6 chars) whenever the template has a port
-    if link != LinkStyle::Expanded {
-        // Check for port patterns: template variables or static ports
-        if template.contains("hash_port")
-            || template.contains(":{{")
-            || parse_port_from_url(template).is_some()
-        {
-            return 6; // ":12345"
-        }
-    }
-
-    // Fallback: estimate full URL width from template structure
-    // {{ branch | hash_port }} becomes a 5-digit port (10000-19999)
-    // {{ branch }} becomes the branch name (unknown length, use 10 as average)
-    template
-        .replace("{{ branch | hash_port }}", "12345")
-        .replace("{{ branch }}", "feature-xx")
-        .len()
-}
-
 /// Build pre-allocated column width estimates.
 ///
 /// Uses generous fixed allocations for expensive-to-compute columns (status, diffs, time, CI)
@@ -798,7 +766,7 @@ fn build_estimated_widths(
     path_is_informative: bool,
     url_width: usize,
     custom_widths: Vec<usize>,
-    facts: RepoFacts<'_>,
+    facts: RepoFacts,
 ) -> LayoutMetadata {
     // Fixed widths for slow columns (require expensive git operations)
     // Values exceeding these widths use compact notation (K suffix)
@@ -840,13 +808,12 @@ fn build_estimated_widths(
         ahead_behind: true,
         branch_diff: tasks.contains(&TaskKind::BranchDiff),
         upstream: facts.has_remote,
-        url: tasks.contains(&TaskKind::UrlStatus),
         ci_status: tasks.contains(&TaskKind::CiStatus),
         path: path_is_informative,
     };
 
-    // URL width estimated from template + longest branch (or fallback)
-    // When url_width is 0 (no template), don't allocate any space for URL column
+    // URL width is measured from expanded `item.url` values (same as custom
+    // columns). When no row has a URL, omit the column completely.
     let url_estimate = if url_width > 0 {
         fit_header(ColumnKind::Url.header(), url_width)
     } else {
@@ -969,6 +936,9 @@ fn allocate_columns_with_priority(
     let mut candidates: Vec<ColumnCandidate> = COLUMN_SPECS
         .iter()
         .filter(|spec| spec.kind.renders_given_run(tasks))
+        // URL values are final before layout; omit an all-empty URL column so
+        // it never lands in `hidden_columns`.
+        .filter(|spec| spec.kind != ColumnKind::Url || metadata.widths.url > 0)
         .filter(|spec| match selected {
             Some(order) => spec.kind == ColumnKind::Gutter || order.contains(&spec.kind),
             None => true,
@@ -1249,14 +1219,14 @@ fn allocate_columns_with_priority(
 /// - CI: sized from `max_pr_number` (the cached largest PR/MR number seen,
 ///   e.g. "#3035"); 5 chars ("#9999") before the first fetch populates it
 /// - Message: flexible (10-100 chars)
-/// - URL: estimated from template + longest branch
+/// - URL: measured from pre-skeleton expanded `item.url` values
 pub fn calculate_layout_with_width(
     items: &[super::model::ListItem],
     tasks: &HashSet<TaskKind>,
     destination: Destination,
     main_worktree_path: &Path,
     columns: ColumnSelection,
-    facts: RepoFacts<'_>,
+    facts: RepoFacts,
 ) -> LayoutConfig {
     let link_style = destination.link_style;
     let custom_columns = columns.custom;
@@ -1304,8 +1274,15 @@ pub fn calculate_layout_with_width(
         })
     });
 
-    // Estimate URL width from template (heuristic, no expansion needed)
-    let url_width = estimate_url_width(facts.url_template, link_style);
+    // URL width is measured from the pre-skeleton expanded `item.url` values
+    // (identical to custom columns). When empty on every row, width stays 0 and
+    // the URL column is excluded.
+    let url_width = items
+        .iter()
+        .filter_map(|item| item.url.as_deref())
+        .map(|url| format_url_cell(url, link_style).ansi_strip().width())
+        .max()
+        .unwrap_or(0);
 
     // Custom column widths are measured, not estimated: values were expanded
     // before layout. A column empty on every row stays 0 and is excluded.
@@ -1365,13 +1342,12 @@ mod tests {
     use worktrunk::git::LineDiff;
     use worktrunk::styling::terminal_width;
 
-    /// The default repository context: a remote exists, with no dev-server URL
-    /// template or cached PR/MR number. Tests that care about one of these
-    /// override it (`RepoFacts { has_remote: false, ..test_facts() }`).
-    fn test_facts() -> RepoFacts<'static> {
+    /// The default repository context: a remote exists, with no cached PR/MR
+    /// number. Tests that care about one of these override it
+    /// (`RepoFacts { has_remote: false, ..test_facts() }`).
+    fn test_facts() -> RepoFacts {
         RepoFacts {
             has_remote: true,
-            url_template: None,
             max_pr_number: None,
         }
     }
@@ -1450,7 +1426,6 @@ mod tests {
             ahead_behind: true,
             branch_diff: true,
             upstream: true,
-            url: true,
             ci_status: true,
             path: true,
         };
@@ -1460,7 +1435,6 @@ mod tests {
             ahead_behind: false,
             branch_diff: false,
             upstream: false,
-            url: false,
             ci_status: false,
             path: false,
         };
@@ -1468,6 +1442,7 @@ mod tests {
         // Always-have-data columns
         assert!(ColumnKind::Gutter.has_data(&all_false));
         assert!(ColumnKind::Branch.has_data(&all_false));
+        assert!(ColumnKind::Url.has_data(&all_false));
         assert!(ColumnKind::Time.has_data(&all_false));
         assert!(ColumnKind::Commit.has_data(&all_false));
         assert!(ColumnKind::Message.has_data(&all_false));
@@ -1483,8 +1458,6 @@ mod tests {
         assert!(!ColumnKind::BranchDiff.has_data(&all_false));
         assert!(ColumnKind::Upstream.has_data(&all_true));
         assert!(!ColumnKind::Upstream.has_data(&all_false));
-        assert!(ColumnKind::Url.has_data(&all_true));
-        assert!(!ColumnKind::Url.has_data(&all_false));
         assert!(ColumnKind::CiStatus.has_data(&all_true));
         assert!(!ColumnKind::CiStatus.has_data(&all_false));
         assert!(ColumnKind::Path.has_data(&all_true));
@@ -1887,59 +1860,76 @@ mod tests {
     }
 
     #[test]
-    fn test_estimate_url_width_no_template() {
-        assert_eq!(estimate_url_width(None, LinkStyle::Expanded), 0);
-        assert_eq!(estimate_url_width(None, LinkStyle::Linked), 0);
-    }
+    fn test_measured_url_width_in_layout() {
+        let mut item = make_test_item("feature-auth");
+        item.url = Some("http://feature-auth.myproject.localhost:8080".to_string());
+        let tasks = super::super::columns::all_tasks();
 
-    #[test]
-    fn test_estimate_url_width_with_hash_port() {
-        let template = "http://localhost:{{ branch | hash_port }}";
-
-        // Without hyperlinks: full URL width from template expansion
-        // Replaces {{ branch | hash_port }} with "12345" → "http://localhost:12345" = 22
-        assert_eq!(estimate_url_width(Some(template), LinkStyle::Expanded), 22);
-
-        // With hyperlinks: compact port display ":12345" = 6
-        assert_eq!(estimate_url_width(Some(template), LinkStyle::Linked), 6);
-    }
-
-    #[test]
-    fn test_estimate_url_width_with_branch_variable() {
-        // Template with branch variable but no port
-        let template = "http://localhost/{{ branch }}";
-
-        // Without hyperlinks: full URL width from template expansion
-        // Replaces {{ branch }} with "feature-xx" → "http://localhost/feature-xx" = 27
-        assert_eq!(estimate_url_width(Some(template), LinkStyle::Expanded), 27);
-
-        // With hyperlinks: no port pattern, so still uses template estimation
-        assert_eq!(estimate_url_width(Some(template), LinkStyle::Linked), 27);
-    }
-
-    #[test]
-    fn test_estimate_url_width_static_template() {
-        let template = "http://localhost:3000";
-
-        // Without hyperlinks: template length = 21
-        assert_eq!(estimate_url_width(Some(template), LinkStyle::Expanded), 21);
-
-        // With hyperlinks: has static port, compact display ":3000" = 6
-        assert_eq!(estimate_url_width(Some(template), LinkStyle::Linked), 6);
-    }
-
-    #[test]
-    fn test_estimate_url_width_port_pattern() {
-        let template = "http://localhost:{{ port }}";
-
-        // Without hyperlinks: template length (no branch/hash_port replacement)
+        // Expanded mode measures the full rendered URL width (44 chars) when
+        // space allows, instead of under-estimating from the raw template string.
+        let expanded = calculate_layout_with_width(
+            std::slice::from_ref(&item),
+            &tasks,
+            Destination {
+                width: 200,
+                link_style: LinkStyle::Expanded,
+            },
+            Path::new("/test"),
+            ColumnSelection {
+                custom: &[],
+                selected: None,
+            },
+            test_facts(),
+        );
+        let url_col = expanded
+            .columns
+            .iter()
+            .find(|c| c.kind == ColumnKind::Url)
+            .expect("URL column allocated when item.url is present");
         assert_eq!(
-            estimate_url_width(Some(template), LinkStyle::Expanded),
-            template.len()
+            url_col.width,
+            "http://feature-auth.myproject.localhost:8080".len()
         );
 
-        // With hyperlinks: has ":{{" pattern, compact display = 6
-        assert_eq!(estimate_url_width(Some(template), LinkStyle::Linked), 6);
+        // Linked mode collapses to `:8080` (5 visible chars; OSC 8 escapes do not inflate width).
+        let linked = calculate_layout_with_width(
+            std::slice::from_ref(&item),
+            &tasks,
+            Destination {
+                width: 200,
+                link_style: LinkStyle::Linked,
+            },
+            Path::new("/test"),
+            ColumnSelection {
+                custom: &[],
+                selected: None,
+            },
+            test_facts(),
+        );
+        let url_col = linked
+            .columns
+            .iter()
+            .find(|c| c.kind == ColumnKind::Url)
+            .expect("URL column allocated in linked mode");
+        assert_eq!(url_col.width, ":8080".len());
+
+        // When no item has a URL, the URL column is dropped completely.
+        item.url = None;
+        let empty = calculate_layout_with_width(
+            std::slice::from_ref(&item),
+            &tasks,
+            Destination {
+                width: 200,
+                link_style: LinkStyle::Expanded,
+            },
+            Path::new("/test"),
+            ColumnSelection {
+                custom: &[],
+                selected: None,
+            },
+            test_facts(),
+        );
+        assert!(empty.columns.iter().all(|c| c.kind != ColumnKind::Url));
     }
 
     // --- Flexible column (Summary/Message) allocation tests ---
@@ -2805,15 +2795,12 @@ mod tests {
         item.custom_values = vec![String::new()];
         let items = vec![item];
 
-        // Drop UrlStatus from the plan like collect does when no URL template
-        // is configured; otherwise the zero-width Url candidate counts as a
-        // hidden column and obscures the assertion below.
-        let mut tasks = non_full_run_tasks();
-        tasks.remove(&TaskKind::UrlStatus);
-
+        // Even with UrlStatus in the run plan, an all-empty URL column is
+        // excluded alongside empty custom columns and never enters
+        // `hidden_columns`.
         let layout = calculate_layout_with_width(
             &items,
-            &tasks,
+            &non_full_run_tasks(),
             Destination {
                 width: 300,
                 link_style: LinkStyle::Expanded,
@@ -2826,10 +2813,35 @@ mod tests {
             test_facts(),
         );
 
-        // Values are final before layout, so an all-empty column is excluded
-        // entirely — not allocated and not counted as hidden
         assert!(find_column(&layout, ColumnKind::Custom(0)).is_none());
+        assert!(find_column(&layout, ColumnKind::Url).is_none());
         assert!(layout.hidden_columns.is_empty());
+    }
+
+    #[test]
+    fn test_long_url_shrinks_instead_of_dropping() {
+        let mut item = make_test_item("feature");
+        item.url = Some(format!("http://localhost:8080/{}", "a".repeat(60)));
+        let items = vec![item];
+
+        let layout = calculate_layout_with_width(
+            &items,
+            &non_full_run_tasks(),
+            Destination {
+                width: 90,
+                link_style: LinkStyle::Expanded,
+            },
+            Path::new("/test"),
+            ColumnSelection {
+                custom: &[],
+                selected: None,
+            },
+            test_facts(),
+        );
+
+        let url = find_column(&layout, ColumnKind::Url).expect("long URL should shrink, not drop");
+        assert!(url.width >= ColumnKind::Url.header().len());
+        assert!(url.width < 82);
     }
 
     #[test]

@@ -971,6 +971,17 @@ fn render_project_config(out: &mut String, repo: Option<&Repository>) -> anyhow:
         out.push('\n');
     } else {
         out.push_str(&warn_unknown_keys::<ProjectConfig>(&contents));
+        if let Some(url) = repo.url_template()
+            && let Err(e) = worktrunk::config::validate_template(
+                &url,
+                worktrunk::config::ValidationScope::List,
+                repo,
+                "list.url",
+            )
+        {
+            let headline = warning_message(format!("URL column is empty: {e}")).to_string();
+            writeln!(out, "{}", e.render_under(&headline))?;
+        }
     }
 
     // Display TOML with syntax highlighting (gutter at column 0).

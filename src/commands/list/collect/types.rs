@@ -105,11 +105,9 @@ pub(crate) enum TaskResult {
         item_idx: usize,
         pr_status: Option<PrStatus>,
     },
-    /// URL status (expanded URL and health check result)
+    /// URL health check result (`item.url` is expanded pre-skeleton)
     UrlStatus {
         item_idx: usize,
-        /// Expanded URL from template (None if no template or no branch)
-        url: Option<String>,
         /// Whether the port is listening (None if no URL or couldn't parse port)
         active: Option<bool>,
     },

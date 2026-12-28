@@ -9,13 +9,17 @@ info:
     CLICOLOR_FORCE: "1"
     COLUMNS: "500"
     GIT_ALLOW_PROTOCOL: file
-    GIT_CONFIG_COUNT: "2"
+    GIT_CONFIG_COUNT: "4"
     GIT_CONFIG_GLOBAL: /nonexistent/wt/gitconfig
     GIT_CONFIG_KEY_0: user.useConfigOnly
     GIT_CONFIG_KEY_1: rerere.enabled
+    GIT_CONFIG_KEY_2: core.excludesFile
+    GIT_CONFIG_KEY_3: core.attributesFile
     GIT_CONFIG_SYSTEM: /nonexistent/wt/gitconfig
     GIT_CONFIG_VALUE_0: "true"
     GIT_CONFIG_VALUE_1: "false"
+    GIT_CONFIG_VALUE_2: /nonexistent/wt/gitignore
+    GIT_CONFIG_VALUE_3: /nonexistent/wt/gitattributes
     LANG: C
     LC_ALL: C
     LLVM_PROFILE_FILE: "[LLVM_PROFILE_FILE]"
@@ -288,9 +292,12 @@ renders each row's cell.
 [107m [0m [2mpriority = [0m[2m[33m9[0m[2m                     [0m[2m# Optional drop order when the terminal narrows;[0m
 [107m [0m [2m                                 [0m[2m# lower = kept longer (default: 9, the URL band)[0m
 
-Templates may reference [2m{{ branch }}[0m, [2m{{ worktree_path }}[0m,
-[2m{{ worktree_name }}[0m (empty for branch-only rows), and two per-branch
-namespaces:
+Templates share the same context as [2m[list] url[0m: active-branch and repository
+variables ([2m{{ branch }}[0m, [2m{{ worktree_path }}[0m, [2m{{ worktree_name }}[0m — empty
+for branch-only rows — [2m{{ commit }}[0m, [2m{{ short_commit }}[0m, [2m{{ upstream }}[0m,
+[2m{{ repo }}[0m, [2m{{ repo_path }}[0m, [2m{{ owner }}[0m, [2m{{ remote_repo }}[0m,
+[2m{{ primary_worktree_path }}[0m, [2m{{ default_branch }}[0m, [2m{{ remote }}[0m,
+[2m{{ remote_url }}[0m) plus two per-branch namespaces:
 
 - [2m{{ vars.* }}[0m — values stored with
   [2mwt config state vars set[0m.
@@ -565,7 +572,9 @@ Project hooks apply to this repository only. See [2mwt hook[0m for hook types,
 
 [1m[32mDev server URL[0m
 
-URL column in [2mwt list[0m (dimmed when port not listening):
+URL column in [2mwt list[0m (dimmed when port not listening). Supports the same
+variables as custom columns ([2mbranch[0m, [2mrepo[0m,
+[2mworktree_name[0m, [2mvars.*[0m, [2mgit.branch.*[0m, …):
 
 [107m [0m [2m[36m[list][0m
 [107m [0m [2murl = [0m[2m[32m"http://localhost:{{ branch | hash_port }}"[0m

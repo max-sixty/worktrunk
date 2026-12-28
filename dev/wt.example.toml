@@ -16,7 +16,9 @@
 #
 # ## Dev server URL
 #
-# URL column in `wt list` (dimmed when port not listening):
+# URL column in `wt list` (dimmed when port not listening). Supports the same
+# variables as custom columns (https://worktrunk.dev/config/#custom-columns) (`branch`, `repo`,
+# `worktree_name`, `vars.*`, `git.branch.*`, …):
 #
 # [list]
 # url = "http://localhost:{{ branch | hash_port }}"
