@@ -114,7 +114,7 @@ Creates [2m~/.config/worktrunk/config.toml[0m with the following content:
 [107m [0m [2m#[0m
 [107m [0m [2m# worktree-path = "{{ repo_path }}/../{{ repo }}.{{ branch | sanitize }}"[0m
 [107m [0m [2m#[0m
-[107m [0m [2m# Inside the repository (`~/code/myproject/.worktrees/feature-auth`):[0m
+[107m [0m [2m# Inside the repository (`~/code/myproject/.worktrees/feature-auth`; add `.worktrees/` to `.gitignore` or `.git/info/exclude`):[0m
 [107m [0m [2m#[0m
 [107m [0m [2m# worktree-path = "{{ repo_path }}/.worktrees/{{ branch | sanitize }}"[0m
 [107m [0m [2m#[0m

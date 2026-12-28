@@ -25,30 +25,6 @@ fn test_prune_no_merged(mut repo: TestRepo) {
     ));
 }
 
-/// A merged worktree holding another checkout stays and says why, in the
-/// preview and the removal alike, while a plain merged worktree still goes.
-#[rstest]
-fn test_prune_skips_worktree_containing_worktree(mut repo: TestRepo) {
-    std::fs::write(repo.root_path().join(".gitignore"), ".worktrees/\n").unwrap();
-    repo.commit("Ignore nested worktrees");
-    let parent = repo.add_worktree("parent");
-    let nested = repo.add_worktree_at_path("child", &parent.join(".worktrees/child"));
-    let work = nested.join("uncommitted.txt");
-    std::fs::write(&work, "only copy").unwrap();
-    let plain = repo.add_worktree("plain");
-
-    assert_cmd_snapshot!(
-        "prune_skips_worktree_containing_worktree_dry_run",
-        make_snapshot_cmd(&repo, "step", &["prune", "--dry-run", "--min-age=0s"], None)
-    );
-    let mut cmd = make_snapshot_cmd(&repo, "step", &["prune", "--yes", "--min-age=0s"], None);
-    cmd.env("RAYON_NUM_THREADS", "1"); // deterministic output order
-    assert_cmd_snapshot!(cmd);
-    assert_eq!(std::fs::read_to_string(&work).unwrap(), "only copy");
-    assert!(parent.join(".git").exists());
-    assert!(!plain.exists());
-}
-
 /// Prune dry-run shows merged worktrees.
 ///
 /// Two worktrees exercise the "N worktrees" plural path in the dry-run hint.
@@ -3151,10 +3127,21 @@ fn test_prune_interrupt_names_what_was_left(
     for branch in ["merged-a", "merged-b", "merged-c"] {
         repo.add_worktree(branch);
     }
-    // A nested worktree inside `merged-skip` queues a `PrintSkip` job behind
+    // A young orphan branch `merged-skip` queues a `PrintSkip` job behind
     // `merged-a`'s hook so aborting covers skip suppression too.
-    let holder = repo.add_worktree("merged-skip");
-    let nested = repo.add_worktree_at_path("nested", &holder.join("nested"));
+    let future_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 2 * 86_400;
+    let young_epoch = future_epoch - 60;
+    let branch_output = repo
+        .git_command()
+        .args(["branch", "merged-skip", "main"])
+        .env("GIT_COMMITTER_DATE", format!("{young_epoch} +0000"))
+        .run()
+        .unwrap();
+    assert!(branch_output.status.success());
     let pid_file = repo.home_path().join("hook.pid");
     let hook = format!(
         "if [ {{{{ branch }}}} = merged-a ]; then trap 'exit 130' INT; echo $$ > {pid}; {wait}; fi",
@@ -3169,8 +3156,9 @@ fn test_prune_interrupt_names_what_was_left(
         repo.root_path()
     };
     let mut cmd = repo.wt_command();
-    cmd.args(["-vv", "step", "prune", "--yes", "--min-age=0s"])
+    cmd.args(["-vv", "step", "prune", "--yes", "--min-age=1d"])
         .current_dir(cwd)
+        .env("WORKTRUNK_TEST_EPOCH", future_epoch.to_string())
         .env("RAYON_NUM_THREADS", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -3182,7 +3170,7 @@ fn test_prune_interrupt_names_what_was_left(
     crate::common::wait_for("all prune scans queued", || {
         std::fs::read_to_string(&trace).is_ok_and(|records| {
             parse_lines(&records).into_iter().any(|entry| {
-                matches!(entry.kind, TraceEntryKind::Span { name, .. } if name == "prune-check:nested")
+                matches!(entry.kind, TraceEntryKind::Span { name, .. } if name == "prune-check:merged-skip")
             })
         })
     });
@@ -3194,7 +3182,7 @@ fn test_prune_interrupt_names_what_was_left(
 
     assert_eq!(output.status.signal(), Some(nix::libc::SIGINT), "{stderr}");
     assert!(
-        stderr.contains("Not removed: merged-a, merged-b, merged-c, nested"),
+        stderr.contains("Not removed: merged-a, merged-b, merged-c\n"),
         "{stderr}"
     );
     assert!(
@@ -3204,7 +3192,11 @@ fn test_prune_interrupt_names_what_was_left(
     for branch in ["merged-a", "merged-b", "merged-c"] {
         assert!(repo.worktrees[branch].join(".git").exists(), "{stderr}");
     }
-    assert!(nested.join(".git").exists(), "{stderr}");
+    assert!(
+        repo.git_output(&["branch", "--list", "merged-skip"])
+            .contains("merged-skip"),
+        "{stderr}"
+    );
 }
 
 /// One worktree whose hook fails doesn't keep the others: prune removes them,

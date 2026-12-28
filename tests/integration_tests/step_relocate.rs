@@ -1933,39 +1933,6 @@ fn test_relocate_moves_worktree_once_inner_moves_out(mut repo: TestRepo) {
     assert!(!list.contains("prunable"), "{list}");
 }
 
-/// A worktree holding another is skipped before relocate breaks a cycle.
-///
-/// `b` and `c` sit at each other's targets, and a detached worktree sits
-/// inside `b`. `c` is named first, so parking it in staging before finding
-/// that `b` can't move would leave `c`'s target occupied; `b` is skipped
-/// first, and `c` with it.
-#[rstest]
-fn test_relocate_skips_worktree_holding_another_in_cycle(mut repo: TestRepo) {
-    let parent = worktree_parent(&repo);
-    let c_path = repo.add_worktree_at_path("c", &parent.join("wt/b"));
-    let b_path = repo.add_worktree_at_path("b", &parent.join("wt/c"));
-    repo.run_git(&[
-        "worktree",
-        "add",
-        "--detach",
-        b_path.join("inner").to_str().unwrap(),
-    ]);
-    repo.write_test_config("worktree-path = \"../wt/{{ branch }}\"\n");
-
-    assert_cmd_snapshot!(make_snapshot_cmd(
-        &repo,
-        "step",
-        &["relocate", "c", "b"],
-        None
-    ));
-
-    assert_branch_at(&repo, &b_path, "b");
-    assert_branch_at(&repo, &c_path, "c");
-    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
-    assert!(!list.contains("prunable"), "{list}");
-    assert_staging_empty(&repo);
-}
-
 /// A target directory that contains a worktree is skipped, even with
 /// `--clobber`: backing it up would carry that worktree along. Here the
 /// worktree inside is the one being relocated, `feat` at `wt/feat/repo`.
