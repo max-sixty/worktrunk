@@ -383,7 +383,7 @@ fn test_doc_hash_port_concatenation_precedence(repo: TestRepo) {
 fn test_doc_hash_port_repo_branch_concatenation(repo: TestRepo) {
     // From docs/src/content/docs/hook.md, "Worktrunk filters"
     // ("Hash any string, including concatenations"):
-    // dev = "npm run dev --port {{ (repo ~ '-' ~ branch) | hash_port }}"
+    // dev = "npm run dev -- --port {{ (repo ~ '-' ~ branch) | hash_port }}"
 
     let repository = Repository::at(repo.root_path()).unwrap();
     let mut vars = HashMap::new();
@@ -448,6 +448,22 @@ fn test_doc_example_database_vars(repo: TestRepo) {
     );
 }
 
+/// The first TOML fence in `docs/src/content/docs/<page>` containing `needle`.
+fn doc_toml(page: &str, needle: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/src/content/docs")
+        .join(page);
+    std::fs::read_to_string(path)
+        .unwrap()
+        .replace("\r\n", "\n")
+        .split("```toml\n")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("\n```").map(|(block, _)| block))
+        .find(|block| block.contains(needle))
+        .unwrap_or_else(|| panic!("no TOML example containing {needle:?} in {page}"))
+        .to_owned()
+}
+
 /// Runs the "Database per worktree" `set-vars` step exactly as the docs write
 /// it (read from the page, not copied here), through a `wt` alias so templates
 /// expand as in a hook. An expansion test can't catch a command `wt`
@@ -456,20 +472,7 @@ fn test_doc_example_database_vars(repo: TestRepo) {
 #[cfg(unix)]
 #[rstest]
 fn test_doc_example_database_set_vars_step_runs(repo: TestRepo) {
-    let doc = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("docs/src/content/docs/tips-patterns.md"),
-    )
-    .unwrap();
-    let section = doc.split_once("### Database per worktree").unwrap().1;
-    let block = section
-        .split_once("```toml\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0;
-    let config: toml::Table = toml::from_str(block).unwrap();
+    let config: toml::Table = doc_toml("tips-patterns.md", "set-vars =").parse().unwrap();
     let set_vars = config["post-start"][0]["set-vars"].as_str().unwrap();
 
     let mut aliases = toml::Table::new();
@@ -831,4 +834,72 @@ fn test_worktree_path_of_branch_shell_escape(repo: TestRepo) {
         "--force",
         worktree_path.to_str().unwrap(),
     ]);
+}
+
+/// The nested `vars.config` example from `hook.md` falls back cleanly when
+/// `vars.config` is unset and reads `port` once set.
+#[rstest]
+fn test_doc_nested_vars_default(repo: TestRepo) {
+    let repository = Repository::at(repo.root_path()).unwrap();
+    let config: toml::Table = doc_toml("hook.md", "vars.config").parse().unwrap();
+    let template = config["post-start"]["dev"].as_str().unwrap();
+    let vars = HashMap::from([("branch", "main")]);
+    assert_eq!(
+        expand_template(template, &vars, ShellEscapeMode::Posix, &repository, "test").unwrap(),
+        "ENV=development npm start -- --port 3000"
+    );
+
+    repo.run_git(&[
+        "config",
+        "worktrunk.state.main.vars.config",
+        r#"{"port": 8080}"#,
+    ]);
+    let repository = Repository::at(repo.root_path()).unwrap();
+    assert_eq!(
+        expand_template(template, &vars, ShellEscapeMode::Posix, &repository, "test").unwrap(),
+        "ENV=development npm start -- --port 8080"
+    );
+}
+
+/// The `move-changes` alias from `extending.md` restores staged/untracked work
+/// when `wt switch --create` fails and leaves any older stash untouched on both
+/// move and failure.
+#[cfg(unix)]
+#[rstest]
+fn test_doc_move_changes_rollback_and_older_stash(repo: TestRepo) {
+    repo.write_test_config(&doc_toml("extending.md", "move-changes = "));
+    let run_move = |args: &[&str]| {
+        let mut cmd = repo.wt_command();
+        crate::common::prepend_path(&mut cmd, crate::common::wt_bin().parent().unwrap());
+        cmd.arg("move-changes").args(args).output().unwrap()
+    };
+
+    // Keep an older stash around to verify the alias never pops someone else's stash.
+    let root = repo.root_path();
+    std::fs::write(root.join("older.txt"), "older").unwrap();
+    repo.run_git(&["stash", "push", "--include-untracked", "--quiet"]);
+
+    // Existing branch: switch fails, changes are restored, older stash stays intact.
+    repo.create_branch("taken");
+    std::fs::write(root.join("staged.txt"), "staged").unwrap();
+    repo.run_git(&["add", "staged.txt"]);
+    std::fs::write(root.join("untracked.txt"), "untracked").unwrap();
+    let before = repo.git_output(&["status", "--porcelain"]);
+
+    let failed = run_move(&["--to=taken"]);
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("already exists"), "{stderr}");
+    assert_eq!(repo.git_output(&["status", "--porcelain"]), before);
+    assert_eq!(repo.git_output(&["stash", "list"]).lines().count(), 1);
+
+    // Move succeeds and trailing command fails: moved files land in the new
+    // worktree and the older stash is still untouched.
+    let moved_fail = run_move(&["--to=fresh", "--", "false"]);
+    let stderr = String::from_utf8_lossy(&moved_fail.stderr);
+    assert!(!moved_fail.status.success(), "{stderr}");
+    assert!(!root.join("untracked.txt").exists(), "{stderr}");
+    let moved = root.parent().unwrap().join("repo.fresh/untracked.txt");
+    assert_eq!(std::fs::read_to_string(moved).unwrap(), "untracked");
+    assert_eq!(repo.git_output(&["stash", "list"]).lines().count(), 1);
 }
