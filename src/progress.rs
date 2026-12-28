@@ -22,7 +22,9 @@
 //!
 //! Every [`Progress::record`] also classifies the file by [`DataCopy`], so a
 //! copy can report how much of it shared the source's extents rather than
-//! costing disk. [`Progress::copy_split`] reads that pair back.
+//! costing disk. [`Progress::copy_split`] reads that pair back. A removal
+//! likewise reports the bytes that freed no disk, as
+//! [`Progress::hardlinked_bytes`].
 //!
 //! `start` is named deliberately (not `new`) because it spawns a ticker thread
 //! as a side effect — `Default`-style semantics would be misleading. The verb
@@ -116,6 +118,7 @@ mod imp {
         bytes: AtomicU64,
         reflinked: AtomicUsize,
         written: AtomicUsize,
+        hardlinked_bytes: AtomicU64,
         done: AtomicBool,
         rendered: AtomicBool,
     }
@@ -127,6 +130,7 @@ mod imp {
                 bytes: AtomicU64::new(0),
                 reflinked: AtomicUsize::new(0),
                 written: AtomicUsize::new(0),
+                hardlinked_bytes: AtomicU64::new(0),
                 done: AtomicBool::new(false),
                 rendered: AtomicBool::new(false),
             }
@@ -214,6 +218,15 @@ mod imp {
             counter.fetch_add(1, Ordering::Relaxed);
         }
 
+        /// Record that a removed file's bytes (already passed to
+        /// [`Self::record`]) freed no disk because another hard link keeps
+        /// them. Safe to call from any thread.
+        pub fn record_hardlinked(&self, bytes: u64) {
+            self.shared
+                .hardlinked_bytes
+                .fetch_add(bytes, Ordering::Relaxed);
+        }
+
         /// Running `(files, bytes)` totals recorded so far.
         ///
         /// Relaxed loads — exact only once the recording threads have finished
@@ -232,6 +245,12 @@ mod imp {
                 self.shared.reflinked.load(Ordering::Relaxed),
                 self.shared.written.load(Ordering::Relaxed),
             )
+        }
+
+        /// Running bytes recorded by [`Self::record_hardlinked`]: removed
+        /// but not freed. `totals().1` includes them.
+        pub fn hardlinked_bytes(&self) -> u64 {
+            self.shared.hardlinked_bytes.load(Ordering::Relaxed)
         }
 
         /// Stop the spinner and clear the progress line.
@@ -863,6 +882,7 @@ mod imp {
         bytes: AtomicU64,
         reflinked: AtomicUsize,
         written: AtomicUsize,
+        hardlinked_bytes: AtomicU64,
     }
 
     impl Progress {
@@ -876,6 +896,7 @@ mod imp {
                 bytes: AtomicU64::new(0),
                 reflinked: AtomicUsize::new(0),
                 written: AtomicUsize::new(0),
+                hardlinked_bytes: AtomicU64::new(0),
             }
         }
 
@@ -890,6 +911,10 @@ mod imp {
             counter.fetch_add(1, Ordering::Relaxed);
         }
 
+        pub fn record_hardlinked(&self, bytes: u64) {
+            self.hardlinked_bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+
         pub fn totals(&self) -> (usize, u64) {
             (
                 self.files.load(Ordering::Relaxed),
@@ -902,6 +927,10 @@ mod imp {
                 self.reflinked.load(Ordering::Relaxed),
                 self.written.load(Ordering::Relaxed),
             )
+        }
+
+        pub fn hardlinked_bytes(&self) -> u64 {
+            self.hardlinked_bytes.load(Ordering::Relaxed)
         }
 
         pub fn finish(self) {}
@@ -958,7 +987,11 @@ pub fn format_bytes(n: u64) -> String {
 /// Returns an empty string when `files == 0` so callers can unconditionally
 /// concatenate it to a success message without producing `(0 files · 0 B)`
 /// when nothing was processed.
-pub fn format_stats_paren(files: usize, bytes: u64) -> String {
+///
+/// A nonzero `hardlinked_bytes` (part of `bytes`) appends
+/// `, X hardlinked, not freed`: those files kept another link, so removing
+/// them freed no disk.
+pub fn format_stats_paren(files: usize, bytes: u64, hardlinked_bytes: u64) -> String {
     if files == 0 {
         return String::new();
     }
@@ -967,8 +1000,13 @@ pub fn format_stats_paren(files: usize, bytes: u64) -> String {
     // collapse the two color-print spans (matches the squash-progress pattern
     // in commands/step/squash.rs).
     let close = cformat!("<bright-black>)</>");
+    let hardlinked = if hardlinked_bytes == 0 {
+        String::new()
+    } else {
+        format!(", {} hardlinked, not freed", format_bytes(hardlinked_bytes))
+    };
     cformat!(
-        " <bright-black>({} {word} · {}</>{close}",
+        " <bright-black>({} {word} · {}{hardlinked}</>{close}",
         format_count(files),
         format_bytes(bytes),
     )
@@ -1027,21 +1065,31 @@ mod tests {
 
     #[test]
     fn test_format_stats_paren_empty_is_blank() {
-        assert_eq!(format_stats_paren(0, 0), "");
+        assert_eq!(format_stats_paren(0, 0, 0), "");
     }
 
     #[test]
     fn test_format_stats_paren_singular() {
-        let s = format_stats_paren(1, 42);
+        let s = format_stats_paren(1, 42, 0);
         assert!(s.contains("1 file"));
         assert!(s.contains("42 B"));
     }
 
     #[test]
     fn test_format_stats_paren_plural() {
-        let s = format_stats_paren(2_500, 5 * 1024 * 1024);
+        let s = format_stats_paren(2_500, 5 * 1024 * 1024, 0);
         assert!(s.contains("2,500 files"));
         assert!(s.contains("5.0 MiB"));
+    }
+
+    #[test]
+    fn test_format_stats_paren_without_hardlinked_omits_it() {
+        insta::assert_snapshot!(format_stats_paren(3, 3 * 1024, 0), @" [90m(3 files · 3.0 KiB[39m[90m)[39m");
+    }
+
+    #[test]
+    fn test_format_stats_paren_hardlinked() {
+        insta::assert_snapshot!(format_stats_paren(3, 3 * 1024, 2 * 1024), @" [90m(3 files · 3.0 KiB, 2.0 KiB hardlinked, not freed[39m[90m)[39m");
     }
 
     // Which half is zero picks the wording, and the mixed case is the one no
