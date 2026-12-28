@@ -1505,7 +1505,7 @@ impl Repository {
     /// The newest modification time of any worktree's `FETCH_HEAD`: git writes
     /// it to the git directory of the worktree that ran the fetch, while the
     /// remote-tracking refs the fetch updates are shared.
-    /// Returns `None` if no such file exists (never fetched) or can be read.
+    /// Returns `None` if no such file exists (never fetched) or none can be read.
     pub fn last_fetch_epoch(&self) -> Option<u64> {
         let common = self.git_common_dir().to_path_buf();
         let linked = std::fs::read_dir(common.join("worktrees"))

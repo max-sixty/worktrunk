@@ -2915,7 +2915,11 @@ fn last_fetch_epoch_reads_linked_worktrees_and_bare_repos() {
     assert_eq!(bare_repo.last_fetch_epoch(), None);
     test.run_git_in(&bare_wt, &["fetch", "origin", "main"]);
     assert!(!bare_dir.join("FETCH_HEAD").exists());
-    assert!(bare_repo.last_fetch_epoch().is_some_and(|secs| secs > old_secs));
+    assert!(
+        bare_repo
+            .last_fetch_epoch()
+            .is_some_and(|secs| secs > old_secs)
+    );
 }
 
 #[cfg(unix)]
