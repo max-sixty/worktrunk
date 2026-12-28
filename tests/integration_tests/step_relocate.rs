@@ -113,6 +113,148 @@ fn test_relocate_dry_run(repo: TestRepo) {
     );
 }
 
+/// `--dry-run` lists what the same command would move. It names the worktrees a
+/// real run skips (locked, dirty main, conflicted under `--commit`, blocked
+/// targets), and commits and backs up nothing under the flags that would.
+#[rstest]
+fn test_relocate_dry_run_reports_skips(repo: TestRepo) {
+    let parent = worktree_parent(&repo);
+    // Create the conflicted worktree first since `add_conflicted_worktree`
+    // commits to `main`.
+    let conflicted = parent.join("wrong-conflicted");
+    add_conflicted_worktree(&repo, "conflicted", &conflicted);
+    let conflicted_head = repo.head_sha_in(&conflicted);
+
+    let add = |branch: &str| {
+        let path = parent.join(format!("wrong-{branch}"));
+        repo.run_git(&["worktree", "add", "-b", branch, path.to_str().unwrap()]);
+        path
+    };
+    add("clean");
+    let locked = add("locked");
+    repo.run_git(&["worktree", "lock", locked.to_str().unwrap()]);
+    let dirty = add("dirty");
+    fs::write(dirty.join("untracked.txt"), "work").unwrap();
+    let blocked = add("blocked");
+    fs::write(blocked.join("untracked.txt"), "blocked work").unwrap();
+    let blocker = parent.join("repo.blocked");
+    fs::create_dir(&blocker).unwrap();
+    fs::write(blocker.join("file.txt"), "in the way").unwrap();
+
+    // Put main worktree on a feature branch with uncommitted work so `--dry-run`
+    // skips it without `--commit` and plans it with `--commit`.
+    repo.run_git(&["checkout", "-b", "main-feature"]);
+    fs::write(repo.root_path().join("main-dirty.txt"), "wip").unwrap();
+
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "--dry-run"],
+        None
+    ), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    [2m○[22m 3 worktrees would be relocated:
+    [107m [0m [1mclean[22m: _PARENT_/wrong-clean → _REPO_.clean
+    [107m [0m [1mconflicted[22m: _PARENT_/wrong-conflicted → _REPO_.conflicted
+    [107m [0m [1mdirty[22m: _PARENT_/wrong-dirty → _REPO_.dirty
+
+    ----- stderr -----
+    [33m▲[39m [33mSkipping [1mmain-feature[22m (uncommitted changes in main worktree)[39m
+    [2m↳[22m [2mTo auto-commit changes before relocating, use [4m--commit[24m[22m
+    [33m▲[39m [33mSkipping [1mlocked[22m (locked)[39m
+    [33m▲[39m [33mSkipping [1mblocked[22m (path already exists @ _REPO_.blocked)[39m
+    [2m↳[22m [2mTo back up blocking paths before relocating, use [4m--clobber[24m[22m
+    ");
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "--dry-run", "--commit", "--clobber"],
+        None
+    ), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    [2m○[22m 4 worktrees would be relocated:
+    [107m [0m [1mmain-feature[22m: _REPO_ → _REPO_.main-feature
+    [107m [0m [1mblocked[22m: _PARENT_/wrong-blocked → _REPO_.blocked
+    [107m [0m [1mclean[22m: _PARENT_/wrong-clean → _REPO_.clean
+    [107m [0m [1mdirty[22m: _PARENT_/wrong-dirty → _REPO_.dirty
+
+    ----- stderr -----
+    [33m▲[39m [33mSkipping [1mconflicted[22m (1 path with unresolved conflicts)[39m
+    [107m [0m conflict.txt
+    [33m▲[39m [33mSkipping [1mlocked[22m (locked)[39m
+    ");
+    let output = repo
+        .wt_command()
+        .args(["step", "relocate", "--dry-run", "--commit", "--format=json"])
+        .args(["blocked", "clean", "conflicted"])
+        .output()
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(parsed["dry_run"], true);
+    assert_eq!(parsed["entries"].as_array().unwrap().len(), 1, "{parsed}");
+    assert_eq!(parsed["entries"][0]["branch"], "clean");
+    assert_eq!(
+        parsed["skipped"],
+        serde_json::json!([
+            {"branch": "conflicted", "reason": "unmerged"},
+            {"branch": "blocked", "reason": "target_blocked"}
+        ])
+    );
+    assert_cmd_snapshot!(make_snapshot_cmd(
+        &repo,
+        "step",
+        &["relocate", "--dry-run", "blocked"],
+        None
+    ), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    [33m▲[39m [33mSkipping [1mblocked[22m (path already exists @ _REPO_.blocked)[39m
+    [2m↳[22m [2mTo back up blocking paths before relocating, use [4m--clobber[24m[22m
+
+    [2m○[22m Skipped 1 worktree
+    ");
+
+    assert!(dirty.join("untracked.txt").exists());
+    assert_eq!(
+        repo.git_output(&["rev-parse", "dirty"]),
+        repo.git_output(&["rev-parse", "main"]),
+        "a dry run commits nothing"
+    );
+    assert_eq!(
+        repo.git_output(&["rev-parse", "main-feature"]),
+        repo.git_output(&["rev-parse", "main"]),
+        "a dry run commits nothing in main worktree"
+    );
+    assert_eq!(
+        fs::read_to_string(blocker.join("file.txt")).unwrap(),
+        "in the way"
+    );
+    assert!(parent.join("wrong-clean").exists());
+    assert_eq!(repo.head_sha_in(&conflicted), conflicted_head);
+
+    // Even in a real run, `--commit` must not commit a worktree whose target is
+    // blocked and therefore skipped.
+    let output = repo
+        .wt_command()
+        .args(["step", "relocate", "--commit", "blocked"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        repo.git_output(&["rev-parse", "blocked"]),
+        repo.git_output(&["rev-parse", "main"]),
+        "blocked worktree must not be committed when skipped"
+    );
+    assert!(blocked.join("untracked.txt").exists());
+}
+
 /// Test that locked worktrees are skipped
 #[rstest]
 fn test_relocate_locked_worktree(repo: TestRepo) {
@@ -439,7 +581,7 @@ command = "cat >/dev/null && echo 'commit before failed relocation'"
     let after = repo.git_output(&["rev-parse", "feature"]);
     assert_ne!(
         after, before,
-        "validation must have committed the dirty work"
+        "execution must have committed the dirty work before backup failed"
     );
     if json {
         let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -463,9 +605,9 @@ command = "cat >/dev/null && echo 'commit before failed relocation'"
     assert!(locked.is_dir());
 }
 
-/// Auto-commits are durable even when validating a later worktree fails.
+/// Auto-commits are durable even when committing a later worktree fails.
 #[rstest]
-fn test_relocate_json_retains_commits_before_validation_failure(repo: TestRepo) {
+fn test_relocate_json_retains_commits_before_commit_failure(repo: TestRepo) {
     let parent = worktree_parent(&repo);
     for branch in ["a", "b"] {
         let path = parent.join(format!("wrong-{branch}"));

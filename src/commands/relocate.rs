@@ -6,11 +6,11 @@
 //! ```text
 //! gather_candidates() → Vec<RelocationCandidate>
 //!         ↓
-//! validate_candidates() → Vec<ValidatedCandidate>
+//! validate_candidates() → Vec<ValidatedCandidate> (read-only)
 //!         ↓
-//! RelocationExecutor::new() → which candidates move; skips the rest
+//! RelocationExecutor::new() → plans moves & skips (read-only)
 //!         ↓
-//! executor.execute() → moves them, breaking cycles through staging
+//! executor.execute() → commits, backs up blockers, and moves (live run only)
 //! ```
 //!
 //! `RelocationExecutor` describes when a target counts as free.
@@ -32,7 +32,6 @@ use worktrunk::styling::{
 use super::backup;
 use super::commit::{CommitGenerator, CommitOutcome, StageMode};
 use super::worktree::compute_worktree_path;
-use crate::output::{CommandFailure, CommandResult};
 
 // ============================================================================
 // Types representing each stage of the pipeline
@@ -60,12 +59,13 @@ pub struct GatherResult {
     pub template_error_branches: Vec<String>,
 }
 
-/// A candidate that passed pre-checks: not locked, and either clean, committed
-/// with `--commit`, or a dirty linked worktree that `git worktree move` carries.
+/// A candidate that passed pre-checks: not locked, and either clean, slated
+/// for `--commit`, or a dirty linked worktree that `git worktree move` carries.
 pub struct ValidatedCandidate {
     pub wt: WorktreeInfo,
     pub expected_path: PathBuf,
     pub is_main: bool,
+    pub needs_commit: bool,
 }
 
 impl ValidatedCandidate {
@@ -100,14 +100,15 @@ pub struct SkippedEntry {
 
 /// Moves validated candidates to their targets.
 ///
-/// `new` settles which candidates move before anything does. A candidate
+/// `new` settles which candidates move before anything mutates. A candidate
 /// moves only if its target is free once every moving linked worktree has left
 /// its directory; the main worktree's directory never empties, since relocating
 /// main checks its branch out elsewhere. Skipping one candidate keeps its
 /// directory occupied, which can block another, so the check repeats until a
-/// pass skips nothing. `execute` then moves each candidate that no pending
-/// worktree is in the way of, and when every one left waits on another (a swap,
-/// or a longer cycle), parks one in staging to break the cycle.
+/// pass skips nothing. `execute` then auto-commits any planned dirty worktrees,
+/// backs up plain-path blockers under `--clobber`, and moves each candidate
+/// that no pending worktree is in the way of, parking one in staging to break
+/// cycles.
 ///
 /// `git worktree move` into an existing directory moves inside it, so a
 /// destination that exists anyway when its move comes up is never moved into.
@@ -126,11 +127,15 @@ pub struct RelocationExecutor<'a> {
     targets: Vec<PathBuf>,
     /// Candidates still to move, in candidate order
     left: Vec<usize>,
+    /// Moving candidates whose target is a plain path to back up under `--clobber`
+    clobber_targets: Vec<usize>,
     /// Where `execute` parks a worktree to break a cycle, canonical
     staging: PathBuf,
     /// Per-branch records (used for JSON output and counting).
     pub relocated_entries: Vec<RelocatedEntry>,
     pub skipped_entries: Vec<SkippedEntry>,
+    /// Confirmed auto-commits performed during `execute`, retained on partial failure.
+    pub commits: Vec<RelocationCommit>,
 }
 
 impl RelocationExecutor<'_> {
@@ -255,7 +260,6 @@ pub fn gather_candidates(
 pub struct ValidationResult {
     pub validated: Vec<ValidatedCandidate>,
     pub skipped: Vec<SkippedEntry>,
-    pub commits: Vec<RelocationCommit>,
 }
 
 /// A confirmed auto-commit, independent of whether its worktree later moves.
@@ -267,157 +271,107 @@ pub struct RelocationCommit {
     pub outcome: CommitOutcome,
 }
 
-/// Check each candidate for locked/dirty state and optionally auto-commit.
+/// Check each candidate for locked/dirty state without mutating the repository.
 ///
-/// Returns validated candidates ready for relocation. `project_append` is
-/// the approved project-level append fragment added to each auto-commit
-/// prompt. Resolved once upfront by the caller so per-worktree commits share
-/// the same approved value rather than each running its own approval gate.
-/// Confirmed auto-commits remain in the returned result if a later check or
-/// commit fails; validation does not claim those worktrees have moved.
+/// Returns validated candidates ready for relocation planning, marking dirty
+/// candidates that `--commit` should auto-commit during execution.
 pub fn validate_candidates(
     repo: &Repository,
-    config: &UserConfig,
     candidates: Vec<RelocationCandidate>,
     auto_commit: bool,
     repo_path: &Path,
-    project_append: Option<&str>,
-) -> CommandResult<ValidationResult> {
+) -> anyhow::Result<ValidationResult> {
     let mut validated = Vec::new();
     let mut skipped: Vec<SkippedEntry> = Vec::new();
-    let mut commits = Vec::new();
 
-    let validation = (|| -> anyhow::Result<()> {
-        for candidate in candidates {
-            let branch = candidate.branch();
+    for candidate in candidates {
+        let branch = candidate.branch();
 
-            // Check locked - always skip (user must unlock manually)
-            if let Some(reason) = &candidate.wt.locked {
-                let reason_text = if reason.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {reason}")
-                };
-                eprintln!(
-                    "{}",
-                    warning_message(cformat!("Skipping <bold>{branch}</> (locked{reason_text})"))
-                );
-                skipped.push(SkippedEntry {
-                    branch: branch.to_string(),
-                    reason: "locked",
-                });
-                continue;
-            }
+        // Check locked - always skip (user must unlock manually)
+        if let Some(reason) = &candidate.wt.locked {
+            let reason_text = if reason.is_empty() {
+                String::new()
+            } else {
+                format!(": {reason}")
+            };
+            eprintln!(
+                "{}",
+                warning_message(cformat!("Skipping <bold>{branch}</> (locked{reason_text})"))
+            );
+            skipped.push(SkippedEntry {
+                branch: branch.to_string(),
+                reason: "locked",
+            });
+            continue;
+        }
 
-            let is_main = paths_match(&candidate.wt.path, repo_path);
+        let is_main = paths_match(&candidate.wt.path, repo_path);
+        let mut needs_commit = false;
 
-            // Check dirty.
-            //
-            // `git worktree move` carries modified-tracked and untracked files
-            // along with the worktree, so for linked worktrees we don't need to
-            // require a clean state. The main worktree is different: it can't be
-            // moved with `git worktree move`, and the fallback path runs
-            // `git switch <default-branch>` which refuses to switch over
-            // uncommitted changes — so we still skip dirty main worktrees unless
-            // `--commit` was passed.
-            let worktree = repo.worktree_at(&candidate.wt.path);
-            if worktree.is_dirty()? && (auto_commit || is_main) {
-                if auto_commit {
-                    // An unresolved conflict can't be committed by anyone until
-                    // the user resolves it by hand — the same class of blocker as
-                    // a locked worktree, so skip this one and carry on with the
-                    // rest rather than failing the whole run. Checked before the
-                    // progress line so nothing announces a commit that won't
-                    // happen. `worktree.stage` below refuses the same state; this
-                    // is the policy choice of skip over abort, not the guard.
-                    let unmerged = worktree.unmerged_paths()?;
-                    if !unmerged.is_empty() {
-                        eprintln!(
-                            "{}",
-                            warning_message(cformat!(
-                                "Skipping <bold>{branch}</> ({})",
-                                format_unresolved_conflicts(unmerged.len())
-                            ))
-                        );
-                        eprintln!("{}", format_with_gutter(&unmerged.join("\n"), None));
-                        skipped.push(SkippedEntry {
-                            branch: branch.to_string(),
-                            reason: "unmerged",
-                        });
-                        continue;
-                    }
-                    eprintln!(
-                        "{}",
-                        progress_message(cformat!("Committing changes in <bold>{branch}</>..."))
-                    );
-                    // Stage all changes. `stage` refuses an unmerged index first —
-                    // `git add -A` over an unresolved conflict would otherwise
-                    // commit the `<<<<<<<` markers.
-                    worktree.stage(StageMode::All)?;
-                    // Commit using shared pipeline
-                    let project_id = repo.project_identifier().ok();
-                    let commit_config = config.commit_generation(project_id.as_ref());
-                    let committed = CommitGenerator::new(&commit_config, project_append)
-                        .commit_staged_changes(
-                            &worktree,
-                            false, // show_progress - already showing "Committing changes in..."
-                            false, // show_no_squash_note
-                            StageMode::All, // resolved staging mode applied above
-                        );
-                    let (outcome, error) = match committed {
-                        Ok(outcome) => (Some(outcome), None),
-                        Err(failure) => (failure.result.map(|result| *result), Some(failure.error)),
-                    };
-                    if let Some(outcome) = outcome {
-                        commits.push(RelocationCommit {
-                            branch: branch.to_string(),
-                            path: candidate.wt.path.clone(),
-                            outcome,
-                        });
-                    }
-                    if let Some(error) = error {
-                        return Err(error);
-                    }
-                } else {
-                    // is_main without --commit
+        // Check dirty.
+        //
+        // `git worktree move` carries modified-tracked and untracked files
+        // along with the worktree, so for linked worktrees we don't need to
+        // require a clean state. The main worktree is different: it can't be
+        // moved with `git worktree move`, and the fallback path runs
+        // `git switch <default-branch>` which refuses to switch over
+        // uncommitted changes — so we still skip dirty main worktrees unless
+        // `--commit` was passed.
+        let worktree = repo.worktree_at(&candidate.wt.path);
+        if (auto_commit || is_main) && worktree.is_dirty()? {
+            if auto_commit {
+                // An unresolved conflict can't be committed by anyone until
+                // the user resolves it by hand — the same class of blocker as
+                // a locked worktree, so skip this one and carry on with the
+                // rest rather than failing the whole run.
+                let unmerged = worktree.unmerged_paths()?;
+                if !unmerged.is_empty() {
                     eprintln!(
                         "{}",
                         warning_message(cformat!(
-                            "Skipping <bold>{branch}</> (uncommitted changes in main worktree)"
+                            "Skipping <bold>{branch}</> ({})",
+                            format_unresolved_conflicts(unmerged.len())
                         ))
                     );
-                    eprintln!(
-                        "{}",
-                        hint_message(cformat!(
-                            "To auto-commit changes before relocating, use <underline>--commit</>"
-                        ))
-                    );
+                    eprintln!("{}", format_with_gutter(&unmerged.join("\n"), None));
                     skipped.push(SkippedEntry {
                         branch: branch.to_string(),
-                        reason: "uncommitted",
+                        reason: "unmerged",
                     });
                     continue;
                 }
+                needs_commit = true;
+            } else {
+                // is_main without --commit
+                eprintln!(
+                    "{}",
+                    warning_message(cformat!(
+                        "Skipping <bold>{branch}</> (uncommitted changes in main worktree)"
+                    ))
+                );
+                eprintln!(
+                    "{}",
+                    hint_message(cformat!(
+                        "To auto-commit changes before relocating, use <underline>--commit</>"
+                    ))
+                );
+                skipped.push(SkippedEntry {
+                    branch: branch.to_string(),
+                    reason: "uncommitted",
+                });
+                continue;
             }
-
-            validated.push(ValidatedCandidate {
-                wt: candidate.wt,
-                expected_path: candidate.expected_path,
-                is_main,
-            });
         }
 
-        Ok(())
-    })();
-    let result = ValidationResult {
-        validated,
-        skipped,
-        commits,
-    };
-    match validation {
-        Ok(()) => Ok(result),
-        Err(error) => Err(CommandFailure::with_result(error, result)),
+        validated.push(ValidatedCandidate {
+            wt: candidate.wt,
+            expected_path: candidate.expected_path,
+            is_main,
+            needs_commit,
+        });
     }
+
+    Ok(ValidationResult { validated, skipped })
 }
 
 // ============================================================================
@@ -425,8 +379,8 @@ pub fn validate_candidates(
 // ============================================================================
 
 impl<'a> RelocationExecutor<'a> {
-    /// Decide which candidates move, skipping the rest; with `clobber`, back
-    /// up the plain paths in the way of those that move.
+    /// Decide which candidates move and which plain-path blockers need backup,
+    /// skipping the rest without mutating the repository or filesystem.
     pub fn new(
         repo: &'a Repository,
         validated: Vec<ValidatedCandidate>,
@@ -542,17 +496,17 @@ impl<'a> RelocationExecutor<'a> {
         };
 
         // What still stands at a moving candidate's target is a plain path,
-        // which only `clobber` lets through. A backup name already taken is
-        // never overwritten: the move falls back to the next free `-N` name.
-        for &i in moving.iter().filter(|_| clobber) {
-            let path = &validated[i].expected_path;
-            if path.exists() && !leaving.iter().any(|dir| targets[i].starts_with(dir)) {
-                let src = format_path_for_display(path);
-                let backup_path = backup::back_up_clobbered_path_now(path)?;
-                let dest = format_path_for_display(&backup_path);
-                eprintln!("{}", progress_message(cformat!("Backed up {src} → {dest}")));
-            }
-        }
+        // which only `clobber` lets through. Record those targets now and back
+        // them up in `execute` so dry-run planning stays read-only.
+        let clobber_targets: Vec<usize> = moving
+            .iter()
+            .copied()
+            .filter(|&i| {
+                clobber
+                    && validated[i].expected_path.exists()
+                    && !leaving.iter().any(|dir| targets[i].starts_with(dir))
+            })
+            .collect();
 
         Ok(Self {
             repo,
@@ -560,14 +514,101 @@ impl<'a> RelocationExecutor<'a> {
             current,
             targets,
             left: moving,
+            clobber_targets,
             staging: canonicalize_with_parents(&repo.wt_dir().join("staging/relocate")),
             relocated_entries: Vec::new(),
             skipped_entries,
+            commits: Vec::new(),
         })
     }
 
-    /// Move every candidate `new` kept.
-    pub fn execute(&mut self, default_branch: &str, cwd: Option<&Path>) -> anyhow::Result<()> {
+    /// The moves `execute` would attempt, in candidate order.
+    pub fn planned(&self) -> Vec<RelocatedEntry> {
+        self.left
+            .iter()
+            .map(|&i| {
+                let candidate = &self.pending[i];
+                RelocatedEntry {
+                    branch: candidate.branch().to_string(),
+                    from: candidate.wt.path.clone(),
+                    to: candidate.expected_path.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// Whether any planned candidate needs an auto-commit before moving.
+    pub fn needs_commit(&self) -> bool {
+        self.left.iter().any(|&i| self.pending[i].needs_commit)
+    }
+
+    /// Commit dirty planned candidates, back up plain blockers, and move every
+    /// candidate `new` kept.
+    ///
+    /// `project_append` is the approved project-level append fragment added to
+    /// each auto-commit prompt. Confirmed commits and relocations remain on
+    /// `self` if a later step fails.
+    pub fn execute(
+        &mut self,
+        config: &UserConfig,
+        default_branch: &str,
+        project_append: Option<&str>,
+        cwd: Option<&Path>,
+    ) -> anyhow::Result<()> {
+        for &i in &self.left {
+            if !self.pending[i].needs_commit {
+                continue;
+            }
+            let branch = self.pending[i].branch().to_string();
+            let path = self.pending[i].wt.path.clone();
+            let worktree = self.repo.worktree_at(&path);
+            eprintln!(
+                "{}",
+                progress_message(cformat!("Committing changes in <bold>{branch}</>..."))
+            );
+            // Stage all changes. `stage` refuses an unmerged index first —
+            // `git add -A` over an unresolved conflict would otherwise
+            // commit the `<<<<<<<` markers.
+            worktree.stage(StageMode::All)?;
+            // Commit using shared pipeline
+            let project_id = self.repo.project_identifier().ok();
+            let commit_config = config.commit_generation(project_id.as_ref());
+            let committed = CommitGenerator::new(&commit_config, project_append)
+                .commit_staged_changes(
+                    &worktree,
+                    false, // show_progress - already showing "Committing changes in..."
+                    false, // show_no_squash_note
+                    StageMode::All, // resolved staging mode applied above
+                );
+            let (outcome, error) = match committed {
+                Ok(outcome) => (Some(outcome), None),
+                Err(failure) => (failure.result.map(|result| *result), Some(failure.error)),
+            };
+            if let Some(outcome) = outcome {
+                self.commits.push(RelocationCommit {
+                    branch,
+                    path,
+                    outcome,
+                });
+            }
+            if let Some(error) = error {
+                return Err(error);
+            }
+        }
+
+        // Back up plain paths in the way of moving candidates (`--clobber`). A
+        // backup name already taken is never overwritten: the move falls back
+        // to the next free `-N` name.
+        for &i in &self.clobber_targets {
+            let path = &self.pending[i].expected_path;
+            if path.exists() {
+                let src = format_path_for_display(path);
+                let backup_path = backup::back_up_clobbered_path_now(path)?;
+                let dest = format_path_for_display(&backup_path);
+                eprintln!("{}", progress_message(cformat!("Backed up {src} → {dest}")));
+            }
+        }
+
         let shell = cwd
             .map(|cwd| self.shell_position(cwd))
             .transpose()?
@@ -795,24 +836,24 @@ fn follow_shell(
 // ============================================================================
 
 /// Show dry-run preview of relocations.
-pub fn show_dry_run_preview(candidates: &[RelocationCandidate]) {
+pub fn show_dry_run_preview(planned: &[RelocatedEntry]) {
     // Dry-run preview is the command's answer (the relocations that would
     // happen), so it goes to stdout — see /writing-user-outputs.
     println!(
         "{}",
         info_message(format!(
             "{} worktree{} would be relocated:",
-            candidates.len(),
-            if candidates.len() == 1 { "" } else { "s" }
+            planned.len(),
+            if planned.len() == 1 { "" } else { "s" }
         ))
     );
 
-    let preview_lines: Vec<String> = candidates
+    let preview_lines: Vec<String> = planned
         .iter()
-        .map(|c| {
-            let branch = c.branch();
-            let src_display = format_path_for_display(&c.wt.path);
-            let dest_display = format_path_for_display(&c.expected_path);
+        .map(|entry| {
+            let branch = &entry.branch;
+            let src_display = format_path_for_display(&entry.from);
+            let dest_display = format_path_for_display(&entry.to);
             cformat!("<bold>{branch}</>: {src_display} → {dest_display}")
         })
         .collect();
@@ -859,10 +900,9 @@ pub fn show_no_relocations_needed(template_errors: usize) {
     }
 }
 
-/// Show message when all candidates were skipped during validation.
+/// Show message when validation, or a dry run, skipped every candidate.
 ///
-/// Only called when validation skipped every candidate, and at least one
-/// candidate exists by then, so `skipped >= 1` always.
+/// At least one candidate exists by then, so `skipped >= 1` always.
 pub fn show_all_skipped(skipped: usize) {
     eprintln!();
     eprintln!(
