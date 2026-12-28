@@ -947,6 +947,22 @@ fn rebase_branch(git_dir: &Path) -> Option<String> {
     None
 }
 
+/// The branch a bisect in this git dir started from, from `BISECT_START`.
+///
+/// Git writes the branch's short name there, or a commit id when the bisect
+/// started detached, and `git bisect reset` checks it back out. Like a
+/// rebase, a bisect therefore keeps its branch in use while HEAD is detached.
+pub(crate) fn bisect_branch(git_dir: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(git_dir.join("BISECT_START")).ok()?;
+    let start = content.trim();
+    Some(
+        start
+            .strip_prefix("refs/heads/")
+            .unwrap_or(start)
+            .to_string(),
+    )
+}
+
 /// Finalize worktrees after parsing: a detached worktree mid-rebase takes the
 /// name of the branch it is rebasing.
 ///
