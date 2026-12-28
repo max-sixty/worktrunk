@@ -695,7 +695,7 @@ fn warn_about_untracked_files(wt: &WorkingTree) -> anyhow::Result<()> {
     const MAX_ROWS: usize = 10;
 
     let status = wt
-        .status_porcelain_z(false)
+        .status_porcelain(&["-z", "--untracked-files=normal"])
         .context("Failed to get status")?;
     let files = parse_untracked_files(&String::from_utf8_lossy(&status));
     if files.is_empty() {
