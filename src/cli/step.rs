@@ -381,7 +381,7 @@ Without either, the command is a no-op (it reports that nothing was copied and w
 
 | Type | Patterns |
 |------|----------|
-| Dependencies | `node_modules/`, `.venv/`, `target/`, `vendor/`, `Pods/` |
+| Dependencies | `node_modules/`, `target/`, `vendor/`, `Pods/` |
 | Build caches | `.cache/`, `.next/`, `.parcel-cache/`, `.turbo/` |
 | Generated assets | Images, ML models, binaries too large for git |
 | Environment files | `.env` (if not generated per-worktree) |
