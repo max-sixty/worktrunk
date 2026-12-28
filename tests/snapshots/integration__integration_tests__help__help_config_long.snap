@@ -162,7 +162,7 @@ Default — sibling directory ([2m~/code/myproject.feature-auth[0m):
 
 [107m [0m [2mworktree-path = [0m[2m[32m"{{ repo_path }}/../{{ repo }}.{{ branch | sanitize }}"[0m
 
-Inside the repository ([2m~/code/myproject/.worktrees/feature-auth[0m):
+Inside the repository ([2m~/code/myproject/.worktrees/feature-auth[0m; add [2m.worktrees/[0m to [2m.gitignore[0m or [2m.git/info/exclude[0m):
 
 [107m [0m [2mworktree-path = [0m[2m[32m"{{ repo_path }}/.worktrees/{{ branch | sanitize }}"[0m
 

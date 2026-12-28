@@ -1067,15 +1067,6 @@ fn validate_worktree_creation(
         return Ok(false);
     }
     if clobber {
-        // The backup would carry a worktree inside the directory along,
-        // leaving git listing it as prunable.
-        if let Some(nested) = repo.worktree_nested_in(path)? {
-            return Err(GitError::WorktreeContainsWorktree {
-                name: worktrunk::path::format_path_for_display(path),
-                nested,
-            }
-            .into());
-        }
         return Ok(true);
     }
     let is_create = matches!(

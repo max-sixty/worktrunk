@@ -464,17 +464,7 @@ impl<'a> RelocationExecutor<'a> {
             let mut kept: Vec<usize> = Vec::new();
             for &i in &moving {
                 let target = &targets[i];
-                // A worktree that stays inside this one would go along with it.
-                let held = registered.iter().find(|(path, _)| {
-                    !validated[i].is_main
-                        && path != &current[i]
-                        && path.starts_with(&current[i])
-                        && !leaving.contains(&path.as_path())
-                });
-                let blocker = if let Some((_, inner)) = held {
-                    let why = cformat!("contains worktree for <bold>{inner}</>");
-                    Some((why, None, "contains_worktree"))
-                } else if leaving.iter().any(|dir| target.starts_with(dir))
+                let blocker = if leaving.iter().any(|dir| target.starts_with(dir))
                     || !validated[i].expected_path.exists()
                 {
                     None
