@@ -286,7 +286,7 @@ A script can tell why `wt` failed from its exit status:
 | 6 | The path `wt switch` would create a worktree at holds another worktree |
 | 128 + N | Cancelled by signal N: 130 for Ctrl-C, 143 for SIGTERM |
 
-For an alias, a custom subcommand, an `--execute` program, the program `wt step tether` runs, and the `git diff` that `wt step diff` runs, `wt` exits with that program's own status. A failed hook's own status appears in the error message. When several targets of `wt remove` or `wt step for-each` fail, `wt` exits with the status they share, or 1 if they differ.
+For an alias, a custom subcommand, an `--execute` program, the program `wt step tether` runs, and the `git diff` that `wt step diff` runs, `wt` exits with that program's own status. A failed hook's own status appears in the error message. When several targets of `wt remove`, `wt step prune`, or `wt step for-each` fail, `wt` exits with the status they share, or 1 if they differ.
 
 A failure that exits 1 may get one of the specific statuses in a later release; the others keep their meaning.
 
