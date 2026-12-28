@@ -1106,7 +1106,7 @@ fn removal_failure_subject(result: &RemovalPlan) -> (String, &'static str) {
 /// dropped. The dual of [`removal_target_still_present`]: this decides whether to
 /// drop the row, that confirms the drop afterward.
 ///
-/// A `Worktree` result has passed `ensure_clean_for_removal` (Phase 5 of
+/// A `Worktree` result has passed `ensure_clean` (Phase 5 of
 /// `prepare_worktree_removal`), so the worktree removes — the only failures left
 /// are async and rare (a clean-check race, a failing approved `pre-remove` hook),
 /// which the background restore still catches. A `BranchOnly` result deletes only
@@ -1303,7 +1303,7 @@ struct DroppedRow {
 ///
 /// `invoke` drops a row optimistically once alt-x's validation passes, then
 /// removes the target on a background thread. When the target unexpectedly
-/// survives (data safety: a clean-check race against `ensure_clean_for_removal`, a locked
+/// survives (data safety: a clean-check race against `ensure_clean`, a locked
 /// directory, a failing `pre-remove` hook, or a `BranchOnly` delete that became
 /// unmerged or gained a checkout after planning — see
 /// [`removal_target_still_present`]; the predictably-kept unmerged branch is
@@ -4899,7 +4899,7 @@ pub mod tests {
     }
 
     /// `removal_will_remove_target` predicts removal from the prepared result
-    /// alone: a worktree always removes (it passed `ensure_clean_for_removal`); a branch-only
+    /// alone: a worktree always removes (it passed `ensure_clean`); a branch-only
     /// row removes only when the branch is integrated or force-deleted, and never
     /// under `Keep` — mirroring `delete_branch_if_safe` so the up-front prediction
     /// can't drift from what `do_removal` does.

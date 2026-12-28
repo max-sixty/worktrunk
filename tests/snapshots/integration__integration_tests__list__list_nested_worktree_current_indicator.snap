@@ -16,17 +16,13 @@ info:
     GIT_COMMITTER_DATE: "2025-01-01T00:00:00Z"
     GIT_COMMITTER_EMAIL: test@example.com
     GIT_COMMITTER_NAME: Test User
-    GIT_CONFIG_COUNT: "4"
+    GIT_CONFIG_COUNT: "2"
     GIT_CONFIG_GLOBAL: /nonexistent/wt/gitconfig
     GIT_CONFIG_KEY_0: user.useConfigOnly
     GIT_CONFIG_KEY_1: rerere.enabled
-    GIT_CONFIG_KEY_2: core.excludesFile
-    GIT_CONFIG_KEY_3: core.attributesFile
     GIT_CONFIG_SYSTEM: /nonexistent/wt/gitconfig
     GIT_CONFIG_VALUE_0: "true"
     GIT_CONFIG_VALUE_1: "false"
-    GIT_CONFIG_VALUE_2: /nonexistent/wt/gitignore
-    GIT_CONFIG_VALUE_3: /nonexistent/wt/gitattributes
     GIT_TERMINAL_PROMPT: "0"
     HOME: "[TEST_HOME]"
     LANG: C
@@ -39,16 +35,15 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
-    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
-    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
+    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
     WORKTRUNK_TEST_MOCK_CONFIG_DIR: "[TEST_MOCK_CONFIG]"
-    WORKTRUNK_TEST_NU_INSTALLED: "0"
+    WORKTRUNK_TEST_NUSHELL_ENV: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -56,7 +51,6 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
-    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
     XDG_CONFIG_HOME: "[TEST_CONFIG_HOME]"
@@ -66,11 +60,11 @@ exit_code: 0
 ----- stdout -----
   [1mBranch[0m     [1mStatus[0m       [1m@±[0m        [1m^↕[0m        [1m^…±[0m     [1mRemote⇅[0m  [1mPath[0m                  [1mCommit[0m    [1mAge[0m  [1mMessage[0m
 @ [2mfeature[0m       [2m⚐[22m[2m_[22m                                             [2m./.worktrees/feature[0m  [2m05a4a45[0m   [2m16h[0m  [2mInitial commit[0m
-^ main           [2m^[22m[2m|[22m                                      [2m|[0m     .                     [2m05a4a45[0m   [2m16h[0m  [2mInitial commit[0m
+^ main         [36m?[39m [2m^[22m[2m|[22m      [32m+1[0m                              [2m|[0m     .                     [2m05a4a45[0m   [2m16h[0m  [2mInitial commit[0m
 + feature-a      [2m↑[22m                 [32m↑1[0m        [32m+1[0m                ../repo.feature-a     [2m1b87d47[0m   [2m16h[0m  [2mAdd feature-a file[0m
 + feature-b      [2m↑[22m                 [32m↑1[0m        [32m+1[0m                ../repo.feature-b     [2mf62940f[0m   [2m16h[0m  [2mAdd feature-b file[0m
 + feature-c      [2m↑[22m                 [32m↑1[0m        [32m+1[0m                ../repo.feature-c     [2m345c7c9[0m   [2m16h[0m  [2mAdd feature-c file[0m
 
 ----- stderr -----
 
-[2m○[22m [2mShowing 5 worktrees, 3 ahead  (⚐ unexpected worktree path or duplicate branch  _ clean at default commit  ^ primary worktree  | in sync with remote  ↑ ahead of default)[0m
+[2m○[22m [2mShowing 5 worktrees, 1 with changes, 3 ahead  (⚐ unexpected worktree path or duplicate branch  _ clean at default commit  ? untracked files  ^ primary worktree  | in sync with remote  ↑ ahead of default)[0m

@@ -2103,7 +2103,7 @@ fn handle_removed_worktree_output(
         execute_pre_remove_hooks_if_needed(&repo, &ctx)?;
     }
 
-    // The pre-rename `ensure_clean_for_removal` catches a hook-dirtied worktree, and the
+    // The pre-rename `ensure_clean` catches a hook-dirtied worktree, and the
     // branch deletion re-decides against fresh refs (`delete_branch_if_safe`'s
     // CAS). The planning-time integration verdict is only for display.
 

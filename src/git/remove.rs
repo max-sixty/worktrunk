@@ -513,7 +513,7 @@ pub fn stage_worktree_removal(
         // A worktree Git can't read is still removed, with the failure
         // disclosed. A status that a signal killed says nothing about the
         // worktree, whose changes would go without their backup.
-        match worktree.files_lost_by_removal() {
+        match worktree.dirty_files() {
             Ok(dirty_files) if !dirty_files.is_empty() => {
                 // `--force` waives the dirty gate, not recoverability. A
                 // failed backup refuses the removal rather than lose the
@@ -545,7 +545,7 @@ pub fn stage_worktree_removal(
             }
         }
     } else {
-        worktree.ensure_clean_for_removal("remove worktree", branch, true)?;
+        worktree.ensure_clean("remove worktree", branch, true)?;
     }
 
     stop_fsmonitor_daemon(&repo.worktree_at(worktree_path));

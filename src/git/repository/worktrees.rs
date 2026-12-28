@@ -21,29 +21,6 @@ use crate::path::{format_path_for_display, paths_match};
 use crate::shell_exec::Cmd;
 use crate::styling::{eprintln, format_with_gutter, hint_message, warning_message};
 
-/// Canonical checkout paths resolved from `<git-common-dir>/worktrees/*/gitdir`
-/// (plus the main worktree when not bare), together with the first resolution
-/// error encountered so strict callers fail closed while read/commit callers
-/// skip broken siblings.
-#[derive(Debug)]
-pub(super) struct RegisteredCheckouts {
-    paths: std::collections::BTreeSet<PathBuf>,
-    first_error: Option<String>,
-}
-
-impl RegisteredCheckouts {
-    fn nested_in(&self, root: &Path) -> Vec<PathBuf> {
-        use std::ops::Bound::{Excluded, Unbounded};
-        // `Path` orders by component, so paths strictly inside `root` sit
-        // directly after it in sorted order.
-        self.paths
-            .range::<Path, _>((Excluded(root), Unbounded))
-            .take_while(|path| path.starts_with(root))
-            .cloned()
-            .collect()
-    }
-}
-
 /// List top-level entries remaining in a directory after a failed removal.
 ///
 /// Returns None if the directory doesn't exist, can't be read, or is empty.
@@ -151,105 +128,46 @@ impl Repository {
         std::iter::once(common).chain(linked)
     }
 
-    /// Scan `<git-common-dir>/worktrees/*/gitdir` (plus the main worktree when
-    /// not bare) and canonicalize every live checkout path with zero `git`
-    /// subprocesses.
-    fn resolve_registered_checkouts(&self) -> anyhow::Result<RegisteredCheckouts> {
-        let mut candidates = Vec::new();
-        let mut first_error = None;
-        if !self.is_bare()? {
-            candidates.push(self.repo_path()?.to_path_buf());
-        }
-        match self.linked_worktree_git_dirs() {
-            Ok(registrations) => {
-                for registration in registrations {
-                    match registration_worktree_path(&registration) {
-                        Ok(recorded) => candidates.push(recorded),
-                        Err(error)
-                            if error.kind() == std::io::ErrorKind::NotFound
-                                || !registration.is_dir() => {}
-                        Err(error) => {
-                            first_error.get_or_insert_with(|| {
-                                format!(
-                                    "Failed to read worktree registration @ {}: {error}",
-                                    format_path_for_display(&registration)
-                                )
-                            });
-                        }
+    /// A checkout strictly inside `path`, from the repository's worktree list
+    /// ([`Self::list_worktrees`]). Moving `path` would carry that checkout
+    /// along and leave its registration prunable. Canonical paths catch
+    /// registrations made through symlinks; a checkout whose directory is gone
+    /// has nothing to carry, while any other resolution error fails closed.
+    ///
+    /// Checkouts are resolved once per inventory, however many paths are
+    /// checked against it.
+    pub fn worktree_nested_in(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        let root = canonicalize(path)
+            .with_context(|| format!("Failed to resolve {}", format_path_for_display(path)))?;
+        let checkouts = self.cache.checkout_paths.get_or_try_init(|| {
+            let mut checkouts = std::collections::BTreeSet::new();
+            for worktree in self.list_worktrees()? {
+                match canonicalize(&worktree.path) {
+                    Ok(path) => {
+                        checkouts.insert(path);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error).with_context(|| {
+                            format!(
+                                "Failed to resolve worktree @ {}",
+                                format_path_for_display(&worktree.path)
+                            )
+                        });
                     }
                 }
             }
-            Err(error) => {
-                first_error.get_or_insert_with(|| {
-                    format!(
-                        "Failed to read {}: {error}",
-                        format_path_for_display(&self.git_common_dir().join("worktrees"))
-                    )
-                });
-            }
-        }
-
-        let mut paths = std::collections::BTreeSet::new();
-        for candidate in candidates {
-            match canonicalize(&candidate) {
-                Ok(canonical) => {
-                    paths.insert(canonical);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    first_error.get_or_insert_with(|| {
-                        format!(
-                            "Failed to resolve worktree @ {}: {error}",
-                            format_path_for_display(&candidate)
-                        )
-                    });
-                }
-            }
-        }
-
-        Ok(RegisteredCheckouts { paths, first_error })
-    }
-
-    /// A registered checkout inside `path`, read directly from the repository's
-    /// worktree registrations (cached once per `Repository`). Moving `path`
-    /// would carry that checkout along and leave its registration prunable.
-    /// Canonical paths catch registrations made through symlinks; a checkout
-    /// whose directory is gone has nothing to carry, while any other resolution
-    /// error fails closed.
-    pub fn worktree_nested_in(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
-        let root = canonicalize(path)
-            .with_context(|| format!("Failed to resolve {}", format_path_for_display(path)))?;
-        let checkouts = self
-            .cache
-            .checkout_paths
-            .get_or_try_init(|| self.resolve_registered_checkouts())?;
-        if let Some(error) = &checkouts.first_error {
-            anyhow::bail!("{error}");
-        }
-        Ok(checkouts.nested_in(&root).into_iter().next())
-    }
-
-    /// Registered checkouts strictly inside `root` (already canonicalized).
-    ///
-    /// When `fresh` is false (read-only status/diff), reuses the per-`Repository`
-    /// checkout cache so multi-worktree scans (`wt list`) resolve registrations
-    /// once. When `fresh` is true (staging and post-hook merge cleanup), reads
-    /// disk afresh so a worktree created earlier in the same command is seen.
-    /// Unresolvable sibling registrations are skipped rather than blocking
-    /// status or commits.
-    pub(super) fn registered_worktrees_in(
-        &self,
-        root: &Path,
-        fresh: bool,
-    ) -> anyhow::Result<Vec<PathBuf>> {
-        if fresh {
-            return Ok(self.resolve_registered_checkouts()?.nested_in(root));
-        }
-        let checkouts = self
-            .cache
-            .checkout_paths
-            .get_or_try_init(|| self.resolve_registered_checkouts())?;
-        Ok(checkouts.nested_in(root))
+            anyhow::Ok(checkouts)
+        })?;
+        // `Path` orders by component, so the paths inside `root` sort directly
+        // after it: the next one either lies inside or nothing does.
+        Ok(checkouts
+            .range::<Path, _>((Excluded(root.as_path()), Unbounded))
+            .next()
+            .filter(|next| next.starts_with(&root))
+            .cloned())
     }
 
     /// Find the worktree path for a given branch, if one exists.
@@ -538,14 +456,14 @@ impl Repository {
     /// When the worktree contains initialized submodules, git refuses removal
     /// even for clean worktrees. This method detects that case up front and
     /// adds `--force`, which is safe because the caller has already validated
-    /// worktree cleanliness via `ensure_clean_for_removal()`.
+    /// worktree cleanliness via `ensure_clean()`.
     ///
     /// # Why git requires `--force` for submodules
     ///
     /// Git's `--force` flag on `worktree remove` bypasses two unrelated
     /// protections under one flag: dirty working tree checks AND the
     /// submodule structural check. We separate these concerns — our
-    /// `ensure_clean_for_removal()` handles dirty state, and `--force`
+    /// `ensure_clean()` handles dirty state, and `--force`
     /// handles the submodule restriction.
     ///
     /// # TOCTOU note
@@ -553,11 +471,11 @@ impl Repository {
     /// Git checks for submodules *before* checking for dirty files, so when
     /// we synthesize `--force` for a submodule worktree, git's own dirty
     /// check is bypassed. To keep failing closed on a file modified after the
-    /// caller's `ensure_clean_for_removal()`, this method re-runs
-    /// `ensure_clean_for_removal()` itself immediately before the
-    /// synthesized-force removal — restoring the backstop git would otherwise
-    /// have provided. (For an explicit user-requested `force`, the user opted
-    /// into destructive removal, so no re-check.)
+    /// caller's `ensure_clean()`, this method re-runs `ensure_clean()` itself
+    /// immediately before the synthesized-force removal — restoring the
+    /// backstop git would otherwise have provided. (For an explicit
+    /// user-requested `force`, the user opted into destructive removal, so no
+    /// re-check.)
     pub fn remove_worktree(&self, path: &std::path::Path, force: bool) -> anyhow::Result<()> {
         let use_force = if force {
             true
@@ -581,7 +499,7 @@ impl Repository {
             // cleanliness ourselves right before the destructive command —
             // a file modified since the caller's check must still fail
             // closed rather than be silently destroyed.
-            self.worktree_at(path).ensure_clean_for_removal(
+            self.worktree_at(path).ensure_clean(
                 "remove worktree with submodules",
                 None,
                 /* force_hint */ true,
