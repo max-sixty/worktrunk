@@ -938,11 +938,8 @@ pub fn handle_state_set(key: &str, value: String, branch: Option<String>) -> any
                 "set_at": now
             });
 
-            // Agent hooks call this on every turn, and sessions in other
-            // worktrees share the repository's `config.lock`.
             let config_key = format!("worktrunk.state.{branch_name}.marker");
-            let stored = json.to_string();
-            super::plugins::retry_on_config_lock(|| repo.set_config(&config_key, &stored))?;
+            repo.set_config(&config_key, &json.to_string())?;
 
             eprintln!(
                 "{}",
@@ -1028,14 +1025,8 @@ pub fn handle_state_clear(key: &str, branch: Option<String>, all: bool) -> anyho
                 let branch_name =
                     repo.require_selected_branch(branch.as_deref().unwrap_or("@"), "clear marker")?;
 
-                // `SessionEnd` hooks call this; see the lock wait in `set` above.
                 let config_key = format!("worktrunk.state.{branch_name}.marker");
-                let mut cleared = false;
-                super::plugins::retry_on_config_lock(|| {
-                    cleared = repo.unset_config(&config_key)?;
-                    Ok(())
-                })?;
-                if cleared {
+                if repo.unset_config(&config_key)? {
                     eprintln!(
                         "{}",
                         success_message(cformat!("Cleared marker for <bold>{branch_name}</>"))

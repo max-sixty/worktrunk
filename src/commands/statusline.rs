@@ -855,17 +855,13 @@ pub fn run(format: StatuslineFormat) -> Result<()> {
 /// LLM summary, so its plan is every column's tasks under full gates: CI runs,
 /// summary doesn't. URL is gated on a configured template like everywhere else.
 fn statusline_options(repo: &Repository) -> CollectOptions {
-    let url_template = repo.url_template();
     let gates = list::columns::ColumnGates {
         show_full: true,
         summary_enabled: false,
         has_llm_command: false,
-        has_url_template: url_template.is_some(),
+        has_url_template: repo.url_template().is_some(),
     };
-    CollectOptions {
-        url_template,
-        ..CollectOptions::for_columns(list::columns::all_columns(), &gates)
-    }
+    CollectOptions::for_columns(list::columns::all_columns(), &gates)
 }
 
 /// Build the unpopulated list item for `worktree`.

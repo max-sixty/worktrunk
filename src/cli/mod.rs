@@ -810,6 +810,8 @@ pager = "delta --paging=never --width=$COLUMNS"
 
 The `pr:<number>` / `mr:<number>` shortcut and the PR/MR's web URL both resolve to its branch. For same-repo PRs/MRs, worktrunk switches to the branch directly. For fork PRs/MRs, it fetches the ref (`refs/pull/N/head` or `refs/merge-requests/N/head`) and configures `pushRemote` to the fork URL.
 
+A branch left from an earlier switch is fast-forwarded to the PR/MR if no worktree has it checked out. Otherwise, `wt switch` warns when it is missing commits from the PR/MR.
+
 ```console
 $ wt switch pr:101                                  # GitHub PR #101
 $ wt switch https://github.com/owner/repo/pull/101  # ...the same PR, by URL
@@ -1840,12 +1842,12 @@ A detached worktree has no branch, so `branch` — and a `base` or `target` that
 
 Run any hook-firing command with `-v` to see the resolved variables for the actual invocation — each hook prints a `template variables:` block showing every in-scope variable and its value (`(unset)` for conditional vars that didn't populate, like `target_worktree_path` during `wt switch -`). Aliases do the same under `-v`: `wt -v <alias>` prints the alias's in-scope variables before the pipeline runs.
 
-Variables use dot access and the `default` filter for missing keys. JSON object/array values are parsed automatically, so `{{ vars.config.port }}` works when the value is `{"port": 3000}`:
+Variables use dot access and the `default` filter for missing keys. JSON object/array values are parsed automatically, so `{{ vars.config.port }}` works when the value is `{"port": 3000}`. Reading a key of a variable that is itself unset is an error, so give the variable a default too:
 
 ```toml
 # .config/wt.toml
 [post-start]
-dev = "ENV={{ vars.env | default('development') }} npm start -- --port {{ vars.config.port | default('3000') }}"
+dev = "ENV={{ vars.env | default('development') }} npm start -- --port {{ (vars.config | default({})).port | default('3000') }}"
 ```
 
 The `tojson` filter renders a whole object or array as JSON, for commands that take JSON input:
@@ -1919,7 +1921,7 @@ Hash any string, including concatenations:
 # .config/wt.toml
 # Unique port per repo+branch combination
 [post-start]
-dev = "npm run dev --port {{ (repo ~ '-' ~ branch) | hash_port }}"
+dev = "npm run dev -- --port {{ (repo ~ '-' ~ branch) | hash_port }}"
 ```
 
 Variables are shell-escaped automatically — quotes around `{{ ... }}` are unnecessary and can cause issues with special characters.
@@ -2291,9 +2293,12 @@ priority = 9                     # Optional drop order when the terminal narrows
                                  # lower = kept longer (default: 9, the URL band)
 ```
 
-Templates may reference `{{ branch }}`, `{{ worktree_path }}`,
-`{{ worktree_name }}` (empty for branch-only rows), and two per-branch
-namespaces:
+Templates share the same context as `[list] url`: active-branch and repository
+variables (`{{ branch }}`, `{{ worktree_path }}`, `{{ worktree_name }}` — empty
+for branch-only rows — `{{ commit }}`, `{{ short_commit }}`, `{{ upstream }}`,
+`{{ repo }}`, `{{ repo_path }}`, `{{ owner }}`, `{{ remote_repo }}`,
+`{{ primary_worktree_path }}`, `{{ default_branch }}`, `{{ remote }}`,
+`{{ remote_url }}`) plus two per-branch namespaces:
 
 - `{{ vars.* }}` — values stored with
   [`wt config state vars set`](/config/#wt-config-state-vars).
@@ -2603,7 +2608,9 @@ pre-merge = "npm test"
 
 ## Dev server URL
 
-URL column in `wt list` (dimmed when port not listening):
+URL column in `wt list` (dimmed when port not listening). Supports the same
+variables as [custom columns](/config/#custom-columns) (`branch`, `repo`,
+`worktree_name`, `vars.*`, `git.branch.*`, …):
 
 ```toml
 [list]

@@ -1080,6 +1080,67 @@ fn test_merge_integration_probe_already_integrated() {
     assert!(!probe.would_merge_add, "already-merged branch adds nothing");
 }
 
+/// Driverless integration confirmation works when `wt` runs outside the
+/// repository with an inherited `GIT_DIR`, leaving the working directory clean.
+#[test]
+fn test_merge_integration_probe_with_inherited_git_dir_outside_repo() {
+    let repo = TestRepo::with_initial_commit();
+    let base: String = (1..=60).map(|i| format!("l{i}\n")).collect();
+    let landed_content = base.replace("l10\n", "LANDED\n");
+    let write = |content: &str, message: &str| {
+        fs::write(repo.root_path().join("settings"), content).unwrap();
+        repo.run_git(&["add", "."]);
+        repo.run_git(&["commit", "-m", message]);
+    };
+
+    repo.run_git(&["config", "merge.ours.driver", "true"]);
+    repo.run_git(&["config", "merge.default", "ours"]);
+    write(&base, "Base");
+
+    repo.run_git(&["checkout", "-b", "unlanded"]);
+    write(&base.replace("l10\n", "UNLANDED\n"), "Unlanded edit");
+
+    repo.run_git(&["checkout", "-b", "landed", "main"]);
+    write(&landed_content, "Landed edit");
+
+    repo.run_git(&["checkout", "main"]);
+    write(
+        &landed_content.replace("l50\n", "MAIN\n"),
+        "Land branch with unrelated edit",
+    );
+
+    let outside = crate::common::test_tempdir();
+    let output = repo
+        .wt_command()
+        .args(["list", "--branches", "--format=json"])
+        .current_dir(outside.path())
+        .env("GIT_DIR", repo.root_path().join(".git"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "wt list failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let items = json["items"].as_array().unwrap();
+    let state_of = |branch: &str| {
+        items
+            .iter()
+            .find(|item| item["branch"] == branch)
+            .and_then(|item| item["display"]["state"].as_str())
+            .unwrap_or_else(|| panic!("missing branch {branch} in {items:?}"))
+    };
+    assert_eq!(state_of("unlanded"), "diverged");
+    assert_eq!(state_of("landed"), "integrated");
+    assert!(
+        fs::read_dir(outside.path()).unwrap().next().is_none(),
+        "driverless confirmation must not write scratch files to cwd"
+    );
+}
+
 // =============================================================================
 // Bug: repo_path() inside git submodules
 // =============================================================================

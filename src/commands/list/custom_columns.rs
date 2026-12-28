@@ -1,29 +1,31 @@
-//! User-defined `wt list` columns from `[list.custom-columns]` in user config.
+//! Pre-skeleton `wt list` template resolution and expansion (`[list.custom-columns]`
+//! and `[list] url`).
 //!
-//! Resolved once per invocation, then expanded eagerly for every row before
-//! the table skeleton renders: the template inputs (branch, worktree
-//! identity, per-branch `vars` and `git.branch` config from the bulk config
-//! snapshot) are all in memory by then, so cells paint with the skeleton,
-//! widths are measured from content like Branch/Path, and a column that
-//! renders empty for every row is dropped by the regular empty-column penalty.
-//! Layout participation lives in `columns.rs` / `layout.rs` via
-//! `ColumnKind::Custom`.
+//! Resolved once per invocation, then expanded eagerly for every row before the
+//! table skeleton renders: all template inputs (`ACTIVE_VARS`, `REPO_VARS`, plus
+//! per-branch `vars.*` and `git.branch.*` from the bulk config snapshot) are
+//! already in memory by then, so cells and URLs paint with the skeleton, widths
+//! are measured from real content like Branch/Path, and any column that renders
+//! empty for every row is dropped cleanly.
 //!
-//! Expansion stays off the skeleton's critical costs: one minijinja
-//! environment and one parse per column per invocation, one value conversion
-//! per branch per namespace, zero subprocesses per cell.
+//! Expansion stays off the skeleton's critical costs: one minijinja environment,
+//! one parse per template per invocation, lazy resolution of referenced vars
+//! via `undeclared_variables`, and zero subprocesses per cell.
 
 use std::collections::{BTreeMap, HashMap};
 
 use ansi_str::AnsiStr;
-use minijinja::Value;
+use minijinja::{ErrorKind, Value};
 use worktrunk::config::{
-    ListColumnConfig, template_environment, validate_list_column_template, vars_map_to_value,
+    ListColumnConfig, TemplateExpandError, ValidationScope, VarScope,
+    referenced_vars_for_templates, template_environment, template_render_error, validate_template,
+    vars_map_to_value,
 };
 use worktrunk::git::Repository;
 use worktrunk::path::to_posix_path;
 
 use super::model::ListItem;
+use crate::commands::command_executor::insert_repo_vars;
 
 /// Default maximum display width for a custom column.
 const DEFAULT_MAX_WIDTH: usize = 40;
@@ -73,7 +75,12 @@ pub fn resolve_custom_columns(
                 config.width != Some(0),
                 "Invalid [list.custom-columns.{name}] width: must be at least 1"
             );
-            validate_list_column_template(&config.template, repo, &format!("list.custom-columns.{name}"))?;
+            validate_template(
+                &config.template,
+                ValidationScope::List,
+                repo,
+                &format!("list.custom-columns.{name}"),
+            )?;
             Ok(ResolvedCustomColumn {
                 name: name.clone(),
                 template: config.template.clone(),
@@ -86,29 +93,33 @@ pub fn resolve_custom_columns(
     Ok(resolved)
 }
 
-/// Expand every custom column for every item, populating
-/// `ListItem::custom_values`.
+/// Expand `[list.custom-columns]` and `[list] url` for every item using one
+/// shared `REPO_VARS` + `ACTIVE_VARS` + `vars.*` + `git.branch.*` context.
 ///
-/// `all_vars` and `all_branch_config` are the pre-fetched per-branch maps for
-/// the whole table (one snapshot read each — no subprocess per cell); the
-/// former backs `{{ vars.* }}` (worktrunk's `wt config state vars`), the
-/// latter `{{ git.branch.* }}` (the branch's own `branch.<name>.*` git
-/// config). Render errors produce an empty cell, logged at `-vv`: a key absent
-/// on this branch is the expected sparse-column shape, and config-level typos
-/// were already rejected at resolution.
-pub fn expand_custom_columns(
+/// Variables are resolved lazily from the union of `undeclared_variables(false)`
+/// across the parsed templates, keeping unused fields (`worktree_path`, `vars`,
+/// `git`, `upstream`, `primary_worktree_path`, …) off the skeleton path.
+///
+/// Only non-prunable worktree rows with a branch receive `item.url` (branches
+/// without worktrees cannot run dev servers). Returns the first non-undefined
+/// `list.url` render error when `url_template` was supplied and no row rendered
+/// a URL, so callers can surface a single diagnostic warning.
+pub fn expand_list_templates(
     columns: &[ResolvedCustomColumn],
+    url_template: Option<&str>,
     items: &mut [ListItem],
-    all_vars: &HashMap<String, BTreeMap<String, String>>,
-    all_branch_config: &HashMap<String, BTreeMap<String, String>>,
     repo: &Repository,
-) {
+) -> anyhow::Result<Option<TemplateExpandError>> {
+    if columns.is_empty() && url_template.is_none() {
+        return Ok(None);
+    }
+
     let env = template_environment(repo);
     let names: Vec<String> = columns
         .iter()
         .map(|column| format!("list.custom-columns.{}", column.name))
         .collect();
-    // Parse once per column; resolution already validated syntax, so a
+    // Parse once per template; resolution already validated syntax, so a
     // failure here is unreachable in practice and renders empty cells.
     let templates: Vec<Option<minijinja::Template>> = columns
         .iter()
@@ -123,9 +134,30 @@ pub fn expand_custom_columns(
             },
         )
         .collect();
+    let parsed_url = url_template.and_then(|source| {
+        env.template_from_named_str("list.url", source)
+            .ok()
+            .map(|template| (source, template))
+    });
 
-    // Convert each branch's vars / branch_config to a template value once, not
-    // per cell. Both namespaces share the same empty value for unknown branches.
+    let referenced = referenced_vars_for_templates(
+        columns
+            .iter()
+            .map(|column| column.template.as_str())
+            .chain(url_template),
+    );
+
+    // Load bulk per-branch maps only when a template references them.
+    let all_vars = if referenced.contains("vars") {
+        repo.all_vars_from_snapshot()?
+    } else {
+        HashMap::new()
+    };
+    let all_branch_config = if referenced.contains("git") {
+        repo.all_branch_config_from_snapshot()?
+    } else {
+        HashMap::new()
+    };
     let branch_values: HashMap<&str, Value> = all_vars
         .iter()
         .map(|(branch, entries)| (branch.as_str(), vars_map_to_value(entries)))
@@ -136,18 +168,33 @@ pub fn expand_custom_columns(
         .collect();
     let empty = vars_map_to_value(&BTreeMap::new());
 
+    // Resolve repo-level `REPO_VARS` once for the whole table via the shared
+    // hook/list helper, gated to variables the templates actually reference.
+    let mut repo_strings = HashMap::new();
+    let scope = VarScope::Referenced(&referenced);
+    insert_repo_vars(&mut repo_strings, repo, scope, scope);
+    let repo_context: HashMap<String, Value> = repo_strings
+        .into_iter()
+        .map(|(k, v)| (k, Value::from(v)))
+        .collect();
+
     // Worktree identity is only computed when a template references it:
-    // `to_posix_path` shells out to cygpath per call on Windows (Git Bash),
-    // which would put O(worktrees) subprocesses on the time-to-skeleton path
-    // for columns that never mention the worktree.
-    let needs_worktree = templates.iter().flatten().any(|template| {
-        let referenced = template.undeclared_variables(false);
-        referenced.contains("worktree_path") || referenced.contains("worktree_name")
-    });
+    // `to_posix_path` shells out to cygpath per call on Windows (Git Bash).
+    let needs_worktree =
+        referenced.contains("worktree_path") || referenced.contains("worktree_name");
+    let needs_upstream = referenced.contains("upstream");
+
+    let mut any_url = false;
+    let mut url_error: Option<TemplateExpandError> = None;
 
     for item in items {
-        let (worktree_path, worktree_name) = if needs_worktree {
-            item.worktree_path()
+        let mut context = repo_context.clone();
+        if let Some(branch) = item.branch() {
+            context.insert("branch".to_string(), Value::from(branch));
+        }
+        if needs_worktree {
+            let (worktree_path, worktree_name) = item
+                .worktree_path()
                 .map(|path| {
                     let display_path = to_posix_path(&path.to_string_lossy());
                     let name = path
@@ -156,23 +203,38 @@ pub fn expand_custom_columns(
                         .unwrap_or_default();
                     (display_path, name)
                 })
-                .unwrap_or_default()
-        } else {
-            Default::default()
-        };
-        let branch = item.branch().unwrap_or("");
+                .unwrap_or_default();
+            context.insert("worktree_path".to_string(), Value::from(worktree_path));
+            context.insert("worktree_name".to_string(), Value::from(worktree_name));
+        }
+        if !worktrunk::git::is_null_oid(item.head()) {
+            context.insert("commit".to_string(), Value::from(item.head()));
+        }
+        if !item.short_sha.is_empty() {
+            context.insert(
+                "short_commit".to_string(),
+                Value::from(item.short_sha.as_str()),
+            );
+        }
+        if needs_upstream
+            && let Some(branch) = item.branch()
+            && let Ok(Some(upstream)) = repo.branch(branch).upstream()
+        {
+            context.insert("upstream".to_string(), Value::from(upstream));
+        }
 
-        let mut context: HashMap<String, Value> = HashMap::new();
-        context.insert("branch".to_string(), Value::from(branch));
-        context.insert("worktree_path".to_string(), Value::from(worktree_path));
-        context.insert("worktree_name".to_string(), Value::from(worktree_name));
-        // Always inject vars / git.branch (empty for unknown branches) so
-        // `{{ vars.key | default(...) }}` works in SemiStrict mode. The branch's
-        // git config nests under `git` so the namespace can grow (git.remote,
-        // git.upstream, …) without claiming a new top-level name per field.
-        let vars = branch_values.get(branch).unwrap_or(&empty).clone();
+        // Always inject vars / git.branch (empty for unknown/detached branches)
+        // so `{{ vars.key | default(...) }}` works in SemiStrict mode.
+        let branch_key = item.branch().unwrap_or("").to_owned();
+        let vars = branch_values
+            .get(branch_key.as_str())
+            .unwrap_or(&empty)
+            .clone();
         context.insert("vars".to_string(), vars);
-        let branch_config = branch_config_values.get(branch).unwrap_or(&empty).clone();
+        let branch_config = branch_config_values
+            .get(branch_key.as_str())
+            .unwrap_or(&empty)
+            .clone();
         let git = Value::from_object(HashMap::from([("branch".to_string(), branch_config)]));
         context.insert("git".to_string(), git);
         let context = Value::from_object(context);
@@ -187,13 +249,39 @@ pub fn expand_custom_columns(
                 match template.render(&context) {
                     Ok(value) => sanitize_cell(&value),
                     Err(e) => {
-                        tracing::debug!(name = %name, branch = ?branch, error = %e, "[{name}] render failed for row {branch:?}: {e}");
+                        tracing::debug!(name = %name, branch = ?branch_key, error = %e, "[{name}] render failed for row {branch_key:?}: {e}");
                         String::new()
                     }
                 }
             })
             .collect();
+
+        if let Some((source, template)) = &parsed_url
+            && item.worktree_data().is_some_and(|data| !data.is_prunable())
+            && item.branch().is_some()
+        {
+            match template.render(&context) {
+                Ok(value) => {
+                    let url = sanitize_cell(&value);
+                    if !url.is_empty() {
+                        item.url = Some(url);
+                        any_url = true;
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!(branch = ?branch_key, error = %e, "[list.url] render failed for row {branch_key:?}: {e}");
+                    if e.kind() != ErrorKind::UndefinedError && url_error.is_none() {
+                        let available = worktrunk::config::vars_available_in(ValidationScope::List);
+                        url_error = Some(template_render_error(
+                            &e, &env, source, "list.url", &available,
+                        ));
+                    }
+                }
+            }
+        }
     }
+
+    Ok(if any_url { None } else { url_error })
 }
 
 /// Flatten a rendered value to one trimmed line: ANSI escape sequences are
@@ -301,7 +389,18 @@ mod tests {
 
     #[test]
     fn test_expand_custom_columns_per_row() {
-        let test = TestRepo::new();
+        let test = TestRepo::with_initial_commit();
+        test.run_git(&[
+            "config",
+            "worktrunk.state.feature.vars.ticket",
+            "JIRA-9\nwrapped",
+        ]);
+        test.run_git(&[
+            "config",
+            "worktrunk.state.feature.vars.config",
+            r#"{"port": 8080}"#,
+        ]);
+        let repo = Repository::at(test.root_path()).unwrap();
         let columns = vec![
             ResolvedCustomColumn {
                 name: "Ticket".to_string(),
@@ -323,35 +422,47 @@ mod tests {
                 max_width: 40,
                 priority: 9,
             },
+            ResolvedCustomColumn {
+                name: "Repo".to_string(),
+                template: "{{ repo }}".to_string(),
+                max_width: 40,
+                priority: 9,
+            },
         ];
-        let mut all_vars = HashMap::new();
-        all_vars.insert(
-            "feature".to_string(),
-            BTreeMap::from([
-                ("ticket".to_string(), "JIRA-9\nwrapped".to_string()),
-                ("config".to_string(), r#"{"port": 8080}"#.to_string()),
-            ]),
-        );
 
         let mut items = vec![
             ListItem::new_branch("abc12345".to_string(), "feature".to_string()),
             ListItem::new_branch("abc12345".to_string(), "other".to_string()),
         ];
-        expand_custom_columns(&columns, &mut items, &all_vars, &HashMap::new(), &test.repo);
+        expand_list_templates(&columns, None, &mut items, &repo).unwrap();
 
+        let repo_name = repo
+            .repo_path()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         // Vars-backed cells are sanitized to one line; nested JSON access
-        // works; identity vars expand
+        // works; identity and repo vars expand
         assert_eq!(
             items[0].custom_values,
-            ["JIRA-9 wrapped", "8080", "feature!"]
+            ["JIRA-9 wrapped", "8080", "feature!", &repo_name]
         );
         // A branch without the vars keys renders empty cells, not errors
-        assert_eq!(items[1].custom_values, ["", "", "other!"]);
+        assert_eq!(items[1].custom_values, ["", "", "other!", &repo_name]);
     }
 
     #[test]
     fn test_expand_custom_columns_git_branch() {
-        let test = TestRepo::new();
+        let test = TestRepo::with_initial_commit();
+        test.run_git(&["config", "branch.feature.jira", "PROJ-1"]);
+        test.run_git(&[
+            "config",
+            "branch.feature.description",
+            "Add telemetry\n\n# Details\nlong body",
+        ]);
+        let repo = Repository::at(test.root_path()).unwrap();
         let columns = vec![
             ResolvedCustomColumn {
                 name: "Ticket".to_string(),
@@ -368,34 +479,84 @@ mod tests {
                 priority: 9,
             },
         ];
-        let mut all_branch_config = HashMap::new();
-        all_branch_config.insert(
-            "feature".to_string(),
-            BTreeMap::from([
-                ("jira".to_string(), "PROJ-1".to_string()),
-                (
-                    "description".to_string(),
-                    "Add telemetry\n\n# Details\nlong body".to_string(),
-                ),
-            ]),
-        );
 
         let mut items = vec![
             ListItem::new_branch("abc12345".to_string(), "feature".to_string()),
             ListItem::new_branch("abc12345".to_string(), "other".to_string()),
         ];
-        expand_custom_columns(
-            &columns,
-            &mut items,
-            &HashMap::new(),
-            &all_branch_config,
-            &test.repo,
-        );
+        expand_list_templates(&columns, None, &mut items, &repo).unwrap();
 
         // The branch's own git config surfaces; the multi-line description is
         // reduced to its first line.
         assert_eq!(items[0].custom_values, ["PROJ-1", "Add telemetry"]);
         // A branch without the keys renders empty cells, not errors.
         assert_eq!(items[1].custom_values, ["", ""]);
+    }
+
+    #[test]
+    fn test_expand_list_url_uses_repo_vars_and_skips_branches() {
+        let test = TestRepo::with_initial_commit();
+        test.run_git(&[
+            "config",
+            "remote.origin.url",
+            "https://github.com/acme/app.git",
+        ]);
+        test.run_git(&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ]);
+        test.run_git(&["branch", "feat/auth"]);
+        test.run_git(&["update-ref", "refs/remotes/origin/feat/auth", "HEAD"]);
+        test.run_git(&["config", "branch.feat/auth.remote", "origin"]);
+        test.run_git(&["config", "branch.feat/auth.merge", "refs/heads/feat/auth"]);
+        let repo = Repository::at(test.root_path()).unwrap();
+        let repo_name = repo
+            .repo_path()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut items = vec![
+            ListItem::new_worktree(
+                worktrunk::git::WorktreeRef::new(test.root_path(), Some("feat/auth"), "abc12345"),
+                super::super::model::WorktreeData::default(),
+            ),
+            ListItem::new_branch("abc12345".to_string(), "branch-only".to_string()),
+        ];
+        let columns = vec![ResolvedCustomColumn {
+            name: "Up".to_string(),
+            template: "{{ upstream }}".to_string(),
+            max_width: 40,
+            priority: 9,
+        }];
+
+        let err = expand_list_templates(
+            &columns,
+            Some("http://{{ branch | sanitize }}.{{ repo }}.{{ owner }}.localhost:8080"),
+            &mut items,
+            &repo,
+        )
+        .unwrap();
+        assert!(err.is_none());
+        assert_eq!(
+            items[0].url.as_deref(),
+            Some(format!("http://feat-auth.{repo_name}.acme.localhost:8080").as_str())
+        );
+        assert_eq!(items[0].custom_values, ["origin/feat/auth"]);
+        assert_eq!(items[1].url, None);
+
+        // When every row fails to render a non-undefined URL error, surface it once.
+        items[0].url = None;
+        let err = expand_list_templates(
+            &[],
+            Some("http://localhost:{{ branch | int }}"),
+            &mut items,
+            &repo,
+        )
+        .unwrap()
+        .expect("non-numeric branch should report render error");
+        assert!(err.message.contains("list.url"), "got: {}", err.message);
     }
 }

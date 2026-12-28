@@ -128,7 +128,7 @@
       "properties": {
         "url": {
           "default": null,
-          "description": "URL template for dev server links shown in `wt list`.\n\nAvailable variable: `{{ branch }}` (the branch name).\nAvailable filters: `{{ branch | hash_port }}` (deterministic port 10000-19999),\n`{{ branch | sanitize }}` (filesystem-safe name).\n\nThe URL is displayed with health-check styling: dim if the port is not\nlistening, normal if it is.",
+          "description": "URL template for dev server links shown in `wt list`.\n\nSupports the same template variables as `[list.custom-columns]`:\n`branch`, `worktree_path`, `worktree_name`, `commit`, `short_commit`,\n`upstream`, `repo`, `repo_path`, `owner`, `remote_repo`,\n`primary_worktree_path`, `default_branch`, `remote`, `remote_url`,\n`vars.<key>`, and `git.branch.<key>`.\nAvailable filters include `{{ branch | hash_port }}` (deterministic port\n10000-19999) and `{{ branch | sanitize }}` (filesystem-safe name).\n\nThe URL is displayed with health-check styling: dim if the port is not\nlistening, normal if it is.",
           "type": [
             "string",
             "null"

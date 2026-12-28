@@ -1811,6 +1811,10 @@ pub fn handle_picker(
         term_width as f64,
         term_height as f64,
     ));
+    // skim draws on stderr, bypassing anstream's automatic color detection.
+    let colorless = !skip_tui
+        && anstream::AutoStream::choice(&std::io::stderr()) == anstream::ColorChoice::Never;
+    PreviewStateData::set_colorless(colorless);
     worktrunk::trace::instant("Picker layout detected");
 
     // Prime the current worktree's root / git-dir / branch caches with one
@@ -2134,7 +2138,13 @@ pub fn handle_picker(
         // - On dark terminals: light gray highlight stands out clearly
         // - On light terminals: light gray is subtle but visible
         // - Dark text (237) ensures readability regardless of terminal theme
-        .color("fg:-1,bg:-1,header:-1,matched:108,current:237,current_bg:251,current_match:108")
+        //
+        // Without colors, `bw` marks the current row in reverse video.
+        .color(if colorless {
+            "bw"
+        } else {
+            "fg:-1,bg:-1,header:-1,matched:108,current:237,current_bg:251,current_match:108"
+        })
         .cmd_collector(Rc::new(RefCell::new(collector)) as Rc<RefCell<dyn CommandCollector>>)
         .bind(vec![
             // Preview-tab switching (alt-1..alt-8 jump to a tab; tab / shift-tab
@@ -3553,7 +3563,6 @@ pub mod tests {
                 },
                 crate::commands::list::layout::RepoFacts {
                     has_remote: true,
-                    url_template: None,
                     max_pr_number: None,
                 },
             ));
@@ -4805,7 +4814,6 @@ pub mod tests {
             },
             crate::commands::list::layout::RepoFacts {
                 has_remote: true,
-                url_template: None,
                 max_pr_number: None,
             },
         );

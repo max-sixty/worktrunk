@@ -1435,3 +1435,144 @@ fn test_list_config_columns_cli_override(repo: TestRepo) {
         );
     });
 }
+
+/// `[list] url` shares the unified `ACTIVE_VARS` + `REPO_VARS` + `vars.*` +
+/// `git.branch.*` context with `[list.custom-columns]`, so the documented Caddy
+/// template (`{{ repo }}`) expands in both `wt list` and `wt list statusline`,
+/// and full URL widths are measured directly without truncation.
+#[rstest]
+fn test_list_url_supports_repo_vars_and_warns_on_invalid_template(repo: TestRepo) {
+    // 1. Caddy recipe with `{{ repo }}` expands in `wt list` and `wt list statusline`.
+    repo.write_project_config(
+        r#"[list]
+url = "http://{{ branch | sanitize }}.{{ repo }}.localhost:8080"
+"#,
+    );
+    let output = repo
+        .wt_command()
+        .env("COLUMNS", "200")
+        .args(["list"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stdout.contains("http://main.repo.localhost:8080"),
+        "expected full Caddy URL in wt list:\n{stdout}"
+    );
+
+    let sl = repo
+        .wt_command()
+        .args(["list", "statusline", "--format=json"])
+        .output()
+        .unwrap();
+    let sl_stdout = String::from_utf8_lossy(&sl.stdout);
+    assert!(
+        sl.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sl.stderr)
+    );
+    assert!(
+        sl_stdout.contains("http://main.repo.localhost:8080"),
+        "expected Caddy URL in statusline JSON:\n{sl_stdout}"
+    );
+
+    // 2. JSON-valued `vars` expressions in `[list] url` validate and render.
+    repo.run_git(&[
+        "config",
+        "worktrunk.state.main.vars.app",
+        r#"{"port": 3000}"#,
+    ]);
+    repo.write_project_config(
+        r#"[list]
+url = "http://localhost:{{ vars.app.port + 1 }}"
+"#,
+    );
+    let output = repo
+        .wt_command()
+        .env("COLUMNS", "200")
+        .args(["list"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stdout.contains("http://localhost:3001"),
+        "expected JSON-var URL in wt list:\n{stdout}"
+    );
+    assert!(
+        !stderr.contains("URL column is empty"),
+        "JSON-var list.url should not warn:\n{stderr}"
+    );
+
+    // 3. Broken `list.url` warns with undefined-variable diagnostics, drops the
+    // empty URL column without aborting `wt list`, and never reports `hidden: URL`.
+    repo.write_project_config(
+        r#"[list]
+url = "http://localhost:{{ branhc | hash_port }}"
+"#,
+    );
+    let output = repo
+        .wt_command()
+        .env("COLUMNS", "200")
+        .args(["list"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "list should still succeed: {stderr}"
+    );
+    assert!(
+        !stdout.contains("URL"),
+        "broken list.url should not allocate an empty URL column:\n{stdout}"
+    );
+    assert!(
+        !stderr.contains("hidden:"),
+        "dropped empty URL column must not be reported as hidden:\n{stderr}"
+    );
+    use ansi_str::AnsiStr;
+    insta::assert_snapshot!(stderr.ansi_strip(), @"
+    ▲ URL column is empty: Failed to expand list.url: undefined variable branhc
+      http://localhost:{{ branhc | hash_port }}
+    ↳ Did you mean branch?
+    ↳ Available variables: branch, commit, default_branch, git.branch.<key>, owner, primary_worktree_path, remote, remote_repo, remote_url, repo, repo_path, short_commit, upstream, vars.<key>, worktree_name, worktree_path
+
+    ○ Showing 4 worktrees, 1 with changes, 3 ahead  (? untracked files  ^ primary worktree  | in sync with remote  ↑ ahead of default)
+    ");
+
+    // 4. `wt config show` also surfaces the invalid `list.url` warning.
+    let show = repo.wt_command().args(["config", "show"]).output().unwrap();
+    let show_out = String::from_utf8_lossy(&show.stdout);
+    assert!(
+        show_out.contains("URL column is empty") && show_out.contains("branhc"),
+        "expected wt config show to warn on invalid list.url:\n{show_out}"
+    );
+}
+
+/// `wt switch --execute` with `{{ vars.X }}` passes pre-flight validation and
+/// expands against per-branch vars at execution time.
+#[rstest]
+fn test_switch_execute_validates_vars_reference(repo: TestRepo) {
+    repo.run_git(&["config", "worktrunk.state.main.vars.port", "4321"]);
+    let output = repo
+        .wt_command()
+        .args([
+            "switch",
+            "main",
+            "--yes",
+            "--execute",
+            "echo",
+            "--",
+            "port={{ vars.port }}",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stdout.contains("port=4321"), "stdout: {stdout}");
+}

@@ -178,7 +178,7 @@ See `wt config create --help` for the full default templates.
 
 ## Appending to the prompt
 
-`template-append` adds instructions to the default commit and squash prompts. Set it in user config for personal preferences or `.config/wt.toml` for shared project conventions. Fragments support the same template variables as the main prompt.
+`template-append` adds instructions to the default commit and squash prompts. Set it in user config for personal preferences or `.config/wt.toml` for shared project conventions. Fragments support the same template variables as the main prompt, except `user_guidance` and `project_guidance`.
 
 ```toml
 # .config/wt.toml

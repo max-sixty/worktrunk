@@ -281,6 +281,12 @@ fn boot_picker_pty(
     crate::common::configure_pty_command(&mut cmd);
     cmd.env("TERM", "xterm-256color");
 
+    // `configure_pty_command` sets `CLICOLOR_FORCE=1`; remove it when the caller
+    // intentionally omitted `CLICOLOR_FORCE` (e.g. to test `NO_COLOR`/`CLICOLOR=0`).
+    if !env_vars.iter().any(|(key, _)| key == "CLICOLOR_FORCE") {
+        cmd.env_remove("CLICOLOR_FORCE");
+    }
+
     // Test-specific environment variables
     for (key, value) in env_vars {
         cmd.env(key, value);
@@ -886,6 +892,46 @@ fn test_switch_picker_abort_with_escape(repo: TestRepo) {
         assert_snapshot!("switch_picker_abort_escape_list", list);
         assert_snapshot!("switch_picker_abort_escape_preview", preview);
     });
+}
+
+/// `NO_COLOR` and `CLICOLOR=0` reach the picker: every cell stays on default
+/// fg/bg, the current row uses reverse video, and the active preview tab keeps
+/// its underline.
+#[rstest]
+#[case::no_color("NO_COLOR", "1")]
+#[case::clicolor_zero("CLICOLOR", "0")]
+fn test_switch_picker_no_color(mut repo: TestRepo, #[case] env_key: &str, #[case] env_val: &str) {
+    let feature = repo.add_worktree_with_commit("feature", "new.txt", "new\n", "Add new");
+    std::fs::write(feature.join("dirty.txt"), "dirty\n").unwrap();
+    let mut env_vars = repo.test_env_vars();
+    env_vars.retain(|(key, _)| key != "CLICOLOR_FORCE");
+    env_vars.push((env_key.to_string(), env_val.to_string()));
+    let result = exec_in_pty_capture_before_abort(
+        wt_bin().to_str().unwrap(),
+        &["switch"],
+        repo.root_path(),
+        &env_vars,
+        &[("feature", Some("+dirty"))],
+    );
+    assert_valid_abort_exit_code(result.exit_code);
+
+    let screen = result.parser.screen();
+    let mut reversed = false;
+    let mut underlined = String::new();
+    for row in 0..TERM_ROWS {
+        for col in 0..TERM_COLS {
+            let cell = screen.cell(row, col).unwrap();
+            assert_eq!(cell.fgcolor(), vt100::Color::Default, "{row}:{col}");
+            assert_eq!(cell.bgcolor(), vt100::Color::Default, "{row}:{col}");
+            reversed |= cell.inverse();
+            if cell.underline() {
+                underlined.push_str(cell.contents());
+            }
+        }
+    }
+    assert!(reversed, "{}", result.screen());
+    // The preview's open tab
+    assert_eq!(underlined, "diff", "{}", result.screen());
 }
 
 /// A branch name containing `/` (`feature/auth`) must keep its place in collect
