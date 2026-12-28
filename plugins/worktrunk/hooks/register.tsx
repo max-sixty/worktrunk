@@ -434,7 +434,6 @@ async function refreshDiff($: EngineInterface, root: string) {
   const isTruncated = ran.exitCode === 0 && ran.isStdoutTruncated === true
   const files = ran.exitCode === 0 ? parsePatch(ran.stdout) : []
   const view: DiffView = {
-    fetchedAt: await $.clock.now(),
     // The last file of a cut patch may end mid-hunk.
     files: isTruncated ? files.slice(0, -1) : files,
     isTruncated,
