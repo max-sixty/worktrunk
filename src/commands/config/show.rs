@@ -53,7 +53,14 @@ pub fn handle_config_show(full: bool, format: SwitchFormat) -> anyhow::Result<()
     };
 
     // Render user config
-    invalid |= render_user_config(&mut show_output, repo.as_ref(), has_system_config)?;
+    invalid |= render_user_config(&mut show_output)?;
+    if !has_system_config {
+        render_system_config_hint(&mut show_output)?;
+    }
+    // A `[list] columns` selection can also arrive from the system layer, the
+    // environment, or `--config-set`, so the check runs whatever the user config
+    // holds.
+    invalid |= render_column_selection(&mut show_output, repo.as_ref())?;
     show_output.push('\n');
 
     // Render project config if in a git repository
@@ -625,11 +632,7 @@ fn render_system_config(out: &mut String) -> Option<bool> {
 }
 
 /// Render the USER CONFIG section. Returns true if the config is invalid.
-fn render_user_config(
-    out: &mut String,
-    repo: Option<&Repository>,
-    has_system_config: bool,
-) -> anyhow::Result<bool> {
+fn render_user_config(out: &mut String) -> anyhow::Result<bool> {
     let config_path = require_config_path()?;
 
     writeln!(
@@ -653,16 +656,13 @@ fn render_user_config(
                 ))
             )
         )?;
-        // A `[list] columns` selection can still arrive from the system layer,
-        // the environment, or `--config-set`, so the check runs either way.
-        return render_column_selection(out, repo);
+        return Ok(false);
     }
 
     let contents = match std::fs::read_to_string(&config_path) {
         Ok(contents) => contents,
         Err(err) => {
             render_config_read_error(out, &err);
-            render_column_selection(out, repo)?;
             return Ok(true);
         }
     };
@@ -699,7 +699,7 @@ fn render_user_config(
 
     if contents.trim().is_empty() {
         writeln!(out, "{}", info_message("Empty file (using defaults)"))?;
-        return Ok(invalid | render_column_selection(out, repo)?);
+        return Ok(invalid);
     }
 
     invalid |= render_user_config_diagnostics(out, &contents, &config_path, ConfigFileKind::User);
@@ -710,11 +710,7 @@ fn render_user_config(
         writeln!(out, "{}", format_toml(&contents))?;
     }
 
-    if !has_system_config {
-        render_system_config_hint(out)?;
-    }
-
-    Ok(invalid | render_column_selection(out, repo)?)
+    Ok(invalid)
 }
 
 fn render_system_config_hint(out: &mut String) -> anyhow::Result<()> {
