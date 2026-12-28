@@ -101,34 +101,7 @@ impl Repository {
             .map(Vec::as_slice)
     }
 
-    /// Linked worktree registration directories under `<git-common-dir>/worktrees/`.
-    ///
-    /// Missing `worktrees/` (`NotFound`) means no linked worktrees and returns
-    /// an empty list.
-    fn linked_worktree_git_dirs(&self) -> std::io::Result<Vec<PathBuf>> {
-        let registrations = self.git_common_dir().join("worktrees");
-        let entries = match std::fs::read_dir(&registrations) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        entries
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect()
-    }
-
-    /// All git directories of this repository: its common directory followed by
-    /// each linked worktree's registration under `<common>/worktrees/`.
-    ///
-    /// Reads the filesystem directly without spawning `git`, so callers observe
-    /// current registrations with zero subprocess overhead.
-    pub(super) fn worktree_git_dirs(&self) -> impl Iterator<Item = PathBuf> {
-        let common = self.git_common_dir().to_path_buf();
-        let linked = self.linked_worktree_git_dirs().unwrap_or_default();
-        std::iter::once(common).chain(linked)
-    }
-
-    /// A checkout strictly inside `path`, from the repository's worktree list
+    /// A registered checkout inside `path`, from this repository's inventory
     /// ([`Self::list_worktrees`]). Moving `path` would carry that checkout
     /// along and leave its registration prunable. Canonical paths catch
     /// registrations made through symlinks; a checkout whose directory is gone
@@ -424,9 +397,10 @@ impl Repository {
     /// this one, so they are passed over rather than failing the lookup.
     pub fn registration_at(&self, path: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
         let registrations = self.git_common_dir().join("worktrees");
-        self.linked_worktree_git_dirs()
+        std::fs::read_dir(&registrations)
             .with_context(|| format!("Failed to read {}", format_path_for_display(&registrations)))?
-            .into_iter()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
             .find_map(|registration| {
                 let recorded = registration_worktree_path(&registration).ok()?;
                 paths_match(&recorded, path).then_some((registration, recorded))

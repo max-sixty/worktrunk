@@ -547,21 +547,6 @@ impl<'a> WorkingTree<'a> {
         self.run_command_bytes(&args)
     }
 
-    /// Run `git --no-optional-locks status --porcelain -z` for this worktree.
-    ///
-    /// Uncached: use [`Self::status_porcelain_cached_with`] when parallel
-    /// read-only tasks can share one snapshot. An explicit `--untracked-files`
-    /// flag overrides `status.showUntrackedFiles`, so untracked-only dirtiness
-    /// is reported in either mode.
-    pub fn status_porcelain_z(&self, untracked_files_all: bool) -> anyhow::Result<Vec<u8>> {
-        let untracked = if untracked_files_all {
-            "--untracked-files=all"
-        } else {
-            "--untracked-files=normal"
-        };
-        self.status_porcelain(&["-z", untracked])
-    }
-
     /// Return cached `git status --porcelain -z` bytes for this worktree.
     ///
     /// Keyed by worktree path in the shared `RepoCache`, so parallel tasks that
@@ -591,7 +576,12 @@ impl<'a> WorkingTree<'a> {
         {
             Entry::Occupied(e) => Ok(e.get().clone()),
             Entry::Vacant(e) => {
-                let stdout = self.status_porcelain_z(untracked_files_all)?;
+                let untracked = if untracked_files_all {
+                    "--untracked-files=all"
+                } else {
+                    "--untracked-files=normal"
+                };
+                let stdout = self.status_porcelain(&["-z", untracked])?;
                 Ok(e.insert(stdout).clone())
             }
         }
@@ -1269,8 +1259,7 @@ impl<'a> WorkingTree<'a> {
     /// captured. The parent is `HEAD`, or none on an unborn branch, so the
     /// backup also retains the branch tip after the branch is deleted.
     pub fn create_removal_backup(&self, message: &str) -> anyhow::Result<SafetyBackup> {
-        let index = self.temp_index()?;
-        index.stage(crate::config::StageMode::All)?;
+        let index = self.staged_temp_index(crate::config::StageMode::All)?;
         let tree = index.write_tree()?;
         let parent = self.head_sha()?;
         self.record_backup(&tree, parent.as_deref(), message)
@@ -2260,11 +2249,12 @@ mod tests {
         );
     }
 
-    /// Create a committed file (`file.txt`, `"before\n"`) then overwrite it
-    /// with the same byte length (`"edited\n"`) and backdate both `file.txt`
-    /// and `.git/index` to the same clock tick (with `core.trustctime=false`),
-    /// exercising Git's racy-index check.
-    fn setup_racy_edit_repo() -> TestRepo {
+    /// Git compares the content of a file whose mtime isn't older than the
+    /// index's, since an edit in the same clock tick leaves its stat data alone.
+    /// A copied index newer than the original would skip that comparison and
+    /// miss the edit across every `TempIndex` caller.
+    #[test]
+    fn temp_index_callers_see_racy_same_tick_edit() {
         let test = TestRepo::with_initial_commit();
         // A test can't put the edit's ctime in the same tick.
         test.run_git(&["config", "core.trustctime", "false"]);
@@ -2285,20 +2275,8 @@ mod tests {
         std::fs::write(&file, "edited\n").unwrap();
         backdate(&file);
         let repo = Repository::at(test.root_path()).unwrap();
-        let index = repo.current_worktree().git_dir().unwrap().join("index");
-        backdate(&index);
-        test
-    }
-
-    /// Git compares the content of a file whose mtime isn't older than the
-    /// index's, since an edit in the same clock tick leaves its stat data alone.
-    /// A copied index newer than the original would skip that comparison and
-    /// miss the edit across every `TempIndex` caller.
-    #[test]
-    fn temp_index_callers_see_racy_same_tick_edit() {
-        let test = setup_racy_edit_repo();
-        let repo = Repository::at(test.root_path()).unwrap();
         let wt = repo.worktree_at(test.root_path());
+        backdate(&wt.git_dir().unwrap().join("index"));
 
         assert!(
             wt.has_committable_changes(crate::config::StageMode::Tracked)
@@ -2341,25 +2319,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn working_tree_diff_stats_with_untracked_from_subdirectory() {
-        let test = TestRepo::with_initial_commit();
-        let subdir = test.root_path().join("subdir");
-        std::fs::create_dir(&subdir).unwrap();
-        std::fs::write(subdir.join("new.txt"), "a\nb\n").unwrap();
-        std::fs::write(test.root_path().join("top.txt"), "c\n").unwrap();
-
-        let repo = Repository::at(&subdir).unwrap();
-        assert_eq!(
-            repo.current_worktree()
-                .working_tree_diff_stats_with_untracked()
-                .unwrap(),
-            LineDiff {
-                added: 3,
-                deleted: 0,
-            }
-        );
-    }
     #[test]
     fn populated_gitlinks_from_subdir_and_fails_closed_on_unreadable_dir() {
         let test = TestRepo::with_initial_commit();

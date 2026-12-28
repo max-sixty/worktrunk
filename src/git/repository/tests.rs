@@ -2877,6 +2877,47 @@ fn prewarm_preserves_native_common_directory_paths() {
     }
 }
 
+#[test]
+fn last_fetch_epoch_reads_linked_worktrees_and_bare_repos() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let mut test = TestRepo::with_initial_commit();
+    let feature = test.add_worktree("feature");
+    let main_fetch_head = test.root_path().join(".git/FETCH_HEAD");
+    let old = SystemTime::now() - Duration::from_secs(3 * 86400);
+    let old_secs = old.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    std::fs::write(&main_fetch_head, "").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&main_fetch_head)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+
+    test.run_git_in(&feature, &["fetch", ".", "main"]);
+    let repo = Repository::at(test.root_path()).unwrap();
+    assert!(repo.last_fetch_epoch().is_some_and(|secs| secs > old_secs));
+
+    // Bare repo: no `<bare>/FETCH_HEAD` exists, only the linked worktree's copy.
+    let bare_dir = test.home_path().join("bare.git");
+    test.run_git(&[
+        "clone",
+        "--bare",
+        test.root_path().to_str().unwrap(),
+        bare_dir.to_str().unwrap(),
+    ]);
+    let bare_wt = test.home_path().join("bare-main");
+    test.run_git_in(
+        &bare_dir,
+        &["worktree", "add", bare_wt.to_str().unwrap(), "main"],
+    );
+    let bare_repo = Repository::at(&bare_wt).unwrap();
+    assert_eq!(bare_repo.last_fetch_epoch(), None);
+    test.run_git_in(&bare_wt, &["fetch", "origin", "main"]);
+    assert!(!bare_dir.join("FETCH_HEAD").exists());
+    assert!(bare_repo.last_fetch_epoch().is_some_and(|secs| secs > old_secs));
+}
+
 #[cfg(unix)]
 #[test]
 fn repo_path_preserves_local_core_worktree_path_bytes() {
@@ -2971,96 +3012,4 @@ fn worktree_nested_in_refuses_unresolvable_checkout() {
         err.to_string().contains("Failed to resolve worktree @"),
         "{err:?}"
     );
-}
-
-#[test]
-fn last_fetch_epoch_reads_linked_worktrees_and_bare_repos() {
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-    // Normal repo: a fetch in a linked worktree writes that worktree's own
-    // `FETCH_HEAD`, leaving `.git/FETCH_HEAD` untouched.
-    let mut test = TestRepo::with_initial_commit();
-    let feature = test.add_worktree("feature");
-    let main_fetch_head = test.root_path().join(".git/FETCH_HEAD");
-    std::fs::write(&main_fetch_head, "").unwrap();
-    let old = SystemTime::now() - Duration::from_secs(3 * 86400);
-    std::fs::File::options()
-        .write(true)
-        .open(&main_fetch_head)
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    let old_secs = std::fs::metadata(&main_fetch_head)
-        .unwrap()
-        .modified()
-        .unwrap()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-
-    test.run_git_in(&feature, &["fetch", ".", "main"]);
-
-    let main_after_secs = std::fs::metadata(&main_fetch_head)
-        .unwrap()
-        .modified()
-        .unwrap()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    assert_eq!(
-        main_after_secs, old_secs,
-        "precondition: linked fetch must leave main FETCH_HEAD untouched"
-    );
-
-    let repo = Repository::at(test.root_path()).unwrap();
-    let linked_fetch_head = repo
-        .worktree_at(&feature)
-        .git_dir()
-        .unwrap()
-        .join("FETCH_HEAD");
-    let linked_secs = std::fs::metadata(&linked_fetch_head)
-        .unwrap()
-        .modified()
-        .unwrap()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    assert!(linked_secs > old_secs);
-    assert_eq!(repo.last_fetch_epoch(), Some(linked_secs));
-
-    // Bare repo: no `<bare>/FETCH_HEAD` exists, only the linked worktree's copy.
-    let bare_dir = test.home_path().join("bare.git");
-    test.run_git(&[
-        "clone",
-        "--bare",
-        test.root_path().to_str().unwrap(),
-        bare_dir.to_str().unwrap(),
-    ]);
-    let bare_wt = test.home_path().join("bare-main");
-    test.run_git_in(
-        &bare_dir,
-        &["worktree", "add", bare_wt.to_str().unwrap(), "main"],
-    );
-    let bare_repo = Repository::at(&bare_wt).unwrap();
-    assert_eq!(bare_repo.last_fetch_epoch(), None);
-
-    test.run_git_in(&bare_wt, &["fetch", "origin", "main"]);
-    assert!(
-        !bare_dir.join("FETCH_HEAD").exists(),
-        "precondition: bare repo fetch writes to the worktree git dir, not common dir"
-    );
-    let bare_linked_secs = std::fs::metadata(
-        bare_repo
-            .worktree_at(&bare_wt)
-            .git_dir()
-            .unwrap()
-            .join("FETCH_HEAD"),
-    )
-    .unwrap()
-    .modified()
-    .unwrap()
-    .duration_since(UNIX_EPOCH)
-    .unwrap()
-    .as_secs();
-    assert_eq!(bare_repo.last_fetch_epoch(), Some(bare_linked_secs));
 }

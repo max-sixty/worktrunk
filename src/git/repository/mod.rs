@@ -1509,7 +1509,13 @@ impl Repository {
     /// remote-tracking refs the fetch updates are shared.
     /// Returns `None` if no such file exists (never fetched) or can be read.
     pub fn last_fetch_epoch(&self) -> Option<u64> {
-        self.worktree_git_dirs()
+        let common = self.git_common_dir().to_path_buf();
+        let linked = std::fs::read_dir(common.join("worktrees"))
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()));
+        std::iter::once(common)
+            .chain(linked)
             .filter_map(|git_dir| {
                 std::fs::metadata(git_dir.join("FETCH_HEAD"))
                     .and_then(|metadata| metadata.modified())
