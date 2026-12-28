@@ -44,6 +44,10 @@ use super::preview_orchestrator::{PreviewDemand, SpawnGeneration};
 /// the rows are foreground-only, and a span background would leave holes in the
 /// selected row's gray highlight (`current_bg`).
 pub(super) fn ansi_to_line(s: &str) -> Line<'static> {
+    ansi_to_line_with(s, PreviewStateData::is_colorless())
+}
+
+fn ansi_to_line_with(s: &str, colorless: bool) -> Line<'static> {
     match s.into_text() {
         Ok(text) => Line::from(
             text.lines
@@ -51,12 +55,76 @@ pub(super) fn ansi_to_line(s: &str) -> Line<'static> {
                 .flat_map(|line| line.spans)
                 .map(|mut span| {
                     span.style.bg = None;
+                    if colorless {
+                        span.style.fg = None;
+                        span.style.underline_color = None;
+                    }
                     span
                 })
                 .collect::<Vec<Span<'static>>>(),
         ),
         Err(_) => Line::from(s.to_string()),
     }
+}
+
+/// Strip ANSI SGR color parameters from `s`, preserving non-color attributes
+/// (bold, dim, italic, underline, reverse video, and resets) and non-SGR CSI
+/// sequences.
+fn strip_sgr_colors(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(esc) = rest.find("\x1b[") {
+        out.push_str(&rest[..esc]);
+        let after_csi = &rest[esc + 2..];
+        let Some((end, final_ch)) = after_csi
+            .char_indices()
+            .find(|&(_, c)| !c.is_ascii_digit() && c != ';' && c != ':')
+        else {
+            out.push_str(&rest[esc..]);
+            return out;
+        };
+        let params = &after_csi[..end];
+        rest = &after_csi[end + final_ch.len_utf8()..];
+        if final_ch != 'm' || params.is_empty() {
+            out.push_str("\x1b[");
+            out.push_str(params);
+            out.push(final_ch);
+            continue;
+        }
+        let mut kept = Vec::new();
+        let mut codes = params.split(';');
+        while let Some(part) = codes.next() {
+            let head = part.split(':').next().unwrap_or(part);
+            match head.parse::<u16>().unwrap_or(0) {
+                // Extended colors: colon form (`38:2::r:g:b`, `38:5:n`) is one
+                // `;`-separated token; semicolon form consumes its arguments.
+                38 | 48 | 58 => {
+                    if !part.contains(':') {
+                        match codes.next() {
+                            Some("5") => {
+                                let _ = codes.next();
+                            }
+                            Some("2") => {
+                                for _ in 0..3 {
+                                    let _ = codes.next();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                30..=49 | 59 | 90..=107 => {}
+                _ => kept.push(part),
+            }
+        }
+        if !kept.is_empty() {
+            out.push_str("\x1b[");
+            out.push_str(&kept.join(";"));
+            out.push('m');
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Foreground for faint text on the *selected* row.
@@ -665,7 +733,12 @@ impl SkimItem for PickerRow {
                 local.spawn_gen.clone(),
             );
         }
-        ItemPreview::AnsiText(self.render_preview(mode, width, context.height))
+        let preview = self.render_preview(mode, width, context.height);
+        ItemPreview::AnsiText(if PreviewStateData::is_colorless() {
+            strip_sgr_colors(&preview)
+        } else {
+            preview
+        })
     }
 }
 
@@ -1981,6 +2054,42 @@ mod tests {
             vec![("/ ", None), ("feature ", None), ("✗", Some(Color::Yellow))]
         );
         assert!(line.spans.iter().all(|span| span.style.bg.is_none()));
+    }
+
+    #[test]
+    fn ansi_to_line_strips_colors_when_colorless() {
+        let line = ansi_to_line_with("\x1b[1;31mbold\x1b[0m \x1b[4;38;5;240munder\x1b[0m", true);
+        assert!(line.spans.iter().all(|span| span.style.fg.is_none()));
+        assert!(line.spans.iter().all(|span| span.style.bg.is_none()));
+        assert!(
+            line.spans
+                .iter()
+                .all(|span| span.style.underline_color.is_none())
+        );
+        assert!(line.spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert!(
+            line.spans[2]
+                .style
+                .add_modifier
+                .contains(Modifier::UNDERLINED)
+        );
+    }
+
+    #[test]
+    fn strip_sgr_colors_keeps_non_color_styles_and_handles_extended_forms() {
+        let styled = concat!(
+            "\x1b[1;31ma\x1b[39;22m ",
+            "\x1b[38;5;240;4mb\x1b[24;48;2;1;2;3m ",
+            "\x1b[38:2::10:20:30;2mc\x1b[m\x1b[92md",
+            "\x1b[2K\x1b[38;9;1me\x1b[0m",
+        );
+        assert_eq!(
+            strip_sgr_colors(styled),
+            "\x1b[1ma\x1b[22m \x1b[4mb\x1b[24m \x1b[2mc\x1b[md\x1b[2K\x1b[1me\x1b[0m"
+        );
+        assert_eq!(strip_sgr_colors("plain"), "plain");
+        assert_eq!(strip_sgr_colors("tail\x1b[31"), "tail\x1b[31");
+        assert_eq!(strip_sgr_colors("\x1b[31─ok"), "\x1b[31─ok");
     }
 
     /// `anchor_faint_under_selection` recolors faint text to an explicit gray

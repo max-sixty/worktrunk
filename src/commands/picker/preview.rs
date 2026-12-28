@@ -3,7 +3,7 @@
 //! Tracks the active preview tab (in process memory) and selects the preview
 //! layout for the interactive selector.
 
-use std::sync::atomic::{AtomicI8, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU8, AtomicUsize, Ordering};
 
 use ratatui::layout::{Constraint, Layout, Rect};
 
@@ -330,6 +330,10 @@ static PENDING_CYCLE: AtomicI8 = AtomicI8::new(0);
 /// [`PreviewState::new`]; `PickerRow::preview` reads it through
 /// [`PreviewStateData::text_width`].
 static PANE_BORDER_COLS: AtomicUsize = AtomicUsize::new(PREVIEW_BORDER_COLS);
+/// Whether the active picker session draws without colors (under `NO_COLOR` or
+/// `CLICOLOR=0`). Reset to `false` by [`PreviewState::new`] and enabled only
+/// for interactive sessions where stderr suppresses color.
+static COLORLESS: AtomicBool = AtomicBool::new(false);
 
 pub(super) struct PreviewStateData;
 
@@ -364,10 +368,19 @@ impl PreviewStateData {
         pane_cols.saturating_sub(PANE_BORDER_COLS.load(Ordering::Relaxed))
     }
 
+    pub(super) fn is_colorless() -> bool {
+        COLORLESS.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_colorless(colorless: bool) {
+        COLORLESS.store(colorless, Ordering::Relaxed);
+    }
+
     fn reset(layout: PreviewLayout) {
         PANE_BORDER_COLS.store(layout.border_cols(), Ordering::Relaxed);
         PREVIEW_SELECTION.store(0, Ordering::Relaxed);
         PENDING_CYCLE.store(0, Ordering::Relaxed);
+        COLORLESS.store(false, Ordering::Relaxed);
     }
 }
 
