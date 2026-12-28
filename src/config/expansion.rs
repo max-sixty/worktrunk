@@ -101,13 +101,6 @@ pub fn binds_cli_var(key: &str, referenced: &BTreeSet<String>) -> bool {
     key != ALIAS_ARGS_KEY && key != "vars" && referenced.contains(key)
 }
 
-/// Variables available in `wt list` custom-column templates (plus `vars.*`).
-///
-/// Deliberately narrower than [`base_vars`]: column values are computed per
-/// row before the table skeleton renders, so only row-identity data that is
-/// already in memory at that point is offered.
-pub const LIST_COLUMN_VARS: &[&str] = &["branch", "worktree_path", "worktree_name"];
-
 /// The resolved template variables for one command invocation.
 ///
 /// Wraps the map `build_hook_context` produces and owns every operation on
@@ -268,9 +261,8 @@ impl VarScope<'_> {
 ///
 /// Validation uses this to answer "which variables are available here?" —
 /// the single source of truth for hook-type-specific vars, alias-only vars,
-/// and the `--execute` context. Each hook type gets the base set plus its
-/// own extras (e.g., `target` for merge/remove, `base` for create/switch).
-#[derive(Debug, Clone, Copy)]
+/// `--execute`, and `wt list` templates (`[list] url` and `[list.custom-columns]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidationScope {
     /// A hook of the given type. Adds hook infrastructure vars (`hook_type`,
     /// `hook_name`), hook-specific vars (`base`, `target`, etc.), and `args`.
@@ -280,6 +272,9 @@ pub enum ValidationScope {
     SwitchExecute,
     /// An alias body. Adds `args` for positional CLI forwarding.
     Alias,
+    /// A `wt list` template (`[list] url` or `[list.custom-columns]`).
+    /// Exposes [`ACTIVE_VARS`] and [`REPO_VARS`], plus `vars.*` and `git.branch.*`.
+    List,
 }
 
 /// Hook-type-specific extras that sit on top of [`base_vars`].
@@ -343,17 +338,23 @@ const HOOK_INFRASTRUCTURE_VARS: &[&str] = &["hook_type", "hook_name"];
 /// current names, and one typed on the command line gets the undefined-variable
 /// error with this list attached.
 pub fn vars_available_in(scope: ValidationScope) -> Vec<&'static str> {
-    let mut vars: Vec<&'static str> = base_vars();
+    let mut vars = Vec::with_capacity(ACTIVE_VARS.len() + REPO_VARS.len() + EXEC_BASE_VARS.len());
+    vars.extend_from_slice(ACTIVE_VARS);
+    vars.extend_from_slice(REPO_VARS);
     match scope {
+        ValidationScope::List => {}
         ValidationScope::Hook(hook_type) => {
+            vars.extend_from_slice(EXEC_BASE_VARS);
             vars.extend(HOOK_INFRASTRUCTURE_VARS);
             vars.extend(hook_extras(hook_type));
             vars.push(ALIAS_ARGS_KEY);
         }
         ValidationScope::SwitchExecute => {
+            vars.extend_from_slice(EXEC_BASE_VARS);
             vars.extend(["base", "base_worktree_path"]);
         }
         ValidationScope::Alias => {
+            vars.extend_from_slice(EXEC_BASE_VARS);
             vars.push(ALIAS_ARGS_KEY);
         }
     }
@@ -827,7 +828,14 @@ impl std::fmt::Display for TemplateExpandError {
 
 impl Diagnostic for TemplateExpandError {
     fn render(&self) -> String {
-        let mut parts = vec![error_message(&self.message).to_string()];
+        self.render_under(&error_message(&self.message).to_string())
+    }
+}
+
+impl TemplateExpandError {
+    /// The failing line and hints below a `headline` that carries [`Self::message`].
+    pub fn render_under(&self, headline: &str) -> String {
+        let mut parts = vec![headline.to_string()];
         if let Some(ref line) = self.source_line {
             parts.push(format_with_gutter(line, None));
         }
@@ -1153,11 +1161,13 @@ pub fn validate_template(
         .filter(|&&k| k != ALIAS_ARGS_KEY)
         .map(|&k| (k.to_string(), minijinja::Value::from("PLACEHOLDER")))
         .collect();
-    // Inject vars as empty map so {{ vars.key | default(...) }} doesn't error
-    context.insert(
-        "vars".to_string(),
-        minijinja::Value::from(std::collections::BTreeMap::<String, String>::new()),
-    );
+    // Bind `vars` to `AnyKeyVars` so `{{ vars.any_key }}` validates without
+    // knowing which per-branch keys will be set at runtime.
+    context.insert("vars".to_string(), Value::from_object(AnyKeyVars));
+    if scope == ValidationScope::List {
+        let git = HashMap::from([("branch".to_string(), Value::from_object(AnyKeyVars))]);
+        context.insert("git".to_string(), Value::from_object(git));
+    }
     // In alias and hook scopes, inject `args` as an empty sequence so
     // `{{ args }}`, `{{ args[0] | default(...) }}`, `{{ args | length }}`,
     // and `{% for a in args %}…{% endfor %}` all validate.
@@ -1176,26 +1186,61 @@ pub fn validate_template(
 
     let mut allowed: BTreeSet<String> = available.iter().map(|k| k.to_string()).collect();
     allowed.insert("vars".to_string());
-    let mut undefined: Vec<String> = tmpl
-        .undeclared_variables(false)
-        .into_iter()
-        .filter(|var| !allowed.contains(var) && env.globals().all(|(key, _)| key != var))
+    if scope == ValidationScope::List {
+        allowed.insert("git".to_string());
+    }
+    let reads = tmpl.undeclared_variables(false);
+    let mut undefined: Vec<String> = reads
+        .iter()
+        .filter(|var| {
+            !allowed.contains(var.as_str()) && env.globals().all(|(key, _)| key != var.as_str())
+        })
+        .cloned()
         .collect();
     undefined.sort();
+    let display_available = || {
+        let mut vars = available.clone();
+        if scope == ValidationScope::List {
+            vars.push("vars.<key>");
+            vars.push("git.branch.<key>");
+        }
+        sorted_available_vars(&vars)
+    };
     if !undefined.is_empty() {
         return Err(build_undefined_vars_error(
             name,
             &undefined,
-            sorted_available_vars(&available),
+            display_available(),
             template,
             None,
         ));
     }
 
-    tmpl.render(minijinja::Value::from_object(context))
-        .map_err(|e| build_template_error(&e, template, name, sorted_available_vars(&available)))?;
-
-    Ok(())
+    // Placeholder strings cannot decide value/type operations on runtime `vars`
+    // (such as JSON-valued `vars.config.port + 1` or `vars.env | items`) or on
+    // list-scope values (`branch | split('-') | first | int`). Syntax, unknown
+    // filters, and misspelled top-level variable names are still rejected.
+    let undecidable = scope == ValidationScope::List || reads.contains("vars");
+    match tmpl.render(minijinja::Value::from_object(context)) {
+        Ok(_) => Ok(()),
+        Err(e)
+            if undecidable
+                && matches!(
+                    e.kind(),
+                    ErrorKind::UndefinedError
+                        | ErrorKind::InvalidOperation
+                        | ErrorKind::CannotUnpack
+                ) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(build_template_error(
+            &e,
+            template,
+            name,
+            display_available(),
+        )),
+    }
 }
 
 /// Expand a template with variable substitution.
@@ -1417,21 +1462,39 @@ fn render_template(
         }
     }
 
+    let has_vars = context.contains_key("vars");
     tmpl.render(Value::from_object(context)).map_err(|e| {
-        let mut keys = vars.keys().map(|key| key.to_string()).collect::<Vec<_>>();
-        keys.sort();
-        if e.kind() == ErrorKind::UndefinedError
-            && let Some(range) = e.range()
-            && let Some(analysis) = TemplateVars::of(template)
-            && let Some(var) = analysis.output_at(range)
-            && !vars.contains_key(var)
-            && var != "vars"
-            && env.globals().all(|(key, _)| key != var)
-        {
-            return build_undefined_vars_error(name, &[var.to_string()], keys, template, e.line());
+        let mut keys: Vec<&str> = vars.keys().copied().collect();
+        if has_vars {
+            keys.push("vars");
         }
-        build_template_error(&e, template, name, keys)
+        template_render_error(&e, &env, template, name, &keys)
     })
+}
+
+/// Describe a failed render of `template` in `env`, naming the undefined
+/// top-level variable when there is one. `vars` are the names supplied in
+/// context; `"vars"` is treated as defined when present, but omitted from
+/// `Available variables:`.
+pub fn template_render_error(
+    e: &minijinja::Error,
+    env: &Environment,
+    template: &str,
+    name: &str,
+    vars: &[&str],
+) -> TemplateExpandError {
+    let display: Vec<&str> = vars.iter().copied().filter(|&v| v != "vars").collect();
+    let available = sorted_available_vars(&display);
+    if e.kind() == ErrorKind::UndefinedError
+        && let Some(range) = e.range()
+        && let Some(analysis) = TemplateVars::of(template)
+        && let Some(var) = analysis.output_at(range)
+        && !vars.contains(&var)
+        && env.globals().all(|(key, _)| key != var)
+    {
+        return build_undefined_vars_error(name, &[var.to_string()], available, template, e.line());
+    }
+    build_template_error(e, template, name, available)
 }
 
 /// Convert raw vars entries into a minijinja object value.
@@ -1456,10 +1519,9 @@ pub fn vars_map_to_value(entries: &std::collections::BTreeMap<String, String>) -
 /// A stand-in for the `vars` / `git.branch` maps that answers every key
 /// with a placeholder string.
 ///
-/// Used only by [`validate_list_column_template`]'s trial render: list
-/// columns lean on `{{ vars.key }}` / `{{ git.branch.key }}` for keys that
-/// only some branches set, so validating against an empty map (as
-/// [`validate_template`] does) would wrongly reject the dominant pattern.
+/// Used by [`validate_template`]'s trial render: hooks, aliases, `--execute`,
+/// and `wt list` templates lean on `{{ vars.key }}` / `{{ git.branch.key }}`
+/// for keys that only some branches set or prior pipeline steps populate.
 /// Answering every key keeps the trial render exercising filters without
 /// constraining which keys exist.
 ///
@@ -1473,73 +1535,6 @@ struct AnyKeyVars;
 impl Object for AnyKeyVars {
     fn get_value(self: &Arc<Self>, _key: &Value) -> Option<Value> {
         Some(Value::from("1"))
-    }
-}
-
-/// Validate a `wt list` custom-column template.
-///
-/// Checks syntax, restricts top-level variables to `LIST_COLUMN_VARS` ∪
-/// `{vars, git}` plus environment globals, and trial-renders with placeholder
-/// values so filter errors (e.g. a misspelled filter name) surface at config
-/// resolution rather than as silently empty cells. `vars.*` and `git.branch.*`
-/// access is unconstrained — any key validates, since which keys exist is
-/// per-branch runtime state.
-pub fn validate_list_column_template(
-    template: &str,
-    repo: &Repository,
-    name: &str,
-) -> Result<(), TemplateExpandError> {
-    let env = template_environment(repo);
-    let tmpl = env
-        .template_from_named_str(name, template)
-        .map_err(|e| build_template_error(&e, template, name, Vec::new()))?;
-
-    let mut undefined: Vec<String> = tmpl
-        .undeclared_variables(false)
-        .into_iter()
-        .filter(|var| {
-            var != "vars"
-                && var != "git"
-                && !LIST_COLUMN_VARS.contains(&var.as_str())
-                && env.globals().all(|(key, _)| key != var)
-        })
-        .collect();
-    undefined.sort();
-    if !undefined.is_empty() {
-        let mut available = LIST_COLUMN_VARS.to_vec();
-        available.push("vars.<key>");
-        available.push("git.branch.<key>");
-        return Err(build_undefined_vars_error(
-            name,
-            &undefined,
-            sorted_available_vars(&available),
-            template,
-            None,
-        ));
-    }
-
-    let mut context: HashMap<String, Value> = LIST_COLUMN_VARS
-        .iter()
-        .map(|&k| (k.to_string(), Value::from("PLACEHOLDER")))
-        .collect();
-    context.insert("vars".to_string(), Value::from_object(AnyKeyVars));
-    // git.branch.<key> resolves to a placeholder; nesting AnyKeyVars under
-    // `branch` lets the trial render exercise `{{ git.branch.* }}` filters.
-    let git = HashMap::from([("branch".to_string(), Value::from_object(AnyKeyVars))]);
-    context.insert("git".to_string(), Value::from_object(git));
-    match tmpl.render(Value::from_object(context)) {
-        Ok(_) => Ok(()),
-        // At runtime an undefined value renders as an empty cell by design
-        // (e.g. nested access like `{{ vars.config.port }}` against the flat
-        // placeholder), so it is never a config error here. Everything else —
-        // unknown filters, type errors — is a real config problem.
-        Err(e) if e.kind() == ErrorKind::UndefinedError => Ok(()),
-        Err(e) => Err(build_template_error(
-            &e,
-            template,
-            name,
-            sorted_available_vars(LIST_COLUMN_VARS),
-        )),
     }
 }
 
@@ -2082,7 +2077,7 @@ mod tests {
         let test = test_repo();
         let template = "{% for item in range(2) %}{{ item }}{% endfor %}";
         validate_template(template, ValidationScope::Alias, &test.repo, "test").unwrap();
-        validate_list_column_template(template, &test.repo, "test").unwrap();
+        validate_template(template, ValidationScope::List, &test.repo, "test").unwrap();
         assert_eq!(
             expand_template(
                 template,
@@ -3719,54 +3714,133 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_list_column_template() {
+    fn test_validate_list_template() {
         let test = test_repo();
+        let list = ValidationScope::List;
 
-        // Row-identity vars, unconstrained vars.* keys, and filters validate
-        validate_list_column_template("{{ branch }} {{ worktree_name }}", &test.repo, "t").unwrap();
-        validate_list_column_template("{{ vars.any_key_at_all }}", &test.repo, "t").unwrap();
-        validate_list_column_template("{{ branch | sanitize }}", &test.repo, "t").unwrap();
+        // ACTIVE_VARS, REPO_VARS, unconstrained vars.* / git.branch.*, and filters validate
+        validate_template("{{ branch }} {{ worktree_name }}", list, &test.repo, "t").unwrap();
+        validate_template(
+            "http://{{ branch | sanitize }}.{{ repo }}.localhost:8080",
+            list,
+            &test.repo,
+            "t",
+        )
+        .unwrap();
+        validate_template(
+            "{{ owner }}/{{ remote_repo }} {{ commit }} {{ short_commit }} {{ default_branch }} {{ upstream }}",
+            list,
+            &test.repo,
+            "t",
+        )
+        .unwrap();
+        validate_template("{{ vars.any_key_at_all }}", list, &test.repo, "t").unwrap();
+        validate_template("{{ branch | sanitize }}", list, &test.repo, "t").unwrap();
+        // Branch-parsing expressions that convert segments to int validate
+        validate_template(
+            "http://localhost:{{ branch | split('-') | first | int }}",
+            list,
+            &test.repo,
+            "t",
+        )
+        .unwrap();
         // Nested vars access (JSON values at runtime) must not be rejected
         // even though the trial render's placeholder vars are flat strings
-        validate_list_column_template("{{ vars.config.port }}", &test.repo, "t").unwrap();
+        validate_template("{{ vars.config.port }}", list, &test.repo, "t").unwrap();
         // git.branch.* mirrors vars.*: any key validates, filters apply
-        validate_list_column_template("{{ git.branch.jira }}", &test.repo, "t").unwrap();
-        validate_list_column_template(
+        validate_template("{{ git.branch.jira }}", list, &test.repo, "t").unwrap();
+        validate_template(
             "{{ git.branch.description | lines | first }}",
+            list,
             &test.repo,
             "t",
         )
         .unwrap();
         // Values are strings at runtime, often numeric ones (counts, ports);
         // a numeric conversion must not fail against the placeholder
-        validate_list_column_template(
+        validate_template(
             "{% if (git.branch.ahead | default(0) | int) > 0 %}{{ vars.port | float }}{% endif %}",
+            list,
             &test.repo,
             "t",
         )
         .unwrap();
 
-        // Unknown top-level variables list the available set, both namespaces included
-        let err = validate_list_column_template("{{ branhc }}", &test.repo, "t").unwrap_err();
+        // Exec-only vars (`cwd`, `args`) are rejected in list scope
+        let err = validate_template("{{ cwd }}", list, &test.repo, "t").unwrap_err();
+        assert!(err.message.contains("cwd"), "got: {}", err.message);
+
+        // Unknown top-level variables list ACTIVE_VARS + REPO_VARS + both namespaces
+        let err = validate_template("{{ branhc }}", list, &test.repo, "t").unwrap_err();
         assert!(err.message.contains("branhc"), "got: {}", err.message);
-        assert_eq!(
-            err.available_vars,
-            vec![
-                "branch",
-                "git.branch.<key>",
-                "vars.<key>",
-                "worktree_name",
-                "worktree_path"
-            ]
-        );
+        assert!(err.available_vars.contains(&"repo".to_string()));
+        assert!(err.available_vars.contains(&"branch".to_string()));
+        assert!(err.available_vars.contains(&"vars.<key>".to_string()));
+        assert!(err.available_vars.contains(&"git.branch.<key>".to_string()));
+        assert!(!err.available_vars.contains(&"cwd".to_string()));
+
+        // `vars.<key>` also validates in SwitchExecute and Hook scopes (fixing
+        // `wt switch -x "... {{ vars.X }} ..."` and catching typos beside `vars`),
+        // including JSON-typed expressions that fail against string placeholders.
+        validate_template(
+            "open http://localhost:{{ vars.port }}",
+            ValidationScope::SwitchExecute,
+            &test.repo,
+            "t",
+        )
+        .unwrap();
+        validate_template(
+            "--port {{ vars.config.port + 1 }}",
+            ValidationScope::Hook(HookType::PostCreate),
+            &test.repo,
+            "t",
+        )
+        .unwrap();
+        validate_template(
+            "{% for k, v in vars.env | items %}{{ k }}={{ v }} {% endfor %}",
+            ValidationScope::Hook(HookType::PostCreate),
+            &test.repo,
+            "t",
+        )
+        .unwrap();
+        validate_template(
+            "http://localhost:{{ vars.app.port + 1 }}",
+            list,
+            &test.repo,
+            "t",
+        )
+        .unwrap();
+        let err = validate_template(
+            "echo {{ vars.port }} {{ brnch }}",
+            ValidationScope::Hook(HookType::PostCreate),
+            &test.repo,
+            "t",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("brnch"), "got: {}", err.message);
+        let err = validate_template(
+            "echo {{ vars.port | nosuch }}",
+            ValidationScope::Hook(HookType::PostCreate),
+            &test.repo,
+            "t",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("nosuch"), "got: {}", err.message);
+        // Without `vars`, indexing empty `args[0]` in a hook still fails validation
+        validate_template(
+            "echo {{ args[0] }}",
+            ValidationScope::Hook(HookType::PostCreate),
+            &test.repo,
+            "t",
+        )
+        .unwrap_err();
 
         // Syntax errors fail
-        validate_list_column_template("{{ branch", &test.repo, "t").unwrap_err();
+        validate_template("{{ branch", list, &test.repo, "t").unwrap_err();
 
         // Misspelled filters surface via the trial render rather than as
         // silently empty cells at runtime
-        let err =
-            validate_list_column_template("{{ branch | nosuch }}", &test.repo, "t").unwrap_err();
+        let err = validate_template("{{ branch | nosuch }}", list, &test.repo, "t").unwrap_err();
         assert!(err.message.contains("nosuch"), "got: {}", err.message);
     }
 }

@@ -8,8 +8,7 @@
 //!    the worktree directory is gone, but post-merge hooks still need to
 //!    reference it via Active template overrides.
 //! 2. Decide whether to remove the feature worktree. Unless a condition
-//!    preserves it (including an untracked nested worktree),
-//!    `ensure_clean_for_removal` gates removal and `handle_remove_output`
+//!    preserves it, `ensure_clean` gates removal and `handle_remove_output`
 //!    performs it (sharing the staging path with `wt remove`).
 //! 3. Register the post-merge hook with the announcer. The caller owns
 //!    `flush()` because it's a command-level lifecycle operation, not part of
@@ -22,7 +21,6 @@
 
 use std::path::Path;
 
-use color_print::cformat;
 use worktrunk::HookType;
 use worktrunk::config::UserConfig;
 use worktrunk::git::{BranchDeletionMode, Repository};
@@ -142,33 +140,13 @@ pub fn finish_after_merge(
         // like the guards above rather than failing after the fact.
         eprintln!("{}", info_message("Worktree preserved (default branch)"));
         false
-    } else if let Some(nested) = repo
-        .current_worktree()
-        .untracked_nested_worktrees()?
-        .into_iter()
-        .next()
-    {
-        // `wt remove` needs `--force` for an untracked nested worktree, and the
-        // merge has already landed. Reads disk afresh so a worktree added by a
-        // pre-merge hook is seen too.
-        eprintln!(
-            "{}",
-            info_message(cformat!(
-                "Worktree preserved (contains worktree @ <bold>{nested}</>)"
-            ))
-        );
-        false
     } else {
         let current_wt = repo.current_worktree();
-        // Check ownership before `ensure_clean_for_removal`, matching
+        // Check ownership before `ensure_clean`, matching
         // `prepare_worktree_removal`: a swapped directory reports foreign dirt
         // otherwise.
         current_wt.ensure_holds_this_worktree()?;
-        current_wt.ensure_clean_for_removal(
-            "remove worktree after merge",
-            Some(current_branch),
-            false,
-        )?;
+        current_wt.ensure_clean("remove worktree after merge", Some(current_branch), false)?;
 
         let worktree_root = current_wt.root()?;
 

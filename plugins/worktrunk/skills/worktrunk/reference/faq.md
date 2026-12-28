@@ -193,7 +193,7 @@ Worktrunk can delete **worktrees** and **branches**. Both have safeguards.
 
 Removal also refuses, `--force` included, when the directory at a registered path no longer holds the worktree registered there — a clone made there after the worktree was deleted, say, or another worktree of the same repository moved onto the path. `--force` waives uncommitted changes, not the check for what the directory holds, and `git worktree remove` refuses the same cases.
 
-Removing a worktree also deletes any worktree nested inside its directory, as `git worktree remove` does. Locking the nested worktree doesn't prevent this, and the `--force` backup doesn't include its files. `wt step prune` skips a worktree that contains another, and `wt merge` preserves one that contains an untracked nested worktree.
+Removing a worktree also deletes any worktree nested inside its directory, as `git worktree remove` does. Locking the nested worktree doesn't prevent this, and the `--force` backup doesn't include its files. `wt step prune` skips a worktree that contains another.
 
 To protect a worktree from removal entirely (say it holds a local database), lock it:
 
@@ -286,7 +286,7 @@ A script can tell why `wt` failed from its exit status:
 | 6 | The path `wt switch` would create a worktree at holds another worktree |
 | 128 + N | Cancelled by signal N: 130 for Ctrl-C, 143 for SIGTERM |
 
-For an alias, a custom subcommand, an `--execute` program, the program `wt step tether` runs, and the `git diff` that `wt step diff` runs, `wt` exits with that program's own status. A failed hook's own status appears in the error message. When several targets of `wt remove` or `wt step for-each` fail, `wt` exits with the status they share, or 1 if they differ.
+For an alias, a custom subcommand, an `--execute` program, the program `wt step tether` runs, and the `git diff` that `wt step diff` runs, `wt` exits with that program's own status. A failed hook's own status appears in the error message. When several targets of `wt remove`, `wt step prune`, or `wt step for-each` fail, `wt` exits with the status they share, or 1 if they differ.
 
 A failure that exits 1 may get one of the specific statuses in a later release; the others keep their meaning.
 

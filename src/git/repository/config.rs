@@ -1,7 +1,8 @@
 //! Git config, hints, marker, and default branch operations for Repository.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::Output;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use color_print::cformat;
@@ -24,6 +25,14 @@ use super::{DefaultBranchName, GitError, Repository, Selector};
 /// two cases without a judgement call.
 const REMOTE_DETECTION_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long [`Repository::write_config`] retries while another process holds
+/// `config.lock`. Matches Git 2.56+'s default `core.configLockTimeout` (1 s)
+/// so older Gits get the same wait and newer Gits do not wait twice.
+const CONFIG_LOCK_BUDGET: Duration = Duration::from_secs(1);
+
+/// Pause between `config.lock` retry attempts.
+const CONFIG_LOCK_RETRY_DELAY: Duration = Duration::from_millis(25);
+
 /// Outcome of the remote half of default-branch detection.
 enum RemoteDetection {
     /// The remote — or git's local `<remote>/HEAD` cache for it — named a branch.
@@ -42,6 +51,25 @@ enum RemoteDetection {
     /// the network was down would otherwise outlive the outage, and the
     /// persisted cache is exactly what stops later calls from re-detecting.
     TimedOut,
+}
+
+/// Exit codes Git returns on transient config-file contention.
+///
+/// Every platform exits `-1` (`255` on Unix) when `config.lock` is held. On
+/// Windows, replacing `.git/config` via `commit_lock_file` also fails
+/// concurrent processes with exit `4` (`CONFIG_NO_WRITE`) or `128` (`unable to
+/// access '.git/config': Permission denied`; see `src/git/ref_deletion.rs`).
+/// `--remove-section` also exits `128` when a branch has no config section, so
+/// it skips the `128` retry to avoid stalling unpushed branch deletions for the
+/// full budget.
+#[cfg(windows)]
+fn is_retryable_config_write_exit(code: Option<i32>, args: &[&str]) -> bool {
+    matches!(code, Some(255 | -1 | 4)) || (code == Some(128) && !args.contains(&"--remove-section"))
+}
+
+#[cfg(not(windows))]
+fn is_retryable_config_write_exit(code: Option<i32>, _args: &[&str]) -> bool {
+    matches!(code, Some(255 | -1))
 }
 
 /// Whether a command failed by exceeding its [`crate::shell_exec::Cmd::timeout`].
@@ -92,10 +120,99 @@ impl Repository {
     /// key `config_last` looks up. Without this, a later `--list -z`
     /// populate would emit the canonical form while this insert would leave
     /// behind a stale duplicate under the literal form.
+    ///
+    /// Waits while another process holds `config.lock` (see
+    /// [`Self::write_config`]).
     pub(super) fn set_config_value(&self, key: &str, value: &str) -> anyhow::Result<()> {
-        self.run_command(&["config", key, value])?;
+        self.write_config_ok(&["config", key, value])?;
         self.cache_config_value(key, Some(value));
         Ok(())
+    }
+
+    /// Run a `git config` write through [`Self::write_config`], failing if
+    /// git exits nonzero.
+    fn write_config_ok(&self, args: &[&str]) -> anyhow::Result<()> {
+        let output = self.write_config(args)?;
+        if !output.status.success() {
+            return Err(CommandError::from_failed_output("git", args, &output).into());
+        }
+        Ok(())
+    }
+
+    /// Run a `git config` write, retrying while another process holds
+    /// `config.lock`.
+    fn write_config(&self, args: &[&str]) -> anyhow::Result<Output> {
+        self.write_config_within(args, CONFIG_LOCK_BUDGET)
+    }
+
+    /// Run a `git config` write, retrying on transient config-file contention
+    /// until `budget` elapses.
+    ///
+    /// Git exits with `-1` (`255` on Unix) when it cannot take `config.lock` —
+    /// both when another writer holds the lock and when the target directory is
+    /// not writable. On Windows, replacing `.git/config` via `commit_lock_file`
+    /// can also fail a concurrent writer opening or committing the file with
+    /// exit `128` (`unable to access '.git/config': Permission denied`; see
+    /// `src/git/ref_deletion.rs`) or `4` (`CONFIG_NO_WRITE`).
+    ///
+    /// The happy path runs one command with no extra filesystem probes. Only
+    /// after a retryable failure does the loop check cancellation and (once, on
+    /// Unix) whether the target config's parent directory is writable,
+    /// returning immediately on read-only repositories instead of retrying
+    /// until `budget` expires.
+    fn write_config_within(&self, args: &[&str], budget: Duration) -> anyhow::Result<Output> {
+        let deadline = Instant::now() + budget;
+        let mut checked_writable = false;
+        loop {
+            let output = self.run_command_output(args)?;
+            if !is_retryable_config_write_exit(output.status.code(), args) {
+                return Ok(output);
+            }
+            #[cfg(unix)]
+            crate::signal_forwarder::check_cancelled()?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(output);
+            }
+            if !checked_writable {
+                checked_writable = true;
+                if !self.config_dir_writable() {
+                    return Ok(output);
+                }
+            }
+            std::thread::sleep(CONFIG_LOCK_RETRY_DELAY.min(remaining));
+            #[cfg(unix)]
+            crate::signal_forwarder::check_cancelled()?;
+        }
+    }
+
+    /// Whether the directory where Git will create `config.lock` is writable.
+    ///
+    /// Called only on the error path after exit `255 | -1`. Resolves
+    /// `GIT_CONFIG` when set (matching `git config`'s target) and follows
+    /// symlinks on the target file, since Git places `<resolved>.lock` beside
+    /// the symlink target.
+    #[cfg(unix)]
+    fn config_dir_writable(&self) -> bool {
+        self.config_dir_writable_for(std::env::var_os("GIT_CONFIG"))
+    }
+
+    #[cfg(unix)]
+    fn config_dir_writable_for(&self, git_config_env: Option<std::ffi::OsString>) -> bool {
+        let config = match git_config_env.filter(|v| !v.is_empty()) {
+            Some(path) => self.discovery_path.join(path),
+            None => self.git_common_dir().join("config"),
+        };
+        let resolved = std::fs::canonicalize(&config).unwrap_or(config);
+        resolved
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .is_none_or(|parent| rustix::fs::access(parent, rustix::fs::Access::WRITE_OK).is_ok())
+    }
+
+    #[cfg(not(unix))]
+    fn config_dir_writable(&self) -> bool {
+        true
     }
 
     /// Mirror a known on-disk value for `key` into the bulk config map, if
@@ -130,7 +247,7 @@ impl Repository {
         // --unset also returns 5 for repeated values without removing them.
         // --unset-all makes 5 unambiguously mean that the key was absent.
         let args = ["config", "--unset-all", key];
-        let output = self.run_command_output(&args)?;
+        let output = self.write_config(&args)?;
         let existed = if output.status.success() {
             true
         } else if output.status.code() == Some(5) {
@@ -209,7 +326,7 @@ impl Repository {
         // Also fails when the branch has no section, as one never pushed
         // usually doesn't.
         let section = format!("branch.{branch}");
-        if let Err(e) = self.run_command(&["config", "--remove-section", &section]) {
+        if let Err(e) = self.write_config_ok(&["config", "--remove-section", &section]) {
             tracing::debug!(error = %e, "No config section removed for branch {branch}: {e}");
         }
     }
@@ -1519,5 +1636,252 @@ mod tests {
         assert_eq!(snapshot["feature/bar"]["jira"], "PROJ-3");
         // `branch.sort` is git's own key, not a per-branch entry.
         assert!(!snapshot.contains_key("sort"));
+    }
+
+    /// Counts traced `cmd_completed` records matching `cmd_prefix` on this
+    /// thread and calls `on_fail` synchronously after each failed one.
+    fn trace_config_spawns<T>(
+        cmd_prefix: &'static str,
+        on_fail: impl Fn() + Send + Sync + 'static,
+        f: impl FnOnce() -> T,
+    ) -> (T, usize) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tracing::field::{Field, Visit};
+        use tracing_subscriber::layer::{Context, SubscriberExt};
+        use tracing_subscriber::{Layer, Registry};
+
+        struct Observer {
+            cmd_prefix: &'static str,
+            count: Arc<AtomicUsize>,
+            on_fail: Box<dyn Fn() + Send + Sync>,
+        }
+        impl<S: tracing::Subscriber> Layer<S> for Observer {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if event.metadata().target() != crate::trace::WT_TRACE_TARGET {
+                    return;
+                }
+                struct Record<'a>(&'a str, bool, Option<bool>);
+                impl Visit for Record<'_> {
+                    fn record_str(&mut self, field: &Field, value: &str) {
+                        if field.name() == "cmd" && value.starts_with(self.0) {
+                            self.1 = true;
+                        }
+                    }
+                    fn record_bool(&mut self, field: &Field, value: bool) {
+                        if field.name() == "ok" {
+                            self.2 = Some(value);
+                        }
+                    }
+                    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+                }
+                let mut rec = Record(self.cmd_prefix, false, None);
+                event.record(&mut rec);
+                if rec.1 {
+                    self.count.fetch_add(1, Ordering::Relaxed);
+                    if rec.2 == Some(false) {
+                        (self.on_fail)();
+                    }
+                }
+            }
+        }
+
+        // Keep at least two live dispatchers so tracing-core resolves the
+        // `cmd_completed` callsite against all dispatchers instead of caching
+        // another thread's `Interest::never`.
+        let _pin = tracing::Dispatch::new(Registry::default());
+        let count = Arc::new(AtomicUsize::new(0));
+        let subscriber = Registry::default().with(Observer {
+            cmd_prefix,
+            count: count.clone(),
+            on_fail: Box::new(on_fail),
+        });
+        let result = tracing::subscriber::with_default(subscriber, f);
+        (result, count.load(Ordering::Relaxed))
+    }
+
+    /// A `config.lock` that stays held ends the wait once the budget elapses
+    /// and returns git's failure.
+    #[test]
+    fn config_write_gives_up_on_a_held_lock() {
+        let test = TestRepo::with_initial_commit();
+        let repo = Repository::at(test.root_path()).unwrap();
+        test.run_git(&["config", "core.configLockTimeout", "0"]);
+        let lock = repo.git_common_dir().join("config.lock");
+        std::fs::write(&lock, "").unwrap();
+
+        let budget = Duration::from_millis(100);
+        let start = Instant::now();
+        let output = repo
+            .write_config_within(&["config", "worktrunk.test", "value"], budget)
+            .unwrap();
+        std::fs::remove_file(&lock).unwrap();
+
+        assert!(start.elapsed() >= budget);
+        assert!(
+            matches!(output.status.code(), Some(255 | -1)),
+            "expected lock failure exit code, got {:?}",
+            output.status
+        );
+    }
+
+    /// `remove_branch_config` shares `write_config`, so a concurrent
+    /// `config.lock` does not leave behind stale `branch.<name>` sections.
+    #[test]
+    fn remove_branch_config_waits_for_config_lock() {
+        let test = TestRepo::with_initial_commit();
+        test.run_git(&["config", "core.configLockTimeout", "0"]);
+        test.run_git(&["config", "branch.doomed.remote", "origin"]);
+        let repo = Repository::at(test.root_path()).unwrap();
+        // Warm `all_config` before holding the lock so `clear_branch_marker`
+        // reads memory and only `--remove-section` spawns `git config`.
+        assert_eq!(
+            repo.config_value("branch.doomed.remote")
+                .unwrap()
+                .as_deref(),
+            Some("origin")
+        );
+        let lock = repo.git_common_dir().join("config.lock");
+        std::fs::write(&lock, "").unwrap();
+
+        let lock_to_release = lock.clone();
+        let (_, spawns) = trace_config_spawns(
+            "git config --remove-section branch.doomed",
+            move || {
+                let _ = std::fs::remove_file(&lock_to_release);
+            },
+            || repo.remove_branch_config("doomed"),
+        );
+
+        assert_eq!(spawns, 2);
+        let fresh = Repository::at(test.root_path()).unwrap();
+        assert_eq!(fresh.config_value("branch.doomed.remote").unwrap(), None);
+    }
+
+    /// A read-only `.git` directory causes git to exit 255 just like a held
+    /// lock. `write_config` checks directory writability once on the first
+    /// failure and returns after a single spawn instead of waiting out the 1 s
+    /// budget.
+    #[cfg(unix)]
+    #[test]
+    fn config_write_fails_fast_on_read_only_git_dir() {
+        use std::ffi::OsString;
+        use std::os::unix::fs::PermissionsExt;
+
+        struct WritableOnDrop(PathBuf);
+        impl Drop for WritableOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let test = TestRepo::with_initial_commit();
+        test.run_git(&["config", "core.configLockTimeout", "0"]);
+        let repo = Repository::at(test.root_path()).unwrap();
+        let git_dir = repo.git_common_dir().to_path_buf();
+
+        std::fs::set_permissions(&git_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let restore_git = WritableOnDrop(git_dir.clone());
+        // Skip if running as root: euid 0 ignores DAC mode bits.
+        let probe = git_dir.join("wt-write-probe");
+        if std::fs::write(&probe, "").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return;
+        }
+
+        let (result, spawns) = trace_config_spawns(
+            "git config worktrunk.test",
+            || {},
+            || repo.set_config("worktrunk.test", "value"),
+        );
+        let err = result.unwrap_err();
+        assert_eq!(spawns, 1, "read-only .git should fail fast in one spawn");
+        assert_eq!(
+            CommandError::find_in(&err).and_then(|e| e.exit_code),
+            Some(255),
+            "{err:?}"
+        );
+        drop(restore_git);
+
+        // `GIT_CONFIG` overrides and symlinked `.git/config` files check the
+        // target's parent directory rather than `.git`.
+        let ro_dir = test.root_path().join("ro-config-dir");
+        std::fs::create_dir(&ro_dir).unwrap();
+        let real_config = ro_dir.join("real-config");
+        std::fs::rename(git_dir.join("config"), &real_config).unwrap();
+        std::os::unix::fs::symlink(&real_config, git_dir.join("config")).unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore_ro = WritableOnDrop(ro_dir.clone());
+
+        assert!(
+            !repo.config_dir_writable_for(None),
+            "symlink into read-only dir must report not writable"
+        );
+        assert!(
+            !repo.config_dir_writable_for(Some(OsString::from(ro_dir.join("missing")))),
+            "nonexistent GIT_CONFIG in read-only dir must report not writable"
+        );
+        assert!(
+            repo.config_dir_writable_for(Some(OsString::from("relative-config"))),
+            "relative GIT_CONFIG inside writable repo must report writable"
+        );
+    }
+
+    /// Simultaneous config writers contending on `config.lock` (with Git's own
+    /// lock timeout disabled) all succeed without premature failures.
+    #[test]
+    fn config_write_survives_concurrent_writers() {
+        const WRITERS: usize = 4;
+        let test = TestRepo::with_initial_commit();
+        test.run_git(&["config", "core.configLockTimeout", "0"]);
+        let root = test.root_path().to_path_buf();
+        let barrier = std::sync::Barrier::new(WRITERS);
+
+        // Return results rather than panicking between barriers so a failure on
+        // one worker cannot strand the others on `barrier.wait()` until the
+        // test harness times out.
+        let results: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..WRITERS)
+                .map(|id| {
+                    let root = &root;
+                    let barrier = &barrier;
+                    s.spawn(move || {
+                        let repo = Repository::at(root).unwrap();
+                        let keep_key = format!("worktrunk.concurrent.keep{id}");
+                        let drop_key = format!("worktrunk.concurrent.drop{id}");
+                        barrier.wait();
+                        let keep = repo.set_config(&keep_key, &format!("v{id}"));
+                        barrier.wait();
+                        let set_drop = repo.set_config(&drop_key, "tmp");
+                        barrier.wait();
+                        let unset_drop = repo.unset_config(&drop_key);
+                        (keep, set_drop, unset_drop)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (keep, set_drop, unset_drop) in results {
+            keep.unwrap();
+            set_drop.unwrap();
+            assert!(unset_drop.unwrap());
+        }
+
+        let fresh = Repository::at(&root).unwrap();
+        for id in 0..WRITERS {
+            assert_eq!(
+                fresh
+                    .config_value(&format!("worktrunk.concurrent.keep{id}"))
+                    .unwrap()
+                    .as_deref(),
+                Some(format!("v{id}").as_str())
+            );
+            assert_eq!(
+                fresh
+                    .config_value(&format!("worktrunk.concurrent.drop{id}"))
+                    .unwrap(),
+                None
+            );
+        }
     }
 }

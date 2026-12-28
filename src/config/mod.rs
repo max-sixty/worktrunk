@@ -229,7 +229,7 @@ pub use expansion::{
     expand_template, format_alias_variables, format_base_variables, format_hook_variables,
     redact_credentials, referenced_vars_for_config, referenced_vars_for_templates,
     sanitize_branch_name, sanitize_db, short_hash, template_environment, template_references_var,
-    validate_list_column_template, validate_template, validate_template_syntax, vars_available_in,
+    template_render_error, validate_template, validate_template_syntax, vars_available_in,
     vars_map_to_value,
 };
 pub use hooks::{HookSource, HooksConfig};

@@ -8,7 +8,7 @@
 //! logic, only a per-kind LRU size bound to prevent unbounded growth.
 //!
 //! Layout: `.git/wt/cache/{kind}/{key}.json` where `kind` is one of
-//! `merge-tree`, `merge-add-probe`, `is-ancestor`, `has-added-changes`,
+//! `merge-tree`, `integration-probe`, `is-ancestor`, `has-added-changes`,
 //! `diff-stats`, `ahead-behind`, or `merge-base`.
 //! Symmetric kinds sort the SHA pair so `(A, B)` and `(B, A)` hit the same
 //! entry; asymmetric kinds preserve ordering. See [`crate::cache`] for
@@ -30,7 +30,7 @@ use crate::git::merge_tree_probe::MergeTreeOutcome;
 const MAX_ENTRIES_PER_KIND: usize = 5000;
 
 const KIND_MERGE_TREE: &str = "merge-tree";
-const KIND_MERGE_ADD_PROBE: &str = "merge-add-probe";
+const KIND_INTEGRATION_PROBE: &str = "integration-probe";
 const KIND_IS_ANCESTOR: &str = "is-ancestor";
 const KIND_HAS_ADDED_CHANGES: &str = "has-added-changes";
 const KIND_DIFF_STATS: &str = "diff-stats";
@@ -40,7 +40,7 @@ const KIND_MERGE_BASE: &str = "merge-base";
 /// All cache kind identifiers in use, cleared by [`clear_all`].
 const ALL_KINDS: &[&str] = &[
     KIND_MERGE_TREE,
-    KIND_MERGE_ADD_PROBE,
+    KIND_INTEGRATION_PROBE,
     KIND_IS_ANCESTOR,
     KIND_HAS_ADDED_CHANGES,
     KIND_DIFF_STATS,
@@ -50,8 +50,9 @@ const ALL_KINDS: &[&str] = &[
 
 /// Kinds earlier releases wrote and nothing reads any more. Their entries
 /// stay on disk until the user clears state, so [`clear_all`] and
-/// [`count_all`] still cover them.
-const RETIRED_KINDS: &[&str] = &["merge-tree-conflicts", "merge-add-stats"];
+/// [`count_all`] still cover them. `merge-add-probe` trusted merge-driver
+/// output when recording a branch as integrated.
+const RETIRED_KINDS: &[&str] = &["merge-tree-conflicts", "merge-add-stats", "merge-add-probe"];
 
 /// Build a symmetric filename from a SHA pair (order-independent).
 fn symmetric_key(sha1: &str, sha2: &str) -> String {
@@ -91,27 +92,27 @@ pub(crate) fn put_merge_tree_in(dir: &Path, a: &str, b: &str, outcome: &MergeTre
     cache::sweep_lru(dir, MAX_ENTRIES_PER_KIND);
 }
 
-// merge-add probe (asymmetric)
+// integration probe (asymmetric)
 
 /// Look up a cached `merge_integration_probe_by_sha(branch, target)` result.
 ///
 /// The key is order-dependent: the merge result is compared against
 /// `target`'s tree, so swapping arguments changes the semantics.
-pub(super) fn merge_add_probe(
+pub(super) fn integration_probe(
     repo: &Repository,
     branch_sha: &str,
     target_sha: &str,
 ) -> Option<MergeProbeResult> {
     cache::read(
         repo,
-        KIND_MERGE_ADD_PROBE,
+        KIND_INTEGRATION_PROBE,
         &asymmetric_key(branch_sha, target_sha),
     )
 }
 
 /// Store a `merge_integration_probe_by_sha(branch, target)` result, triggering
 /// an LRU sweep if the per-kind entry bound is exceeded.
-pub(super) fn put_merge_add_probe(
+pub(super) fn put_integration_probe(
     repo: &Repository,
     branch_sha: &str,
     target_sha: &str,
@@ -119,7 +120,7 @@ pub(super) fn put_merge_add_probe(
 ) {
     cache::write_with_lru(
         repo,
-        KIND_MERGE_ADD_PROBE,
+        KIND_INTEGRATION_PROBE,
         &asymmetric_key(branch_sha, target_sha),
         &value,
         MAX_ENTRIES_PER_KIND,
@@ -358,21 +359,21 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_add_probe_roundtrip() {
+    fn test_integration_probe_roundtrip() {
         let test = TestRepo::with_initial_commit();
         let repo = Repository::at(test.root_path()).unwrap();
 
-        assert_eq!(merge_add_probe(&repo, "aaaa", "bbbb"), None);
+        assert_eq!(integration_probe(&repo, "aaaa", "bbbb"), None);
 
         let value = MergeProbeResult {
             would_merge_add: true,
             is_patch_id_match: false,
         };
-        put_merge_add_probe(&repo, "aaaa", "bbbb", value);
-        assert_eq!(merge_add_probe(&repo, "aaaa", "bbbb"), Some(value));
+        put_integration_probe(&repo, "aaaa", "bbbb", value);
+        assert_eq!(integration_probe(&repo, "aaaa", "bbbb"), Some(value));
 
         // Asymmetric: swapped args miss
-        assert_eq!(merge_add_probe(&repo, "bbbb", "aaaa"), None);
+        assert_eq!(integration_probe(&repo, "bbbb", "aaaa"), None);
     }
 
     #[test]
@@ -382,7 +383,7 @@ mod tests {
 
         put_merge_tree_in(&merge_tree_dir(&repo), "aaaa", "bbbb", &clean());
         // Same SHA pair in a different kind is a separate entry
-        assert_eq!(merge_add_probe(&repo, "aaaa", "bbbb"), None);
+        assert_eq!(integration_probe(&repo, "aaaa", "bbbb"), None);
     }
 
     #[test]
@@ -584,7 +585,7 @@ mod tests {
         assert!(!real.would_merge_add);
 
         // Tamper with the cache to flip the answer
-        let dir = cache::cache_dir(&repo, KIND_MERGE_ADD_PROBE);
+        let dir = cache::cache_dir(&repo, KIND_INTEGRATION_PROBE);
         let entries: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
@@ -953,7 +954,7 @@ mod tests {
 
         // Populate one entry in each kind
         put_merge_tree_in(&merge_tree_dir(&repo), "a", "b", &clean());
-        put_merge_add_probe(
+        put_integration_probe(
             &repo,
             "a",
             "b",
@@ -981,7 +982,7 @@ mod tests {
 
         // All kinds should be empty
         assert_eq!(merge_tree(&repo, "a", "b"), None);
-        assert_eq!(merge_add_probe(&repo, "a", "b"), None);
+        assert_eq!(integration_probe(&repo, "a", "b"), None);
         assert_eq!(is_ancestor(&repo, "a", "b"), None);
         assert_eq!(has_added_changes(&repo, "a", "b"), None);
         assert_eq!(diff_stats(&repo, "a", "b"), None);
@@ -1001,6 +1002,48 @@ mod tests {
         assert_eq!(count_all(&repo), RETIRED_KINDS.len());
 
         assert_eq!(clear_all(&repo).unwrap(), RETIRED_KINDS.len());
+        assert_eq!(count_all(&repo), 0);
+    }
+
+    #[test]
+    fn test_retired_merge_add_probe_entry_is_ignored_and_cleared() {
+        let test = TestRepo::with_initial_commit();
+
+        test.run_git(&["checkout", "-b", "feature"]);
+        fs::write(test.root_path().join("new.txt"), "content\n").unwrap();
+        test.run_git(&["add", "new.txt"]);
+        test.run_git(&["commit", "-m", "Feature"]);
+        test.run_git(&["checkout", "main"]);
+
+        let feature_sha = test.git_output(&["rev-parse", "feature"]);
+        let main_sha = test.git_output(&["rev-parse", "main"]);
+
+        let repo = Repository::at(test.root_path()).unwrap();
+        let retired_entry = cache::cache_dir(&repo, "merge-add-probe")
+            .join(asymmetric_key(&feature_sha, &main_sha));
+        cache::write_json(
+            &retired_entry,
+            &MergeProbeResult {
+                would_merge_add: false,
+                is_patch_id_match: false,
+            },
+        );
+
+        let probe = repo
+            .merge_integration_probe_by_sha(&feature_sha, &main_sha)
+            .unwrap();
+        assert!(
+            probe.would_merge_add,
+            "retired merge-add-probe entry must be ignored"
+        );
+        assert_eq!(
+            integration_probe(&repo, &feature_sha, &main_sha),
+            Some(probe)
+        );
+        assert!(retired_entry.exists());
+
+        clear_all(&repo).unwrap();
+        assert!(!retired_entry.exists());
         assert_eq!(count_all(&repo), 0);
     }
 

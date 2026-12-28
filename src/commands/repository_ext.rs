@@ -357,7 +357,7 @@ impl RepositoryCliExt for Repository {
         // Phase 5: Remaining worktree-level validation.
         let target_wt = self.worktree_at(&worktree_path);
 
-        // Ownership first: `ensure_clean_for_removal` below runs `git status` in the
+        // Ownership first: `ensure_clean` below runs `git status` in the
         // directory, so against a foreign occupant it reports that
         // repository's dirt as this worktree's and points at `--force`, the
         // one flag that would carry the removal through. Planning is also
@@ -467,7 +467,7 @@ impl RepositoryCliExt for Repository {
         // filenames with spaces and renames ("XY path\0" for normal files,
         // "XY new_path\0old_path\0" for renames/copies).
         let wt = self.worktree_at(wt_path);
-        let wt_status_output = wt.status_porcelain_raw(&["-z", "-uall"])?;
+        let wt_status_output = wt.status_porcelain(&["-z", "-uall"])?;
         if wt_status_output.is_empty() {
             return Ok(());
         }

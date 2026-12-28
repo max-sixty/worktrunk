@@ -41,7 +41,6 @@ export type FileDiff = {
 
 /** One worktree's `wt step diff`, or why there is none. */
 export type DiffView = {
-  fetchedAt: number
   files: FileDiff[]
   /** Whether the patch passed what `$.process.run` captures, its last file dropped. */
   isTruncated: boolean

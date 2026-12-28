@@ -36,7 +36,7 @@ impl WorkingTree<'_> {
     ///
     /// [`stage_worktree_removal`]: crate::git::stage_worktree_removal
     pub fn ensure_own_work_kept(&self, branch: Option<&str>) -> anyhow::Result<()> {
-        self.ensure_clean_for_removal("remove worktree", branch, true)?;
+        self.ensure_clean("remove worktree", branch, true)?;
         if let Some(commits) = self.unreferenced_commits()? {
             return Err(GitError::UnreferencedCommits {
                 name: branch

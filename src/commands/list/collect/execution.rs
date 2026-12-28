@@ -21,7 +21,6 @@
 
 use std::sync::Arc;
 
-use crossbeam_channel as chan;
 use worktrunk::git::Repository;
 
 use super::super::model::{ListItem, UpstreamStatus, WorkingTreeStatus};
@@ -276,15 +275,6 @@ pub(super) fn seed_prunable_item(item: &mut ListItem) {
 /// - Seeds conservative sentinels on fields corresponding to tasks that will
 ///   *not* run (unborn/skipped). See module docstring.
 ///
-/// **Side effects on `tx`:**
-/// - Sends an immediate `TaskResult::UrlStatus { url: Some, active: None }`
-///   for items with a URL template, so the row redraws as soon as the
-///   first drain tick fires (the slower follow-up `UrlStatus` health
-///   check then updates `url_active`). The drain pipeline is the only
-///   path that triggers progressive row redraws, so writing `item.url`
-///   directly here would leave it stuck behind whatever task happens to
-///   complete first.
-///
 /// Task preconditions (unborn branch) are enforced here — not in callers. This function is called from both
 /// `collect()` and `populate_item()`, so guards must live here to cover all
 /// entry points.
@@ -296,7 +286,6 @@ pub fn work_items_for_worktree(
     item_idx: usize,
     options: &CollectOptions,
     expected_results: &Arc<ExpectedResults>,
-    tx: &chan::Sender<Result<TaskResult, TaskError>>,
     item: &mut ListItem,
 ) -> Vec<WorkItem> {
     // Prunable worktrees have lost their directory or its `.git` — no task
@@ -310,40 +299,7 @@ pub fn work_items_for_worktree(
 
     let run = &options.tasks;
 
-    let include_url = run.contains(&TaskKind::UrlStatus);
-
-    // Expand URL template for this item (only if URL status is enabled).
-    let item_url = if include_url {
-        options.url_template.as_ref().and_then(|template| {
-            item.branch().and_then(|branch| {
-                let mut vars = std::collections::HashMap::new();
-                vars.insert("branch", branch);
-                worktrunk::config::expand_template(
-                    template,
-                    &vars,
-                    worktrunk::shell_exec::ShellEscapeMode::Literal,
-                    repo,
-                    "url-template",
-                )
-                .ok()
-            })
-        })
-    } else {
-        None
-    };
-
-    // Send the URL through the drain channel so the row redraws as soon as
-    // the result is processed. Without this round trip, the URL would only
-    // appear when *some other* task happens to complete and trigger a
-    // refresh — often the slow URL-status task itself.
-    if include_url && let Some(ref url) = item_url {
-        expected_results.expect(item_idx, TaskKind::UrlStatus);
-        let _ = tx.send(Ok(TaskResult::UrlStatus {
-            item_idx,
-            url: Some(url.clone()),
-            active: None,
-        }));
-    }
+    let item_url = item.url.clone();
 
     let ctx = TaskContext {
         repo: repo.clone(),
@@ -400,12 +356,8 @@ pub fn work_items_for_worktree(
         seed_unborn_main_state(item);
     }
 
-    // URL status health check task (if we have a URL). Only this single
-    // work item is queued per item — the immediate `UrlStatus` placeholder
-    // was already sent through the drain channel above (never written to
-    // `item.url` directly; see the `work_items_for_worktree` docstring), so this task needs no
-    // additional placeholder send.
-    if include_url && ctx.item_url.is_some() {
+    // URL status health check task (if the row expanded a URL pre-skeleton).
+    if ctx.item_url.is_some() {
         expected_results.expect(item_idx, TaskKind::UrlStatus);
         items.push(WorkItem {
             ctx: ctx.clone(),
@@ -497,8 +449,6 @@ pub fn work_items_for_branch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::list::collect::build_worktree_item;
-    use worktrunk::git::WorktreeInfo;
 
     /// Every seed arm must point the negative direction: `json_v2` trusts a
     /// positive `check_integration` match even when sibling signals were
@@ -576,57 +526,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_skip_url_status_suppresses_placeholder_and_task() {
-        let test = worktrunk::testing::TestRepo::new();
-        let repo = Repository::at(test.path()).expect("repo");
-        let wt = WorktreeInfo {
-            path: test.path().to_path_buf(),
-            head: "deadbeef".to_string(),
-            branch: Some("main".to_string()),
-            bare: false,
-            detached: false,
-            locked: None,
-            prunable: None,
-        };
-
-        // The `url` column isn't rendered (gate off), so UrlStatus isn't planned
-        // — even though a template is configured.
-        let gates = crate::commands::list::columns::ColumnGates {
-            show_full: true,
-            summary_enabled: true,
-            has_llm_command: true,
-            has_url_template: false,
-        };
-        let options = CollectOptions {
-            url_template: Some("http://localhost/{{ branch }}".to_string()),
-            ..CollectOptions::for_columns(crate::commands::list::columns::all_columns(), &gates)
-        };
-
-        let expected_results = Arc::new(ExpectedResults::default());
-        let (tx, rx) = chan::unbounded::<Result<TaskResult, TaskError>>();
-        let mut item = build_worktree_item(&wt, true, false, false);
-
-        let items = work_items_for_worktree(&repo, 0, &options, &expected_results, &tx, &mut item);
-
-        // No placeholder UrlStatus result was sent to the channel.
-        assert!(rx.try_recv().is_err());
-        // No UrlStatus work item created
-        assert!(!items.iter().any(|w| w.kind == TaskKind::UrlStatus));
-        // No UrlStatus in expected results
-        assert!(
-            !expected_results
-                .results_for(0)
-                .contains(&TaskKind::UrlStatus)
-        );
-        // item_url is None for all items
-        assert!(items.iter().all(|w| w.ctx.item_url.is_none()));
-    }
-
     // No spawn-level test for "no LLM → no Summary": the column plan is the
     // single authority, and `test_required_tasks_for_render` pins that the gate
-    // drops SummaryGenerate when no LLM is configured. The spawn loop's "skip
-    // what isn't planned" rule is covered by the UrlStatus test above. If a
-    // caller plans Summary without a command anyway, the summary-generation task
-    // returns a clean error rather than misbehaving (tasks.rs).
+    // drops SummaryGenerate when no LLM is configured. If a caller plans
+    // Summary without a command anyway, the summary-generation task returns a
+    // clean error rather than misbehaving (tasks.rs).
 }

@@ -27,9 +27,13 @@ use super::{CopyIgnoredConfig, HooksConfig, StepConfig};
 pub struct ProjectListConfig {
     /// URL template for dev server links shown in `wt list`.
     ///
-    /// Available variable: `{{ branch }}` (the branch name).
-    /// Available filters: `{{ branch | hash_port }}` (deterministic port 10000-19999),
-    /// `{{ branch | sanitize }}` (filesystem-safe name).
+    /// Supports the same template variables as `[list.custom-columns]`:
+    /// `branch`, `worktree_path`, `worktree_name`, `commit`, `short_commit`,
+    /// `upstream`, `repo`, `repo_path`, `owner`, `remote_repo`,
+    /// `primary_worktree_path`, `default_branch`, `remote`, `remote_url`,
+    /// `vars.<key>`, and `git.branch.<key>`.
+    /// Available filters include `{{ branch | hash_port }}` (deterministic port
+    /// 10000-19999) and `{{ branch | sanitize }}` (filesystem-safe name).
     ///
     /// The URL is displayed with health-check styling: dim if the port is not
     /// listening, normal if it is.

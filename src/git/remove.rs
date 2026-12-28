@@ -572,7 +572,7 @@ pub fn stage_worktree_removal(
         // A worktree Git can't read is still removed, with the failure
         // disclosed. A status that a signal killed says nothing about the
         // worktree, whose changes would go without their backup.
-        let dirty_files = match worktree.files_lost_by_removal() {
+        let dirty_files = match worktree.dirty_files() {
             Ok(files) => Some(files),
             Err(error) => {
                 if killed_by_signal(&error) {

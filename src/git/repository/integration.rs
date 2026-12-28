@@ -94,7 +94,8 @@ pub struct BranchDiffSpec {
 ///
 /// Encapsulates the two-step sequence: first try `merge-tree --write-tree` to
 /// check if merging would add anything, then fall back to patch-id matching
-/// when merge-tree conflicts.
+/// when merge-tree conflicts. A clean merge that adds nothing is confirmed
+/// without merge drivers, and that confirmation can also conflict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeProbeResult {
     /// Whether merging the branch into target would change the target's tree.
@@ -383,6 +384,80 @@ impl Repository {
         }
     }
 
+    /// Whether `$GIT_COMMON_DIR/info/attributes` sets a `merge=<driver>` rule.
+    ///
+    /// Git loads `$GIT_COMMON_DIR/info/attributes` even when `--attr-source`
+    /// points at the empty tree and `core.attributesFile` and system
+    /// attributes are disabled. Any non-comment `merge=<driver>` attribute
+    /// there (including a `[attr]` macro definition) would still affect
+    /// [`Self::driverless_merge_adds_to_target`]. Unreadable files (other than
+    /// missing) fail closed.
+    fn info_attributes_has_merge_rule(&self) -> bool {
+        let bytes = match std::fs::read(self.git_common_dir().join("info/attributes")) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        };
+        String::from_utf8_lossy(&bytes).lines().any(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.starts_with('#')
+                && trimmed
+                    .split_whitespace()
+                    .skip(1)
+                    .any(|attr| attr.starts_with("merge="))
+        })
+    }
+
+    /// Confirm a merge that adds nothing without merge drivers.
+    ///
+    /// A custom merge driver (such as `merge=ours`) or Git's built-in
+    /// `merge=union` can discard or retain lines so the merged tree matches
+    /// `target`'s tree even when `branch`'s changes never landed. Re-running
+    /// `git merge-tree --write-tree` against the empty attribute tree with
+    /// global/system attributes and `merge.default` cleared uses Git's
+    /// built-in 3-way text merge strictly in memory, writing no `.merge_file_*`
+    /// files. Clearing `merge.default=` (rather than setting `text`) also
+    /// prevents a configured `merge.text.driver` from running.
+    ///
+    /// Returns as [`Self::would_merge_add_to_target`] does.
+    fn driverless_merge_adds_to_target(
+        &self,
+        branch: &str,
+        target: &str,
+    ) -> anyhow::Result<Option<bool>> {
+        let attr_source = format!("--attr-source={}", self.empty_tree_sha()?);
+        let args = [
+            attr_source.as_str(),
+            "-c",
+            "core.attributesFile=",
+            "-c",
+            "merge.default=",
+            "merge-tree",
+            "--write-tree",
+            target,
+            branch,
+        ];
+        let output = self
+            .with_object_store_env(
+                Cmd::new("git")
+                    .args(args)
+                    .env("GIT_ATTR_NOSYSTEM", "1")
+                    .current_dir(&self.discovery_path)
+                    .context(self.logging_context()),
+            )
+            .run()
+            .context("Failed to execute: git merge-tree")?;
+        match output.status.code() {
+            Some(0) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let tree = stdout.lines().next().unwrap_or("").trim();
+                Ok(Some(tree != self.commit_to_tree_sha(target)?))
+            }
+            Some(1) => Ok(None),
+            _ => Err(crate::git::CommandError::from_failed_output("git", &args, &output).into()),
+        }
+    }
+
     /// Detect squash merges via patch-id matching.
     ///
     /// Computes the combined diff of the entire branch (`diff-tree -p merge-base branch`)
@@ -508,30 +583,55 @@ impl Repository {
     ///
     /// The probe result depends only on the two committed trees (the patch-id
     /// fallback reads commits in `merge_base..target`, also a pure function of
-    /// the two SHAs). Asymmetric: branch first, then target — the merge-tree
+    /// the two SHAs), except when `$GIT_COMMON_DIR/info/attributes` sets a
+    /// `merge=<driver>` rule — in that case confirmation falls back to patch-id
+    /// without writing to the SHA cache because `info/attributes` is untracked
+    /// local state. Asymmetric: branch first, then target — the merge-tree
     /// result is compared against target's tree.
     pub fn merge_integration_probe_by_sha(
         &self,
         branch_sha: &str,
         target_sha: &str,
     ) -> anyhow::Result<MergeProbeResult> {
-        if let Some(cached) = super::sha_cache::merge_add_probe(self, branch_sha, target_sha) {
+        if let Some(cached) = super::sha_cache::integration_probe(self, branch_sha, target_sha) {
             return Ok(cached);
         }
 
         // Orphan branches (no common ancestor) can't be merge-tree simulated
         // (git exits 128 with "refusing to merge unrelated histories") and have
         // no merge-base for patch-id either. Short-circuit: they always have changes.
-        if self.merge_base(target_sha, branch_sha)?.is_none() {
+        let Some(merge_base) = self.merge_base(target_sha, branch_sha)? else {
             let result = MergeProbeResult {
                 would_merge_add: true,
                 is_patch_id_match: false,
             };
-            super::sha_cache::put_merge_add_probe(self, branch_sha, target_sha, result);
+            super::sha_cache::put_integration_probe(self, branch_sha, target_sha, result);
+            return Ok(result);
+        };
+
+        // An ancestor or identical tree already adds nothing regardless of merge
+        // drivers — short-circuit before running merge-tree.
+        if merge_base == branch_sha
+            || self.commit_to_tree_sha(branch_sha)? == self.commit_to_tree_sha(target_sha)?
+        {
+            let result = MergeProbeResult {
+                would_merge_add: false,
+                is_patch_id_match: false,
+            };
+            super::sha_cache::put_integration_probe(self, branch_sha, target_sha, result);
             return Ok(result);
         }
 
-        let merge_result = self.would_merge_add_to_target(branch_sha, target_sha)?;
+        let mut merge_result = self.would_merge_add_to_target(branch_sha, target_sha)?;
+        let mut cacheable = true;
+        if merge_result == Some(false) {
+            if self.info_attributes_has_merge_rule() {
+                merge_result = None;
+                cacheable = false;
+            } else {
+                merge_result = self.driverless_merge_adds_to_target(branch_sha, target_sha)?;
+            }
+        }
         let result = match merge_result {
             Some(would_add) => MergeProbeResult {
                 would_merge_add: would_add,
@@ -541,16 +641,24 @@ impl Repository {
                 // merge-tree conflicted — try patch-id fallback.
                 // Patch-id errors are non-fatal: if we can't compute patch-ids,
                 // conservatively report no match (branch appears not integrated).
-                let matched = self
-                    .is_squash_merged_via_patch_id(branch_sha, target_sha)
-                    .unwrap_or(false);
+                let matched = match self.is_squash_merged_via_patch_id(branch_sha, target_sha) {
+                    Ok(matched) => matched,
+                    Err(_) => {
+                        #[cfg(unix)]
+                        crate::signal_forwarder::check_cancelled()?;
+                        cacheable = false;
+                        false
+                    }
+                };
                 MergeProbeResult {
                     would_merge_add: true,
                     is_patch_id_match: matched,
                 }
             }
         };
-        super::sha_cache::put_merge_add_probe(self, branch_sha, target_sha, result);
+        if cacheable {
+            super::sha_cache::put_integration_probe(self, branch_sha, target_sha, result);
+        }
         Ok(result)
     }
 
@@ -1230,6 +1338,298 @@ mod patch_id_tests {
             check_integration(&signals),
             Some(IntegrationReason::PatchIdMatch),
             "squash merge must be detected via patch-id regardless of diff.* config"
+        );
+    }
+
+    /// A `merge=ours` driver (or `merge.default=ours`) keeps the target's file
+    /// regardless of the branch's changes, and `merge=union` keeps lines the
+    /// branch deleted, so a merge that adds nothing under them does not prove
+    /// the branch landed. Confirming without merge drivers rejects unlanded
+    /// edits (both conflicting and non-conflicting) while still recognizing
+    /// landed changes.
+    #[rstest::rstest]
+    #[case::ours(Some("ours"), "FEATURE\n", "l10\n", false)]
+    #[case::ours_nonconflicting(Some("ours"), "FEATURE\n", "l50\n", false)]
+    #[case::ours_landed(Some("ours"), "FEATURE\n", "l50\n", true)]
+    #[case::union(Some("union"), "", "l10\n", false)]
+    #[case::union_landed(Some("union"), "", "l50\n", true)]
+    #[case::merge_default(None, "FEATURE\n", "l10\n", false)]
+    fn merge_driver_does_not_hide_an_unlanded_change(
+        #[case] driver: Option<&str>,
+        #[case] change: &str,
+        #[case] main_edit_line: &str,
+        #[case] landed: bool,
+    ) {
+        let test = TestRepo::with_initial_commit();
+        let base: String = (1..=60).map(|i| format!("l{i}\n")).collect();
+        let feature = base.replace("l10\n", change);
+        let write = |content: &str, message: &str| {
+            std::fs::write(test.path().join("settings"), content).unwrap();
+            test.run_git(&["add", "."]);
+            test.run_git(&["commit", "-m", message]);
+        };
+        match driver {
+            Some("union") => {
+                std::fs::write(test.path().join(".gitattributes"), "settings merge=union\n")
+                    .unwrap();
+            }
+            Some(name) => {
+                // Store the driver in worktree-local config (which common
+                // config omits), and also override `merge.text.driver` to prove
+                // `-c merge.default=` does not invoke it.
+                test.run_git(&["config", "extensions.worktreeConfig", "true"]);
+                let key = format!("merge.{name}.driver");
+                test.run_git(&["config", "--worktree", &key, "true"]);
+                test.run_git(&["config", "merge.text.driver", "true"]);
+                std::fs::write(
+                    test.path().join(".gitattributes"),
+                    format!("settings merge={name}\n"),
+                )
+                .unwrap();
+            }
+            None => {
+                test.run_git(&["config", "merge.ours.driver", "true"]);
+                test.run_git(&["config", "merge.default", "ours"]);
+                test.run_git(&["config", "merge.text.driver", "true"]);
+            }
+        }
+        write(&base, "Base");
+        test.run_git(&["checkout", "-b", "feature"]);
+        write(&feature, "Change settings");
+        test.run_git(&["checkout", "main"]);
+        if landed {
+            write(&feature, "Change settings (#1)");
+        }
+        let current = if landed { &feature } else { &base };
+        write(&current.replace(main_edit_line, "MAIN\n"), "Other change");
+
+        let repo = Repository::at(test.path()).unwrap();
+        let snapshot = repo.capture_refs().unwrap();
+        let signals = compute_integration_lazy(&repo, &snapshot, "feature", "main").unwrap();
+
+        assert_eq!(
+            check_integration(&signals),
+            landed.then_some(IntegrationReason::MergeAddsNothing)
+        );
+    }
+
+    /// A fatal `git merge-tree` failure in driverless confirmation (here: a
+    /// missing blob object) surfaces as a typed `CommandError`, distinct from
+    /// exit 1 (conflict).
+    #[test]
+    fn failed_driverless_merge_is_an_error() {
+        let test = TestRepo::with_initial_commit();
+        let commit = |content: &str| {
+            std::fs::write(test.path().join("a.txt"), content).unwrap();
+            test.run_git(&["add", "."]);
+            test.run_git(&["commit", "-m", content]);
+        };
+        commit("base");
+        test.run_git(&["checkout", "-b", "feature"]);
+        commit("feature");
+        test.run_git(&["checkout", "main"]);
+        commit("main");
+        let blob = test.git_output(&["rev-parse", "feature:a.txt"]);
+        let (dir, file) = blob.split_at(2);
+        std::fs::remove_file(test.path().join(".git/objects").join(dir).join(file)).unwrap();
+
+        let repo = Repository::at(test.path()).unwrap();
+        let err = repo
+            .driverless_merge_adds_to_target("feature", "main")
+            .unwrap_err();
+        assert!(
+            crate::git::CommandError::find_in(&err).is_some(),
+            "expected CommandError, got: {err:#}"
+        );
+    }
+
+    /// When `merge-tree` conflicts and the patch-id fallback fails (here: a
+    /// missing blob in an intermediate target commit), the probe falls back to
+    /// not-integrated without poisoning the SHA cache.
+    #[test]
+    fn patch_id_error_falls_back_without_caching() {
+        let test = TestRepo::with_initial_commit();
+        let commit = |content: &str| {
+            std::fs::write(test.path().join("a.txt"), content).unwrap();
+            test.run_git(&["add", "."]);
+            test.run_git(&["commit", "-m", content]);
+        };
+        commit("base\n");
+        test.run_git(&["checkout", "-b", "feature"]);
+        commit("feature\n");
+        test.run_git(&["checkout", "main"]);
+        commit("intermediate\n");
+        let missing_blob = test.git_output(&["rev-parse", "HEAD:a.txt"]);
+        commit("main\n");
+
+        let (dir, file) = missing_blob.split_at(2);
+        std::fs::remove_file(test.path().join(".git/objects").join(dir).join(file)).unwrap();
+
+        let feature_sha = test.git_output(&["rev-parse", "feature"]);
+        let main_sha = test.git_output(&["rev-parse", "main"]);
+        let repo = Repository::at(test.path()).unwrap();
+        let probe = repo
+            .merge_integration_probe_by_sha(&feature_sha, &main_sha)
+            .unwrap();
+        assert_eq!(
+            probe,
+            MergeProbeResult {
+                would_merge_add: true,
+                is_patch_id_match: false,
+            }
+        );
+        assert_eq!(
+            super::super::sha_cache::integration_probe(&repo, &feature_sha, &main_sha),
+            None
+        );
+    }
+
+    /// `$GIT_COMMON_DIR/info/attributes` is still read under `--attr-source`.
+    /// When it defines a `merge=<driver>` rule (or is unreadable), confirmation
+    /// must fail closed without writing to the SHA cache so removing the local
+    /// file restores accurate detection on the next run.
+    #[test]
+    fn info_attributes_merge_rule_fails_closed_without_poisoning_cache() {
+        let test = TestRepo::with_initial_commit();
+        let base: String = (1..=60).map(|i| format!("l{i}\n")).collect();
+        let landed_content = base.replace("l10\n", "LANDED\n");
+        let write = |content: &str, message: &str| {
+            std::fs::write(test.path().join("settings"), content).unwrap();
+            test.run_git(&["add", "."]);
+            test.run_git(&["commit", "-m", message]);
+        };
+        test.run_git(&["config", "merge.ours.driver", "true"]);
+        write(&base, "Base");
+
+        test.run_git(&["checkout", "-b", "unlanded"]);
+        write(&base.replace("l10\n", "UNLANDED\n"), "Unlanded change");
+
+        test.run_git(&["checkout", "-b", "landed", "main"]);
+        write(&landed_content, "Landed change");
+
+        // Land `landed` together with an unrelated edit in one commit so the
+        // clean 3-way merge adds nothing while patch-id does not match.
+        test.run_git(&["checkout", "main"]);
+        write(
+            &landed_content.replace("l50\n", "MAIN\n"),
+            "Combined landing",
+        );
+
+        let main_sha = test.git_output(&["rev-parse", "main"]);
+        let unlanded_sha = test.git_output(&["rev-parse", "unlanded"]);
+        let landed_sha = test.git_output(&["rev-parse", "landed"]);
+
+        let info_attributes = test.path().join(".git/info/attributes");
+        std::fs::create_dir_all(info_attributes.parent().unwrap()).unwrap();
+        std::fs::write(
+            &info_attributes,
+            "# comment mentioning merge=ours\nsrc/merge.rs diff=rust\nsettings merge=ours\n",
+        )
+        .unwrap();
+
+        let repo = Repository::at(test.path()).unwrap();
+        for branch_sha in [&unlanded_sha, &landed_sha] {
+            let probe = repo
+                .merge_integration_probe_by_sha(branch_sha, &main_sha)
+                .unwrap();
+            assert!(
+                probe.would_merge_add && !probe.is_patch_id_match,
+                "info/attributes merge= rule must fail closed"
+            );
+            assert_eq!(
+                super::super::sha_cache::integration_probe(&repo, branch_sha, &main_sha),
+                None,
+                "info/attributes fallback must not write to SHA cache"
+            );
+        }
+
+        // Unreadable info/attributes (a directory) also fails closed without caching.
+        std::fs::remove_file(&info_attributes).unwrap();
+        std::fs::create_dir(&info_attributes).unwrap();
+        let repo_unreadable = Repository::at(test.path()).unwrap();
+        let probe = repo_unreadable
+            .merge_integration_probe_by_sha(&landed_sha, &main_sha)
+            .unwrap();
+        assert!(probe.would_merge_add && !probe.is_patch_id_match);
+        assert_eq!(
+            super::super::sha_cache::integration_probe(&repo_unreadable, &landed_sha, &main_sha),
+            None
+        );
+
+        // Once only comments and non-merge rules remain, confirmation runs,
+        // detects the landed branch, and caches the result.
+        std::fs::remove_dir(&info_attributes).unwrap();
+        std::fs::write(
+            &info_attributes,
+            "# settings merge=ours\nsrc/merge.rs diff=rust\n",
+        )
+        .unwrap();
+        let repo_comments_only = Repository::at(test.path()).unwrap();
+        let landed_probe = repo_comments_only
+            .merge_integration_probe_by_sha(&landed_sha, &main_sha)
+            .unwrap();
+        assert!(!landed_probe.would_merge_add);
+        assert_eq!(
+            super::super::sha_cache::integration_probe(&repo_comments_only, &landed_sha, &main_sha),
+            Some(landed_probe)
+        );
+
+        // Removing info/attributes completely keeps rejecting the unlanded branch
+        // and caches the result.
+        std::fs::remove_file(&info_attributes).unwrap();
+        let repo_removed = Repository::at(test.path()).unwrap();
+        let unlanded_probe = repo_removed
+            .merge_integration_probe_by_sha(&unlanded_sha, &main_sha)
+            .unwrap();
+        assert!(unlanded_probe.would_merge_add && !unlanded_probe.is_patch_id_match);
+        assert_eq!(
+            super::super::sha_cache::integration_probe(&repo_removed, &unlanded_sha, &main_sha),
+            Some(unlanded_probe)
+        );
+    }
+
+    /// Same-commit, strict-ancestor, and identical-tree pairs short-circuit
+    /// before invoking `git merge-tree`.
+    #[test]
+    fn ancestor_and_same_tree_short_circuit_without_running_merge_tree() {
+        let test = TestRepo::with_initial_commit();
+        let write = |content: &str, message: &str| {
+            std::fs::write(test.path().join("f.txt"), content).unwrap();
+            test.run_git(&["add", "f.txt"]);
+            test.run_git(&["commit", "-m", message]);
+        };
+        write("base\n", "base");
+        let ancestor_sha = test.git_output(&["rev-parse", "HEAD"]);
+
+        test.run_git(&["checkout", "-b", "same-tree"]);
+        write("updated\n", "same tree commit on branch");
+        let same_tree_sha = test.git_output(&["rev-parse", "HEAD"]);
+
+        test.run_git(&["checkout", "main"]);
+        write("updated\n", "same tree commit on main");
+        let main_sha = test.git_output(&["rev-parse", "HEAD"]);
+
+        assert_ne!(same_tree_sha, main_sha);
+        assert_ne!(ancestor_sha, main_sha);
+
+        let repo = Repository::at(test.path()).unwrap();
+        let expected = MergeProbeResult {
+            would_merge_add: false,
+            is_patch_id_match: false,
+        };
+        for branch_sha in [&main_sha, &ancestor_sha, &same_tree_sha] {
+            let probe = repo
+                .merge_integration_probe_by_sha(branch_sha, &main_sha)
+                .unwrap();
+            assert_eq!(probe, expected);
+            assert_eq!(
+                super::super::sha_cache::integration_probe(&repo, branch_sha, &main_sha),
+                Some(expected)
+            );
+        }
+        assert!(
+            repo.cache.merge_tree.is_empty(),
+            "short-circuit must not invoke merge-tree"
         );
     }
 

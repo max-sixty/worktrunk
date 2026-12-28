@@ -381,7 +381,7 @@ pub const COLUMN_SPECS: &[ColumnSpec] = &[
     ColumnSpec::new(ColumnKind::Upstream, 8),
     ColumnSpec::new(ColumnKind::CiStatus, 5),
     ColumnSpec::new(ColumnKind::Path, 7),
-    ColumnSpec::new(ColumnKind::Url, 9),
+    ColumnSpec::new(ColumnKind::Url, 9).shrinkable(),
     ColumnSpec::new(ColumnKind::Commit, 11),
     ColumnSpec::new(ColumnKind::Time, 12),
     ColumnSpec::new(ColumnKind::Message, 13),

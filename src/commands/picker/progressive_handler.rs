@@ -769,7 +769,6 @@ mod tests {
             },
             layout::RepoFacts {
                 has_remote: true,
-                url_template: None,
                 max_pr_number: None,
             },
         )

@@ -72,6 +72,10 @@ pub enum CreationMethod {
         /// configure tracking explicitly after `git worktree add` succeeds.
         /// `None` for any other base resolution.
         base_pr_upstream: Option<(String, String)>,
+        /// Resolved remote for a same-repo `pr:N` / `mr:N` switch, so
+        /// `execute_switch` checks out `<remote>/<branch>` directly instead of
+        /// relying on ambiguous multi-remote DWIM when no local branch exists.
+        remote: Option<String>,
     },
     /// Fork PR/MR: fetch from refs/pull/N/head or refs/merge-requests/N/head,
     /// create branch, configure pushRemote.

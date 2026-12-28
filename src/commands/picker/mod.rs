@@ -1106,7 +1106,7 @@ fn removal_failure_subject(result: &RemovalPlan) -> (String, &'static str) {
 /// dropped. The dual of [`removal_target_still_present`]: this decides whether to
 /// drop the row, that confirms the drop afterward.
 ///
-/// A `Worktree` result has passed `ensure_clean_for_removal` (Phase 5 of
+/// A `Worktree` result has passed `ensure_clean` (Phase 5 of
 /// `prepare_worktree_removal`), so the worktree removes — the only failures left
 /// are async and rare (a clean-check race, a failing approved `pre-remove` hook),
 /// which the background restore still catches. A `BranchOnly` result deletes only
@@ -1303,7 +1303,7 @@ struct DroppedRow {
 ///
 /// `invoke` drops a row optimistically once alt-x's validation passes, then
 /// removes the target on a background thread. When the target unexpectedly
-/// survives (data safety: a clean-check race against `ensure_clean_for_removal`, a locked
+/// survives (data safety: a clean-check race against `ensure_clean`, a locked
 /// directory, a failing `pre-remove` hook, or a `BranchOnly` delete that became
 /// unmerged or gained a checkout after planning — see
 /// [`removal_target_still_present`]; the predictably-kept unmerged branch is
@@ -1811,6 +1811,10 @@ pub fn handle_picker(
         term_width as f64,
         term_height as f64,
     ));
+    // skim draws on stderr, bypassing anstream's automatic color detection.
+    let colorless = !skip_tui
+        && anstream::AutoStream::choice(&std::io::stderr()) == anstream::ColorChoice::Never;
+    PreviewStateData::set_colorless(colorless);
     worktrunk::trace::instant("Picker layout detected");
 
     // Prime the current worktree's root / git-dir / branch caches with one
@@ -2134,7 +2138,13 @@ pub fn handle_picker(
         // - On dark terminals: light gray highlight stands out clearly
         // - On light terminals: light gray is subtle but visible
         // - Dark text (237) ensures readability regardless of terminal theme
-        .color("fg:-1,bg:-1,header:-1,matched:108,current:237,current_bg:251,current_match:108")
+        //
+        // Without colors, `bw` marks the current row in reverse video.
+        .color(if colorless {
+            "bw"
+        } else {
+            "fg:-1,bg:-1,header:-1,matched:108,current:237,current_bg:251,current_match:108"
+        })
         .cmd_collector(Rc::new(RefCell::new(collector)) as Rc<RefCell<dyn CommandCollector>>)
         .bind(vec![
             // Preview-tab switching (alt-1..alt-8 jump to a tab; tab / shift-tab
@@ -3553,7 +3563,6 @@ pub mod tests {
                 },
                 crate::commands::list::layout::RepoFacts {
                     has_remote: true,
-                    url_template: None,
                     max_pr_number: None,
                 },
             ));
@@ -4805,7 +4814,6 @@ pub mod tests {
             },
             crate::commands::list::layout::RepoFacts {
                 has_remote: true,
-                url_template: None,
                 max_pr_number: None,
             },
         );
@@ -4891,7 +4899,7 @@ pub mod tests {
     }
 
     /// `removal_will_remove_target` predicts removal from the prepared result
-    /// alone: a worktree always removes (it passed `ensure_clean_for_removal`); a branch-only
+    /// alone: a worktree always removes (it passed `ensure_clean`); a branch-only
     /// row removes only when the branch is integrated or force-deleted, and never
     /// under `Keep` — mirroring `delete_branch_if_safe` so the up-front prediction
     /// can't drift from what `do_removal` does.

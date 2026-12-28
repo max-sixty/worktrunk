@@ -30,6 +30,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{BranchCategory, CompletionBranch, LocalBranch, RemoteBranch, Repository};
+use crate::git::CommandError;
 
 /// Local-branch inventory: an ordered `Vec<LocalBranch>` plus a `HashMap`
 /// for O(1) single-branch lookups.
@@ -86,20 +87,37 @@ const REMOTE_BRANCH_FORMAT: &str =
     "--format=%(refname:lstrip=2)%00%(objectname)%00%(committerdate:unix)";
 
 impl Repository {
+    /// Resolve a git reference to its commit SHA, or `None` if it does not exist.
+    ///
+    /// Accepts any valid commit-ish: branch names, tags, HEAD, commit SHAs,
+    /// and relative refs like HEAD~2. Quiet verification uses status 1 for a
+    /// missing commit-ish; other failures, including native interruption,
+    /// propagate as errors.
+    pub fn try_rev_parse_commit(&self, reference: &str) -> anyhow::Result<Option<String>> {
+        let target = format!("{reference}^{{commit}}");
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &target,
+        ];
+        let output = self.run_command_output(&args)?;
+        match output.status.code() {
+            Some(0) => Ok(Some(
+                String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            )),
+            Some(1) => Ok(None),
+            _ => Err(CommandError::from_failed_output("git", &args, &output).into()),
+        }
+    }
+
     /// Check if a git reference exists (branch, tag, commit SHA, HEAD, etc.).
     ///
     /// Accepts any valid commit-ish: branch names, tags, HEAD, commit SHAs,
     /// and relative refs like HEAD~2.
     pub fn ref_exists(&self, reference: &str) -> anyhow::Result<bool> {
-        // Quiet verification uses status 1 for a missing commit-ish. Other
-        // failures, including native interruption, are not evidence of absence.
-        self.run_command_check(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &format!("{reference}^{{commit}}"),
-        ])
+        Ok(self.try_rev_parse_commit(reference)?.is_some())
     }
 
     /// Access the local-branch inventory, scanning on first call.
