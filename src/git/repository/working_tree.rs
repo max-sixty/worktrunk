@@ -2362,4 +2362,68 @@ mod tests {
             std::fs::set_permissions(&stray, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
+
+    /// `submodules_with_uncommitted_changes` parses unmerged (`u `) submodule
+    /// conflict records (11 fields) and skips non-submodule records like
+    /// untracked files (`? `).
+    #[test]
+    fn submodules_with_uncommitted_changes_detects_conflicted_submodule_and_ignores_untracked() {
+        let sub_origin = TestRepo::with_initial_commit();
+        std::fs::write(sub_origin.root_path().join("s.txt"), "base\n").unwrap();
+        sub_origin.run_git(&["add", "s.txt"]);
+        sub_origin.run_git(&["commit", "-m", "sub base"]);
+        let base_sha = sub_origin.git_output(&["rev-parse", "HEAD"]);
+
+        std::fs::write(sub_origin.root_path().join("s.txt"), "ours\n").unwrap();
+        sub_origin.run_git(&["commit", "-am", "sub ours"]);
+        let ours_sha = sub_origin.git_output(&["rev-parse", "HEAD"]);
+
+        sub_origin.run_git(&["checkout", "-b", "theirs", &base_sha]);
+        std::fs::write(sub_origin.root_path().join("s.txt"), "theirs\n").unwrap();
+        sub_origin.run_git(&["commit", "-am", "sub theirs"]);
+        let theirs_sha = sub_origin.git_output(&["rev-parse", "HEAD"]);
+        // Leave `sub_origin` at `base_sha` so `submodule add` records the common
+        // ancestor before `main` and `side` diverge to `ours` and `theirs`.
+        sub_origin.run_git(&["checkout", "--detach", &base_sha]);
+
+        let parent = TestRepo::with_initial_commit();
+        parent.run_git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub_origin.root_path().to_str().unwrap(),
+            "sub",
+        ]);
+        parent.run_git(&["commit", "-m", "Add submodule"]);
+
+        let sub_dir = parent.root_path().join("sub");
+        parent.run_git_in(&sub_dir, &["fetch", "origin", &ours_sha, &theirs_sha]);
+
+        // Advance submodule to `ours_sha` on `main` and `theirs_sha` on `side`.
+        parent.run_git(&["checkout", "-b", "side"]);
+        parent.run_git_in(&sub_dir, &["checkout", &theirs_sha]);
+        parent.run_git(&["add", "sub"]);
+        parent.run_git(&["commit", "-m", "sub -> theirs"]);
+
+        parent.run_git(&["checkout", "main"]);
+        parent.run_git_in(&sub_dir, &["checkout", &ours_sha]);
+        parent.run_git(&["add", "sub"]);
+        parent.run_git(&["commit", "-m", "sub -> ours"]);
+
+        // Merging `side` leaves `sub` as an unmerged (`u `) gitlink conflict.
+        let merge_out = parent.git_command().args(["merge", "side"]).run().unwrap();
+        assert!(!merge_out.status.success(), "submodule merge must conflict");
+
+        // Dirty both the conflicted submodule and an untracked parent file (`? `).
+        std::fs::write(parent.root_path().join("untracked.txt"), "parent\n").unwrap();
+        std::fs::write(sub_dir.join("dirty.txt"), "uncommitted\n").unwrap();
+
+        let repo = Repository::at(parent.root_path()).unwrap();
+        let wt = repo.current_worktree();
+        assert_eq!(
+            wt.submodules_with_uncommitted_changes().unwrap(),
+            vec!["sub".to_string()]
+        );
+    }
 }

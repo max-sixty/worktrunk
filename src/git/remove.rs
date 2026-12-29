@@ -592,10 +592,11 @@ pub fn stage_worktree_removal(
         };
 
         let has_dirty = dirty_files.as_ref().is_some_and(|f| !f.is_empty());
-        let head_oid = has_dirty
-            .then(|| worktree.head_sha())
-            .transpose()?
-            .flatten();
+        let head_oid = if has_dirty {
+            worktree.head_sha()?
+        } else {
+            None
+        };
 
         // Back up any independent detached tips not covered by the uncommitted-
         // changes backup below (`create_removal_backup` parents on HEAD, so skip
@@ -612,9 +613,11 @@ pub fn stage_worktree_removal(
                     .into_iter()
                     .enumerate()
                     .map(|(idx, tip)| {
-                        let suffix = (has_dirty || idx > 0)
-                            .then(|| repo.short_sha(tip))
-                            .transpose()?;
+                        let suffix = if has_dirty || idx > 0 {
+                            Some(repo.short_sha(tip)?)
+                        } else {
+                            None
+                        };
                         worktree.record_backup_ref(tip.clone(), &backup_msg, suffix.as_deref())
                     })
                     .collect::<anyhow::Result<Vec<_>>>()

@@ -169,9 +169,11 @@ impl WorkingTree<'_> {
             log.push_str(&format!("\n… and {} more", total - SHOWN));
         }
         let at_head = self.head_sha()?.as_deref() == Some(tips[0].as_str());
-        let start = (!at_head)
-            .then(|| self.repo().short_sha(&tips[0]))
-            .transpose()?;
+        let start = if at_head {
+            None
+        } else {
+            Some(self.repo().short_sha(&tips[0])?)
+        };
         Ok(Some(UnreferencedCommits {
             count: total,
             log,
@@ -244,5 +246,82 @@ impl WorkingTree<'_> {
                 Ok(false)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Repository;
+    use crate::testing::TestRepo;
+
+    /// A reftable repo writes `ref: refs/heads/.invalid` to `HEAD`, so
+    /// `detached_tips` must fall back to `git symbolic-ref --quiet HEAD`
+    /// rather than trusting the files-backend stub.
+    #[test]
+    fn reftable_repo_uses_symbolic_ref_fallback() {
+        let test = TestRepo::with_initial_commit();
+        test.run_git(&["refs", "migrate", "--ref-format=reftable"]);
+        let head_stub = std::fs::read_to_string(test.root_path().join(".git/HEAD")).unwrap();
+        assert_eq!(head_stub.trim(), "ref: refs/heads/.invalid");
+
+        let repo = Repository::at(test.root_path()).unwrap();
+        assert!(
+            repo.current_worktree()
+                .unreferenced_commits()
+                .unwrap()
+                .is_none(),
+            "attached branch in reftable repo must not be treated as detached"
+        );
+
+        test.run_git(&["checkout", "--detach", "HEAD"]);
+        std::fs::write(test.root_path().join("orphan.txt"), "work\n").unwrap();
+        test.run_git(&["add", "orphan.txt"]);
+        test.run_git(&["commit", "-m", "Detached reftable commit"]);
+        let repo = Repository::at(test.root_path()).unwrap();
+        let commits = repo
+            .current_worktree()
+            .unreferenced_commits()
+            .unwrap()
+            .expect("detached commit in reftable repo must be reported");
+        assert_eq!(commits.count, 1);
+    }
+
+    /// `is_integrated` fails closed (`false`) when `default_branch()` is absent
+    /// or points at a ref that no longer resolves, so removal still reports the
+    /// detached commits instead of discarding them or aborting with a lookup error.
+    #[test]
+    fn unreferenced_commits_fails_closed_when_default_branch_is_stale_or_absent() {
+        // Stale configured default branch: integration_reason errors, fails closed.
+        let stale = TestRepo::with_initial_commit();
+        stale.run_git(&["checkout", "--detach", "HEAD"]);
+        std::fs::write(stale.root_path().join("wip.txt"), "work\n").unwrap();
+        stale.run_git(&["add", "wip.txt"]);
+        stale.run_git(&["commit", "-m", "Detached work"]);
+        stale.run_git(&["config", "worktrunk.default-branch", "nonexistent"]);
+
+        let repo = Repository::at(stale.root_path()).unwrap();
+        let commits = repo
+            .current_worktree()
+            .unreferenced_commits()
+            .unwrap()
+            .expect("stale default branch must fail closed and report unreferenced commits");
+        assert_eq!(commits.count, 1);
+
+        // Absent default branch (no local branches, no remote): fails closed.
+        let absent = TestRepo::with_initial_commit();
+        absent.run_git(&["checkout", "--detach", "HEAD"]);
+        absent.run_git(&["branch", "-D", "main"]);
+        std::fs::write(absent.root_path().join("wip.txt"), "work\n").unwrap();
+        absent.run_git(&["add", "wip.txt"]);
+        absent.run_git(&["commit", "-m", "Only detached commit"]);
+
+        let repo = Repository::at(absent.root_path()).unwrap();
+        assert_eq!(repo.default_branch(), None);
+        let commits = repo
+            .current_worktree()
+            .unreferenced_commits()
+            .unwrap()
+            .expect("absent default branch must fail closed and report unreferenced commits");
+        assert_eq!(commits.count, 2);
     }
 }
