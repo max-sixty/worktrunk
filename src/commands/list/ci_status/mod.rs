@@ -595,14 +595,17 @@ impl PrStatus {
 
                 let status = Self::detect_uncached(repo, branch, local_head, has_upstream);
 
-                // Cache the result (including None - means no CI found for this branch)
+                // Cache the result (including None - means no CI found for this branch),
+                // unless cancellation may be what made the forge call fail.
                 let cached = CachedCiStatus {
                     status: status.clone(),
                     checked_at: now_secs,
                     head: local_head.to_string(),
                     branch: branch.full_name.clone(),
                 };
-                cached.write(repo, &branch.full_name);
+                if !worktrunk::shell_exec::background_cancelled() {
+                    cached.write(repo, &branch.full_name);
+                }
 
                 status
             }

@@ -3020,3 +3020,81 @@ fn test_switch_picker_preview_split_follows_terminal_resize(repo: TestRepo) {
         "the split must stay in the middle after a resize, got column {after}"
     );
 }
+
+/// Accepting a row while CI fetches are in flight cancels `gh`, which returns
+/// as a command failure. `CiStatus::detect` must not write that cancelled
+/// result into `.git/wt/cache/ci-status/`, or the next `wt list` shows `⚠`
+/// on every row for the cache TTL.
+#[cfg(unix)]
+#[rstest]
+fn test_switch_picker_accept_does_not_cache_cancelled_ci(repo: TestRepo) {
+    repo.run_git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/owner/test-repo.git",
+    ]);
+
+    let mock_dir = crate::common::test_tempdir();
+    let mock_bin = mock_dir.path();
+    MockConfig::new("gh")
+        .version("gh version 2.0.0 (mock)")
+        .command("auth token", MockResponse::exit(0))
+        .command(
+            "pr list",
+            MockResponse::output("[]").wait_for_file("ci.release"),
+        )
+        .command("_default", MockResponse::exit(1))
+        .write(mock_bin);
+    let _release = MockReleaseGate::new(mock_bin.join("ci.release"));
+    let call_log = crate::common::test_tempdir();
+    let mut env_vars = forge_mock_env_vars(&repo, mock_bin);
+    env_vars.push((
+        "WORKTRUNK_TEST_MOCK_CALL_LOG_DIR".to_string(),
+        call_log.path().display().to_string(),
+    ));
+
+    // `--execute` keeps the foreground process alive briefly after
+    // `cancel_background_commands()` so any cancelled CI worker finishes its
+    // post-command path before exit rather than racing process teardown.
+    let PickerSession {
+        mut child,
+        _master,
+        writer,
+        rx,
+        mut parser,
+    } = boot_picker_pty(
+        wt_bin().to_str().unwrap(),
+        &["switch", "--yes", "-x", "sh", "--", "-c", "sleep 0.3"],
+        repo.root_path(),
+        &env_vars,
+    );
+
+    crate::common::wait_for("gh CI fetch to start", || {
+        mock_calls(call_log.path(), "gh")
+            .iter()
+            .any(|call| call.starts_with("pr list"))
+    });
+
+    {
+        let mut w = writer.lock().unwrap();
+        w.write_all(b"\r").unwrap();
+        w.flush().unwrap();
+    }
+    drop(writer);
+
+    let exit_code = wait_for_exit(&mut child, &rx, &mut parser, "Enter");
+    assert_eq!(exit_code, 0, "Screen:\n{}", parser.screen().contents());
+
+    let cache_dir = repo.root_path().join(".git/wt/cache/ci-status");
+    let entries: Vec<_> = std::fs::read_dir(&cache_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "cancelled CI fetch must not populate cache, found: {entries:?}"
+    );
+}
