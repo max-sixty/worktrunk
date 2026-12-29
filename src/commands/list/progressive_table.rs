@@ -7,8 +7,8 @@
 //! - Uses our own escape-aware width calculations (StyledLine, truncate_visible)
 //! - Supports OSC-8 hyperlinks correctly
 //! - Has predictable cursor behavior based on our rendering logic
-//! - Reserves blank rows below the table ([`PROMPT_RESERVE_LINES`]) so the
-//!   shell prompt printed after exit doesn't scroll the settled table
+//! - Reserves blank rows below a fitting table ([`PROMPT_RESERVE_LINES`]) so
+//!   the shell prompt printed after exit doesn't scroll the settled table
 //!
 //! # Presentation vs. mechanics
 //!
@@ -45,29 +45,34 @@ use std::io::{IsTerminal, Write, stdout};
 
 use worktrunk::styling::truncate_visible;
 
-/// Blank rows kept below the table so the shell prompt printed after exit
-/// renders into pre-scrolled rows instead of scrolling the settled table.
+/// Maximum blank rows kept below a fitting table so the shell prompt printed
+/// after exit renders into pre-scrolled rows instead of scrolling the settled
+/// table.
 ///
-/// The table sits on screen for the whole progressive phase, so a scroll at
-/// exit — the terminal making room for the shell's multi-line prompt — reads
+/// A fitting table sits on screen for the whole progressive phase, so a scroll
+/// at exit — the terminal making room for the shell's multi-line prompt — reads
 /// as a jarring jump at an unpredictable moment. Emitting the blank rows with
 /// the skeleton moves that scroll to command start, where output is expected
-/// to scroll. The prompt's height is unknowable, but the failure modes are
-/// asymmetric: extra reserved rows are consumed invisibly by whatever prints
-/// next, while a prompt taller than `PROMPT_RESERVE_LINES + 1` rows scrolls
-/// by just the difference. Two rows absorb prompts up to three rows tall
-/// (fish default 1, starship default 2, tide/powerlevel10k typically 3).
+/// to scroll. Two rows absorb prompts up to three rows tall (fish default 1,
+/// starship default 2, tide/powerlevel10k typically 3).
+///
+/// Only spare rows are reserved. An overflowing table gets none: it is
+/// reprinted in full at [`ProgressiveTable::finalize`] and scrolls then anyway.
 const PROMPT_RESERVE_LINES: u16 = 2;
 
-/// Emit the prompt-reserve rows and move the cursor back up over them,
+/// Emit `lines` prompt-reserve rows and move the cursor back up over them,
 /// returning it to the resting position (the line after the last content
 /// line). Callers emit this after the last content write, so the reserve
 /// always sits between the table and the shell prompt.
-fn write_prompt_reserve(stdout: &mut std::io::Stdout) -> std::io::Result<()> {
-    for _ in 0..PROMPT_RESERVE_LINES {
+fn write_prompt_reserve(stdout: &mut std::io::Stdout, lines: u16) -> std::io::Result<()> {
+    if lines == 0 {
+        // `MoveUp(0)` emits `CSI 0 A`, which terminals treat as `CSI 1 A`.
+        return Ok(());
+    }
+    for _ in 0..lines {
         writeln!(stdout)?;
     }
-    stdout.execute(MoveUp(PROMPT_RESERVE_LINES))?;
+    stdout.execute(MoveUp(lines))?;
     Ok(())
 }
 
@@ -79,8 +84,8 @@ fn write_prompt_reserve(stdout: &mut std::io::Stdout) -> std::io::Result<()> {
 /// - Spacer (blank line)
 /// - Footer (loading status / summary)
 ///
-/// Below the footer sit [`PROMPT_RESERVE_LINES`] pre-scrolled blank rows.
-/// The cursor rests on the line after the footer (the first reserved row)
+/// Below the footer sit `prompt_reserve` pre-scrolled blank rows (see
+/// [`PROMPT_RESERVE_LINES`]). The cursor rests on the line after the footer
 /// between flushes, so all redraw math is relative to that fixed resting
 /// position and the reserve stays invisible to it.
 ///
@@ -112,6 +117,8 @@ pub struct ProgressiveTable {
     /// Whether content escapes are stripped, resolved once from
     /// `anstream::AutoStream::choice` at construction.
     strip_content: bool,
+    /// Blank rows reserved below the cursor (`0..=PROMPT_RESERVE_LINES`).
+    prompt_reserve: u16,
 }
 
 impl ProgressiveTable {
@@ -159,11 +166,13 @@ impl ProgressiveTable {
         let total_row_count = skeletons.len();
 
         // Limit visible rows to fit in terminal: header + rows + spacer + footer
-        // = rows + 3, plus the prompt-reserve rows and one line for the cursor.
+        // = rows + 3, plus one line for the cursor (4 fixed rows).
         // Only limit when we have height info — None means non-TTY or unknown.
-        let visible_row_count = terminal_height
-            .map(|h| total_row_count.min(h.saturating_sub(4 + PROMPT_RESERVE_LINES as usize)))
-            .unwrap_or(total_row_count);
+        let max_rows = terminal_height.map_or(usize::MAX, |h| h.saturating_sub(4));
+        let visible_row_count = total_row_count.min(max_rows);
+        let prompt_reserve = max_rows
+            .saturating_sub(total_row_count)
+            .min(PROMPT_RESERVE_LINES as usize) as u16;
 
         let mut table = Self {
             lines: Vec::with_capacity(visible_row_count + 3),
@@ -173,6 +182,7 @@ impl ProgressiveTable {
             dirty: Vec::new(),
             rendered: false,
             strip_content,
+            prompt_reserve,
         };
 
         // Build initial lines: header + visible rows + spacer + footer
@@ -240,7 +250,7 @@ impl ProgressiveTable {
         for line in &self.lines {
             writeln!(stdout, "{}", line)?;
         }
-        write_prompt_reserve(&mut stdout)?;
+        write_prompt_reserve(&mut stdout, self.prompt_reserve)?;
         stdout.flush()
     }
 
@@ -376,7 +386,7 @@ impl ProgressiveTable {
         stdout.execute(MoveToColumn(0))?;
         stdout.execute(Clear(ClearType::FromCursorDown))?;
         writeln!(stdout, "{}", self.lines[footer_idx])?;
-        write_prompt_reserve(&mut stdout)?;
+        write_prompt_reserve(&mut stdout, self.prompt_reserve)?;
         stdout.flush()
     }
 
@@ -414,7 +424,6 @@ impl ProgressiveTable {
             }
             writeln!(stdout)?;
             writeln!(stdout, "{}", self.prepare(&final_footer))?;
-            write_prompt_reserve(&mut stdout)?;
             stdout.flush()
         } else {
             // Redraw rows while the on-screen footer still occupies one physical
@@ -607,7 +616,7 @@ mod tests {
 
     #[test]
     fn overflow_limits_visible_rows() {
-        // 10 rows, terminal height 10 → visible = 10 - 4 - PROMPT_RESERVE_LINES = 4
+        // 10 rows, terminal height 10 → visible = 10 - 4 = 6, reserve = 0
         let skeletons: Vec<String> = (0..10).map(|i| format!("row{i}")).collect();
         let table = ProgressiveTable::new_with_height(
             "header".into(),
@@ -618,21 +627,22 @@ mod tests {
             false,
         );
 
-        assert_eq!(table.row_count, 4);
+        assert_eq!(table.row_count, 6);
         assert_eq!(table.total_row_count, 10);
+        assert_eq!(table.prompt_reserve, 0);
         assert!(table.row_count < table.total_row_count);
-        // header + 4 visible rows + spacer + footer = 7 lines
-        assert_eq!(table.lines.len(), 7);
+        // header + 6 visible rows + spacer + footer = 9 lines
+        assert_eq!(table.lines.len(), 9);
         assert_eq!(table.lines[0], "header");
         assert_eq!(table.lines[1], "row0");
-        assert_eq!(table.lines[4], "row3");
-        assert_eq!(table.lines[5], ""); // spacer
-        assert_eq!(table.lines[6], "loading");
+        assert_eq!(table.lines[6], "row5");
+        assert_eq!(table.lines[7], ""); // spacer
+        assert_eq!(table.lines[8], "loading");
     }
 
     #[test]
     fn no_overflow_when_fits() {
-        // 3 rows, terminal height 20 → visible = 3 (fits easily)
+        // 3 rows, terminal height 20 → visible = 3, full prompt reserve
         let skeletons = vec!["a".into(), "b".into(), "c".into()];
         let table = ProgressiveTable::new_with_height(
             "header".into(),
@@ -645,36 +655,39 @@ mod tests {
 
         assert_eq!(table.row_count, 3);
         assert_eq!(table.total_row_count, 3);
-        assert_eq!(table.row_count, table.total_row_count);
+        assert_eq!(table.prompt_reserve, PROMPT_RESERVE_LINES);
     }
 
     #[test]
     fn overflow_boundary_exact_fit() {
-        // 5 rows need height 5+4+PROMPT_RESERVE_LINES=11 → fits exactly, no overflow
-        let skeletons: Vec<String> = (0..5).map(|i| format!("row{i}")).collect();
-        let table = ProgressiveTable::new_with_height(
-            "header".into(),
-            skeletons,
-            "loading".into(),
-            80,
-            Some(11),
-            false,
-        );
+        // 5 rows need height 5+4=9 to fit; extra rows feed prompt_reserve up to 2.
+        for (height, expected_reserve) in [(9, 0), (10, 1), (11, 2)] {
+            let skeletons: Vec<String> = (0..5).map(|i| format!("row{i}")).collect();
+            let table = ProgressiveTable::new_with_height(
+                "header".into(),
+                skeletons,
+                "loading".into(),
+                80,
+                Some(height),
+                false,
+            );
 
-        assert_eq!(table.row_count, 5);
-        assert_eq!(table.row_count, table.total_row_count);
+            assert_eq!(table.row_count, 5, "height {height}");
+            assert_eq!(table.row_count, table.total_row_count, "height {height}");
+            assert_eq!(table.prompt_reserve, expected_reserve, "height {height}");
+        }
     }
 
     #[test]
     fn overflow_boundary_one_short() {
-        // 5 rows need height 5+4+PROMPT_RESERVE_LINES=11, height 10 → overflow, visible = 4
+        // 5 rows need height 5+4=9, height 8 → overflow, visible = 4
         let skeletons: Vec<String> = (0..5).map(|i| format!("row{i}")).collect();
         let table = ProgressiveTable::new_with_height(
             "header".into(),
             skeletons,
             "loading".into(),
             80,
-            Some(10),
+            Some(8),
             false,
         );
 
@@ -691,7 +704,7 @@ mod tests {
             skeletons,
             "loading".into(),
             80,
-            Some(10),
+            Some(8),
             false,
         );
 
