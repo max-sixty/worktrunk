@@ -39,7 +39,7 @@ use crate::git::Repository;
 ///
 /// Returns `<git-common-dir>/wt/cache/<kind>/`. All worktrunk caches live
 /// here; the `kind` is the subdirectory name (e.g. `"ci-status"`,
-/// `"summary"`, `"is-ancestor"`).
+/// `"summary"`, `"merge-base"`).
 pub fn cache_dir(repo: &Repository, kind: &str) -> PathBuf {
     repo.wt_dir().join("cache").join(kind)
 }
@@ -92,13 +92,11 @@ pub fn read<T: DeserializeOwned>(repo: &Repository, kind: &str, key: &str) -> Op
     read_json(&cache_dir(repo, kind).join(key))
 }
 
-/// Write a JSON entry at `<wt-cache>/<kind>/<key>`, then sweep the kind
-/// directory so it holds at most `max_entries` top-level `.json` files.
+/// Write a JSON entry at `<wt-cache>/<kind>/<key>`, and periodically trim the
+/// kind directory when it exceeds `max_entries`.
 ///
 /// Combines [`write_json`] with [`sweep_lru`] — the "write + bound" pattern
-/// every `sha_cache` `put_*` function repeats. Degrades silently on write
-/// failure; the sweep runs regardless so a torn write still triggers the
-/// size bound check.
+/// `sha_cache` and `preview_cache` share. Degrades silently on write failure.
 pub fn write_with_lru<T: Serialize>(
     repo: &Repository,
     kind: &str,
@@ -111,18 +109,17 @@ pub fn write_with_lru<T: Serialize>(
     sweep_lru(&dir, max_entries);
 }
 
-/// Enforce a size bound on `dir`. If it holds more than `max` top-level
-/// `.json` entries, delete the oldest-mtime files until the count is back
-/// at `max`.
+/// Enforce a size bound on `dir`, removing the oldest top-level `.json`
+/// entries when the count exceeds `max`.
 ///
-/// The fast path is a single directory listing and `count_json_files` — no
-/// per-file `stat` when the cache is under the bound. Only falls through
-/// to stat+sort when trimming is actually needed.
+/// Samples at rate `min(1, 20 / max)` (every write for `max <= 20`, 1 in 25 at
+/// 500, 1 in 250 at 5,000) so the common write is O(1) across worker threads
+/// and helper subprocesses while keeping directory sizes bounded near `max`.
 ///
 /// Best-effort: I/O errors during the sweep are logged at debug and ignored
 /// because the cache is always an optimization over re-computation.
 pub fn sweep_lru(dir: &Path, max: usize) {
-    if count_json_files(dir) <= max {
+    if fastrand::usize(..max.max(1)) >= 20 {
         return;
     }
 

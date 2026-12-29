@@ -307,8 +307,8 @@ petname = { version = "=3.2.0", default-features = false, features = ["default-w
 petname-macros = "=3.2.0"
 
 tempfile = "3.27"
-# The generator tempfile names come from; the test helpers seed it per
-# process (`testing::temp_builder`, #4692).
+# Generator tempfile names come from (test helpers seed it per process in
+# `testing::temp_builder`, #4692), and sampling for cache LRU sweeps (`cache.rs`).
 fastrand = "2.5"
 
 # Timed waits on child processes (`Cmd::timeout`, `Cmd::delayed_stream`, the

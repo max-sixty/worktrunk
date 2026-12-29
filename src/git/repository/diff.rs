@@ -555,15 +555,20 @@ impl Repository {
         use rayon::prelude::*;
         let mut cold = HashMap::<&str, HashMap<&str, &str>>::new();
         for (base, name, head) in pairs {
-            if super::sha_cache::ahead_behind(self, base, head).is_none() {
+            let key = (base.to_string(), head.to_string());
+            if self.cache.ahead_behind.contains_key(&key) {
+                continue;
+            }
+            if let Some(cached) = super::sha_cache::ahead_behind(self, base, head) {
+                self.cache.ahead_behind.insert(key, cached);
+            } else {
                 cold.entry(base).or_default().insert(head, name);
             }
         }
 
         // Distinct bases can walk in parallel. Leave small groups to the
         // per-row tasks, which also cover misses and failed batches.
-        let writes: Vec<_> = cold
-            .into_par_iter()
+        cold.into_par_iter()
             .filter(|(_, heads)| heads.len() >= 8)
             .filter_map(|(base, heads)| {
                 let format = format!("--format=%(objectname) %(ahead-behind:{base})");
@@ -587,30 +592,89 @@ impl Repository {
                     .ok()?;
                 Some((base, String::from_utf8(output.stdout).ok()?, total))
             })
-            .collect();
+            .for_each(|(base, rows, total)| {
+                for (head, ahead, behind) in rows.lines().filter_map(|line| {
+                    let mut fields = line.split_ascii_whitespace();
+                    Some((
+                        fields.next()?,
+                        fields.next()?.parse().ok()?,
+                        fields.next()?.parse().ok()?,
+                    ))
+                }) {
+                    let counts = if behind == total {
+                        (0, 0)
+                    } else {
+                        (ahead, behind)
+                    };
+                    self.cache
+                        .ahead_behind
+                        .insert((base.into(), head.into()), counts);
+                    super::sha_cache::put_ahead_behind(self, base, head, counts);
+                }
+            });
+    }
 
-        if !writes.is_empty() {
-            super::sha_cache::put_ahead_behind_bulk(
-                self,
-                writes.iter().flat_map(|(base, rows, total)| {
-                    rows.lines().filter_map(move |line| {
-                        let mut fields = line.split_ascii_whitespace();
-                        let head = fields.next()?;
-                        let ahead = fields.next()?.parse().ok()?;
-                        let behind = fields.next()?.parse().ok()?;
-                        let counts = if behind == *total {
-                            (0, 0)
-                        } else {
-                            (ahead, behind)
-                        };
-                        self.cache
-                            .ahead_behind
-                            .insert(((*base).into(), head.into()), counts);
-                        Some((*base, head, counts))
-                    })
-                }),
-            );
+    /// Warm the merge-base cache for groups of uncached commit pairs via
+    /// batched `git rev-parse <a1>...<b1> ...`.
+    ///
+    /// Each `A...B` argument expands to `B`, `A`, and `^<base>` for each merge
+    /// base (0 for unrelated histories, 1+ in Git's `get_merge_bases` order).
+    /// Existing disk hits are loaded into memory so row tasks never re-read
+    /// them; failing chunks stay unprimed so [`Self::merge_base_by_sha`]
+    /// resolves them individually.
+    pub fn prime_merge_base<'a>(&self, pairs: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        use rayon::prelude::*;
+
+        let mut cold = Vec::<(&str, &str)>::new();
+        let mut seen = std::collections::HashSet::<(&str, &str)>::new();
+        for (sha1, sha2) in pairs {
+            if sha1 == sha2 || crate::git::is_null_oid(sha1) || crate::git::is_null_oid(sha2) {
+                continue;
+            }
+            let pair = if sha1 <= sha2 {
+                (sha1, sha2)
+            } else {
+                (sha2, sha1)
+            };
+            if !seen.insert(pair) {
+                continue;
+            }
+            let key = (pair.0.to_string(), pair.1.to_string());
+            if self.cache.merge_base.contains_key(&key) {
+                continue;
+            }
+            if let Some(cached) = super::sha_cache::merge_base(self, pair.0, pair.1) {
+                self.cache.merge_base.insert(key, cached);
+                continue;
+            }
+            cold.push(pair);
         }
+
+        // Leave tiny batches to per-row tasks, which also cover fallbacks.
+        if cold.len() < 4 {
+            return;
+        }
+
+        // Chunk safely under Windows's 32 KiB CreateProcess command-line limit
+        // (128 × 129 B worst-case SHA-256 ≈ 16.5 KiB) and run chunks in parallel.
+        const CHUNK_SIZE: usize = 128;
+        cold.par_chunks(CHUNK_SIZE).for_each(|chunk| {
+            let mut args = Vec::with_capacity(chunk.len() + 1);
+            args.push("rev-parse".to_string());
+            args.extend(chunk.iter().map(|(a, b)| format!("{a}...{b}")));
+            let Ok(stdout) = self.run_command(&args) else {
+                return;
+            };
+            let Some(entries) = parse_rev_parse_merge_bases(chunk, &stdout) else {
+                return;
+            };
+            for (a, b, base) in entries {
+                super::sha_cache::put_merge_base(self, a, b, &base);
+                self.cache
+                    .merge_base
+                    .insert((a.to_string(), b.to_string()), base);
+            }
+        });
     }
 
     /// SHA-keyed ahead/behind counts.
@@ -683,6 +747,17 @@ impl Repository {
     ) -> anyhow::Result<LineDiff> {
         use dashmap::mapref::entry::Entry;
 
+        // Resolve merge-base first (already primed in memory by `wt list`'s
+        // merge-base pass) so orphans and ancestors short-circuit without
+        // touching `HEAVY_OPS_SEMAPHORE` or the diff-stats cache, and so the
+        // cache key `(merge_base, head_sha)` survives `base_sha` advancing.
+        let Some(merge_base) = self.merge_base_by_sha(base_sha, head_sha)? else {
+            return Ok(LineDiff::default());
+        };
+        if merge_base == head_sha {
+            return Ok(LineDiff::default());
+        }
+
         // Sparse checkout filters the diff by path, making the result
         // environment-dependent rather than purely SHA-determined. Skip
         // caches when sparse checkout is active.
@@ -695,29 +770,30 @@ impl Repository {
             match self
                 .cache
                 .diff_stats
-                .entry((base_sha.to_string(), head_sha.to_string()))
+                .entry((merge_base.clone(), head_sha.to_string()))
             {
                 Entry::Occupied(e) => return Ok(*e.get()),
                 Entry::Vacant(e) => {
                     let result =
-                        self.compute_branch_diff_stats(base_sha, head_sha, sparse_paths)?;
+                        self.compute_branch_diff_stats(&merge_base, head_sha, sparse_paths)?;
                     return Ok(*e.insert(result));
                 }
             }
         }
 
-        self.compute_branch_diff_stats(base_sha, head_sha, sparse_paths)
+        self.compute_branch_diff_stats(&merge_base, head_sha, sparse_paths)
     }
 
     fn compute_branch_diff_stats(
         &self,
-        base_sha: &str,
+        merge_base: &str,
         head_sha: &str,
         sparse_paths: &[String],
     ) -> anyhow::Result<LineDiff> {
         let use_cache = sparse_paths.is_empty();
 
-        if use_cache && let Some(cached) = super::sha_cache::diff_stats(self, base_sha, head_sha) {
+        if use_cache && let Some(cached) = super::sha_cache::diff_stats(self, merge_base, head_sha)
+        {
             return Ok(cached);
         }
 
@@ -725,20 +801,9 @@ impl Repository {
         // Acquired after cache check to avoid holding the semaphore on cache hits.
         let _guard = super::super::HEAVY_OPS_SEMAPHORE.acquire();
 
-        // Get merge-base (cached in shared repo cache). Inputs are already
-        // SHAs here (both callers resolve first), so use the SHA-keyed
-        // variant directly and skip the redundant ref→SHA resolution — same
-        // path `compute_ahead_behind` takes.
-        let Some(merge_base) = self.merge_base_by_sha(base_sha, head_sha)? else {
-            if use_cache {
-                super::sha_cache::put_diff_stats(self, base_sha, head_sha, LineDiff::default());
-            }
-            return Ok(LineDiff::default());
-        };
-
-        let result = self.tree_shortstat(&merge_base, head_sha, sparse_paths)?;
+        let result = self.tree_shortstat(merge_base, head_sha, sparse_paths)?;
         if use_cache {
-            super::sha_cache::put_diff_stats(self, base_sha, head_sha, result);
+            super::sha_cache::put_diff_stats(self, merge_base, head_sha, result);
         }
         Ok(result)
     }
@@ -761,16 +826,27 @@ impl Repository {
     /// Reads the line counts the merge-tree probe measured, which it shares
     /// with the integration and conflict probes (see
     /// `Repository::merge_tree_outcome`), so a warm run spawns nothing. Falls
-    /// back to the three-dot [`Self::branch_diff_stats_by_sha`] when there is
-    /// no merged tree to measure — a conflicting merge, or an orphan branch.
+    /// back to the three-dot [`Self::branch_diff_stats_by_sha`] when a merge
+    /// conflicts; orphan branches return empty directly.
     pub fn merge_add_diff_stats_by_sha(
         &self,
         target_sha: &str,
         branch_sha: &str,
     ) -> anyhow::Result<LineDiff> {
         // Unrelated histories can't be merge-tree simulated (git refuses with
-        // exit 128); the three-dot path reports them as empty.
-        if self.merge_base_by_sha(target_sha, branch_sha)?.is_none() {
+        // exit 128) and have no shared baseline to diff against.
+        let Some(merge_base) = self.merge_base_by_sha(target_sha, branch_sha)? else {
+            return Ok(LineDiff::default());
+        };
+        // Already an ancestor of target (including same commit): merging adds
+        // nothing, even under sparse checkout — skip `merge-tree`.
+        if merge_base == branch_sha {
+            return Ok(LineDiff::default());
+        }
+        // Pure fast-forward (target is an ancestor of branch): the merged tree
+        // is `branch_sha`'s tree, so its diff against `target_sha` equals the
+        // three-dot diff without running `merge-tree`.
+        if merge_base == target_sha {
             return self.branch_diff_stats_by_sha(target_sha, branch_sha);
         }
 
@@ -822,6 +898,35 @@ impl Repository {
     }
 }
 
+/// Parse `git rev-parse <a1>...<b1> ...` output into one merge-base per pair
+/// (`None` for unrelated histories, first `^<base>` matching scalar
+/// `git merge-base`). Returns `None` if endpoints misalign or extra output
+/// trails, leaving the chunk to per-pair `git merge-base`.
+fn parse_rev_parse_merge_bases<'a>(
+    chunk: &[(&'a str, &'a str)],
+    stdout: &str,
+) -> Option<Vec<(&'a str, &'a str, Option<String>)>> {
+    let mut lines = stdout.lines().peekable();
+    let mut out = Vec::with_capacity(chunk.len());
+    for &(a, b) in chunk {
+        if lines.next() != Some(b) || lines.next() != Some(a) {
+            return None;
+        }
+        let mut first_base = None;
+        while let Some(base) = lines.peek().and_then(|line| line.strip_prefix('^')) {
+            lines.next();
+            if first_base.is_none() {
+                first_base = Some(base.to_owned());
+            }
+        }
+        out.push((a, b, first_base));
+    }
+    if lines.next().is_some() {
+        return None;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::testing::TestRepo;
@@ -843,6 +948,19 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+
+    #[test]
+    fn parse_rev_parse_merge_bases_rejects_misaligned_and_trailing_output() {
+        let chunk = [("aaaa", "bbbb")];
+        assert_eq!(
+            super::parse_rev_parse_merge_bases(&chunk, "wrong\naaaa\n"),
+            None
+        );
+        assert_eq!(
+            super::parse_rev_parse_merge_bases(&chunk, "bbbb\naaaa\n^cccc\nextra\n"),
+            None
+        );
+    }
 }
 
 #[cfg(test)]
@@ -853,6 +971,7 @@ mod count_tests {
     #[test]
     fn batch_and_scalar_counts_agree_across_moves_orphans_and_multiple_merge_bases() {
         let test = TestRepo::with_initial_commit();
+        let main0 = test.git_output(&["rev-parse", "main"]);
         let tree = test.git_output(&["rev-parse", "main^{tree}"]);
         let commit = |name: &str, parents: &[&str]| {
             let mut args = vec!["commit-tree", tree.as_str(), "-m", name];
@@ -875,6 +994,80 @@ mod count_tests {
         let snap = repo.inventory_snapshot().unwrap();
         let first = snap.resolve("topic").unwrap();
         let second = commit("topic", &[first]);
+
+        // Exercise batched merge-base priming before scalar lookups populate
+        // caches: covers ancestor, fast-forward, diverged, orphan, criss-cross,
+        // identical, and null-OID pairs.
+        fn ordered<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
+            (a.min(b), a.max(b))
+        }
+        let (peer_lo, peer_hi) = ordered(&base, &peer);
+        let expected_peer_base = test.git_output(&["merge-base", peer_lo, peer_hi]);
+        let mb_pairs = [
+            (base.as_str(), left.as_str()),
+            (base.as_str(), first),
+            (left.as_str(), right.as_str()),
+            (base.as_str(), orphan.as_str()),
+            (base.as_str(), peer.as_str()),
+            (base.as_str(), base.as_str()),
+            (base.as_str(), crate::git::NULL_OID),
+        ];
+        repo.prime_merge_base(mb_pairs);
+        for (a, b, expected) in [
+            (base.as_str(), left.as_str(), Some(left.clone())),
+            (base.as_str(), first, Some(base.clone())),
+            (left.as_str(), right.as_str(), Some(main0)),
+            (base.as_str(), orphan.as_str(), None),
+            (base.as_str(), peer.as_str(), Some(expected_peer_base)),
+        ] {
+            assert_eq!(
+                super::super::sha_cache::merge_base(&repo, a, b),
+                Some(expected.clone())
+            );
+            assert_eq!(repo.merge_base_by_sha(a, b).unwrap(), expected);
+        }
+        // Orphan and ancestor short-circuits in `branch_diff_stats_by_sha`
+        // return empty without writing to `diff-stats/`.
+        assert_eq!(
+            repo.branch_diff_stats_by_sha(&base, &orphan).unwrap(),
+            crate::git::LineDiff::default()
+        );
+        assert_eq!(
+            repo.branch_diff_stats_by_sha(&base, &left).unwrap(),
+            crate::git::LineDiff::default()
+        );
+        assert_eq!(
+            super::super::sha_cache::diff_stats(&repo, &base, &left),
+            None
+        );
+        // A failing chunk (missing commit object) leaves its pairs unprimed.
+        let missing = "1111111111111111111111111111111111111111";
+        repo.prime_merge_base([
+            (missing, left.as_str()),
+            (missing, right.as_str()),
+            (missing, base.as_str()),
+            (missing, orphan.as_str()),
+        ]);
+        assert_eq!(
+            super::super::sha_cache::merge_base(&repo, missing, &base),
+            None
+        );
+
+        // A warm prime loads disk hits (including cached `None` orphans) into
+        // memory so row tasks don't re-read disk.
+        let warm_repo = Repository::at(test.root_path()).unwrap();
+        warm_repo.prime_merge_base(mb_pairs);
+        let (orphan_lo, orphan_hi) = ordered(&base, &orphan);
+        let orphan_key = (orphan_lo.to_owned(), orphan_hi.to_owned());
+        assert_eq!(
+            warm_repo
+                .cache
+                .merge_base
+                .get(&orphan_key)
+                .map(|e| e.clone()),
+            Some(None)
+        );
+
         let names: Vec<_> = snap
             .local_branches()
             .iter()

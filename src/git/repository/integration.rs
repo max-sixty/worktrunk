@@ -109,14 +109,13 @@ pub struct MergeProbeResult {
 /// How many commits the patch-id squash-merge fallback is willing to walk on
 /// the target side before giving up.
 ///
-/// [`Repository::is_squash_merged_via_patch_id`] runs
-/// `git rev-list {merge-base}..{target} | git diff-tree --stdin -p | git
-/// patch-id` — one patch per commit in the range. That range is unbounded:
+/// [`Repository::is_squash_merged_via_patch_id`] walks
+/// `{merge-base}..{target}` and diffs each uncached commit through
+/// `git diff-tree --stdin -p | git patch-id`. That range is unbounded:
 /// on a fast-moving repo an old branch can sit tens of thousands of commits
 /// behind the tip, and a single such check then dominates `wt list`,
 /// `wt remove`, and `wt step prune` (the latter goes visibly silent waiting
-/// for it). A cheap graph-only `git rev-list --count` pre-flight enforces
-/// this cap.
+/// for it). A bounded `git rev-list --max-count=501` enforces this cap.
 ///
 /// `500` is conservative because count is only a rough proxy for cost — the
 /// per-commit work scales with `changed_files × changed_lines`, so a few
@@ -140,20 +139,14 @@ const PATCH_ID_SCAN_MAX_COMMITS: usize = 500;
 
 impl Repository {
     /// Check if `base_sha` is an ancestor of `head_sha`, taking commit SHAs
-    /// directly. Hits the persistent SHA-keyed cache without resolving any
-    /// ref names.
+    /// directly. Derived from [`Self::merge_base_by_sha`] (`merge_base ==
+    /// Some(base_sha)`), reusing its in-memory and persistent cache instead of
+    /// spawning a separate `git merge-base --is-ancestor` subprocess.
     ///
     /// Callers that hold SHAs (e.g., from a `RefSnapshot` or a
     /// `BranchRef.commit_sha`) should prefer this form.
     pub fn is_ancestor_by_sha(&self, base_sha: &str, head_sha: &str) -> anyhow::Result<bool> {
-        if let Some(cached) = super::sha_cache::is_ancestor(self, base_sha, head_sha) {
-            return Ok(cached);
-        }
-
-        let result =
-            self.run_command_check(&["merge-base", "--is-ancestor", base_sha, head_sha])?;
-        super::sha_cache::put_is_ancestor(self, base_sha, head_sha, result);
-        Ok(result)
+        Ok(self.merge_base_by_sha(base_sha, head_sha)?.as_deref() == Some(base_sha))
     }
 
     /// Check if a branch has file changes beyond the merge-base with target.
@@ -172,15 +165,23 @@ impl Repository {
         branch_sha: &str,
         target_sha: &str,
     ) -> anyhow::Result<bool> {
-        if let Some(cached) = super::sha_cache::has_added_changes(self, branch_sha, target_sha) {
-            return Ok(cached);
-        }
-
-        // Orphan branches have no common ancestor, so all their changes are unique
-        let Some(merge_base) = self.merge_base(target_sha, branch_sha)? else {
-            super::sha_cache::put_has_added_changes(self, branch_sha, target_sha, true);
+        // Orphan branches have no common ancestor, so all their changes are unique.
+        let Some(merge_base) = self.merge_base_by_sha(target_sha, branch_sha)? else {
             return Ok(true);
         };
+
+        // An ancestor (or identical commit) has an empty diff from merge-base to itself.
+        if merge_base == branch_sha {
+            return Ok(false);
+        }
+
+        // Key the disk cache by `(branch_sha, merge_base)` rather than
+        // `(branch_sha, target_sha)`: `diff-tree --quiet merge_base branch`
+        // depends only on those two SHAs, so advancing `target_sha` keeps
+        // hitting the cached result whenever `merge_base` is unchanged.
+        if let Some(cached) = super::sha_cache::has_added_changes(self, branch_sha, &merge_base) {
+            return Ok(cached);
+        }
 
         let args = PlumbingDiff::Tree.args(&["--quiet", &merge_base, branch_sha, "--"]);
         let output = self.run_command_output(&args)?;
@@ -193,7 +194,7 @@ impl Repository {
                 );
             }
         };
-        super::sha_cache::put_has_added_changes(self, branch_sha, target_sha, result);
+        super::sha_cache::put_has_added_changes(self, branch_sha, &merge_base, result);
         Ok(result)
     }
 
@@ -222,8 +223,14 @@ impl Repository {
         head_sha: &str,
     ) -> anyhow::Result<bool> {
         // Unrelated histories (no common ancestor) can't be merged — that's a conflict.
-        if self.merge_base_by_sha(base_sha, head_sha)?.is_none() {
+        let Some(merge_base) = self.merge_base_by_sha(base_sha, head_sha)? else {
             return Ok(true);
+        };
+        // Already an ancestor of base (no-op merge) or pure fast-forward (base
+        // is an ancestor of head): neither side diverged, so three-way merge
+        // never conflicts.
+        if merge_base == head_sha || merge_base == base_sha {
+            return Ok(false);
         }
         Ok(matches!(
             self.merge_tree_outcome(base_sha, head_sha)?,
@@ -478,60 +485,120 @@ impl Repository {
     /// `Ok(false)` otherwise (including when the target history is too deep to
     /// scan — conservative). A failing git command propagates as `Err`; the
     /// caller treats that as no match.
-    fn is_squash_merged_via_patch_id(&self, branch: &str, target: &str) -> anyhow::Result<bool> {
-        let Some(merge_base) = self.merge_base(target, branch)? else {
+    fn is_squash_merged_via_patch_id(
+        &self,
+        merge_base: &str,
+        branch_sha: &str,
+        target_sha: &str,
+    ) -> anyhow::Result<bool> {
+        // When ahead/behind is already cached, `behind` is a lower bound on
+        // `|merge_base..target_sha|` (even with multiple merge bases). Skip
+        // the bounded `rev-list` immediately when `behind` already exceeds
+        // the scan cap.
+        let cached_behind = self
+            .cache
+            .ahead_behind
+            .get(&(target_sha.to_string(), branch_sha.to_string()))
+            .map(|entry| entry.1)
+            .or_else(|| {
+                super::sha_cache::ahead_behind(self, target_sha, branch_sha)
+                    .map(|(_, behind)| behind)
+            });
+        if cached_behind.is_some_and(|behind| behind > PATCH_ID_SCAN_MAX_COMMITS) {
             return Ok(false);
-        };
+        }
 
-        // Bound the target-side history walk. The patch-id scan diffs every
-        // commit landed on the default branch since this branch diverged; on
-        // a fast-moving repo with an old branch that is tens of thousands of
-        // commits, turning one integration check into seconds (or tens of
-        // seconds) of work — visible as `wt step prune` / `wt list` going
-        // silent. A `git rev-list --count` pre-flight (graph walk only, no
-        // diffs) is cheap; bail above the cap. See the limitation note on
-        // [`PATCH_ID_SCAN_MAX_COMMITS`].
-        let target_commit_count: usize = self
-            .run_command(&["rev-list", "--count", &format!("{merge_base}..{target}")])?
-            .trim()
-            .parse()
-            .unwrap_or(0);
-        if target_commit_count > PATCH_ID_SCAN_MAX_COMMITS {
+        let max_count = format!("--max-count={}", PATCH_ID_SCAN_MAX_COMMITS + 1);
+        let range = format!("{merge_base}..{target_sha}");
+        let rev_list = self.run_command(&["rev-list", &max_count, &range])?;
+        let target_commits: Vec<&str> = rev_list.lines().filter(|line| !line.is_empty()).collect();
+        if target_commits.len() > PATCH_ID_SCAN_MAX_COMMITS {
             tracing::debug!(
-                target_commit_count,
-                merge_base = %merge_base,
-                target = %target,
-                "skipping patch-id squash-merge check: {target_commit_count} commits in {merge_base}..{target} exceeds cap of {PATCH_ID_SCAN_MAX_COMMITS}"
+                "skipping patch-id squash-merge check: {range} exceeds cap of {PATCH_ID_SCAN_MAX_COMMITS} commits"
             );
             return Ok(false);
         }
 
-        // Compute the squashed patch-id (combined diff of all branch changes).
-        let branch_pids = self.patch_ids_from(
-            &PlumbingDiff::Tree.args(&["--patch", &merge_base, branch, "--"]),
-            None,
-        )?;
-        let Some(branch_pid) = branch_pids.split_whitespace().next() else {
+        // The branch's squashed patch-id depends only on `(merge_base, branch_sha)`,
+        // stored per key so concurrent conflicting branches never rewrite the
+        // shared target-commit map. `--full-index` pins binary blob OIDs so
+        // cached patch-ids stay invariant across `core.abbrev` changes.
+        let branch_pid =
+            if let Some(pid) = super::sha_cache::branch_patch_id(self, merge_base, branch_sha) {
+                pid
+            } else {
+                let branch_pids = self.patch_ids_from(
+                    &PlumbingDiff::Tree.args(&[
+                        "--patch",
+                        "--full-index",
+                        merge_base,
+                        branch_sha,
+                        "--",
+                    ]),
+                    None,
+                )?;
+                let Some(pid) = branch_pids.split_whitespace().next() else {
+                    return Ok(false);
+                };
+                super::sha_cache::put_branch_patch_id(self, merge_base, branch_sha, pid);
+                pid.to_owned()
+            };
+
+        // Hold `commit_patch_ids` across the batch diff for uncached target
+        // commits so each target commit is diffed at most once per run and
+        // persisted across runs (advancing `main` by one commit only diffs
+        // that one new commit).
+        let mut guard = self
+            .cache
+            .commit_patch_ids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let map = guard.get_or_insert_with(|| super::sha_cache::commit_patch_ids(self));
+
+        if target_commits
+            .iter()
+            .any(|sha| map.get(*sha).and_then(Option::as_deref) == Some(branch_pid.as_str()))
+        {
+            return Ok(true);
+        }
+
+        let missing: Vec<&str> = target_commits
+            .iter()
+            .copied()
+            .filter(|sha| !map.contains_key(*sha))
+            .collect();
+        if missing.is_empty() {
             return Ok(false);
-        };
+        }
 
-        // Get all target commits' patch-ids in one pass. The diffs are
-        // generated by `git diff-tree` — plumbing, like the branch side —
-        // never `git log -p` (porcelain). Both sides must use the same
-        // generator: `git patch-id --verbatim` hashes context lines, and
-        // `log -p` honors `diff.context` / `diff.algorithm` from the user's
-        // git config while `diff-tree` ignores them, so a mismatched pair
-        // never agrees on a byte-identical change. `diff-tree --stdin` reads
-        // the commit list on stdin and emits one diff per commit.
-        let target_commits = self.run_command(&["rev-list", &format!("{merge_base}..{target}")])?;
+        let mut stdin = String::with_capacity(missing.len() * 41);
+        for sha in &missing {
+            stdin.push_str(sha);
+            stdin.push('\n');
+        }
         let target_pids = self.patch_ids_from(
-            &PlumbingDiff::Tree.args(&["--stdin", "--patch"]),
-            Some(target_commits.into_bytes()),
+            &PlumbingDiff::Tree.args(&["--stdin", "--patch", "--full-index"]),
+            Some(stdin.into_bytes()),
         )?;
 
-        Ok(target_pids
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some(branch_pid)))
+        // `target_commits` arrives newest-first from `git rev-list`; insert
+        // oldest-first so trimming from the front evicts older history first.
+        for sha in missing.iter().rev() {
+            map.insert((*sha).to_string(), None);
+        }
+        let mut matched = false;
+        for line in target_pids.lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(pid), Some(sha)) = (parts.next(), parts.next()) {
+                if pid == branch_pid {
+                    matched = true;
+                }
+                map.insert(sha.to_owned(), Some(pid.to_owned()));
+            }
+        }
+
+        super::sha_cache::put_commit_patch_ids(self, map);
+        Ok(matched)
     }
 
     /// Pipe the output of `git <args>` directly into `git patch-id --verbatim`
@@ -572,6 +639,12 @@ impl Repository {
                 String::from_utf8_lossy(&source_output.stderr).trim()
             );
         }
+        if !sink_output.status.success() {
+            bail!(
+                "git patch-id --verbatim failed: {}",
+                String::from_utf8_lossy(&sink_output.stderr).trim()
+            );
+        }
         Ok(String::from_utf8_lossy(&sink_output.stdout).into_owned())
     }
 
@@ -599,14 +672,13 @@ impl Repository {
 
         // Orphan branches (no common ancestor) can't be merge-tree simulated
         // (git exits 128 with "refusing to merge unrelated histories") and have
-        // no merge-base for patch-id either. Short-circuit: they always have changes.
-        let Some(merge_base) = self.merge_base(target_sha, branch_sha)? else {
-            let result = MergeProbeResult {
+        // no merge-base for patch-id either. Short-circuit without persisting —
+        // `merge_base_by_sha` already caches the ancestry relation.
+        let Some(merge_base) = self.merge_base_by_sha(target_sha, branch_sha)? else {
+            return Ok(MergeProbeResult {
                 would_merge_add: true,
                 is_patch_id_match: false,
-            };
-            super::sha_cache::put_integration_probe(self, branch_sha, target_sha, result);
-            return Ok(result);
+            });
         };
 
         // An ancestor or identical tree already adds nothing regardless of merge
@@ -614,12 +686,20 @@ impl Repository {
         if merge_base == branch_sha
             || self.commit_to_tree_sha(branch_sha)? == self.commit_to_tree_sha(target_sha)?
         {
-            let result = MergeProbeResult {
+            return Ok(MergeProbeResult {
                 would_merge_add: false,
                 is_patch_id_match: false,
-            };
-            super::sha_cache::put_integration_probe(self, branch_sha, target_sha, result);
-            return Ok(result);
+            });
+        }
+
+        // Pure fast-forward (`target` is an ancestor of `branch`) with a
+        // different tree: merging produces `branch`'s tree without conflicts
+        // and definitely changes `target` — skip `merge-tree`.
+        if merge_base == target_sha {
+            return Ok(MergeProbeResult {
+                would_merge_add: true,
+                is_patch_id_match: false,
+            });
         }
 
         let mut merge_result = self.would_merge_add_to_target(branch_sha, target_sha)?;
@@ -641,15 +721,16 @@ impl Repository {
                 // merge-tree conflicted — try patch-id fallback.
                 // Patch-id errors are non-fatal: if we can't compute patch-ids,
                 // conservatively report no match (branch appears not integrated).
-                let matched = match self.is_squash_merged_via_patch_id(branch_sha, target_sha) {
-                    Ok(matched) => matched,
-                    Err(_) => {
-                        #[cfg(unix)]
-                        crate::signal_forwarder::check_cancelled()?;
-                        cacheable = false;
-                        false
-                    }
-                };
+                let matched =
+                    match self.is_squash_merged_via_patch_id(&merge_base, branch_sha, target_sha) {
+                        Ok(matched) => matched,
+                        Err(_) => {
+                            #[cfg(unix)]
+                            crate::signal_forwarder::check_cancelled()?;
+                            cacheable = false;
+                            false
+                        }
+                    };
                 MergeProbeResult {
                     would_merge_add: true,
                     is_patch_id_match: matched,
@@ -1063,9 +1144,9 @@ mod resolve_through_tests {
         let repo = Repository::at(test.root_path()).unwrap();
         let head = test.git_output(&["rev-parse", "HEAD"]);
         let missing = "1111111111111111111111111111111111111111";
-        assert!(super::super::sha_cache::is_ancestor(&repo, missing, &head).is_none());
+        assert!(super::super::sha_cache::merge_base(&repo, missing, &head).is_none());
         assert!(repo.is_ancestor_by_sha(missing, &head).is_err());
-        assert!(super::super::sha_cache::is_ancestor(&repo, missing, &head).is_none());
+        assert!(super::super::sha_cache::merge_base(&repo, missing, &head).is_none());
     }
 
     /// Exercises the `git rev-parse` fallback when the snapshot doesn't
@@ -1251,14 +1332,80 @@ mod patch_id_tests {
         // base..target = 2 commits (squash + one pad). Well under the cap.
         build(&test, 1);
         let repo = Repository::at(test.root_path()).unwrap();
+        let merge_base = rev_parse(&repo, "refs/heads/target~2");
+        let squash = rev_parse(&repo, "refs/heads/target~1");
         let feature = rev_parse(&repo, "refs/heads/feature");
         let target = rev_parse(&repo, "refs/heads/target");
 
         assert!(
-            repo.is_squash_merged_via_patch_id(&feature, &target)
+            repo.is_squash_merged_via_patch_id(&merge_base, &feature, &target)
                 .unwrap(),
             "squash commit's patch-id matches feature's; should be detected within the cap"
         );
+
+        // Target commits live in `commit-patch-id/entries.json` and the branch
+        // range lives in per-key `branch-patch-id/`.
+        let mut cached = super::super::sha_cache::commit_patch_ids(&repo);
+        assert_eq!(cached.len(), 2);
+        let squash_pid = cached
+            .get(&squash)
+            .and_then(Option::as_deref)
+            .unwrap()
+            .to_owned();
+        assert_eq!(cached.get(&target), Some(&None));
+        assert_eq!(
+            super::super::sha_cache::branch_patch_id(&repo, &merge_base, &feature).as_deref(),
+            Some(squash_pid.as_str()),
+        );
+
+        // Warm cross-run positive hit: a fresh Repository finds the match
+        // directly in `commit-patch-id/entries.json` + `branch-patch-id/`.
+        let repo_warm = Repository::at(test.root_path()).unwrap();
+        assert!(
+            repo_warm
+                .is_squash_merged_via_patch_id(&merge_base, &feature, &target)
+                .unwrap(),
+            "warm cross-run cache should match directly"
+        );
+
+        // An empty branch diff produces no patch-id and is not persisted.
+        assert!(
+            !repo_warm
+                .is_squash_merged_via_patch_id(&merge_base, &merge_base, &target)
+                .unwrap(),
+            "empty branch diff has no patch-id match"
+        );
+        assert_eq!(
+            super::super::sha_cache::branch_patch_id(&repo_warm, &merge_base, &merge_base),
+            None
+        );
+
+        // Tamper with the cached squash entry: first check a warm negative hit
+        // (all target commits cached, no match), then advance target by one
+        // uncached commit so a fresh Repository reuses the tampered entry AND
+        // persists the newly added commit.
+        cached.insert(squash.clone(), Some("0".repeat(40)));
+        super::super::sha_cache::put_commit_patch_ids(&repo, &mut cached);
+        let repo_tampered = Repository::at(test.root_path()).unwrap();
+        assert!(
+            !repo_tampered
+                .is_squash_merged_via_patch_id(&merge_base, &feature, &target)
+                .unwrap(),
+            "warm negative hit should respect tampered cached squash patch-id"
+        );
+        test.run_git(&["checkout", "target"]);
+        test.run_git(&["commit", "--allow-empty", "-m", "extra pad"]);
+        let target2 = rev_parse(&repo, "refs/heads/target");
+
+        let repo2 = Repository::at(test.root_path()).unwrap();
+        assert!(
+            !repo2
+                .is_squash_merged_via_patch_id(&merge_base, &feature, &target2)
+                .unwrap(),
+            "tampered cached squash patch-id proves repo2 reused disk cache instead of recomputing"
+        );
+        let cached2 = super::super::sha_cache::commit_patch_ids(&repo2);
+        assert_eq!(cached2.get(&target2), Some(&None));
     }
 
     #[test]
@@ -1270,14 +1417,38 @@ mod patch_id_tests {
         // `true` pins the difference to the cap, not the topology.
         build(&test, PATCH_ID_SCAN_MAX_COMMITS);
         let repo = Repository::at(test.root_path()).unwrap();
+        let merge_base = rev_parse(
+            &repo,
+            &format!("refs/heads/target~{}", PATCH_ID_SCAN_MAX_COMMITS + 1),
+        );
         let feature = rev_parse(&repo, "refs/heads/feature");
         let target = rev_parse(&repo, "refs/heads/target");
 
         assert!(
             !repo
-                .is_squash_merged_via_patch_id(&feature, &target)
+                .is_squash_merged_via_patch_id(&merge_base, &feature, &target)
                 .unwrap(),
             "should bail (return false) when base..target exceeds {PATCH_ID_SCAN_MAX_COMMITS}"
+        );
+
+        // When ahead/behind is already cached with behind > cap, skip
+        // `rev-list` immediately (a bogus merge-base would fail if `rev-list` ran).
+        super::super::sha_cache::put_ahead_behind(
+            &repo,
+            &target,
+            &feature,
+            (1, PATCH_ID_SCAN_MAX_COMMITS + 1),
+        );
+        let repo2 = Repository::at(test.root_path()).unwrap();
+        assert!(
+            !repo2
+                .is_squash_merged_via_patch_id(
+                    "0000000000000000000000000000000000000000",
+                    &feature,
+                    &target,
+                )
+                .unwrap(),
+            "cached behind > cap should return false before running rev-list"
         );
     }
 
@@ -1624,7 +1795,8 @@ mod patch_id_tests {
             assert_eq!(probe, expected);
             assert_eq!(
                 super::super::sha_cache::integration_probe(&repo, branch_sha, &main_sha),
-                Some(expected)
+                None,
+                "trivial short-circuits should not persist integration-probe entries"
             );
         }
         assert!(
@@ -1817,12 +1989,16 @@ mod merge_tree_cache_tests {
     fn conflict_and_integration_probes_share_one_merge_tree_spawn() {
         let test = TestRepo::with_initial_commit();
 
-        // feature: one commit ahead of main, clean-mergeable, not integrated.
+        // feature: diverged from main on a different file (clean-mergeable,
+        // non-fast-forward, not integrated) so both probes run merge-tree.
         test.run_git(&["checkout", "-b", "feature"]);
         std::fs::write(test.root_path().join("new.txt"), "content\n").unwrap();
         test.run_git(&["add", "new.txt"]);
         test.run_git(&["commit", "-m", "feature"]);
         test.run_git(&["checkout", "main"]);
+        std::fs::write(test.root_path().join("main-only.txt"), "main\n").unwrap();
+        test.run_git(&["add", "main-only.txt"]);
+        test.run_git(&["commit", "-m", "main"]);
 
         let main_sha = test.git_output(&["rev-parse", "main"]);
         let feature_sha = test.git_output(&["rev-parse", "feature"]);
