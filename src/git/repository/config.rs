@@ -1640,6 +1640,7 @@ mod tests {
 
     /// Counts traced `cmd_completed` records matching `cmd_prefix` on this
     /// thread and calls `on_fail` synchronously after each failed one.
+    #[cfg(feature = "cli")]
     fn trace_config_spawns<T>(
         cmd_prefix: &'static str,
         on_fail: impl Fn() + Send + Sync + 'static,
@@ -1727,6 +1728,7 @@ mod tests {
 
     /// `remove_branch_config` shares `write_config`, so a concurrent
     /// `config.lock` does not leave behind stale `branch.<name>` sections.
+    #[cfg(feature = "cli")]
     #[test]
     fn remove_branch_config_waits_for_config_lock() {
         let test = TestRepo::with_initial_commit();
@@ -1762,7 +1764,7 @@ mod tests {
     /// lock. `write_config` checks directory writability once on the first
     /// failure and returns after a single spawn instead of waiting out the 1 s
     /// budget.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "cli"))]
     #[test]
     fn config_write_fails_fast_on_read_only_git_dir() {
         use std::ffi::OsString;

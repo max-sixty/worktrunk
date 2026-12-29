@@ -173,7 +173,7 @@
 //! std::thread ─► J3 COLLECT_POOL.install(par_bridge) ── work items in queue order,
 //!                                                      each: git subprocess(es) → tx.send
 //! paint Age/Message
-//! W4 drain_results: rx.recv_timeout until every sender drops or the deadline passes
+//! W4 drain_results: rx.recv_timeout until every sender drops, an explicit budget passes, or inactivity times out
 //! ```
 //!
 //! Nothing between J1's join and the skeleton overlaps with anything else:
@@ -203,7 +203,7 @@
 //! |------|------|----------------|---------------|
 //! | J1, J2 `rayon::scope` join | `collect()` | collect thread (outside the pool: parked, doesn't steal); scope bodies and spawns run on global-pool workers, which steal while waiting | every spawn returns |
 //! | J3 `install` + `par_bridge` | work-item thread | the spawned `std::thread`; pool workers steal | every item returns |
-//! | W4 channel receive | `drain_results` | collect thread | all senders drop, or the drain deadline |
+//! | W4 channel receive | `drain_results` | collect thread | all senders drop, an explicit budget (`[list] timeout-ms`), or inactivity timeout |
 //! | `RepoCache` `OnceCell` (`worktrees`, `local_branches`, `remote_branches`, `default_branch`, `project_config`, `resolved_config`, `comparison_base`, `sparse_checkout_paths`, …) | any accessor | any thread that reads a cell while another thread is initializing it (a caller that finds it empty runs the initializer itself) | the running initializer returns |
 //! | `DashMap` entry (`GIT_DIRS`, `WORKTREE_ROOTS`, `commit_tree`, `effective_remote_urls`, …) | per-key accessors | a thread touching the same shard while `or_insert_with` forks under the shard lock | that fork returns |
 //! | `CMD_SEMAPHORE` (32) | `Cmd::run`, `run_concurrently`, `pipe_into` on background threads | the caller | a running command exits (a permit spans one child, or one `run_concurrently` batch) |
@@ -704,9 +704,6 @@ pub enum ShowConfig {
     Resolved {
         show_branches: bool,
         show_remotes: bool,
-        /// Wall-clock deadline for the collect phase. `None` uses the default
-        /// [`DRAIN_TIMEOUT`](results::DRAIN_TIMEOUT) and shows a warning on timeout.
-        collect_deadline: Option<std::time::Instant>,
         /// Width used when computing the layout. `None` falls back to the
         /// terminal width; the picker passes an explicit width because the
         /// list only gets part of the terminal (the rest is preview).
@@ -829,10 +826,10 @@ fn format_task_failure(name: &str, kind: TaskKind, message: &str) -> String {
     rendered
 }
 
-/// Emit the drain-timeout warning + hint when the default 120s
-/// `DRAIN_TIMEOUT` was hit. No-op for `Complete` outcomes or when an
-/// explicit `collect_deadline` was supplied — those are intentional
-/// truncations the caller controls.
+/// Emit the drain-timeout warning + hint when the default inactivity
+/// timeout fired. No-op for `Complete` outcomes or when an explicit
+/// `collect_deadline` was supplied (`[list] timeout-ms`) — those are
+/// intentional truncations the caller controls.
 ///
 /// Split out so tests can drive it with a synthetic `DrainOutcome::TimedOut`
 /// without spinning up a real 120s drain.
@@ -844,36 +841,43 @@ fn handle_drain_timeout(
     if collect_deadline.is_none()
         && let DrainOutcome::TimedOut {
             received_count,
+            expected_count,
             items_with_missing,
         } = drain_outcome
     {
-        let diag = format_drain_timeout_diag(received_count, &items_with_missing);
+        let diag = format_drain_timeout_diag(
+            results::drain_inactivity_timeout(),
+            received_count,
+            expected_count,
+            &items_with_missing,
+        );
         emit(warning_message(&diag).to_string());
         emit(
             hint_message(cformat!(
-                "A git command likely hung; for details, re-run with <underline>-v</>; for a diagnostic file, re-run with <underline>-vv</>"
+                "To see which command stalled, re-run with <underline>-vv</>"
             ))
             .to_string(),
         );
     }
 }
 
-/// Build the drain-timeout diagnostic shown when the default 120s
-/// `DRAIN_TIMEOUT` is hit. Returns the pre-formatted warning text — the
-/// caller wraps it in `warning_message` and routes through the picker stash
-/// or stderr. Pure so tests can exercise it without spinning up a 120s drain.
+/// Build the drain-timeout diagnostic shown when the default inactivity
+/// timeout fires. Returns the pre-formatted warning text — the caller wraps
+/// it in `warning_message` and routes through the picker stash or stderr.
+/// Pure so tests can exercise it without spinning up a real 120s drain.
 fn format_drain_timeout_diag(
+    timeout: std::time::Duration,
     received_count: usize,
+    expected_count: usize,
     items_with_missing: &[MissingResult],
 ) -> String {
     let mut diag = format!(
-        "Listing worktrees timed out after {}s ({received_count} results received)",
-        results::DRAIN_TIMEOUT.as_secs()
+        "Listing worktrees timed out after {timeout:?} with no progress ({received_count}/{expected_count} tasks complete)",
     );
 
     if !items_with_missing.is_empty() {
         const MAX_SHOWN: usize = 5;
-        diag.push_str("; blocked tasks:");
+        diag.push_str("; incomplete tasks:");
         let mut missing_lines: Vec<String> = items_with_missing
             .iter()
             .take(MAX_SHOWN)
@@ -1016,7 +1020,6 @@ pub fn collect(
         ShowConfig::Resolved {
             show_branches,
             show_remotes,
-            collect_deadline,
             list_width,
             progressive_handler,
         } => (
@@ -1026,7 +1029,7 @@ pub fn collect(
             // its preview tabs regardless of which columns render.
             true,
             false,
-            collect_deadline,
+            None,
             list_width,
             progressive_handler,
         ),
@@ -1952,9 +1955,6 @@ pub fn collect(
     });
     let mut has_data = vec![false; n_items];
 
-    let drain_deadline =
-        collect_deadline.unwrap_or_else(|| std::time::Instant::now() + results::DRAIN_TIMEOUT);
-
     // Reveal fires only when a downstream consumer is listening.
     let reveal_at = (progressive_state.is_some() || progressive_handler.is_some())
         .then_some(placeholder_reveal_at);
@@ -1969,7 +1969,7 @@ pub fn collect(
         &mut all_items,
         &mut errors,
         &expected_results,
-        drain_deadline,
+        collect_deadline,
         primary_target,
         |event| {
             let total_results = expected_results.count();
@@ -2047,7 +2047,7 @@ pub fn collect(
                     first_kind,
                     first_name,
                 } => {
-                    // No task has completed for at least `STALL_TIMINGS.threshold`.
+                    // No task has completed for at least `StallTimings::threshold`.
                     // Name the signal (silence) rather than claiming "stalled":
                     // the event fires on any 5s lull and reports outstanding
                     // work, not a root cause.
@@ -2090,12 +2090,6 @@ pub fn collect(
     // then, the closure left `placeholder` on `PLACEHOLDER_BLANK`, and the
     // final table / finalize / timeout paths must not inherit that.
     placeholder = super::render::PLACEHOLDER;
-
-    // Handle timeout if it occurred. Budget-based deadlines
-    // (collect_deadline) are intentional truncation — don't warn. Only
-    // warn for the default DRAIN_TIMEOUT (120s), which indicates a hung
-    // command.
-    handle_drain_timeout(drain_outcome, collect_deadline, &emit_warning);
 
     // The drain calls `refresh_status_symbols` after every *successful*
     // result, but items with zero successful results (all tasks errored
@@ -2151,7 +2145,10 @@ pub fn collect(
 
     // Status symbols are now computed during data collection (both modes), no fallback needed
 
-    // Display collection errors/warnings (after table rendering)
+    // Display collection errors/warnings (after table rendering so progressive
+    // mode's `finalize()` doesn't erase them or break cursor-up positioning,
+    // and buffered mode prints them below the table).
+    handle_drain_timeout(drain_outcome, collect_deadline, &emit_warning);
     // Filter out timeout errors - they're shown in the summary footer
     let non_timeout_errors: Vec<_> = errors.iter().filter(|e| !e.is_timeout()).collect();
 
@@ -2430,7 +2427,7 @@ pub fn populate_item(
         std::slice::from_mut(item),
         &mut errors,
         &expected_results,
-        std::time::Instant::now() + results::DRAIN_TIMEOUT,
+        None,
         options
             .integration_targets
             .as_ref()
@@ -2440,11 +2437,17 @@ pub fn populate_item(
     );
 
     // Handle timeout (silent for statusline - just log it)
-    if let DrainOutcome::TimedOut { received_count, .. } = drain_outcome {
+    if let DrainOutcome::TimedOut {
+        received_count,
+        expected_count,
+        ..
+    } = drain_outcome
+    {
         tracing::warn!(
-            count = received_count,
-            "populate_item timed out after {}s ({received_count} results received)",
-            results::DRAIN_TIMEOUT.as_secs()
+            received = received_count,
+            expected = expected_count,
+            "populate_item timed out after {:?} with no progress ({received_count}/{expected_count} tasks complete)",
+            results::drain_inactivity_timeout(),
         );
     }
 
@@ -2613,19 +2616,19 @@ remove the file manually to continue.";
     }
 
     /// Drain timeout diagnostic without per-item breakdown — the early-exit
-    /// path when no items are blocked.
+    /// path when no items are incomplete.
     #[test]
     fn test_format_drain_timeout_diag_no_items() {
-        let rendered = format_drain_timeout_diag(7, &[]);
+        let rendered = format_drain_timeout_diag(results::DRAIN_INACTIVITY_TIMEOUT, 7, 7, &[]);
         assert_snapshot!(
             rendered.ansi_strip(),
-            @"Listing worktrees timed out after 120s (7 results received)"
+            @"Listing worktrees timed out after 120s with no progress (7/7 tasks complete)"
         );
     }
 
     /// `handle_drain_timeout` emits both warning + hint when the default
-    /// timeout fires (`collect_deadline: None` + `TimedOut`). Captures
-    /// emissions through the closure to avoid touching real stderr.
+    /// inactivity timeout fires (`collect_deadline: None` + `TimedOut`).
+    /// Captures emissions through the closure to avoid touching real stderr.
     #[test]
     fn test_handle_drain_timeout_emits_on_default_timeout() {
         use std::sync::Mutex;
@@ -2633,22 +2636,18 @@ remove the file manually to continue.";
         let emit = |line: String| captured.lock().unwrap().push(line);
         let outcome = DrainOutcome::TimedOut {
             received_count: 4,
+            expected_count: 10,
             items_with_missing: vec![],
         };
         handle_drain_timeout(outcome, None, &emit);
         let lines = captured.lock().unwrap();
         assert_eq!(lines.len(), 2, "expected warning + hint, got: {lines:?}");
-        assert!(
-            lines[0]
-                .ansi_strip()
-                .contains("Listing worktrees timed out after"),
-            "warning line: {}",
-            lines[0]
-        );
-        assert!(
-            lines[1].ansi_strip().contains("re-run with -v"),
-            "hint line: {}",
-            lines[1]
+        assert_snapshot!(
+            format!("{}\n{}", lines[0].ansi_strip(), lines[1].ansi_strip()),
+            @"
+        ▲ Listing worktrees timed out after 120s with no progress (4/10 tasks complete)
+        ↳ To see which command stalled, re-run with -vv
+        "
         );
     }
 
@@ -2661,6 +2660,7 @@ remove the file manually to continue.";
         let emit = |line: String| captured.lock().unwrap().push(line);
         let outcome = DrainOutcome::TimedOut {
             received_count: 0,
+            expected_count: 2,
             items_with_missing: vec![],
         };
         let deadline = std::time::Instant::now();
@@ -2684,10 +2684,10 @@ remove the file manually to continue.";
         );
     }
 
-    /// With blocked items, the diagnostic appends a gutter listing each
+    /// With incomplete items, the diagnostic appends a gutter listing each
     /// item's missing task kinds. `take(5)` caps the list; cover that here.
     #[test]
-    fn test_format_drain_timeout_diag_with_blocked_items() {
+    fn test_format_drain_timeout_diag_with_incomplete_items() {
         let items = vec![
             MissingResult {
                 item_idx: 0,
@@ -2700,21 +2700,21 @@ remove the file manually to continue.";
                 missing_kinds: vec![TaskKind::AheadBehind],
             },
         ];
-        let rendered = format_drain_timeout_diag(3, &items);
+        let rendered = format_drain_timeout_diag(results::DRAIN_INACTIVITY_TIMEOUT, 3, 6, &items);
         assert_snapshot!(
             rendered.ansi_strip(),
             @"
-        Listing worktrees timed out after 120s (3 results received); blocked tasks:
+        Listing worktrees timed out after 120s with no progress (3/6 tasks complete); incomplete tasks:
           feature-a: CI status, branch diff
           feature-b: ahead/behind counts
         "
         );
     }
 
-    /// More than `MAX_SHOWN` blocked tasks truncate to the first five and
+    /// More than `MAX_SHOWN` incomplete items truncate to the first five and
     /// append an "… and N more" line, so the count isn't silently hidden.
     #[test]
-    fn test_format_drain_timeout_diag_truncates_blocked_items() {
+    fn test_format_drain_timeout_diag_truncates_incomplete_items() {
         let items: Vec<MissingResult> = (0..8)
             .map(|i| MissingResult {
                 item_idx: i,
@@ -2722,11 +2722,11 @@ remove the file manually to continue.";
                 missing_kinds: vec![TaskKind::AheadBehind],
             })
             .collect();
-        let rendered = format_drain_timeout_diag(2, &items);
+        let rendered = format_drain_timeout_diag(results::DRAIN_INACTIVITY_TIMEOUT, 2, 10, &items);
         assert_snapshot!(
             rendered.ansi_strip(),
             @"
-        Listing worktrees timed out after 120s (2 results received); blocked tasks:
+        Listing worktrees timed out after 120s with no progress (2/10 tasks complete); incomplete tasks:
           feature-0: ahead/behind counts
           feature-1: ahead/behind counts
           feature-2: ahead/behind counts

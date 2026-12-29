@@ -90,11 +90,11 @@ The alias body rendered once at dispatch, baking the variable to the invoking wo
 The timeout warning names the tasks that didn't finish:
 
 ```
-Listing worktrees timed out after 120s (170 results received); blocked tasks:
+Listing worktrees timed out after 120s with no progress (170/172 tasks complete); incomplete tasks:
   <branch>: working-tree diff, working-tree conflict check
 ```
 
-Both tasks run `git status --porcelain` first. When the named worktree has `core.fsmonitor=true` and its `git fsmonitor--daemon` is wedged, `git status` blocks until the IPC attempt fails (several minutes), and the 120s drain deadline fires first.
+Both tasks run `git status --porcelain` first. When the named worktree has `core.fsmonitor=true` and its `git fsmonitor--daemon` is wedged, `git status` blocks until the IPC attempt fails (several minutes), and the 120s inactivity timeout fires first.
 
 Confirm by running `git status` in the affected worktree:
 
@@ -153,8 +153,9 @@ session:
    incomplete or corrupted.
 
 3. `Get-Command git-wt -CommandType Application | Select-Object Source` — shows
-   what the wrapper resolves as `$wtBin`. If empty, the wrapper can't find the
-   binary and will fail silently.
+   the binaries the wrapper chooses from: it takes the first one outside
+   `WindowsApps` (unless `$env:WORKTRUNK_BIN` is set). If none qualifies, the
+   wrapper prints `worktrunk not found on PATH` and returns exit code 127.
 
 ### Detection logic
 

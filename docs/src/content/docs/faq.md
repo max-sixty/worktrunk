@@ -182,7 +182,7 @@ Worktrunk creates temporary Git index copies inside `$TMPDIR/worktrunk-temp-inde
 
 ### What Worktrunk does NOT create
 
-- No files outside the six sections above: `.git/`, worktrunk's config directory, worktree directories, the shell startup files and wrapper paths of section 3, the agent config paths of section 5 (only when you run a `wt config plugins` install), and the system temporary directory
+- No files outside the six sections above: `.git/`, worktrunk's config directory, worktree directories, the shell startup files and wrapper paths of section 3, the Codex commit instructions file of section 2 (only when you accept first-run Codex commit setup), the agent config paths of section 5 (only when you run a `wt config plugins` install), and the system temporary directory
 - No global git hooks
 - No modifications to `~/.gitconfig`
 - No long-running background processes or daemons

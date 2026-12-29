@@ -10,6 +10,27 @@ use crate::common::{TestRepo, repo, wt_bin};
 use ansi_str::AnsiStr;
 use rstest::rstest;
 
+/// Run `wt list --progressive --branches` in a PTY of the given dimensions and
+/// return its raw output stream after asserting exit code 0.
+fn run_progressive_list_branches_in_pty(repo: &TestRepo, height: u16, width: u16) -> String {
+    let pair = crate::common::open_pty_with_size(height, width);
+    let cmd = build_pty_command(
+        wt_bin().to_str().unwrap(),
+        &["list", "--progressive", "--branches"],
+        repo.root_path(),
+        &repo.test_env_vars(),
+        None,
+    );
+    let mut child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave);
+    let reader = pair.master.try_clone_reader().unwrap();
+    let writer = pair.master.take_writer().unwrap();
+    let (raw, exit_code) =
+        crate::common::pty::read_pty_output(reader, writer, pair.master, &mut child);
+    assert_eq!(exit_code, 0);
+    raw
+}
+
 /// Loading footers distinguish inventory, visible rows, and task progress.
 /// Capture the complete PTY stream so even a fast run exercises the counter,
 /// including progress from off-screen rows.
@@ -28,31 +49,17 @@ fn test_list_progressive_loading_footer() {
     for (height, width, expected) in [
         (30, 150, "○ 3 worktrees, 2 branches — loading details…"),
         (
-            9,
+            7,
             150,
             "○ 3 worktrees, 2 branches — first 3 of 5 shown — loading details…",
         ),
         (
-            9,
+            7,
             60,
             "○ 3 worktrees, 2 branches — first 3 of 5 shown — loading de…",
         ),
     ] {
-        let pair = crate::common::open_pty_with_size(height, width);
-        let cmd = build_pty_command(
-            wt_bin().to_str().unwrap(),
-            &["list", "--progressive", "--branches"],
-            repo.root_path(),
-            &repo.test_env_vars(),
-            None,
-        );
-        let mut child = pair.slave.spawn_command(cmd).unwrap();
-        drop(pair.slave);
-        let reader = pair.master.try_clone_reader().unwrap();
-        let writer = pair.master.take_writer().unwrap();
-        let (raw, exit_code) =
-            crate::common::pty::read_pty_output(reader, writer, pair.master, &mut child);
-        assert_eq!(exit_code, 0);
+        let raw = run_progressive_list_branches_in_pty(&repo, height, width);
         let output = raw.ansi_strip();
         let loading_footers: Vec<_> = output
             .lines()
@@ -153,6 +160,90 @@ command = 'cat >/dev/null; while [ -e "$WORKTRUNK_TEST_SUMMARY_GATE" ]; do sleep
     assert!(output.contains("Showing 2 worktrees"));
 }
 
+/// On an inactivity timeout, progressive `wt list` must finalize the table
+/// *before* emitting the timeout warning so `finalize()` neither erases the
+/// warning nor shifts cursor-up math (stranding skeleton rows in overflow mode).
+#[test]
+fn test_list_progressive_timeout_renders_after_table() {
+    let mut repo = TestRepo::standard_main_only();
+    for i in 1..=5 {
+        repo.add_worktree(&format!("clean-{i}"));
+    }
+    std::fs::write(repo.root_path().join("file.txt"), "changed\n").unwrap();
+    repo.write_test_config(
+        r#"
+[list]
+columns = ["branch", "summary"]
+
+[commit.generation]
+command = 'cat >/dev/null; while [ -e "$WORKTRUNK_TEST_SUMMARY_GATE" ]; do sleep 0.05; done; echo Update content'
+"#,
+    );
+
+    let gate = tempfile::NamedTempFile::new_in(repo.home_path()).unwrap();
+    let mut env = repo.test_env_vars();
+    env.push((
+        "WORKTRUNK_TEST_SUMMARY_GATE".to_owned(),
+        gate.path().to_str().unwrap().to_owned(),
+    ));
+    env.push((
+        "WORKTRUNK_TEST_DRAIN_INACTIVITY_MS".to_owned(),
+        "2000".to_owned(),
+    ));
+
+    // 6 rows in a 10-row terminal -> visible_rows = 4 < 6, exercising overflow
+    // finalize (MoveUp + Clear(FromCursorDown)).
+    let pair = crate::common::open_pty_with_size(10, 120);
+    let cmd = build_pty_command(
+        wt_bin().to_str().unwrap(),
+        &["list", "--progressive"],
+        repo.root_path(),
+        &env,
+        None,
+    );
+    let mut child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let raw = crate::common::pty::read_pty_master_to_string(&mut reader);
+    let exit_code = child.wait().unwrap().exit_code();
+    drop(pair.master);
+    // Release the blocked summary child so it exits immediately.
+    drop(gate);
+    assert_eq!(exit_code, 0);
+
+    let mut parser = vt100::Parser::new(
+        std::num::NonZeroU16::new(10).unwrap(),
+        std::num::NonZeroU16::new(120).unwrap(),
+        100,
+    );
+    parser.process(raw.as_bytes());
+    insta::assert_snapshot!(parser.screen().contents(), @"
+    + clean-2
+    + clean-3
+    + clean-4
+    + clean-5
+
+    ○ Showing 6 worktrees
+    ▲ Listing worktrees timed out after 2s with no progress (5/6 tasks complete); incomplete tasks:
+      main: summary generation
+    ↳ To see which command stalled, re-run with -vv
+    ");
+
+    // Scroll back to the top and confirm the skeleton was completely erased
+    // (header appears once, at row 0 of scrollback, with no stranded rows).
+    parser.screen_mut().set_scrollback(100);
+    let top = parser.screen().contents();
+    assert_eq!(
+        top.lines().filter(|l| l.contains("Branch")).count(),
+        1,
+        "header must appear once (no stranded skeleton rows):\n{top}"
+    );
+    assert!(
+        top.lines().next().unwrap_or_default().contains("Branch"),
+        "table header must start at row 0 of scrollback:\n{top}"
+    );
+}
+
 /// Tests progressive rendering with multiple worktrees.
 /// Verifies: headers appear immediately, dots decrease over time, all worktrees visible.
 /// (Consolidates previous tests: rendering_basic, dots_decrease, many_worktrees)
@@ -209,7 +300,7 @@ fn test_list_progressive_rendering(mut repo: TestRepo) {
 fn test_list_progressive_overflow(mut repo: TestRepo) {
     // Create enough worktrees to overflow a 10-row terminal.
     // With height=10: visible_rows = 10 - 4 (header + spacer + footer + cursor)
-    // - 2 (prompt reserve) = 4. 10 worktrees + main = 11 rows, well above that.
+    // = 6 (overflow omits prompt reserve). 10 worktrees + main = 11 rows.
     for i in 1..=10 {
         repo.add_worktree(&format!("overflow-{:02}", i));
     }
@@ -245,16 +336,56 @@ fn test_list_progressive_overflow(mut repo: TestRepo) {
         "No placeholder dots should remain after finalize.\nFinal output:\n{final_text}"
     );
 
-    // The prompt reserve leaves the cursor two rows above the bottom of the
-    // scrolled screen, with the footer directly above it — the shell prompt
-    // printed after exit renders into the reserved rows instead of scrolling
-    // the settled table.
+    // Overflowing tables omit the prompt reserve: the cursor rests on the
+    // bottom row of the 10-row terminal, with the footer directly above it.
     assert_eq!(
         output.final_cursor,
-        (7, 0),
-        "Cursor should rest 2 reserved rows above the bottom of the 10-row \
-         terminal.\nFinal output:\n{final_text}"
+        (9, 0),
+        "Cursor should rest on the bottom row of the 10-row terminal after \
+         overflow finalize.\nFinal output:\n{final_text}"
     );
+}
+
+/// Fitting tables reserve up to two blank rows below the cursor from whatever
+/// spare rows remain in the viewport, so a bottom-pinned table keeps its header
+/// visible while absorbing a multi-line prompt at exit.
+#[test]
+fn test_list_progressive_prompt_reserve_at_bottom() {
+    let repo = TestRepo::standard_main_only();
+    for i in 1..=5 {
+        repo.run_git(&["branch", &format!("branch-{i}")]);
+    }
+    // 6 rows total (main + 5 branches) need 10 rows without reserve
+    // (header + 6 rows + spacer + footer + cursor).
+    for (height, expected_reserve) in [(12u16, 2u16), (10, 0)] {
+        let raw = run_progressive_list_branches_in_pty(&repo, height, 150);
+
+        // Replay the PTY stream from the bottom row so the prompt reserve
+        // actually scrolls the viewport and exercises the MoveUp boundary.
+        let mut parser = vt100::Parser::new(
+            std::num::NonZeroU16::new(height).unwrap(),
+            std::num::NonZeroU16::new(150).unwrap(),
+            0,
+        );
+        parser.process(&b"\r\n".repeat((height - 1) as usize));
+        parser.process(raw.as_bytes());
+
+        let screen = parser.screen();
+        let contents = screen.contents();
+        assert!(
+            contents.contains("Branch"),
+            "header scrolled off at height {height}:\n{contents}"
+        );
+        assert!(
+            contents.contains("Showing 1 worktree, 5 branches"),
+            "footer missing at height {height}:\n{contents}"
+        );
+        assert_eq!(
+            screen.cursor_position(),
+            (height - 1 - expected_reserve, 0),
+            "expected {expected_reserve} reserved rows below cursor at height {height}:\n{contents}"
+        );
+    }
 }
 
 /// A wrapped final footer occupies several physical rows. The progressive
