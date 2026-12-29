@@ -30,9 +30,8 @@ pub fn step_relocate(
     format: crate::cli::SwitchFormat,
 ) -> anyhow::Result<()> {
     use super::super::relocate::{
-        GatherResult, RelocatedEntry, RelocationExecutor, ValidationResult, gather_candidates,
-        show_all_skipped, show_dry_run_preview, show_no_relocations_needed, show_summary,
-        validate_candidates,
+        GatherResult, RelocationExecutor, ValidationResult, gather_candidates, show_all_skipped,
+        show_dry_run_preview, show_no_relocations_needed, show_summary, validate_candidates,
     };
 
     let json_mode = format == crate::cli::SwitchFormat::Json;
@@ -72,30 +71,41 @@ pub fn step_relocate(
         return Ok(());
     }
 
-    // Dry run: show preview and exit
-    if dry_run {
+    // Phase 2: Validate candidates (read-only: check locked/dirty/conflicts)
+    let ValidationResult {
+        validated,
+        skipped: validation_skipped,
+    } = validate_candidates(&repo, candidates, commit, &repo_path)?;
+    let none_validated = validated.is_empty();
+
+    // Phase 3: Plan relocations (read-only: classify targets and blockers)
+    let mut executor = RelocationExecutor::new(&repo, validated, clobber)?;
+
+    // Dry run, or nothing left after validation: planning above named every
+    // skip, so the rest is what would move.
+    if dry_run || none_validated {
+        let planned = executor.planned();
+        let skipped = template_skips
+            .iter()
+            .chain(&validation_skipped)
+            .chain(&executor.skipped_entries);
         if json_mode {
-            let planned: Vec<_> = candidates
-                .iter()
-                .map(|c| RelocatedEntry {
-                    branch: c.branch().to_string(),
-                    from: c.wt.path.clone(),
-                    to: c.expected_path.clone(),
-                })
-                .collect();
-            return print_relocations(&planned, &template_skips, &[], true);
+            return print_relocations(&planned, skipped, &[], dry_run);
+        } else if planned.is_empty() {
+            show_all_skipped(skipped.count());
         } else {
-            show_dry_run_preview(&candidates);
+            show_dry_run_preview(&planned);
         }
         return Ok(());
     }
 
-    // Phase 2: Validate candidates (check locked/dirty, optionally auto-commit)
+    // Phase 4: Execute relocations (approve commit prompt if needed, commit,
+    // back up blockers under `--clobber`, and move worktrees).
     // Approve the project commit append once for the whole batch so per-worktree
     // commits share a single approval prompt rather than one per worktree.
     // Skip approval when the LLM isn't configured for this project — the
     // fallback message generator doesn't render the prompt template.
-    let project_append = if commit {
+    let project_append = if executor.needs_commit() {
         use super::super::command_approval::approve_commit_template_append;
         use super::super::command_executor::CommandContext;
         let project_id = repo.project_identifier().ok();
@@ -109,68 +119,17 @@ pub fn step_relocate(
     } else {
         None
     };
-    let ValidationResult {
-        validated,
-        skipped: validation_skipped,
-        commits,
-    } = match validate_candidates(
-        &repo,
-        &config,
-        candidates,
-        commit,
-        &repo_path,
-        project_append.as_deref(),
-    ) {
-        Ok(validation) => validation,
-        Err(failure) => {
-            if json_mode && let Some(validation) = failure.result {
-                print_relocations(
-                    &[],
-                    template_skips.iter().chain(&validation.skipped),
-                    &validation.commits,
-                    false,
-                )?;
-            }
-            return Err(failure.error);
-        }
-    };
 
-    if validated.is_empty() {
-        if json_mode {
-            return print_relocations(
-                &[],
-                template_skips.iter().chain(&validation_skipped),
-                &commits,
-                false,
-            );
-        } else {
-            // Include template-error branches — the JSON path folds them into
-            // `all_skipped`, so the human count must match.
-            show_all_skipped(validation_skipped.len() + template_skips.len());
-        }
-        return Ok(());
-    }
-
-    // Phase 3 & 4: Create executor (classifies targets) and execute relocations
-    let mut executor = match RelocationExecutor::new(&repo, validated, clobber) {
-        Ok(executor) => executor,
-        Err(error) => {
-            if json_mode {
-                print_relocations(
-                    &[],
-                    template_skips.iter().chain(&validation_skipped),
-                    &commits,
-                    false,
-                )?;
-            }
-            return Err(error);
-        }
-    };
     // Where the user's shell stands — inherited from the parent `wt` when this
     // runs inside an alias or hook body, whose process cwd is the worktree
     // root (#3723).
     let cwd = worktrunk::shell_exec::shell_cwd();
-    let execution = executor.execute(&default_branch, cwd.as_deref());
+    let execution = executor.execute(
+        &config,
+        &default_branch,
+        project_append.as_deref(),
+        cwd.as_deref(),
+    );
 
     if json_mode {
         print_relocations(
@@ -179,7 +138,7 @@ pub fn step_relocate(
                 .iter()
                 .chain(&validation_skipped)
                 .chain(&executor.skipped_entries),
-            &commits,
+            &executor.commits,
             false,
         )?;
         return execution;
