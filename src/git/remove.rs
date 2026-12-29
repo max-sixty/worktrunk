@@ -420,7 +420,7 @@ pub struct RemovalOutput {
 /// # Errors
 ///
 /// - Returns an error if the fast-path rename fails **and** the fallback
-///   `git worktree remove` also fails.
+///   `git worktree remove` also fails or leaves the directory on disk.
 /// - Branch-deletion errors are captured in
 ///   [`RemovalOutput::branch_result`] rather than returned — worktree removal
 ///   is already complete. Callers finish teardown and cleanup before

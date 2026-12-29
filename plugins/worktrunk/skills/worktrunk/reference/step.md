@@ -854,7 +854,7 @@ $ wt step prune --min-age=2d     # skip candidates younger than 2 days
 
 ### JSON output
 
-`--format=json` prints one object per candidate to stdout. A live run reports `branch_outcome`, as [`wt remove`](https://worktrunk.dev/remove/#json-output) does. `--dry-run` reports `branch_deleted` (whether the removal would delete the branch), `reason` (why the candidate qualifies), and `target` (what it was measured against).
+`--format=json` prints a JSON array to stdout, one object per candidate. A live run reports `branch_outcome`, as [`wt remove`](https://worktrunk.dev/remove/#json-output) does. `--dry-run` reports `branch_deleted` (whether the removal would delete the branch), `reason` (why the candidate qualifies), and `target` (what it was measured against).
 
 ### Examples
 
