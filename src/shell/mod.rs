@@ -210,7 +210,10 @@ impl ShellInit {
                 template.render()
             }
             Shell::Fish => {
-                let template = FishTemplate { cmd: &self.cmd };
+                let template = FishTemplate {
+                    cmd: &self.cmd,
+                    completion_line: fish_completion_line(&self.cmd),
+                };
                 template.render()
             }
             Shell::Nushell => {
@@ -252,6 +255,16 @@ pub fn clap_completer_ident(cmd: &str) -> String {
     cmd.replace('-', "_")
 }
 
+/// Fish `complete` registration line for `cmd`.
+///
+/// Finds `cmd` in `PATH` (with `WORKTRUNK_BIN` as optional override) so Tab
+/// completion bypasses the shell wrapper.
+pub fn fish_completion_line(cmd: &str) -> String {
+    format!(
+        r#"complete --keep-order --exclusive --command {cmd} --arguments "(test -n \"\$WORKTRUNK_BIN\"; or set -l WORKTRUNK_BIN (type -P {cmd} 2>/dev/null); and COMPLETE=fish \$WORKTRUNK_BIN -- (commandline --current-process --tokenize --cut-at-cursor) (commandline --current-token))""#
+    )
+}
+
 /// Bash shell template
 #[derive(Template)]
 #[template(path = "bash.sh", escape = "none")]
@@ -274,6 +287,7 @@ struct ZshTemplate<'a> {
 #[template(path = "fish.fish", escape = "none")]
 struct FishTemplate<'a> {
     cmd: &'a str,
+    completion_line: String,
 }
 
 /// Fish wrapper template (minimal wrapper for `functions/wt.fish`)
