@@ -41,6 +41,7 @@ fn worktree_errors_render() {
                     "fatal: worktree is dirty\nerror: could not remove worktree"
                 ),
                 remaining_entries: None,
+                unregistered: false,
             }
             .render(),
         ),
@@ -57,6 +58,7 @@ fn worktree_errors_render() {
                     "node_modules/".into(),
                     "target/".into(),
                 ]),
+                unregistered: false,
             }
             .render(),
         ),
@@ -69,6 +71,7 @@ fn worktree_errors_render() {
                     "error: failed to remove '/tmp/repo.feature-x/target': Permission denied"
                 ),
                 remaining_entries: Some(vec!["target/".into()]),
+                unregistered: false,
             }
             .render(),
         ),
@@ -81,6 +84,7 @@ fn worktree_errors_render() {
                     "error: failed to delete '/tmp/repo.feature-x': Directory not empty"
                 ),
                 remaining_entries: Some((0..15).map(|i| format!("dir-{i:02}/")).collect()),
+                unregistered: false,
             }
             .render(),
         ),

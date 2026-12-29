@@ -446,11 +446,30 @@ impl Repository {
             .unwrap_or_else(|| crate::git::path_dir_name(path).to_string());
         self.run_command(&args)
             .map_err(|error| GitError::WorktreeRemovalFailed {
-                branch,
+                branch: branch.clone(),
                 path: path.to_path_buf(),
                 error,
                 remaining_entries: list_remaining_entries(path),
+                unregistered: false,
             })?;
+        // Git's exit status doesn't say the directory is gone: Git for Windows
+        // deliberately keeps a junction it finds inside, skips the parent's
+        // `rmdir`, and still exits 0 after unregistering the worktree
+        // (git-for-windows/git#6638). Callers reach this fallback when the
+        // trash rename failed, typically because another process holds the
+        // directory open.
+        if path.symlink_metadata().is_ok() {
+            return Err(GitError::WorktreeRemovalFailed {
+                branch,
+                path: path.to_path_buf(),
+                error: anyhow::anyhow!(
+                    "git worktree remove exited 0, but the directory is still on disk"
+                ),
+                remaining_entries: list_remaining_entries(path),
+                unregistered: true,
+            }
+            .into());
+        }
         Ok(())
     }
 

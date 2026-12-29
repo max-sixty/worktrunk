@@ -7516,3 +7516,65 @@ fn test_remove_branch_only_with_stale_default_branch_cache(repo: TestRepo) {
     let branches = repo.git_output(&["branch", "--list", "feature"]);
     assert!(branches.trim().is_empty(), "{branches}");
 }
+
+/// Git can exit 0 from `git worktree remove` after unregistering the worktree
+/// yet leave its directory on disk: Git for Windows keeps a junction it finds
+/// inside and skips the parent's `rmdir` (git-for-windows/git#6638). The
+/// fallback path then reports the removal as failed, lists what is left, and
+/// keeps the branch. A stand-in `git` recreates the directory after the real
+/// removal to reproduce that outcome on any platform with `sh`.
+#[cfg(unix)]
+#[rstest]
+fn test_remove_foreground_reports_directory_left_after_git_success(mut repo: TestRepo) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let worktree_path = repo.add_worktree("feature");
+    let blocker = block_staged_rename(&repo, &worktree_path);
+
+    let bin = worktrunk::testing::tempdir().unwrap();
+    let real_git = which::which("git").unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+"{real_git}" "$@"
+status=$?
+removing=
+for arg in "$@"; do
+  case "$removing:$arg" in
+    :worktree) removing=worktree ;;
+    worktree:remove) removing=remove ;;
+  esac
+  last=$arg
+done
+if [ "$status" -eq 0 ] && [ "$removing" = remove ]; then
+  mkdir -p "$last/.dotnet"
+fi
+exit $status
+"#,
+        real_git = real_git.display()
+    );
+    let git = bin.path().join("git");
+    fs::write(&git, script).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin.path().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+
+    let settings = setup_snapshot_settings(&repo);
+    settings.bind(|| {
+        let mut cmd = make_snapshot_cmd(&repo, "remove", &["feature", "--foreground"], None);
+        cmd.env("PATH", &path);
+        assert_cmd_snapshot!(cmd);
+    });
+
+    assert!(worktree_path.join(".dotnet").is_dir());
+    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
+    assert!(!list.contains("refs/heads/feature\n"), "worktrees:\n{list}");
+    let branches = repo.git_output(&["branch", "--list", "feature"]);
+    assert!(
+        !branches.trim().is_empty(),
+        "the branch should stay when the directory is left behind"
+    );
+    let _ = fs::remove_file(blocker);
+}

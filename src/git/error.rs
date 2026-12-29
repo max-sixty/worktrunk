@@ -605,6 +605,9 @@ pub enum GitError {
         error: anyhow::Error,
         /// Top-level entries left after Git attempted to remove the directory.
         remaining_entries: Option<Vec<String>>,
+        /// Git reported success and unregistered the worktree, but the
+        /// directory stayed on disk, so retrying the removal can't help.
+        unregistered: bool,
     },
     CannotRemoveMainWorktree,
     CannotRemoveDefaultBranch {
@@ -1472,6 +1475,7 @@ impl GitError {
             GitError::WorktreeRemovalFailed {
                 error,
                 remaining_entries,
+                unregistered,
                 ..
             } => {
                 let error = error.display_message();
@@ -1492,9 +1496,18 @@ impl GitError {
                         hint_message(cformat!("Remaining in directory: <underline>{listing}</>"))
                     )?;
                 }
-                // Git offers no structured discriminator for ENOTEMPTY. Matching
-                // its localized stderr affects this optional process hint only.
-                if error.contains("not empty") {
+                if *unregistered {
+                    write!(
+                        f,
+                        "\n{}",
+                        hint_message(
+                            "Git no longer tracks this worktree; if another process has the directory open, close it, then delete the directory"
+                        )
+                    )?;
+                } else if error.contains("not empty") {
+                    // Git offers no structured discriminator for ENOTEMPTY.
+                    // Matching its localized stderr affects this optional
+                    // process hint only.
                     write!(
                         f,
                         "\n{}",
@@ -2539,6 +2552,7 @@ mod tests {
                 path: PathBuf::from("/tmp/repo.feature"),
                 error: anyhow::anyhow!("fatal: …"),
                 remaining_entries: None,
+                unregistered: false,
             }.to_string(),
             @"Failed to remove worktree for feature @ /tmp/repo.feature"
         );
