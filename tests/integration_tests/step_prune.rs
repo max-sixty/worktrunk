@@ -274,7 +274,7 @@ fn test_prune_detached_worktree_rename_fallback(mut repo: TestRepo) {
     );
     assert!(
         !wt_path.exists(),
-        "the detached worktree should be removed before prune exits"
+        "the detached worktree should be removed before prune exits; stderr:\n{stderr}"
     );
 
     let _ = std::fs::remove_file(&staged_path);
