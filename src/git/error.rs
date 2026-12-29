@@ -1497,17 +1497,17 @@ impl GitError {
                     )?;
                 }
                 if *unregistered {
-                    write!(
+                    return write!(
                         f,
                         "\n{}",
                         hint_message(
                             "Git no longer tracks this worktree; if another process has the directory open, close it, then delete the directory"
                         )
-                    )?;
-                } else if error.contains("not empty") {
-                    // Git offers no structured discriminator for ENOTEMPTY.
-                    // Matching its localized stderr affects this optional
-                    // process hint only.
+                    );
+                }
+                // Git offers no structured discriminator for ENOTEMPTY. Matching
+                // its localized stderr affects this optional process hint only.
+                if error.contains("not empty") {
                     write!(
                         f,
                         "\n{}",
