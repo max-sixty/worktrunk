@@ -187,6 +187,8 @@ pub(super) enum DrainOutcome {
     TimedOut {
         /// Number of task results received before timeout
         received_count: usize,
+        /// Total number of task results expected
+        expected_count: usize,
         /// Items with missing results
         items_with_missing: Vec<MissingResult>,
     },

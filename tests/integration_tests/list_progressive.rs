@@ -153,6 +153,90 @@ command = 'cat >/dev/null; while [ -e "$WORKTRUNK_TEST_SUMMARY_GATE" ]; do sleep
     assert!(output.contains("Showing 2 worktrees"));
 }
 
+/// On an inactivity timeout, progressive `wt list` must finalize the table
+/// *before* emitting the timeout warning so `finalize()` neither erases the
+/// warning nor shifts cursor-up math (stranding skeleton rows in overflow mode).
+#[test]
+fn test_list_progressive_timeout_renders_after_table() {
+    let mut repo = TestRepo::standard_main_only();
+    for i in 1..=5 {
+        repo.add_worktree(&format!("clean-{i}"));
+    }
+    std::fs::write(repo.root_path().join("file.txt"), "changed\n").unwrap();
+    repo.write_test_config(
+        r#"
+[list]
+columns = ["branch", "summary"]
+
+[commit.generation]
+command = 'cat >/dev/null; while [ -e "$WORKTRUNK_TEST_SUMMARY_GATE" ]; do sleep 0.05; done; echo Update content'
+"#,
+    );
+
+    let gate = tempfile::NamedTempFile::new_in(repo.home_path()).unwrap();
+    let mut env = repo.test_env_vars();
+    env.push((
+        "WORKTRUNK_TEST_SUMMARY_GATE".to_owned(),
+        gate.path().to_str().unwrap().to_owned(),
+    ));
+    env.push((
+        "WORKTRUNK_TEST_DRAIN_INACTIVITY_MS".to_owned(),
+        "2000".to_owned(),
+    ));
+
+    // 6 rows in a 10-row terminal -> visible_rows = 4 < 6, exercising overflow
+    // finalize (MoveUp + Clear(FromCursorDown)).
+    let pair = crate::common::open_pty_with_size(10, 120);
+    let cmd = build_pty_command(
+        wt_bin().to_str().unwrap(),
+        &["list", "--progressive"],
+        repo.root_path(),
+        &env,
+        None,
+    );
+    let mut child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let raw = crate::common::pty::read_pty_master_to_string(&mut reader);
+    let exit_code = child.wait().unwrap().exit_code();
+    drop(pair.master);
+    // Release the blocked summary child so it exits immediately.
+    drop(gate);
+    assert_eq!(exit_code, 0);
+
+    let mut parser = vt100::Parser::new(
+        std::num::NonZeroU16::new(10).unwrap(),
+        std::num::NonZeroU16::new(120).unwrap(),
+        100,
+    );
+    parser.process(raw.as_bytes());
+    insta::assert_snapshot!(parser.screen().contents(), @"
+    + clean-2
+    + clean-3
+    + clean-4
+    + clean-5
+
+    ○ Showing 6 worktrees
+    ▲ Listing worktrees timed out after 2s with no progress (5/6 tasks complete); incomplete tasks:
+      main: summary generation
+    ↳ To see which command stalled, re-run with -vv
+    ");
+
+    // Scroll back to the top and confirm the skeleton was completely erased
+    // (header appears once, at row 0 of scrollback, with no stranded rows).
+    parser.screen_mut().set_scrollback(100);
+    let top = parser.screen().contents();
+    assert_eq!(
+        top.lines().filter(|l| l.contains("Branch")).count(),
+        1,
+        "header must appear once (no stranded skeleton rows):\n{top}"
+    );
+    assert!(
+        top.lines().next().unwrap_or_default().contains("Branch"),
+        "table header must start at row 0 of scrollback:\n{top}"
+    );
+}
+
 /// Tests progressive rendering with multiple worktrees.
 /// Verifies: headers appear immediately, dots decrease over time, all worktrees visible.
 /// (Consolidates previous tests: rendering_basic, dots_decrease, many_worktrees)
