@@ -5318,3 +5318,53 @@ fn test_list_statusline_survives_read_only_object_database(mut repo: TestRepo) {
     assert_eq!(feature["branch"], "feature", "entry: {feature}");
     assert_eq!(feature["main_state"], "diverged", "entry: {feature}");
 }
+
+/// A `wt list` that times out stops the summary command it leaves running.
+/// Runs without a PTY: as a session leader, `wt` would SIGHUP its children on
+/// exit and pass without cancelling anything.
+#[cfg(unix)]
+#[test]
+fn test_list_timeout_cancels_hung_background_command() {
+    use nix::errno::Errno;
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+
+    let repo = TestRepo::standard_main_only();
+    std::fs::write(repo.root_path().join("file.txt"), "changed\n").unwrap();
+    repo.write_test_config(
+        r#"
+[list]
+columns = ["branch", "summary"]
+
+[commit.generation]
+command = 'echo $$ > "$WORKTRUNK_TEST_PID_FILE"; exec sleep 120'
+"#,
+    );
+
+    let scratch = crate::common::test_tempdir();
+    let pid_file = scratch.path().join("hung.pid");
+
+    let output = repo
+        .wt_command()
+        .args(["list"])
+        .env("WORKTRUNK_TEST_PID_FILE", &pid_file)
+        .env("WORKTRUNK_TEST_DRAIN_INACTIVITY_MS", "5000")
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("timed out"),
+        "expected inactivity timeout warning on stderr:\n{stderr}"
+    );
+
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    crate::common::wait_for("hung summary child to exit after wt list timeout", || {
+        matches!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH))
+    });
+}

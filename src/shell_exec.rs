@@ -214,11 +214,9 @@ fn is_foreground_thread() -> bool {
 /// PIDs of capture-mode commands currently running on background threads, so
 /// the foreground thread can cancel them once nobody will read their results.
 ///
-/// A background thread dies with the process, but the `git` child it spawned
-/// does not — it keeps running, orphaned, against a repo `wt` has already
-/// left. The picker is where this bites: accepting a row abandons one preview
-/// diff per worktree, each able to churn disk for seconds on a large repo,
-/// filling an in-memory cache that no longer exists.
+/// A background thread dies with the process, but the child it spawned does
+/// not. It keeps running against a repo `wt` has already left, as when the
+/// user leaves the picker mid-preview or `wt list` times out.
 ///
 /// Only cancellable threads register ([`is_cancellable_thread`]): the
 /// foreground thread is the one that cancels, and is never itself inside a
@@ -333,7 +331,7 @@ pub(crate) fn is_cancellable_pid(pid: u32) -> bool {
 static BACKGROUND_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the calling thread's commands have been cancelled.
-fn background_cancelled() -> bool {
+pub fn background_cancelled() -> bool {
     is_cancellable_thread() && BACKGROUND_CANCELLED.load(Ordering::SeqCst)
 }
 
@@ -345,8 +343,8 @@ fn cancelled_error() -> std::io::Error {
 /// running is signalled rather than left to finish as an orphan — except
 /// commands marked [`Cmd::finish_once_started`], which run to completion.
 ///
-/// Callers see either as an ordinary command failure, which every background
-/// caller already treats as "no result".
+/// Callers see either as an ordinary command failure, so a caller that caches
+/// failures checks [`background_cancelled`] first.
 pub fn cancel_background_commands() {
     BACKGROUND_CANCELLED.store(true, Ordering::SeqCst);
     for &pid in BACKGROUND_PIDS.lock().unwrap().iter() {

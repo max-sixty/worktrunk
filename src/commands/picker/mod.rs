@@ -2265,8 +2265,8 @@ pub fn handle_picker(
     // Don't join `collect_handle` after skim exits: drain may still be running
     // network tasks, and joining would block exit until they finish or the
     // inactivity timeout fires. Process exit terminates the bg thread;
-    // everything it started is read-only, and the cancellation below stops the
-    // subprocesses it spawned, which process exit does not.
+    // everything it started is read-only, and `cancel_background_commands`
+    // stops the subprocesses it spawned, which process exit does not.
     let output = run_skim(options, rx, &render_tx);
     drop(collect_handle);
     // Same rationale as `collect_handle`: don't join — the forge call may still be
@@ -2281,26 +2281,18 @@ pub fn handle_picker(
     // the rest fall on the floor with the bg thread.
     drain_stashed_warnings(&stashed_warnings);
 
-    // The picker is over, so its background work has no consumer left: the
-    // preview cache dies with the process and skim will never repaint again.
-    // Uncancelled, a preview diff per worktree runs to completion against a
-    // repo the user has already left — `wt`'s exit ends the pool's threads,
-    // not the git children they spawned. Applies equally to accept and abort.
-    //
-    // After the drain, not before: a `--prs` forge call killed mid-flight
-    // fails like any other, and stashes that failure as a warning. Cancelling
-    // first would drain a spurious "couldn't fetch PRs" onto the user.
-    //
-    // `join_removals` has already finished every `alt-x` removal, so this
-    // reaches only speculative work.
-    worktrunk::shell_exec::cancel_background_commands();
-
     // `run_skim` returns Err only on a genuine TUI init / event-loop failure;
     // a user cancel is `Ok` with `is_abort` set. Surface a real failure.
     let out = output?;
 
     // Handle selection
     if !out.is_abort {
+        // Cancel now rather than in `finish_command`: the switch may run hooks
+        // or `--execute` for a long time, and abandoned preview diffs would
+        // compete with it. This follows `drain_stashed_warnings` because a
+        // killed `--prs` call stashes a warning.
+        worktrunk::shell_exec::cancel_background_commands();
+
         // Determine action: create (alt-c) or switch (enter)
         // Remove (alt-x) is handled inline in its keybinding callback — it never
         // reaches accept.

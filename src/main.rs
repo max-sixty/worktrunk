@@ -1146,6 +1146,10 @@ fn finish_command(verbose_level: u8, command_line: &str, error: Option<&anyhow::
     diagnostic::write_if_verbose(verbose_level, command_line, error_text.as_deref());
     output::withdraw_missing_cd_target();
     let _ = output::terminate_output();
+    // Returning from `main` ends worker threads but not the children they
+    // spawned. This comes last so that the `-vv` report shows a stalled
+    // command as still running, not as one this call killed.
+    worktrunk::shell_exec::cancel_background_commands();
 }
 
 fn handle_command_failure(error: anyhow::Error, verbose_level: u8, command_line: &str) -> ! {
