@@ -61,8 +61,9 @@ impl WorkingTree<'_> {
 
     /// Detached tips to back up under `--force`, plus the human-readable reason.
     ///
-    /// Propagates signal kills; degrades other git errors (such as a broken ref
-    /// elsewhere in the repo) by still backing up the detached tips.
+    /// Propagates signal kills; degrades other git errors (such as a corrupt
+    /// object database or unreadable git metadata) by still backing up the
+    /// detached tips.
     pub(crate) fn unreferenced_commits_for_force(
         &self,
     ) -> anyhow::Result<Option<(Vec<String>, String)>> {
@@ -106,11 +107,23 @@ impl WorkingTree<'_> {
             "--exclude=refs/wt-backup/*",
             "--glob=refs/*",
         ];
+        // `--ignore-missing` skips refs whose target vanished mid-walk (for
+        // example, a concurrent `git branch -D` in `wt step prune`'s worker
+        // pool unlinking a loose ref between directory scan and object lookup)
+        // or dangling refs, instead of aborting with `fatal: bad object`.
+        // `detached_tips` already validated every tip in `tips`.
         let count = |tips: &[&str]| -> anyhow::Result<usize> {
-            self.run_command(&[&["rev-list", "--count"], tips, &NOT_HELD].concat())?
-                .trim()
-                .parse()
-                .context("Failed to parse commit count")
+            self.run_command(
+                &[
+                    &["rev-list", "--count", "--ignore-missing"],
+                    tips,
+                    &NOT_HELD,
+                ]
+                .concat(),
+            )?
+            .trim()
+            .parse()
+            .context("Failed to parse commit count")
         };
 
         let mut unreferenced = Vec::new();
@@ -155,6 +168,7 @@ impl WorkingTree<'_> {
         let limit = format!("-{SHOWN}");
         let args = [
             "log",
+            "--ignore-missing",
             "--oneline",
             "--no-decorate",
             "--no-show-signature",
@@ -336,5 +350,44 @@ mod tests {
             .unwrap()
             .expect("absent default branch must fail closed and report unreferenced commits");
         assert_eq!(commits.count, 2);
+    }
+
+    /// `--glob=refs/*` in `unreferenced_among` must skip dangling or
+    /// mid-walk-deleted refs rather than aborting with `fatal: bad object`
+    /// (which otherwise races with `wt step prune`'s parallel branch deletions).
+    #[test]
+    fn unreferenced_commits_ignores_missing_refs() {
+        let test = TestRepo::with_initial_commit();
+        test.run_git(&["checkout", "--detach", "HEAD"]);
+        // A dangling ref under `refs/tags/` exercises the same `bad object`
+        // path in git's `--glob=refs/*` walk as a branch deleted concurrently
+        // by another worker, without breaking `capture_refs()`'s `refs/heads/`
+        // `%(committerdate:unix)` lookup on the unreferenced path below.
+        std::fs::write(
+            test.root_path().join(".git/refs/tags/dangling"),
+            format!("{}\n", "1".repeat(40)),
+        )
+        .unwrap();
+
+        let repo = Repository::at(test.root_path()).unwrap();
+        assert!(
+            repo.current_worktree()
+                .unreferenced_commits()
+                .unwrap()
+                .is_none(),
+            "HEAD on main must still be recognized as held despite a dangling sibling ref"
+        );
+
+        std::fs::write(test.root_path().join("wip.txt"), "work\n").unwrap();
+        test.run_git(&["add", "wip.txt"]);
+        test.run_git(&["commit", "-m", "Detached commit"]);
+
+        let commits = repo
+            .current_worktree()
+            .unreferenced_commits()
+            .unwrap()
+            .expect("unreferenced commit must still be reported despite a dangling sibling ref");
+        assert_eq!(commits.count, 1);
+        assert!(commits.log.contains("Detached commit"), "{}", commits.log);
     }
 }
