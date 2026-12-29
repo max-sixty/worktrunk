@@ -445,6 +445,74 @@ fn test_post_start_upstream_template(#[from(repo_with_remote)] repo: TestRepo) {
     );
 }
 
+/// A late `pre-start` template error (such as an unset `vars.*` key) leaves the
+/// new worktree behind; the error suggests the `wt -C … hook pre-start` retry
+/// command, which succeeds once the missing variable is set.
+#[rstest]
+fn test_pre_start_template_error_retry_hint(repo: TestRepo) {
+    repo.write_project_config(r#"pre-start = "echo {{ vars.env }} > env.txt""#);
+    repo.commit("Add pre-start hook reading vars.env");
+
+    let output = repo
+        .wt_command()
+        .args(["switch", "--create", "feature", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("To retry setup, run"),
+        "expected retry hint in stderr:\n{stderr}"
+    );
+    assert!(stderr.contains("hook pre-start"), "{stderr}");
+
+    let feature_path = repo.root_path().parent().unwrap().join("repo.feature");
+    assert!(feature_path.is_dir(), "worktree should be kept on failure");
+    assert!(!feature_path.join("env.txt").exists());
+
+    // Setting the missing variable and running the hinted retry succeeds.
+    let set_var = repo
+        .wt_command()
+        .args([
+            "config",
+            "state",
+            "vars",
+            "set",
+            "env=dev",
+            "--branch=feature",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        set_var.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set_var.stderr)
+    );
+
+    let retry = repo
+        .wt_command()
+        .args([
+            "-C",
+            feature_path.to_str().unwrap(),
+            "hook",
+            "pre-start",
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        retry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(feature_path.join("env.txt"))
+            .unwrap()
+            .trim(),
+        "dev"
+    );
+}
+
 #[rstest]
 fn test_post_start_upstream_conditional(#[from(repo_with_remote)] repo: TestRepo) {
     // Push main to set up tracking

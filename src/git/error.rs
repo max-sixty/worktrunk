@@ -2168,80 +2168,80 @@ pub fn add_hook_skip_hint(err: anyhow::Error) -> anyhow::Error {
         // Not a hook failure — pass the typed leaf through unchanged.
         _ => return inner.into(),
     };
+    // Can't derive command from hook type (e.g., PreRemove is used by both
+    // `wt remove` and `wt merge`), so the hint stays generic.
+    let hint = cformat!("To skip {hook_type} hooks, re-run with <underline>--no-hooks</>");
     HookErrorWithHint {
-        inner,
-        hook_type,
-        retry_command: None,
+        inner: HookFailure::Command(inner),
+        hint,
     }
     .into()
 }
 
-/// If the error is a [`HookErrorWithHint`], replace its `--no-hooks` hint with
-/// one naming `command` as the way to retry the failed hooks. Pass-through for
-/// any other error.
+/// If a hook failed or its template didn't expand, name `command` as the way to
+/// retry, in place of any `--no-hooks` hint. Pass-through for any other error.
 ///
 /// For operations that leave state behind when a hook fails — `wt switch
 /// --create` keeps the new branch and worktree when `pre-start` fails, so
 /// re-running the switch, with or without `--no-hooks`, stops at the existing
 /// branch instead of running setup.
 pub fn add_hook_retry_hint(err: anyhow::Error, command: String) -> anyhow::Error {
-    match err.downcast::<HookErrorWithHint>() {
-        Ok(hinted) => HookErrorWithHint {
-            retry_command: Some(command),
-            ..hinted
-        }
-        .into(),
-        Err(err) => err,
-    }
+    let inner = match err.downcast::<HookErrorWithHint>() {
+        Ok(hinted) => hinted.inner,
+        Err(err) => match err.downcast::<crate::config::TemplateExpandError>() {
+            Ok(template_err) => HookFailure::Template(template_err),
+            Err(err) => return err,
+        },
+    };
+    let hint = cformat!("To retry setup, run <underline>{command}</>");
+    HookErrorWithHint { inner, hint }.into()
 }
 
-/// Wrapper that displays a [`WorktrunkError::HookCommandFailed`] with a
-/// `--no-hooks` hint. Created by [`add_hook_skip_hint`] for commands that
-/// support `--no-hooks`.
+#[derive(Debug)]
+enum HookFailure {
+    Command(WorktrunkError),
+    Template(crate::config::TemplateExpandError),
+}
+
+/// A hook's error with a hint on how to go on. Created by
+/// [`add_hook_skip_hint`] and [`add_hook_retry_hint`].
 ///
-/// The typed inner field captures the invariant that this only ever wraps
-/// a hook failure — no runtime downcast or fallback in `render`.
+/// The typed inner enum captures the invariant that this only ever wraps a hook
+/// command or template failure — no runtime downcast or fallback in `render`.
 #[derive(Debug)]
 pub struct HookErrorWithHint {
-    inner: WorktrunkError,
-    hook_type: HookType,
-    /// Command that re-runs the failed hooks, set by [`add_hook_retry_hint`].
-    retry_command: Option<String>,
+    inner: HookFailure,
+    hint: String,
 }
 
 impl std::fmt::Display for HookErrorWithHint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.inner)
+        match &self.inner {
+            HookFailure::Command(e) => write!(f, "{e}"),
+            HookFailure::Template(e) => write!(f, "{e}"),
+        }
     }
 }
 
 impl Diagnostic for HookErrorWithHint {
     fn render(&self) -> String {
-        // The wrapper is only constructed for `HookCommandFailed`, whose
-        // render always emits an `error_message(…)` line — never empty.
-        // No empty-body fallback needed.
-        // Can't derive command from hook type (e.g., PreRemove is used
-        // by both `wt remove` and `wt merge`), so the hint stays generic.
-        // A retry command replaces the `--no-hooks` hint: it's set where the
-        // failed operation kept its state, so re-running it would collide
-        // with that state rather than skip the hooks.
-        let hint = match &self.retry_command {
-            Some(command) => cformat!("To retry setup, run <underline>{command}</>"),
-            None => cformat!(
-                "To skip {} hooks, re-run with <underline>--no-hooks</>",
-                self.hook_type
-            ),
+        let error = match &self.inner {
+            HookFailure::Command(e) => e.render(),
+            HookFailure::Template(e) => e.render(),
         };
-        format!("{}\n{}", self.inner.render(), hint_message(hint))
+        format!("{error}\n{}", hint_message(&self.hint))
     }
 }
 
 impl std::error::Error for HookErrorWithHint {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        // Expose the typed leaf so chain walks (e.g., `ErrorExt::class`)
-        // can find the underlying `WorktrunkError` without knowing about
-        // this wrapper.
-        Some(&self.inner)
+        // Expose the typed leaf so chain walks (e.g., `ErrorExt::class` and
+        // `exit_status`) find the underlying error without knowing about this
+        // wrapper.
+        match &self.inner {
+            HookFailure::Command(e) => Some(e),
+            HookFailure::Template(e) => Some(e),
+        }
     }
 }
 
@@ -2524,6 +2524,32 @@ mod tests {
         assert_snapshot!(render_anyhow(&err), @"
         [31m✗[39m [31m[1mpre-start project:deps[22m failed (exit code 1)[39m
         [2m↳[22m [2mTo retry setup, run [4mwt -C /tmp/repo.feature hook pre-start --base=main[24m[22m
+        ");
+
+        // Also attaches the retry hint to a bare TemplateExpandError while
+        // preserving its exit status (2) and short Display text.
+        let tmpl_err: anyhow::Error = crate::config::TemplateExpandError {
+            message: "Failed to expand pre-start: undefined variable `env`".into(),
+            source_line: Some("echo {{ vars.env }}".into()),
+            available_vars: vec!["branch".into(), "repo".into()],
+            suggestion: None,
+        }
+        .into();
+        let hinted_tmpl = add_hook_retry_hint(
+            tmpl_err,
+            "wt -C /tmp/repo.feature hook pre-start --base=main".into(),
+        );
+        assert_eq!(hinted_tmpl.exit_status(), 2);
+        assert_eq!(
+            hinted_tmpl.to_string(),
+            "Failed to expand pre-start: undefined variable `env`"
+        );
+        let rendered_tmpl = render_anyhow(&hinted_tmpl);
+        assert_snapshot!(ansi_str::AnsiStr::ansi_strip(&rendered_tmpl), @"
+        ✗ Failed to expand pre-start: undefined variable `env`
+          echo {{ vars.env }}
+        ↳ Available variables: branch, repo
+        ↳ To retry setup, run wt -C /tmp/repo.feature hook pre-start --base=main
         ");
 
         // Passes through errors without a --no-hooks hint unchanged
