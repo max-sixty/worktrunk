@@ -308,6 +308,25 @@ pub fn validate_candidates(
         let is_main = paths_match(&candidate.wt.path, repo_path);
         let mut needs_commit = false;
 
+        // `git worktree move` refuses a worktree with a populated submodule.
+        // Finding out at the move would stop the run, with the other half of a
+        // swap already parked in staging. The main worktree isn't moved that
+        // way.
+        let worktree = repo.worktree_at(&candidate.wt.path);
+        if !is_main && worktree.has_submodules()? {
+            eprintln!(
+                "{}",
+                warning_message(cformat!(
+                    "Skipping <bold>{branch}</> (git can't move a worktree with submodules)"
+                ))
+            );
+            skipped.push(SkippedEntry {
+                branch: branch.to_string(),
+                reason: "submodules",
+            });
+            continue;
+        }
+
         // Check dirty.
         //
         // `git worktree move` carries modified-tracked and untracked files
@@ -317,7 +336,6 @@ pub fn validate_candidates(
         // `git switch <default-branch>` which refuses to switch over
         // uncommitted changes — so we still skip dirty main worktrees unless
         // `--commit` was passed.
-        let worktree = repo.worktree_at(&candidate.wt.path);
         if (auto_commit || is_main) && worktree.is_dirty()? {
             if auto_commit {
                 // An unresolved conflict can't be committed by anyone until
@@ -418,17 +436,7 @@ impl<'a> RelocationExecutor<'a> {
             let mut kept: Vec<usize> = Vec::new();
             for &i in &moving {
                 let target = &targets[i];
-                // A worktree that stays inside this one would go along with it.
-                let held = registered.iter().find(|(path, _)| {
-                    !validated[i].is_main
-                        && path != &current[i]
-                        && path.starts_with(&current[i])
-                        && !leaving.contains(&path.as_path())
-                });
-                let blocker = if let Some((_, inner)) = held {
-                    let why = cformat!("contains worktree for <bold>{inner}</>");
-                    Some((why, None, "contains_worktree"))
-                } else if leaving.iter().any(|dir| target.starts_with(dir))
+                let blocker = if leaving.iter().any(|dir| target.starts_with(dir))
                     || !validated[i].expected_path.exists()
                 {
                     None

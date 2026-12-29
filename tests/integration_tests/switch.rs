@@ -2296,6 +2296,34 @@ fn test_switch_error_path_occupied_different_branch(repo: TestRepo) {
     );
 }
 
+/// `fix/login` and `fix-login` map to one path. The worktree there is where it
+/// belongs, so the hint offers another path rather than `git switch`, which
+/// would fail for a branch that doesn't exist and otherwise take the worktree
+/// from whoever is working in it.
+#[rstest]
+#[case::new_branch(true)]
+#[case::existing_branch(false)]
+fn test_switch_path_shared_by_two_branch_names(mut repo: TestRepo, #[case] create: bool) {
+    repo.add_worktree("fix/login");
+    let args: &[&str] = if create {
+        &["switch", "--create", "fix-login"]
+    } else {
+        repo.run_git(&["branch", "fix-login"]);
+        &["switch", "fix-login"]
+    };
+
+    let output = repo.wt_command().args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert_eq!(output.status.code(), Some(6), "{stderr}");
+    assert!(!stderr.contains("git switch"), "{stderr}");
+    assert!(
+        stderr.contains("To place the worktree elsewhere, add --path"),
+        "{stderr}"
+    );
+}
+
 #[rstest]
 fn test_switch_error_path_occupied_detached(repo: TestRepo) {
     // Create a worktree for "feature" branch at expected path
@@ -2720,29 +2748,6 @@ fn test_switch_clobber_backs_up_stale_directory(repo: TestRepo) {
         std::fs::read_to_string(&stale_file).unwrap(),
         "stale content"
     );
-}
-
-/// `--clobber` refuses a directory that holds a worktree: backing it up would
-/// carry that worktree along and leave git listing it as prunable.
-#[rstest]
-fn test_switch_clobber_refuses_directory_holding_worktree(mut repo: TestRepo) {
-    let repo_name = repo.root_path().file_name().unwrap().to_str().unwrap();
-    let expected_path = repo
-        .root_path()
-        .parent()
-        .unwrap()
-        .join(format!("{repo_name}.clobber-nested"));
-    repo.add_worktree_at_path("inner", &expected_path.join("inner"));
-
-    snapshot_switch(
-        "switch_clobber_refuses_directory_holding_worktree",
-        &repo,
-        &["--create", "--clobber", "clobber-nested"],
-    );
-
-    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
-    assert!(!list.contains("prunable"), "{list}");
-    assert!(expected_path.join("inner/.git").exists());
 }
 
 #[rstest]

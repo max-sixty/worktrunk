@@ -452,9 +452,6 @@ struct CheckOutcome {
     plan: Option<RemovalPlan>,
     /// Whether the item passed the removability gate (see `plan`).
     removable: bool,
-    /// A worktree inside this item's directory, which keeps the item. Unlike
-    /// dirty or locked, `wt list` doesn't show it, so the scan reports the skip.
-    contains_worktree: Option<PathBuf>,
     /// What the removal takes, carried onto [`Candidate::deletes_branch`].
     deletes_branch: bool,
     /// `Some(_)` if `min_age` is set and the age could be resolved; the
@@ -485,7 +482,6 @@ fn check_one(
             reason,
             plan: None,
             removable: false,
-            contains_worktree: None,
             deletes_branch: false,
             age: None,
         });
@@ -534,18 +530,6 @@ fn check_one(
         }
         .ok()
     };
-    // Prune picks its own targets, so it leaves one whose directory holds
-    // another worktree: removing it would take along a worktree prune didn't
-    // pick. `wt remove` and `wt merge` remove such a worktree when named. A
-    // lookup that fails keeps the item, like a plan that fails.
-    let nested = plan
-        .as_ref()
-        .and_then(RemovalPlan::removed_worktree_path)
-        .map(|path| repo.worktree_nested_in(path));
-    let (plan, contains_worktree) = match nested {
-        None | Some(Ok(None)) => (plan, None),
-        Some(found) => (None, found.ok().flatten()),
-    };
     let removable = match stale_detached {
         Some(wt) => matches!(repo.stale_worktree_work(&wt.path), Ok(None)),
         None => plan.is_some(),
@@ -572,7 +556,6 @@ fn check_one(
         reason,
         plan,
         removable,
-        contains_worktree,
         deletes_branch,
         age,
     })
@@ -886,21 +869,11 @@ fn mtime_epoch(path: &Path) -> anyhow::Result<Option<u64>> {
     }
 }
 
-/// The `Skipped` line for an item whose checkout holds another worktree.
-fn nesting_skip(label: &str, nested: &Path) -> String {
-    info_message(cformat!(
-        "Skipped <bold>{label}</> (contains worktree @ {})",
-        format_path_for_display(nested)
-    ))
-    .to_string()
-}
-
 /// Render dry-run output (text or JSON) and the `Skipped (younger than ...)`
 /// trailer. Returns once printing is complete; the caller exits early.
 fn render_dry_run(
     mut dry_run_info: Vec<(Candidate, DryRunInfo)>,
     mut skipped_young: Vec<String>,
-    mut skipped_nesting: Vec<String>,
     min_age: &str,
     format: crate::cli::SwitchFormat,
 ) -> anyhow::Result<()> {
@@ -958,13 +931,9 @@ fn render_dry_run(
             info_message(format!("Skipped {names} (younger than {min_age})"))
         );
     }
-    skipped_nesting.sort();
-    for line in &skipped_nesting {
-        eprintln!("{line}");
-    }
 
     if dry_candidates.is_empty() {
-        if skipped_young.is_empty() && skipped_nesting.is_empty() {
+        if skipped_young.is_empty() {
             eprintln!("{}", info_message("No merged worktrees to remove"));
         }
         return Ok(());
@@ -1110,7 +1079,6 @@ pub fn step_prune(
         RefWriteTimes::capture(&repo, &check_items).context("reading ref write times")?;
 
     let mut skipped_young: Vec<String> = Vec::new();
-    let mut skipped_nesting: Vec<String> = Vec::new();
 
     // Streaming dry-run path: scans run in parallel, results are collected and
     // sorted for deterministic output. No removals, no approval — just print.
@@ -1157,10 +1125,6 @@ pub fn step_prune(
                 };
                 let item = &check_items[idx];
                 if !outcome.removable {
-                    if let Some(nested) = &outcome.contains_worktree {
-                        let (label, ..) = candidate_fields(item, &repo, worktrees, &current_root);
-                        skipped_nesting.push(nesting_skip(&label, nested));
-                    }
                     continue;
                 }
                 let (label, branch, path, kind, suffix) =
@@ -1191,13 +1155,7 @@ pub fn step_prune(
             anyhow::Ok(info)
         })?;
         drop(scan_span);
-        return render_dry_run(
-            dry_run_info,
-            skipped_young,
-            skipped_nesting,
-            min_age,
-            format,
-        );
+        return render_dry_run(dry_run_info, skipped_young, min_age, format);
     }
 
     // Live path: prune NEVER prompts for hook approval inline. Streaming
@@ -1427,12 +1385,6 @@ pub fn step_prune(
             };
             let item = &check_items[idx];
             if !outcome.removable {
-                if let Some(nested) = &outcome.contains_worktree {
-                    let (label, ..) = candidate_fields(item, &repo, worktrees, &current_root);
-                    let line = nesting_skip(&label, nested);
-                    let _ = job_tx.send(RemovalJob::PrintSkip(line.clone()));
-                    skipped_nesting.push(line);
-                }
                 continue;
             }
             let (label, branch, path, kind, _suffix) =
@@ -1575,7 +1527,6 @@ pub fn step_prune(
             && interrupted.is_none()
             && skipped_young.is_empty()
             && skipped_approval.is_empty()
-            && skipped_nesting.is_empty()
         {
             eprintln!("{}", info_message("No merged worktrees to remove"));
         }

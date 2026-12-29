@@ -1467,7 +1467,7 @@ Unix only; on Windows `--reap` is rejected.
 
 ## Detached HEAD worktrees
 
-Detached worktrees have no branch name. Pass the worktree path instead: `wt remove /path/to/worktree`.
+Detached worktrees have no branch name. Pass the worktree path instead: `wt remove /path/to/worktree`. Removal refuses if the worktree's commits are on no branch or tag and not integrated into the default branch. `--force` removes it after saving them under `refs/wt-backup/`.
 
 ## See also
 
@@ -2135,7 +2135,7 @@ Default — sibling directory (`~/code/myproject.feature-auth`):
 worktree-path = "{{ repo_path }}/../{{ repo }}.{{ branch | sanitize }}"
 ```
 
-Inside the repository (`~/code/myproject/.worktrees/feature-auth`):
+Inside the repository (`~/code/myproject/.worktrees/feature-auth`; add `.worktrees/` to `.gitignore` or `.git/info/exclude`):
 
 ```toml
 worktree-path = "{{ repo_path }}/.worktrees/{{ branch | sanitize }}"

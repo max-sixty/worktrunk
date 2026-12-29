@@ -282,6 +282,53 @@ fn test_relocate_locked_worktree(repo: TestRepo) {
     );
 }
 
+/// Git refuses to move a worktree with a populated submodule. Trying anyway
+/// left the other half of a swap in staging, and stopped every later move.
+#[rstest]
+fn test_relocate_skips_worktree_with_submodule(
+    repo: TestRepo,
+    #[values(false, true)] keeps_own_git_dir: bool,
+) {
+    let parent = worktree_parent(&repo);
+    let source = parent.join("sub-source");
+    fs::create_dir(&source).unwrap();
+    repo.run_git_in(&source, &["init", "-b", "main"]);
+    repo.run_git_in(&source, &["commit", "--allow-empty", "-m", "sub init"]);
+    let allow_file = "protocol.file.allow=always";
+    let source = source.to_str().unwrap();
+    repo.run_git(&["-c", allow_file, "submodule", "add", source, "submod"]);
+    repo.run_git(&["commit", "-m", "add submodule"]);
+
+    // `alpha` and `beta` stand at each other's path; only `alpha` has its
+    // submodule checked out.
+    let alpha = parent.join("repo.beta");
+    let beta = parent.join("repo.alpha");
+    let gamma = parent.join("wrong-location");
+    for (branch, path) in [("alpha", &alpha), ("beta", &beta), ("gamma", &gamma)] {
+        repo.run_git(&["worktree", "add", "-b", branch, path.to_str().unwrap()]);
+    }
+    if keeps_own_git_dir {
+        repo.run_git_in(&alpha, &["clone", source, "submod"]);
+    } else {
+        repo.run_git_in(&alpha, &["-c", allow_file, "submodule", "update", "--init"]);
+    }
+
+    assert_cmd_snapshot!(
+        "relocate_skips_worktree_with_submodule",
+        make_snapshot_cmd(&repo, "step", &["relocate"], None)
+    );
+
+    assert_eq!(
+        repo.git_output(&["-C", alpha.to_str().unwrap(), "branch", "--show-current"]),
+        "alpha"
+    );
+    assert_eq!(
+        repo.git_output(&["-C", beta.to_str().unwrap(), "branch", "--show-current"]),
+        "beta"
+    );
+    assert!(parent.join("repo.gamma").exists());
+}
+
 /// Test mixed success and skip (covers "Relocated X, skipped Y" output)
 #[rstest]
 fn test_relocate_mixed_success_and_skip(repo: TestRepo) {
@@ -2073,39 +2120,6 @@ fn test_relocate_moves_worktree_once_inner_moves_out(mut repo: TestRepo) {
     assert_branch_at(&repo, &parent.join("wt/d"), "d");
     let list = repo.git_output(&["worktree", "list", "--porcelain"]);
     assert!(!list.contains("prunable"), "{list}");
-}
-
-/// A worktree holding another is skipped before relocate breaks a cycle.
-///
-/// `b` and `c` sit at each other's targets, and a detached worktree sits
-/// inside `b`. `c` is named first, so parking it in staging before finding
-/// that `b` can't move would leave `c`'s target occupied; `b` is skipped
-/// first, and `c` with it.
-#[rstest]
-fn test_relocate_skips_worktree_holding_another_in_cycle(mut repo: TestRepo) {
-    let parent = worktree_parent(&repo);
-    let c_path = repo.add_worktree_at_path("c", &parent.join("wt/b"));
-    let b_path = repo.add_worktree_at_path("b", &parent.join("wt/c"));
-    repo.run_git(&[
-        "worktree",
-        "add",
-        "--detach",
-        b_path.join("inner").to_str().unwrap(),
-    ]);
-    repo.write_test_config("worktree-path = \"../wt/{{ branch }}\"\n");
-
-    assert_cmd_snapshot!(make_snapshot_cmd(
-        &repo,
-        "step",
-        &["relocate", "c", "b"],
-        None
-    ));
-
-    assert_branch_at(&repo, &b_path, "b");
-    assert_branch_at(&repo, &c_path, "c");
-    let list = repo.git_output(&["worktree", "list", "--porcelain"]);
-    assert!(!list.contains("prunable"), "{list}");
-    assert_staging_empty(&repo);
 }
 
 /// A target directory that contains a worktree is skipped, even with

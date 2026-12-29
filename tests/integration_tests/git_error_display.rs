@@ -230,6 +230,7 @@ fn worktree_errors_render() {
                 branch: "feature-z".into(),
                 path: PathBuf::from("/tmp/repo.feature-z"),
                 occupant: Some("other-branch".into()),
+                remedy: worktrunk::git::OccupiedPathRemedy::SwitchWorktree,
             }
             .render(),
         ),

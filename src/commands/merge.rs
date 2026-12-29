@@ -231,16 +231,7 @@ fn merge_in(
 
     // Validate --no-commit: requires clean working tree
     if !commit {
-        let dirty_files = current_wt.dirty_files()?;
-        if !dirty_files.is_empty() {
-            return Err(worktrunk::git::GitError::UncommittedChanges {
-                action: Some("merge with --no-commit".into()),
-                branch: Some(current_branch),
-                force_hint: false,
-                dirty_files,
-            }
-            .into());
-        }
+        current_wt.ensure_clean("merge with --no-commit", Some(&current_branch), false)?;
     }
 
     // --no-commit implies --no-squash

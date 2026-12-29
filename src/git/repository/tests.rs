@@ -2877,6 +2877,51 @@ fn prewarm_preserves_native_common_directory_paths() {
     }
 }
 
+#[test]
+fn last_fetch_epoch_reads_linked_worktrees_and_bare_repos() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let mut test = TestRepo::with_initial_commit();
+    let feature = test.add_worktree("feature");
+    let main_fetch_head = test.root_path().join(".git/FETCH_HEAD");
+    let old = SystemTime::now() - Duration::from_secs(3 * 86400);
+    let old_secs = old.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    std::fs::write(&main_fetch_head, "").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&main_fetch_head)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+
+    test.run_git_in(&feature, &["fetch", ".", "main"]);
+    let repo = Repository::at(test.root_path()).unwrap();
+    assert!(repo.last_fetch_epoch().is_some_and(|secs| secs > old_secs));
+
+    // Bare repo: no `<bare>/FETCH_HEAD` exists, only the linked worktree's copy.
+    let bare_dir = test.home_path().join("bare.git");
+    test.run_git(&[
+        "clone",
+        "--bare",
+        test.root_path().to_str().unwrap(),
+        bare_dir.to_str().unwrap(),
+    ]);
+    let bare_wt = test.home_path().join("bare-main");
+    test.run_git_in(
+        &bare_dir,
+        &["worktree", "add", bare_wt.to_str().unwrap(), "main"],
+    );
+    let bare_repo = Repository::at(&bare_wt).unwrap();
+    assert_eq!(bare_repo.last_fetch_epoch(), None);
+    test.run_git_in(&bare_wt, &["fetch", "origin", "main"]);
+    assert!(!bare_dir.join("FETCH_HEAD").exists());
+    assert!(
+        bare_repo
+            .last_fetch_epoch()
+            .is_some_and(|secs| secs > old_secs)
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn repo_path_preserves_local_core_worktree_path_bytes() {
@@ -2930,45 +2975,4 @@ fn stale_worktree_work_preserves_native_registration_arguments() {
     std::fs::remove_dir_all(&checkout).unwrap();
     let repo = Repository::at(test.root_path()).unwrap();
     assert_eq!(repo.stale_worktree_work(&checkout).unwrap(), None);
-}
-
-#[cfg(unix)]
-#[test]
-fn worktree_nested_in_resolves_symlinked_parent() {
-    let mut test = TestRepo::with_initial_commit();
-    let source = test.add_worktree("source");
-    let nested = test.add_worktree_at_path("nested", &source.join("nested"));
-    let alias = test.root_path().parent().unwrap().join("source-alias");
-    std::os::unix::fs::symlink(&source, &alias).unwrap();
-    let repo = Repository::at(test.root_path()).unwrap();
-    assert_eq!(repo.worktree_nested_in(&alias).unwrap(), Some(nested));
-}
-
-#[test]
-fn worktree_nested_in_skips_missing_checkout() {
-    let mut test = TestRepo::with_initial_commit();
-    let source = test.add_worktree("source");
-    let nested = test.add_worktree_at_path("nested", &source.join("nested"));
-    std::fs::rename(&nested, test.root_path().parent().unwrap().join("saved")).unwrap();
-    let repo = Repository::at(test.root_path()).unwrap();
-    assert_eq!(repo.worktree_nested_in(&source).unwrap(), None);
-}
-
-#[cfg(unix)]
-#[test]
-fn worktree_nested_in_refuses_unresolvable_checkout() {
-    let mut test = TestRepo::with_initial_commit();
-    let source = test.add_worktree("source");
-    let nested = test.add_worktree_at_path("nested", &source.join("nested"));
-    let saved = test.root_path().parent().unwrap().join("saved");
-    std::fs::rename(&nested, &saved).unwrap();
-    // A symlink loop is an actual resolution error, not evidence that the
-    // registered checkout is absent.
-    std::os::unix::fs::symlink(&nested, &nested).unwrap();
-    let repo = Repository::at(test.root_path()).unwrap();
-    let err = repo.worktree_nested_in(&source).unwrap_err();
-    assert!(
-        err.to_string().contains("Failed to resolve worktree @"),
-        "{err:?}"
-    );
 }

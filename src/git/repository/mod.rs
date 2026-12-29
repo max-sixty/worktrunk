@@ -167,6 +167,7 @@ mod diff;
 mod integration;
 mod ref_snapshot;
 mod remotes;
+mod removal_loss;
 pub mod sha_cache;
 mod temp_dir;
 mod working_tree;
@@ -178,6 +179,7 @@ pub use branch::is_valid_branch_name;
 pub use diff::{CommitMessageDetail, PreparedDiff};
 pub use integration::{BranchDiffSpec, IntegrationTargets, select_comparison_base};
 pub use ref_snapshot::RefSnapshot;
+pub use removal_loss::UnreferencedCommits;
 use temp_dir::{OwnedTempDir, TempDirKind};
 pub(super) use working_tree::path_to_logging_context;
 use working_tree::registration_worktree_path;
@@ -341,10 +343,6 @@ pub(super) struct RepoCache {
     /// `collect::collect` pass hits memory instead of respawning the
     /// subprocess on the critical path to skeleton.
     pub(super) worktrees: OnceCell<Vec<WorktreeInfo>>,
-    /// Canonical paths of the checkouts in [`Self::worktrees`] still on disk,
-    /// resolved once per inventory. Populated lazily via
-    /// [`Repository::worktree_nested_in`].
-    pub(super) checkout_paths: OnceCell<std::collections::BTreeSet<PathBuf>>,
     /// In-memory branch diff stats cache: (base_sha, head_sha) -> LineDiff.
     /// Sits in front of the persistent `sha_cache` to prevent parallel tasks
     /// from racing through the file-based cache for the same SHA pair.
@@ -1502,13 +1500,24 @@ impl Repository {
 
     /// Get the epoch timestamp of the last `git fetch`, if available.
     ///
-    /// Checks the modification time of `FETCH_HEAD` in the git common directory.
-    /// Returns `None` if the file doesn't exist (never fetched) or on any I/O error.
+    /// The newest modification time of any worktree's `FETCH_HEAD`: git writes
+    /// it to the git directory of the worktree that ran the fetch, while the
+    /// remote-tracking refs the fetch updates are shared.
+    /// Returns `None` if no such file exists (never fetched) or none can be read.
     pub fn last_fetch_epoch(&self) -> Option<u64> {
-        let fetch_head = self.git_common_dir().join("FETCH_HEAD");
-        let metadata = std::fs::metadata(fetch_head).ok()?;
-        let modified = metadata.modified().ok()?;
-        modified
+        let common = self.git_common_dir().to_path_buf();
+        let linked = std::fs::read_dir(common.join("worktrees"))
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()));
+        std::iter::once(common)
+            .chain(linked)
+            .filter_map(|git_dir| {
+                std::fs::metadata(git_dir.join("FETCH_HEAD"))
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+            })
+            .max()?
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .map(|d| d.as_secs())

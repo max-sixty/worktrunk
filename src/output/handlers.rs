@@ -29,7 +29,7 @@ use worktrunk::git::GitError;
 use worktrunk::git::IntegrationReason;
 use worktrunk::git::Repository;
 use worktrunk::git::{
-    BranchDeletionMode, BranchDeletionOutcome, BranchDeletionResult, RemoveOptions,
+    BranchDeletionMode, BranchDeletionOutcome, BranchDeletionResult, RemovalNotices, RemoveOptions,
     delete_branch_if_safe, execute_branch_deletion, remove_worktree_with_cleanup,
     stage_worktree_removal,
 };
@@ -90,14 +90,6 @@ struct BackgroundRemoval<'a> {
     target_branch: Option<&'a str>,
     force_worktree: bool,
     changed_directory: bool,
-    /// `true` when the planner already decided the branch would be retained
-    /// (unmerged, or a `Keep` plan) — `print_hints` has explained why,
-    /// so [`warn_if_branch_retained`] stays silent on the expected
-    /// `NotDeleted` outcome and only fires when the deletion command errors.
-    /// `false` means the planner predicted deletion; a `NotDeleted` here is a
-    /// race (e.g. `pre-remove` hook advanced the branch) that the user has
-    /// otherwise no signal for.
-    planner_expected_retention: bool,
 }
 
 /// How a background removal behaves when the rename-into-trash fast path fails.
@@ -121,9 +113,10 @@ pub enum RemovalExecution {
     /// Remove inline and report actual outcomes: progress message, spinner
     /// over the trash cleanup, success message from what really happened.
     Foreground,
-    /// Announce, then stage the worktree into trash and hand its deletion to a
-    /// detached trash drain; the branch deletion still runs synchronously on the
-    /// fast path. The mode says what happens when the rename-into-trash fails.
+    /// Stage the worktree into trash and hand its deletion to a detached trash
+    /// drain, then announce; the branch deletion still runs synchronously on
+    /// the fast path. The mode says what happens when the rename-into-trash
+    /// fails.
     Background(BackgroundFallbackMode),
     /// The TUI (picker) path: the same inline removal as `Foreground` with no
     /// terminal output, no spinner, and no `cd` directive — skim owns the
@@ -143,18 +136,27 @@ enum BackgroundRemovalPlan {
 /// Cleanup still runs when branch deletion fails after staging the worktree.
 struct BackgroundRemovalOutcome {
     plan: BackgroundRemovalPlan,
-    branch_fate: anyhow::Result<BranchFate>,
+    branch_result: Option<anyhow::Result<BranchDeletionResult>>,
+    notices: RemovalNotices,
+}
+
+/// Committed background removal: worktree was staged, removed synchronously, or
+/// had its detached removal command spawned. Any post-commit branch-deletion or
+/// cleanup-scheduling error is carried in `error` so the caller still emits
+/// notices, commits `cd`, and spawns hooks before propagating it.
+struct BackgroundCommit {
+    fate: BranchFate,
+    branch_result: Option<anyhow::Result<BranchDeletionResult>>,
+    notices: RemovalNotices,
+    error: Option<anyhow::Error>,
 }
 
 /// Spawn background worktree removal: clean-check, stop fsmonitor,
 /// rename-then-prune, spawn a detached trash drain.
 ///
 /// Shared sequence for both detached HEAD and branch background removal paths.
-/// The caller is responsible for output messages before this call, and hooks
-/// after. An error without a partial fate means removal was neither completed
-/// nor scheduled. A partial fate records branch deletion or cleanup scheduling
-/// failure after removal, so callers still register teardown. The fate is known synchronously
-/// except on the detached fallback, whose branch-deletion child runs after this process exits.
+/// Returns `Err` only when removal was neither completed nor scheduled (the
+/// caller must not `cd` or emit removal narration).
 fn spawn_background_removal(
     repo: &Repository,
     main_path: &Path,
@@ -162,7 +164,7 @@ fn spawn_background_removal(
     log_label: &str,
     removed_commit: Option<&str>,
     fallback_mode: BackgroundFallbackMode,
-) -> CommandResult<BranchFate> {
+) -> anyhow::Result<BackgroundCommit> {
     let spawn = |remove_command: &[OsString], operation: InternalOp| {
         spawn_detached(
             repo,
@@ -175,39 +177,35 @@ fn spawn_background_removal(
         .map(|_| ())
     };
     let outcome = execute_instant_removal_or_fallback(repo, removal, fallback_mode, spawn)?;
-    let branch_fate = outcome.branch_fate.map_err(|error| {
-        CommandFailure::with_result(error, BranchFate::Retained(RetainedReason::Failed))
-    });
-    match outcome.plan {
-        BackgroundRemovalPlan::Staged(cleanup) => {
-            // Cleanup was scheduled before branch deletion could wait. Preserve
-            // the deletion error if both fail.
-            branch_fate.and_then(|fate| {
-                cleanup
-                    .map(|_| fate)
-                    .map_err(|error| CommandFailure::with_result(error, fate))
-            })
-        }
+    let (deferred, cleanup_err) = match outcome.plan {
+        BackgroundRemovalPlan::Staged(cleanup) => (false, cleanup.err()),
         BackgroundRemovalPlan::Deferred(command) => {
             spawn(&command, InternalOp::Remove)?;
-            // The foreground already declined the branch. Warn only after
-            // spawning the removal, since the warning says the worktree was removed.
-            if let (Some(branch), Ok(BranchFate::Retained(RetainedReason::Unmerged))) =
-                (removal.branch_name, &branch_fate)
-            {
-                warn_if_branch_retained(
-                    branch,
-                    &Ok(BranchDeletionResult {
-                        outcome: BranchDeletionOutcome::NotDeleted,
-                        integration_target: removal.target_branch.unwrap_or("HEAD").to_string(),
-                    }),
-                    removal.planner_expected_retention,
-                );
-            }
-            branch_fate
+            (true, None)
         }
-        BackgroundRemovalPlan::CompletedSynchronously => branch_fate,
-    }
+        BackgroundRemovalPlan::CompletedSynchronously => (false, None),
+    };
+    let fate = match &outcome.branch_result {
+        None if deferred
+            && removal.branch_name.is_some()
+            && !removal.deletion_mode.should_keep() =>
+        {
+            BranchFate::Deferred
+        }
+        other => BranchFate::from_result(other.as_ref()),
+    };
+    let mut branch_result = outcome.branch_result;
+    let branch_err = match branch_result.as_ref() {
+        Some(Err(_)) => branch_result.take().and_then(Result::err),
+        _ => None,
+    };
+    // Preserve the branch-deletion error if both branch deletion and cleanup failed.
+    Ok(BackgroundCommit {
+        fate,
+        branch_result,
+        notices: outcome.notices,
+        error: branch_err.or(cleanup_err),
+    })
 }
 
 /// Execute instant worktree removal via rename-then-prune.
@@ -235,14 +233,28 @@ fn execute_instant_removal_or_fallback(
         target_branch,
         force_worktree,
         changed_directory,
-        planner_expected_retention,
     } = *removal;
 
     // Dirty-worktree gate, fsmonitor stop, then the rename into .git/wt/trash/
     // (instant on same filesystem) — the same prelude the synchronous
     // `remove_worktree_with_cleanup` runs. On the fast path the background
     // process is then just a trash drain.
-    if stage_worktree_removal(repo, worktree_path, branch_name, force_worktree)?.is_some() {
+    let staged = stage_worktree_removal(repo, worktree_path, branch_name, force_worktree)?;
+    let notices = staged.notices;
+    let delete_branch = || {
+        branch_name
+            .filter(|_| !deletion_mode.should_keep())
+            .map(|branch| {
+                delete_removed_worktree_branch(
+                    repo,
+                    branch,
+                    worktree_path,
+                    target_branch,
+                    deletion_mode,
+                )
+            })
+    };
+    if staged.staged_path.is_some() {
         if changed_directory {
             // Keep the shell's PWD valid until its cd directive is consumed.
             let _ = std::fs::create_dir(worktree_path);
@@ -267,20 +279,7 @@ fn execute_instant_removal_or_fallback(
         // Delete branch synchronously now that prune has removed the worktree metadata.
         // Fresh refs, not the pre-hook planning decision: hooks or concurrent
         // processes may have advanced the branch (`execute_branch_deletion`).
-        let fate = if let Some(branch) = branch_name
-            && !deletion_mode.should_keep()
-        {
-            delete_removed_worktree_branch(
-                repo,
-                branch,
-                worktree_path,
-                target_branch,
-                deletion_mode,
-                planner_expected_retention,
-            )
-        } else {
-            Ok(BranchFate::NotAttempted)
-        };
+        let branch_result = delete_branch();
         // The placeholder protects the shell's PWD until exit. Its delay must
         // start after any synchronous branch wait, unlike independent trash.
         let placeholder_cleanup = if changed_directory {
@@ -293,7 +292,8 @@ fn execute_instant_removal_or_fallback(
         };
         Ok(BackgroundRemovalOutcome {
             plan: BackgroundRemovalPlan::Staged(cleanup.and(placeholder_cleanup)),
-            branch_fate: fate,
+            branch_result,
+            notices,
         })
     } else {
         if matches!(
@@ -302,55 +302,50 @@ fn execute_instant_removal_or_fallback(
         ) && !changed_directory
         {
             repo.remove_worktree(worktree_path, force_worktree)?;
-            let fate = if let Some(branch) = branch_name
-                && !deletion_mode.should_keep()
-            {
-                delete_removed_worktree_branch(
-                    repo,
-                    branch,
-                    worktree_path,
-                    target_branch,
-                    deletion_mode,
-                    planner_expected_retention,
-                )
-            } else {
-                Ok(BranchFate::NotAttempted)
-            };
             return Ok(BackgroundRemovalOutcome {
                 plan: BackgroundRemovalPlan::CompletedSynchronously,
-                branch_fate: fate,
+                branch_result: delete_branch(),
+                notices,
             });
         }
+
+        // Git refuses `git worktree remove` without `--force` when submodules
+        // are present (including deinitialized ones), even on a clean worktree.
+        // `stage_worktree_removal` already validated cleanliness just above.
+        let use_force = force_worktree || repo.worktree_at(worktree_path).has_submodules()?;
 
         // Fallback: Git handles cross-filesystem moves and file locking.
         // Safe deletion is scheduled only for an integrated branch. The Rust
         // child retains a changed tip, then rechecks integration and live topology
         // before CAS. Force uses the same child, skipping integration.
-        let (tail, fate) = match branch_name.filter(|_| !deletion_mode.should_keep()) {
+        let (tail, branch_result) = match branch_name.filter(|_| !deletion_mode.should_keep()) {
             Some(branch) => match build_branch_delete_tail(
                 repo,
                 branch,
                 target_branch,
                 deletion_mode.is_force(),
             ) {
-                Ok(Some(tail)) => (Some(tail), Ok(BranchFate::Deferred)),
+                Ok(Some(tail)) => (Some(tail), None),
                 // The caller warns once it has scheduled the removal.
-                Ok(None) => (None, Ok(BranchFate::Retained(RetainedReason::Unmerged))),
+                Ok(None) => (
+                    None,
+                    Some(Ok(BranchDeletionResult {
+                        outcome: BranchDeletionOutcome::NotDeleted,
+                        integration_target: target_branch.unwrap_or("HEAD").to_string(),
+                    })),
+                ),
                 // Removal is independent of branch deletion. Preserve the
                 // branch error after arranging removal, as on the fast path.
-                Err(error) => (None, Err(error)),
+                Err(error) => (None, Some(Err(error))),
             },
-            None => (None, Ok(BranchFate::NotAttempted)),
+            None => (None, None),
         };
-        let command = build_remove_command(
-            worktree_path,
-            force_worktree,
-            changed_directory,
-            tail.as_deref(),
-        );
+        let command =
+            build_remove_command(worktree_path, use_force, changed_directory, tail.as_deref());
         Ok(BackgroundRemovalOutcome {
             plan: BackgroundRemovalPlan::Deferred(command),
-            branch_fate: fate,
+            branch_result,
+            notices,
         })
     }
 }
@@ -363,25 +358,21 @@ fn delete_removed_worktree_branch(
     worktree_path: &Path,
     target_branch: Option<&str>,
     deletion_mode: BranchDeletionMode,
-    planner_expected_retention: bool,
-) -> anyhow::Result<BranchFate> {
-    let result = execute_branch_deletion(
+) -> anyhow::Result<BranchDeletionResult> {
+    execute_branch_deletion(
         repo,
         branch,
         target_branch.unwrap_or("HEAD"),
         deletion_mode.is_force(),
-    );
-    warn_if_branch_retained(branch, &result, planner_expected_retention);
-    result
-        .map(|result| BranchFate::from_outcome(&result.outcome))
-        .map_err(|error| {
-            GitError::BranchDeletionFailed {
-                branch: branch.to_owned(),
-                removed_worktree: Some(worktree_path.to_path_buf()),
-                error,
-            }
-            .into()
-        })
+    )
+    .map_err(|error| {
+        GitError::BranchDeletionFailed {
+            branch: branch.to_owned(),
+            removed_worktree: Some(worktree_path.to_path_buf()),
+            error,
+        }
+        .into()
+    })
 }
 
 /// Surface the residual branch when `delete_branch_if_safe` returned an
@@ -413,17 +404,20 @@ fn warn_if_branch_retained(
     result: &anyhow::Result<BranchDeletionResult>,
     planner_expected_retention: bool,
 ) {
-    let Ok(result) = result else {
-        return;
-    };
-    match &result.outcome {
-        BranchDeletionOutcome::RetainedCheckedOut { path } => {
+    match result {
+        Ok(BranchDeletionResult {
+            outcome: BranchDeletionOutcome::RetainedCheckedOut { path },
+            ..
+        }) => {
             eprintln!(
                 "{}",
                 retained_checked_out_branch_message(branch, path, true)
             );
         }
-        BranchDeletionOutcome::RetainedRaced => {
+        Ok(BranchDeletionResult {
+            outcome: BranchDeletionOutcome::RetainedRaced,
+            ..
+        }) => {
             // The branch tip moved between the integration check and the
             // atomic delete (a hook commit, a concurrent push). The
             // compare-and-swap refused — fail-closed — so the unmerged
@@ -431,7 +425,10 @@ fn warn_if_branch_retained(
             // prediction.
             eprintln!("{}", retained_raced_branch_message(branch, true));
         }
-        BranchDeletionOutcome::NotDeleted if !planner_expected_retention => {
+        Ok(BranchDeletionResult {
+            outcome: BranchDeletionOutcome::NotDeleted,
+            ..
+        }) if !planner_expected_retention => {
             let cmd = suggest_command("remove", &[branch], &["-D"]);
             eprintln!(
                 "{}",
@@ -440,9 +437,14 @@ fn warn_if_branch_retained(
                 ))
             );
         }
-        BranchDeletionOutcome::NotDeleted
-        | BranchDeletionOutcome::ForceDeleted
-        | BranchDeletionOutcome::Integrated(_) => {}
+        Ok(BranchDeletionResult {
+            outcome:
+                BranchDeletionOutcome::NotDeleted
+                | BranchDeletionOutcome::ForceDeleted
+                | BranchDeletionOutcome::Integrated(_),
+            ..
+        })
+        | Err(_) => {}
     }
 }
 
@@ -1853,47 +1855,42 @@ fn execute_pre_remove_hooks_if_needed(
     )
 }
 
-fn prepare_remove_directory_change(
+/// Compute the destination directory for `cd` while the worktree being removed
+/// still exists on disk (preserving subdirectory position and symlink spelling).
+/// Performs no side effects; [`commit_remove_directory_change`] commits the
+/// directive only after removal succeeds or partially damages the directory.
+fn compute_remove_cd_target(
     main_path: &Path,
     worktree_path: &Path,
     changed_directory: bool,
-) -> anyhow::Result<()> {
-    if changed_directory {
-        // Preserve the user's subdirectory position, mirroring `wt switch`
-        // (#3343). The removal hasn't run yet, so the current directory still
-        // exists inside the worktree being removed — if the user is in
-        // `worktree/apps/gateway/` and `main/apps/gateway/` exists, cd there
-        // instead of the main worktree root. Falls back to the root when the
-        // subdir is absent in the destination or the cwd can't be read.
-        // `shell_cwd()` rather than the process cwd, so the preservation
-        // survives a `wt remove` nested in an alias or hook body, whose
-        // process cwd is the worktree root (#3723).
-        let cd_target = shell_cwd()
+) -> Option<PathBuf> {
+    changed_directory.then(|| {
+        shell_cwd()
             .map(|cwd| resolve_subdir_in_target(main_path, Some(worktree_path), &cwd))
-            .unwrap_or_else(|| main_path.to_path_buf());
-        super::change_directory(&cd_target)?;
+            .unwrap_or_else(|| main_path.to_path_buf())
+    })
+}
+
+/// Commit the `cd` directive and mark cwd removed once removal has committed
+/// (or a fallback `git worktree remove` partially tore down the directory).
+fn commit_remove_directory_change(cd_target: Option<&Path>) -> anyhow::Result<()> {
+    if let Some(target) = cd_target {
+        super::change_directory(target)?;
         stderr().flush()?; // Force flush to ensure shell processes the cd
         // Mark that the CWD worktree is being removed, so the error handler
         // can show a hint if a subsequent command (e.g., post-merge hook) fails.
         super::mark_cwd_removed();
     }
-
     Ok(())
 }
 
 fn handle_detached_removed_worktree_output(
     repo: &Repository,
     ctx: &WorktreeRemovalContext<'_>,
+    cd_target: Option<&Path>,
     announcer: &mut HookAnnouncer<'_>,
 ) -> CommandResult<BranchFate> {
     let fate = if matches!(ctx.execution, RemovalExecution::Foreground) {
-        eprintln!(
-            "{}",
-            progress_message(cformat!(
-                "Removing worktree @ <bold>{}</>... (detached HEAD, no branch to delete)",
-                format_path_for_display(ctx.worktree_path)
-            ))
-        );
         let snapshot = repo.capture_refs()?;
         let output = remove_worktree_with_cleanup(
             repo,
@@ -1906,6 +1903,16 @@ fn handle_detached_removed_worktree_output(
                 force_worktree: ctx.force_worktree,
             },
         )?;
+        commit_remove_directory_change(cd_target)?;
+        output.notices.print_before_progress();
+        eprintln!(
+            "{}",
+            progress_message(cformat!(
+                "Removing worktree @ <bold>{}</>... (detached HEAD, no branch to delete)",
+                format_path_for_display(ctx.worktree_path)
+            ))
+        );
+        output.notices.print_after_progress();
         let (files, bytes) = output
             .staged_path
             .as_deref()
@@ -1922,15 +1929,7 @@ fn handle_detached_removed_worktree_output(
         );
         Ok(BranchFate::NotAttempted)
     } else {
-        let path_display = format_path_for_display(ctx.worktree_path);
-        eprintln!(
-            "{}",
-            progress_message(cformat!(
-                "Removing worktree @ <bold>{path_display}</> in background (detached HEAD, no branch to delete)"
-            ))
-        );
-
-        spawn_background_removal(
+        let committed = spawn_background_removal(
             repo,
             ctx.main_path,
             &BackgroundRemoval {
@@ -1940,24 +1939,33 @@ fn handle_detached_removed_worktree_output(
                 target_branch: ctx.target_branch,
                 force_worktree: ctx.force_worktree,
                 changed_directory: ctx.changed_directory,
-                // No branch → field is unused, but pick the silent-on-NotDeleted
-                // default in case the detached HEAD ever gains a branch name.
-                planner_expected_retention: true,
             },
             "detached",
             ctx.removed_commit,
             ctx.background_fallback(),
-        )
+        )?;
+
+        commit_remove_directory_change(cd_target)?;
+        committed.notices.print_before_progress();
+        let path_display = format_path_for_display(ctx.worktree_path);
+        eprintln!(
+            "{}",
+            progress_message(cformat!(
+                "Removing worktree @ <bold>{path_display}</> in background (detached HEAD, no branch to delete)"
+            ))
+        );
+        committed.notices.print_after_progress();
+
+        match committed.error {
+            None => Ok(committed.fate),
+            Some(error) => Err(CommandFailure::with_result(error, committed.fate)),
+        }
     };
 
     // A detached worktree was on no branch, so `{{ branch }}` stays unset for
     // the post-remove hooks (issue #4009).
-    if let Err(failure) = &fate
-        && failure.result.is_none()
-    {
-        return fate;
-    }
     let finish = spawn_hooks_after_remove(repo, ctx, None, announcer)
+        .and_then(|()| print_switch_message_if_changed(ctx.changed_directory, ctx.main_path))
         .and_then(|()| stderr().flush().map_err(Into::into));
     fate.and_then(|fate| {
         finish
@@ -1970,13 +1978,9 @@ fn handle_named_removed_worktree_foreground(
     repo: &Repository,
     ctx: &WorktreeRemovalContext<'_>,
     branch_name: &str,
+    cd_target: Option<&Path>,
     announcer: &mut HookAnnouncer<'_>,
 ) -> CommandResult<BranchFate> {
-    eprintln!(
-        "{}",
-        progress_message(cformat!("Removing <bold>{branch_name}</> worktree..."))
-    );
-
     let snapshot = repo.capture_refs()?;
     let output = remove_worktree_with_cleanup(
         repo,
@@ -1989,15 +1993,23 @@ fn handle_named_removed_worktree_foreground(
             force_worktree: ctx.force_worktree,
         },
     )?;
-    let stats = output
-        .staged_path
-        .as_deref()
-        .map(cleanup_staged_with_progress)
-        .unwrap_or((0, 0));
 
     // The worktree is gone even when branch deletion or hook setup failed.
     let fate = BranchFate::from_result(output.branch_result.as_ref());
     let finish = (|| -> anyhow::Result<()> {
+        commit_remove_directory_change(cd_target)?;
+        output.notices.print_before_progress();
+        eprintln!(
+            "{}",
+            progress_message(cformat!("Removing <bold>{branch_name}</> worktree..."))
+        );
+        output.notices.print_after_progress();
+        let stats = output
+            .staged_path
+            .as_deref()
+            .map(cleanup_staged_with_progress)
+            .unwrap_or((0, 0));
+
         spawn_hooks_after_remove(repo, ctx, Some(branch_name), announcer)?;
 
         let branch_result = output.branch_result.transpose()?;
@@ -2027,27 +2039,9 @@ fn handle_named_removed_worktree_background(
     repo: &Repository,
     ctx: &WorktreeRemovalContext<'_>,
     branch_name: &str,
+    cd_target: Option<&Path>,
     announcer: &mut HookAnnouncer<'_>,
 ) -> CommandResult<BranchFate> {
-    let display_info = RemovalDisplayInfo::from_precomputed(
-        ctx.deletion_mode,
-        ctx.integration_reason,
-        ctx.target_branch,
-        ctx.force_worktree,
-    );
-
-    display_info.print_message(branch_name, false, None)?;
-    // A missing cached default branch leaves no verdict, but the branch isn't
-    // known to be unmerged: the deletion below fails naming the stale cache, as
-    // the foreground path reports it, so don't predict here.
-    if !ctx.missing_default_branch {
-        display_info.print_hints(branch_name, ctx.deletion_mode, ctx.integration_reason)?;
-    }
-    if let Some(shared) = ctx.branch_checked_out_at {
-        print_branch_checked_out_elsewhere(branch_name, shared);
-    }
-    print_switch_message_if_changed(ctx.changed_directory, ctx.main_path)?;
-
     // Planner predicted retention when the user asked to keep, or when the
     // integration check at planning time returned no reason — `print_hints`
     // has already explained either case. A `NotDeleted` outcome surprises only
@@ -2055,7 +2049,7 @@ fn handle_named_removed_worktree_background(
     let planner_expected_retention =
         ctx.deletion_mode.should_keep() || ctx.integration_reason.is_none();
 
-    let fate = spawn_background_removal(
+    let committed = spawn_background_removal(
         repo,
         ctx.main_path,
         &BackgroundRemoval {
@@ -2065,21 +2059,46 @@ fn handle_named_removed_worktree_background(
             target_branch: ctx.target_branch,
             force_worktree: ctx.force_worktree,
             changed_directory: ctx.changed_directory,
-            planner_expected_retention,
         },
         branch_name,
         ctx.removed_commit,
         ctx.background_fallback(),
-    );
+    )?;
 
-    // No removal took place on an early error, so there is no teardown to run.
-    if let Err(failure) = &fate
-        && failure.result.is_none()
-    {
-        return fate;
-    }
-    let finish = spawn_hooks_after_remove(repo, ctx, Some(branch_name), announcer)
-        .and_then(|()| stderr().flush().map_err(Into::into));
+    let fate = match committed.error {
+        None => Ok(committed.fate),
+        Some(error) => Err(CommandFailure::with_result(error, committed.fate)),
+    };
+    let finish = (|| -> anyhow::Result<()> {
+        commit_remove_directory_change(cd_target)?;
+        committed.notices.print_before_progress();
+
+        let display_info = RemovalDisplayInfo::from_precomputed(
+            ctx.deletion_mode,
+            ctx.integration_reason,
+            ctx.target_branch,
+            ctx.force_worktree,
+        );
+        display_info.print_message(branch_name, false, None)?;
+        // A missing cached default branch leaves no verdict, but the branch isn't
+        // known to be unmerged: branch deletion above fails naming the stale cache,
+        // as the foreground path reports it, so don't predict here.
+        if !ctx.missing_default_branch {
+            display_info.print_hints(branch_name, ctx.deletion_mode, ctx.integration_reason)?;
+        }
+        if let Some(shared) = ctx.branch_checked_out_at {
+            print_branch_checked_out_elsewhere(branch_name, shared);
+        }
+        committed.notices.print_after_progress();
+        if let Some(result) = &committed.branch_result {
+            warn_if_branch_retained(branch_name, result, planner_expected_retention);
+        }
+
+        spawn_hooks_after_remove(repo, ctx, Some(branch_name), announcer)?;
+        print_switch_message_if_changed(ctx.changed_directory, ctx.main_path)?;
+        stderr().flush()?;
+        Ok(())
+    })();
     fate.and_then(|fate| {
         finish
             .map(|()| fate)
@@ -2103,9 +2122,10 @@ fn handle_removed_worktree_output(
         execute_pre_remove_hooks_if_needed(&repo, &ctx)?;
     }
 
-    // The pre-rename `ensure_clean` catches a hook-dirtied worktree, and the
-    // branch deletion re-decides against fresh refs (`delete_branch_if_safe`'s
-    // CAS). The planning-time integration verdict is only for display.
+    // The pre-rename `stage_worktree_removal` catches a hook-dirtied worktree,
+    // unreferenced detached commits, and post-hook locks, and branch deletion
+    // re-decides against fresh refs (`delete_branch_if_safe`'s CAS). The
+    // planning-time integration verdict is only for display.
 
     // TUI (picker) path: the removal runs in a background thread while skim
     // owns the terminal, so no messages, no spinner, no `cd` directive (the
@@ -2115,34 +2135,49 @@ fn handle_removed_worktree_output(
         return remove_removed_worktree_silently(&repo, &ctx, announcer);
     }
 
-    // `--force` already consents to losing what the worktree holds.
-    let local_submodules = if ctx.force_worktree {
-        Vec::new()
-    } else {
-        repo.worktree_at(ctx.worktree_path)
-            .submodules_with_local_commits()?
+    let cd_target =
+        compute_remove_cd_target(ctx.main_path, ctx.worktree_path, ctx.changed_directory);
+
+    let result = match ctx.branch_name {
+        None => {
+            handle_detached_removed_worktree_output(&repo, &ctx, cd_target.as_deref(), announcer)
+        }
+        Some(branch_name) if matches!(ctx.execution, RemovalExecution::Foreground) => {
+            handle_named_removed_worktree_foreground(
+                &repo,
+                &ctx,
+                branch_name,
+                cd_target.as_deref(),
+                announcer,
+            )
+        }
+        Some(branch_name) => handle_named_removed_worktree_background(
+            &repo,
+            &ctx,
+            branch_name,
+            cd_target.as_deref(),
+            announcer,
+        ),
     };
-    for submodule in local_submodules {
-        eprintln!(
-            "{}",
-            warning_message(cformat!(
-                "Submodule <bold>{submodule}</> has commits on no remote; removing the worktree deletes them"
-            ))
-        );
+
+    // If `git worktree remove` failed before committing (no `BranchFate` result
+    // attached) yet partially tore down the worktree directory, still move the
+    // shell out.
+    if let Err(failure) = &result
+        && failure.result.is_none()
+        && matches!(
+            failure.error.downcast_ref::<GitError>(),
+            Some(GitError::WorktreeRemovalFailed { .. })
+        )
+        && let Some(target) = cd_target.as_deref()
+        && repo
+            .worktree_at(ctx.worktree_path)
+            .ensure_holds_this_worktree()
+            .is_err()
+    {
+        let _ = commit_remove_directory_change(Some(target));
     }
-
-    prepare_remove_directory_change(ctx.main_path, ctx.worktree_path, ctx.changed_directory)?;
-
-    // Handle detached HEAD case (no branch known)
-    let Some(branch_name) = ctx.branch_name else {
-        return handle_detached_removed_worktree_output(&repo, &ctx, announcer);
-    };
-
-    if matches!(ctx.execution, RemovalExecution::Foreground) {
-        handle_named_removed_worktree_foreground(&repo, &ctx, branch_name, announcer)
-    } else {
-        handle_named_removed_worktree_background(&repo, &ctx, branch_name, announcer)
-    }
+    result
 }
 
 /// Remove a [`RemovalPlan::Worktree`] target with no terminal output — the
@@ -2466,13 +2501,15 @@ mod tests {
                 target_branch: Some("missing-target"),
                 force_worktree: false,
                 changed_directory: false,
-                planner_expected_retention: false,
             },
             BackgroundFallbackMode::Detached,
             |_, _| unreachable!("the blocked staging path must defer removal"),
         )
         .unwrap();
-        assert!(format!("{:#}", outcome.branch_fate.unwrap_err()).contains("missing-target"));
+        assert!(
+            format!("{:#}", outcome.branch_result.unwrap().err().unwrap())
+                .contains("missing-target")
+        );
         let BackgroundRemovalPlan::Deferred(args) = outcome.plan else {
             panic!("the checkout removal must still be scheduled");
         };
@@ -2514,7 +2551,6 @@ mod tests {
                 target_branch: None,
                 force_worktree: false,
                 changed_directory: false,
-                planner_expected_retention: true,
             },
             BackgroundFallbackMode::Detached,
             |args, _| {

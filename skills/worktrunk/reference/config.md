@@ -93,7 +93,7 @@ Default — sibling directory (`~/code/myproject.feature-auth`):
 worktree-path = "{{ repo_path }}/../{{ repo }}.{{ branch | sanitize }}"
 ```
 
-Inside the repository (`~/code/myproject/.worktrees/feature-auth`):
+Inside the repository (`~/code/myproject/.worktrees/feature-auth`; add `.worktrees/` to `.gitignore` or `.git/info/exclude`):
 
 ```toml
 worktree-path = "{{ repo_path }}/.worktrees/{{ branch | sanitize }}"

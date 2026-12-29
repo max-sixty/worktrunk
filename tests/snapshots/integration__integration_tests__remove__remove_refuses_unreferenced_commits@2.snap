@@ -1,12 +1,10 @@
 ---
-source: tests/integration_tests/switch.rs
+source: tests/integration_tests/remove.rs
 info:
   program: wt
   args:
-    - switch
-    - "--create"
-    - "--clobber"
-    - clobber-nested
+    - remove
+    - "../repo.feature-detached"
   env:
     APPDATA: "[TEST_CONFIG_HOME]"
     CLAUDE_CONFIG_DIR: "[TEST_CLAUDE_CONFIG]"
@@ -19,13 +17,17 @@ info:
     GIT_COMMITTER_DATE: "2025-01-01T00:00:00Z"
     GIT_COMMITTER_EMAIL: test@example.com
     GIT_COMMITTER_NAME: Test User
-    GIT_CONFIG_COUNT: "2"
+    GIT_CONFIG_COUNT: "4"
     GIT_CONFIG_GLOBAL: /nonexistent/wt/gitconfig
     GIT_CONFIG_KEY_0: user.useConfigOnly
     GIT_CONFIG_KEY_1: rerere.enabled
+    GIT_CONFIG_KEY_2: core.excludesFile
+    GIT_CONFIG_KEY_3: core.attributesFile
     GIT_CONFIG_SYSTEM: /nonexistent/wt/gitconfig
     GIT_CONFIG_VALUE_0: "true"
     GIT_CONFIG_VALUE_1: "false"
+    GIT_CONFIG_VALUE_2: /nonexistent/wt/gitignore
+    GIT_CONFIG_VALUE_3: /nonexistent/wt/gitattributes
     GIT_TERMINAL_PROMPT: "0"
     HOME: "[TEST_HOME]"
     LANG: C
@@ -65,5 +67,7 @@ exit_code: 2
 ----- stdout -----
 
 ----- stderr -----
-[31m✗[39m [31mCannot back up [1m_REPO_.clobber-nested[22m; contains worktree @ [1m_REPO_.clobber-nested/inner[22m[39m
-[2m↳[22m [2mTo remove the nested worktree first, run [4mwt remove _REPO_.clobber-nested/inner[24m[22m
+[31m✗[39m [31mCannot remove [1mrepo.feature-detached[22m; it has 2 commits on no branch or tag[39m
+[107m [0m 807041e detached work 2
+[107m [0m 3a44fd8 detached work 1
+[2m↳[22m [2mTo save on a branch, run [4mgit -C _REPO_.feature-detached branch NAME[24m; to discard, run [4mwt remove --force _REPO_.feature-detached[24m[22m

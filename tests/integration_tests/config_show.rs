@@ -6886,7 +6886,8 @@ fn test_plugins_claude_install_statusline_already_configured(repo: TestRepo, tem
 }
 
 /// A foreign statusline that happens to spell `wt ` is still foreign, so
-/// install proceeds instead of reporting the statusline as already configured.
+/// install proceeds instead of reporting the statusline as already configured,
+/// and prints the one it replaces: no other copy is kept.
 #[rstest]
 fn test_plugins_claude_install_statusline_foreign_command(repo: TestRepo, temp_home: TempDir) {
     let claude_dir = temp_home.path().join(".claude");
@@ -7203,8 +7204,12 @@ fn test_plugins_claude_uninstall_second_step_fails(mut repo: TestRepo, temp_home
 
 #[cfg(all(unix, feature = "shell-integration-tests"))]
 mod plugin_prompt_pty {
-    use crate::common::pty::{build_pty_command, exec_cmd_in_pty_prompted};
+    use crate::common::pty::{
+        build_pty_command, exec_cmd_in_pty_prompted, exec_cmd_in_pty_prompted_with,
+    };
     use crate::common::{TestRepo, repo, temp_home, wt_bin};
+    use ansi_str::AnsiStr;
+    use insta::assert_snapshot;
     use rstest::rstest;
     use tempfile::TempDir;
 
@@ -7338,6 +7343,83 @@ mod plugin_prompt_pty {
             !settings_path.exists(),
             "settings.json should not exist after declining"
         );
+    }
+
+    /// The statusline that `install-statusline` replaces is shown above its
+    /// prompt, and declining keeps it.
+    #[rstest]
+    fn test_plugins_claude_install_statusline_prompt_shows_existing_and_decline(
+        repo: TestRepo,
+        temp_home: TempDir,
+    ) {
+        let claude_dir = temp_home.path().join(".claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let settings_path = claude_dir.join("settings.json");
+        let existing = r#"{"statusLine":{"type":"command","command":"mine"}}"#;
+        std::fs::write(&settings_path, existing).unwrap();
+
+        let env_vars = plugin_env_vars(&repo);
+        let cmd = build_pty_command(
+            wt_bin().to_str().unwrap(),
+            &["config", "plugins", "claude", "install-statusline"],
+            repo.root_path(),
+            &env_vars,
+            Some(temp_home.path()),
+        );
+        let (output, exit_code) = exec_cmd_in_pty_prompted(cmd, &["n\n"], "[y/N");
+
+        assert_eq!(exit_code, 0, "Command should succeed. Output:\n{output}");
+        assert_snapshot!(output.ansi_strip(), @r#"
+        ▲ This replaces the existing statusline:
+          {
+            "type": "command",
+            "command": "mine"
+          }
+
+        ❯ Configure statusline for Claude Code? [y/N/?] n
+        "#);
+        assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), existing);
+    }
+
+    /// If `statusLine` changes on disk while the interactive prompt is waiting,
+    /// accepting the prompt fails rather than overwriting the newer setting.
+    #[rstest]
+    fn test_plugins_claude_install_statusline_prompt_rejects_changed_statusline(
+        repo: TestRepo,
+        temp_home: TempDir,
+    ) {
+        let claude_dir = temp_home.path().join(".claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let settings_path = claude_dir.join("settings.json");
+        std::fs::write(
+            &settings_path,
+            r#"{"statusLine":{"type":"command","command":"mine"}}"#,
+        )
+        .unwrap();
+
+        let updated = r#"{"statusLine":{"type":"command","command":"newer"}}"#;
+        let callback_path = settings_path.clone();
+        let env_vars = plugin_env_vars(&repo);
+        let cmd = build_pty_command(
+            wt_bin().to_str().unwrap(),
+            &["config", "plugins", "claude", "install-statusline"],
+            repo.root_path(),
+            &env_vars,
+            Some(temp_home.path()),
+        );
+        let (output, exit_code) = exec_cmd_in_pty_prompted_with(cmd, &["y\n"], "[y/N", move |_| {
+            std::fs::write(&callback_path, updated).unwrap();
+        });
+
+        assert_ne!(
+            exit_code, 0,
+            "stale statusLine preview should fail. Output:\n{output}"
+        );
+        assert!(
+            output.contains("while waiting for confirmation"),
+            "failure should mention superseded confirmation. Output:\n{output}"
+        );
+        assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), updated);
     }
 
     // --- install prompt tests ---
