@@ -932,13 +932,14 @@ mod tests {
             },
             |event| {
                 if matches!(event, DrainEvent::Stall { .. }) {
-                    if let Some(tx) = sender.as_ref() {
-                        tx.send(Ok(TaskResult::SummaryGenerate {
+                    sender
+                        .as_ref()
+                        .expect("stall fires only while sender is live")
+                        .send(Ok(TaskResult::SummaryGenerate {
                             item_idx: next_item,
                             summary: None,
                         }))
                         .unwrap();
-                    }
                     next_item += 1;
                     if next_item == 5 {
                         sender.take();

@@ -1282,3 +1282,74 @@ fn test_statusline_zero_columns_renders_untruncated(repo: TestRepo) {
         "COLUMNS=0 should render untruncated, identical to a wide terminal"
     );
 }
+
+/// When `populate_item` hits the inactivity timeout, `wt list statusline`
+/// degrades silently (empty stderr, still prints the branch segment) and logs
+/// the timeout via `tracing::warn!` when logging is enabled.
+#[cfg(unix)]
+#[test]
+fn test_statusline_timeout_degrades_silently() {
+    let repo = TestRepo::with_initial_commit();
+    let root = repo.root_path().to_path_buf();
+    std::fs::write(root.join("f.txt"), "a\nb\nc\n").unwrap();
+    repo.run_git(&["add", "f.txt"]);
+    repo.run_git(&["commit", "-m", "base"]);
+    repo.run_git(&["branch", "feature"]);
+    std::fs::write(root.join("f.txt"), "a\nMAIN\nc\n").unwrap();
+    repo.run_git(&["commit", "-am", "main"]);
+    let feature_path = root.parent().unwrap().join("repo.feature");
+    repo.run_git(&["worktree", "add", feature_path.to_str().unwrap(), "feature"]);
+    std::fs::write(feature_path.join("f.txt"), "a\nFEAT\nc\n").unwrap();
+    repo.git_command()
+        .args(["commit", "-am", "feature"])
+        .current_dir(&feature_path)
+        .run()
+        .unwrap();
+
+    let gate = tempfile::NamedTempFile::new_in(repo.home_path()).unwrap();
+    let driver = format!(
+        "while [ -e '{}' ]; do sleep 0.05; done; exit 1",
+        gate.path().display()
+    );
+    repo.run_git(&["config", "merge.slow.driver", &driver]);
+    let info = root.join(".git/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "* merge=slow\n").unwrap();
+
+    let run = |extra_env: &[(&str, &str)]| {
+        let mut cmd = repo.wt_command();
+        cmd.args(["list", "statusline"])
+            .current_dir(&feature_path)
+            .env("WORKTRUNK_TEST_DRAIN_INACTIVITY_MS", "100");
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    };
+
+    // Default (tracing off): degrades silently without corrupting the prompt.
+    let quiet = run(&[]);
+    // Tracing enabled: logs the inactivity timeout via tracing::warn!.
+    let logged = run(&[("RUST_LOG", "warn")]);
+    drop(gate);
+
+    assert!(quiet.status.success());
+    assert!(
+        String::from_utf8_lossy(&quiet.stdout).contains("feature"),
+        "stdout: {}",
+        String::from_utf8_lossy(&quiet.stdout)
+    );
+    assert!(
+        quiet.stderr.is_empty(),
+        "statusline timeout must stay silent on stderr: {}",
+        String::from_utf8_lossy(&quiet.stderr)
+    );
+
+    assert!(logged.status.success());
+    assert!(String::from_utf8_lossy(&logged.stdout).contains("feature"));
+    let stderr = String::from_utf8_lossy(&logged.stderr);
+    assert!(
+        stderr.contains("populate_item timed out after 100ms with no progress"),
+        "expected tracing::warn! timeout log on stderr, got: {stderr}"
+    );
+}

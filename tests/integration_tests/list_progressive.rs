@@ -181,7 +181,7 @@ command = 'cat >/dev/null; while [ -e "$WORKTRUNK_TEST_SUMMARY_GATE" ]; do sleep
     ));
     env.push((
         "WORKTRUNK_TEST_DRAIN_INACTIVITY_MS".to_owned(),
-        "500".to_owned(),
+        "2000".to_owned(),
     ));
 
     // 6 rows in a 10-row terminal -> visible_rows = 4 < 6, exercising overflow
@@ -217,7 +217,7 @@ command = 'cat >/dev/null; while [ -e "$WORKTRUNK_TEST_SUMMARY_GATE" ]; do sleep
     + clean-5
 
     ○ Showing 6 worktrees
-    ▲ Listing worktrees timed out after 500ms with no progress (5/6 tasks complete); incomplete tasks:
+    ▲ Listing worktrees timed out after 2s with no progress (5/6 tasks complete); incomplete tasks:
       main: summary generation
     ↳ To see which command stalled, re-run with -vv
     ");
