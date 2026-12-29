@@ -260,6 +260,20 @@ mod tests {
     #[test]
     fn reftable_repo_uses_symbolic_ref_fallback() {
         let test = TestRepo::with_initial_commit();
+        // `git refs migrate` arrived in Git 2.46; older Git (the nightly's
+        // 2.43.0 leg) has no way to make a reftable repository.
+        let version = test.git_command().arg("--version").run().unwrap();
+        let version = String::from_utf8_lossy(&version.stdout);
+        let mut parts = version
+            .trim()
+            .trim_start_matches("git version ")
+            .split('.')
+            .map(|p| p.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        if (major, minor) < (2, 46) {
+            eprintln!("skipping: Git {major}.{minor} has no `git refs migrate`");
+            return;
+        }
         test.run_git(&["refs", "migrate", "--ref-format=reftable"]);
         let head_stub = std::fs::read_to_string(test.root_path().join(".git/HEAD")).unwrap();
         assert_eq!(head_stub.trim(), "ref: refs/heads/.invalid");
