@@ -412,9 +412,10 @@ fn compute_would_merge_add(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
 
 /// Ancestor check (is branch HEAD an ancestor of the integration target?).
 ///
-/// Checks if branch is an ancestor of target - runs `git merge-base --is-ancestor`.
-/// Returns true when the branch HEAD is in target's history (merged via fast-forward
-/// or rebase).
+/// Derives from the shared `merge_base_by_sha` cache (`merge_base == branch`),
+/// avoiding a separate `git merge-base --is-ancestor` subprocess. Returns true
+/// when the branch HEAD is in target's history (merged via fast-forward or
+/// rebase).
 ///
 /// Feeds the Ancestor integration reason in `⊂`. The `_` symbol uses the
 /// ahead/behind counts (vs [`TaskContext::comparison_base`]) instead.
@@ -639,6 +640,23 @@ fn compute_working_tree_conflicts(ctx: &TaskContext) -> anyhow::Result<TaskResul
         });
     }
 
+    let base_sha = ctx.resolve_sha(&base)?;
+    // The ephemeral working-tree commit's parent is `branch_ref.commit_sha`, so
+    // it shares that commit's merge-base with `base_sha`. When HEAD is at or
+    // ahead of `base_sha`, merging fast-forwards cleanly without needing a temp
+    // index, `write-tree`, `commit-tree`, or `merge-tree`.
+    if ctx
+        .repo
+        .merge_base_by_sha(&base_sha, &ctx.branch_ref.commit_sha)?
+        .as_deref()
+        == Some(base_sha.as_str())
+    {
+        return Ok(TaskResult::WorkingTreeConflicts {
+            item_idx: ctx.item_idx,
+            has_working_tree_conflicts: Some(false),
+        });
+    }
+
     // A staged-only snapshot needs only `write-tree` against a copy of the
     // index. Unstaged tracked changes also run `add -u` against that copy so
     // the user's staging state stays untouched. Untracked entries are
@@ -651,7 +669,6 @@ fn compute_working_tree_conflicts(ctx: &TaskContext) -> anyhow::Result<TaskResul
         wt.write_index_tree()?
     };
 
-    let base_sha = ctx.resolve_sha(&base)?;
     let has_conflicts = ctx.repo.has_merge_conflicts_by_tree_with_base_sha(
         &base_sha,
         &ctx.branch_ref.commit_sha,
@@ -989,6 +1006,36 @@ mod tests {
         assert!(
             matches!(result, TaskResult::UrlStatus { active, .. } if active == Some(!gated)),
             "a listening IPv4 loopback port should be active"
+        );
+    }
+
+    #[test]
+    fn working_tree_conflicts_skips_probe_when_at_or_ahead_of_default() {
+        let test = TestRepo::with_initial_commit();
+        let path = test.root_path().join("tracked.txt");
+        std::fs::write(&path, "initial\n").unwrap();
+        test.run_git(&["add", "tracked.txt"]);
+        test.run_git(&["commit", "-m", "add tracked"]);
+        // Dirty tracked edit while HEAD is at `main` (merge_base == base_sha).
+        std::fs::write(&path, "edited\n").unwrap();
+        let head = test.git_output(&["rev-parse", "HEAD"]);
+
+        let mut ctx = task_context(&test);
+        ctx.branch_ref = worktrunk::git::WorktreeRef::new(test.root_path(), Some("main"), &head)
+            .into_branch_ref();
+        ctx.default_branch = Some("main".to_string());
+
+        let result = TaskKind::WorkingTreeConflicts.compute(ctx).unwrap();
+        assert!(matches!(
+            result,
+            TaskResult::WorkingTreeConflicts {
+                has_working_tree_conflicts: Some(false),
+                ..
+            }
+        ));
+        assert!(
+            !test.root_path().join(".git/wt/cache/merge-tree").exists(),
+            "fast-forward dirty worktree must skip merge-tree probe"
         );
     }
 

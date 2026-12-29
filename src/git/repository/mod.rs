@@ -312,6 +312,12 @@ pub(super) struct RepoCache {
     /// SHAs in call order — see `Repository::probed_merge_tree_outcome`.
     pub(super) merge_tree:
         DashMap<(String, String), crate::git::merge_tree_probe::MergeTreeOutcome>,
+    /// Shared target-commit patch-id map, lazily loaded from
+    /// `sha_cache::commit_patch_ids`. Serializes only uncached target commit
+    /// diffs across concurrent conflicting branches so each target commit is
+    /// diffed at most once per run and persisted across runs.
+    pub(super) commit_patch_ids:
+        std::sync::Mutex<Option<indexmap::IndexMap<String, Option<String>>>>,
     /// Effective remote URLs: remote_name -> effective URL (with `url.insteadOf` applied).
     /// Separate from `all_config` because `git remote get-url` applies
     /// `url.insteadOf` rewrites that aren't visible in raw config.

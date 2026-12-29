@@ -8,14 +8,18 @@
 //! logic, only a per-kind LRU size bound to prevent unbounded growth.
 //!
 //! Layout: `.git/wt/cache/{kind}/{key}.json` where `kind` is one of
-//! `merge-tree`, `integration-probe`, `is-ancestor`, `has-added-changes`,
-//! `diff-stats`, `ahead-behind`, or `merge-base`.
+//! `merge-tree`, `integration-probe`, `branch-patch-id`, `has-added-changes`,
+//! `diff-stats`, `ahead-behind`, `merge-base`, or `commit-patch-id`.
 //! Symmetric kinds sort the SHA pair so `(A, B)` and `(B, A)` hit the same
-//! entry; asymmetric kinds preserve ordering. See [`crate::cache`] for
-//! read/write/clear mechanics, torn-write semantics, and the
-//! user-initiated clear error policy.
+//! entry; asymmetric kinds preserve ordering. `commit-patch-id` stores a
+//! single bounded map (`entries.json`) of target commit SHA → patch-id so the
+//! squash-merge fallback reads all target patch-ids in one I/O. See
+//! [`crate::cache`] for read/write/clear mechanics, torn-write semantics, and
+//! the user-initiated clear error policy.
 
 use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
 
 use super::Repository;
 use super::integration::MergeProbeResult;
@@ -31,28 +35,37 @@ const MAX_ENTRIES_PER_KIND: usize = 5000;
 
 const KIND_MERGE_TREE: &str = "merge-tree";
 const KIND_INTEGRATION_PROBE: &str = "integration-probe";
-const KIND_IS_ANCESTOR: &str = "is-ancestor";
+const KIND_BRANCH_PATCH_ID: &str = "branch-patch-id";
 const KIND_HAS_ADDED_CHANGES: &str = "has-added-changes";
 const KIND_DIFF_STATS: &str = "diff-stats";
 const KIND_AHEAD_BEHIND: &str = "ahead-behind";
 const KIND_MERGE_BASE: &str = "merge-base";
+const KIND_COMMIT_PATCH_ID: &str = "commit-patch-id";
+const COMMIT_PATCH_IDS_FILE: &str = "entries.json";
 
 /// All cache kind identifiers in use, cleared by [`clear_all`].
 const ALL_KINDS: &[&str] = &[
     KIND_MERGE_TREE,
     KIND_INTEGRATION_PROBE,
-    KIND_IS_ANCESTOR,
+    KIND_BRANCH_PATCH_ID,
     KIND_HAS_ADDED_CHANGES,
     KIND_DIFF_STATS,
     KIND_AHEAD_BEHIND,
     KIND_MERGE_BASE,
+    KIND_COMMIT_PATCH_ID,
 ];
 
 /// Kinds earlier releases wrote and nothing reads any more. Their entries
 /// stay on disk until the user clears state, so [`clear_all`] and
 /// [`count_all`] still cover them. `merge-add-probe` trusted merge-driver
-/// output when recording a branch as integrated.
-const RETIRED_KINDS: &[&str] = &["merge-tree-conflicts", "merge-add-stats", "merge-add-probe"];
+/// output when recording a branch as integrated; `is-ancestor` was subsumed
+/// by `merge-base` (`merge_base(a, b) == Some(a)`).
+const RETIRED_KINDS: &[&str] = &[
+    "merge-tree-conflicts",
+    "merge-add-stats",
+    "merge-add-probe",
+    "is-ancestor",
+];
 
 /// Build a symmetric filename from a SHA pair (order-independent).
 fn symmetric_key(sha1: &str, sha2: &str) -> String {
@@ -84,9 +97,9 @@ pub(crate) fn merge_tree_dir(repo: &Repository) -> PathBuf {
 }
 
 /// Record a merge-tree outcome in a directory from [`merge_tree_dir`],
-/// triggering an LRU sweep if the per-kind entry bound is exceeded. Takes the
-/// directory so the merge-tree supervisor needn't discover the repository (see
-/// [`crate::git::merge_tree_probe`]).
+/// triggering an LRU sweep if the per-kind entry bound is exceeded. Takes
+/// the directory so the merge-tree supervisor needn't discover the
+/// repository (see [`crate::git::merge_tree_probe`]).
 pub(crate) fn put_merge_tree_in(dir: &Path, a: &str, b: &str, outcome: &MergeTreeOutcome) {
     cache::write_json(&dir.join(asymmetric_key(a, b)), outcome);
     cache::sweep_lru(dir, MAX_ENTRIES_PER_KIND);
@@ -127,22 +140,77 @@ pub(super) fn put_integration_probe(
     );
 }
 
-// is-ancestor (asymmetric)
+// commit-patch-id (single-file map keyed by target commit SHA)
 
-/// Look up a cached `is_ancestor_by_sha(base_sha, head_sha)` result.
+/// Load the cached `commit_sha -> Option<patch_id>` map.
 ///
-/// Asymmetric: "is base ancestor of head?" differs from "is head ancestor of base?".
-pub(super) fn is_ancestor(repo: &Repository, base_sha: &str, head_sha: &str) -> Option<bool> {
-    cache::read(repo, KIND_IS_ANCESTOR, &asymmetric_key(base_sha, head_sha))
+/// Each entry is a single commit's `git diff-tree --ignore-submodules=none
+/// --stdin --patch --full-index | git patch-id --verbatim` hash (`None` for
+/// merge, root, or empty commits that emit no diff). Keeping target commits in
+/// one file avoids hundreds of per-commit file reads when checking target
+/// history across conflicting branches.
+pub(super) fn commit_patch_ids(repo: &Repository) -> IndexMap<String, Option<String>> {
+    cache::read(repo, KIND_COMMIT_PATCH_ID, COMMIT_PATCH_IDS_FILE).unwrap_or_default()
 }
 
-/// Store an `is_ancestor_by_sha(base_sha, head_sha)` result.
-pub(super) fn put_is_ancestor(repo: &Repository, base_sha: &str, head_sha: &str, value: bool) {
+/// Persist the `commit_sha -> Option<patch_id>` map atomically, trimming the
+/// oldest entries when the map exceeds [`MAX_ENTRIES_PER_KIND`].
+///
+/// Uses atomic replacement so concurrent readers never observe a half-written
+/// snapshot of the multi-entry file; write failures degrade silently.
+pub(super) fn put_commit_patch_ids(
+    repo: &Repository,
+    entries: &mut IndexMap<String, Option<String>>,
+) {
+    if entries.len() > MAX_ENTRIES_PER_KIND {
+        let excess = entries.len() - MAX_ENTRIES_PER_KIND;
+        entries.drain(..excess);
+    }
+    let dir = cache::cache_dir(repo, KIND_COMMIT_PATCH_ID);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        tracing::debug!(path = %dir.display(), error = %e, "cache: failed to create dir");
+        return;
+    }
+    let Ok(json) = serde_json::to_string(entries) else {
+        return;
+    };
+    let path = dir.join(COMMIT_PATCH_IDS_FILE);
+    if let Err(e) = crate::utils::write_atomically(&path, &json) {
+        tracing::debug!(path = %path.display(), error = %e, "cache: failed to write {}", path.display());
+    }
+}
+
+// branch-patch-id (asymmetric: merge-base -> branch tip)
+
+/// Look up a cached combined branch patch-id for `(merge_base, branch_sha)`.
+///
+/// Stored per key rather than inside `commit-patch-id/entries.json` so
+/// parallel conflicting branches write independently in O(1) without rewriting
+/// the shared target-commit map.
+pub(super) fn branch_patch_id(
+    repo: &Repository,
+    merge_base: &str,
+    branch_sha: &str,
+) -> Option<String> {
+    cache::read(
+        repo,
+        KIND_BRANCH_PATCH_ID,
+        &asymmetric_key(merge_base, branch_sha),
+    )
+}
+
+/// Store a combined branch patch-id for `(merge_base, branch_sha)`.
+pub(super) fn put_branch_patch_id(
+    repo: &Repository,
+    merge_base: &str,
+    branch_sha: &str,
+    patch_id: &str,
+) {
     cache::write_with_lru(
         repo,
-        KIND_IS_ANCESTOR,
-        &asymmetric_key(base_sha, head_sha),
-        &value,
+        KIND_BRANCH_PATCH_ID,
+        &asymmetric_key(merge_base, branch_sha),
+        &patch_id,
         MAX_ENTRIES_PER_KIND,
     );
 }
@@ -230,24 +298,6 @@ pub(super) fn put_ahead_behind(
         &value,
         MAX_ENTRIES_PER_KIND,
     );
-}
-
-/// Bulk-write a sequence of `ahead_behind` entries, deferring the LRU
-/// sweep to a single pass at the end. Use this for batch seeding (one
-/// cache kind, many entries) — `put_ahead_behind` goes through
-/// `write_with_lru`, which scans the cache directory on *every* call, so
-/// N successive calls cost O(N · dir_size) wall (and on the serial setup
-/// path that's O(N²) before the worker pool even opens). The bulk form
-/// pays one final `sweep_lru` instead.
-pub(super) fn put_ahead_behind_bulk<'a, I>(repo: &Repository, entries: I)
-where
-    I: IntoIterator<Item = (&'a str, &'a str, (usize, usize))>,
-{
-    let dir = cache::cache_dir(repo, KIND_AHEAD_BEHIND);
-    for (base_sha, head_sha, value) in entries {
-        cache::write_json(&dir.join(asymmetric_key(base_sha, head_sha)), &value);
-    }
-    cache::sweep_lru(&dir, MAX_ENTRIES_PER_KIND);
 }
 
 // merge-base (symmetric)
@@ -409,12 +459,16 @@ mod tests {
     fn test_has_merge_conflicts_reads_cache() {
         let test = TestRepo::with_initial_commit();
 
-        // Create a feature branch with a clean merge (no conflicts)
+        // Create a diverged feature branch with a clean merge (non-fast-forward,
+        // so merge-tree actually runs instead of short-circuiting).
         test.run_git(&["checkout", "-b", "feature"]);
         fs::write(test.root_path().join("new.txt"), "content\n").unwrap();
         test.run_git(&["add", "new.txt"]);
         test.run_git(&["commit", "-m", "Add file"]);
         test.run_git(&["checkout", "main"]);
+        fs::write(test.root_path().join("main-only.txt"), "main\n").unwrap();
+        test.run_git(&["add", "main-only.txt"]);
+        test.run_git(&["commit", "-m", "Main commit"]);
 
         let main_sha = test.git_output(&["rev-parse", "main"]);
         let feature_sha = test.git_output(&["rev-parse", "feature"]);
@@ -446,6 +500,51 @@ mod tests {
                 .has_merge_conflicts_by_sha(&main_sha, &feature_sha)
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn test_ancestor_and_fast_forward_skip_merge_tree_probe() {
+        let test = TestRepo::with_initial_commit();
+
+        // feature is strictly ahead of main (fast-forward); merged is an ancestor of main.
+        test.run_git(&["checkout", "-b", "merged"]);
+        test.run_git(&["checkout", "main"]);
+        fs::write(test.root_path().join("main.txt"), "m\n").unwrap();
+        test.run_git(&["add", "main.txt"]);
+        test.run_git(&["commit", "-m", "Main"]);
+        test.run_git(&["checkout", "-b", "feature"]);
+        fs::write(test.root_path().join("feat.txt"), "f\n").unwrap();
+        test.run_git(&["add", "feat.txt"]);
+        test.run_git(&["commit", "-m", "Feature"]);
+        test.run_git(&["checkout", "main"]);
+
+        let main_sha = test.git_output(&["rev-parse", "main"]);
+        let merged_sha = test.git_output(&["rev-parse", "merged"]);
+        let feature_sha = test.git_output(&["rev-parse", "feature"]);
+
+        let repo = Repository::at(test.root_path()).unwrap();
+        assert!(
+            !repo
+                .has_merge_conflicts_by_sha(&main_sha, &merged_sha)
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .has_merge_conflicts_by_sha(&main_sha, &feature_sha)
+                .unwrap()
+        );
+        assert!(
+            repo.merge_add_diff_stats_by_sha(&main_sha, &merged_sha)
+                .unwrap()
+                .is_empty()
+        );
+        let ff_diff = repo
+            .merge_add_diff_stats_by_sha(&main_sha, &feature_sha)
+            .unwrap();
+        assert_eq!((ff_diff.added, ff_diff.deleted), (1, 0));
+
+        // Neither ancestor nor fast-forward wrote a merge-tree cache entry.
+        assert_eq!(cache::count_json_files(&merge_tree_dir(&repo)), 0);
     }
 
     #[test]
@@ -564,21 +663,14 @@ mod tests {
     #[test]
     fn test_merge_integration_probe_reads_cache() {
         let test = TestRepo::with_initial_commit();
-
-        // Create a feature branch that's already merged (fast-forward)
-        test.run_git(&["checkout", "-b", "feature"]);
-        fs::write(test.root_path().join("new.txt"), "content\n").unwrap();
-        test.run_git(&["add", "new.txt"]);
-        test.run_git(&["commit", "-m", "Feature"]);
-        test.run_git(&["checkout", "main"]);
-        test.run_git(&["merge", "feature"]);
-
-        let feature_sha = test.git_output(&["rev-parse", "feature"]);
-        let main_sha = test.git_output(&["rev-parse", "main"]);
+        // Use a diverged squash-merged branch so merge-tree actually runs and
+        // persists to `integration-probe` (trivial ancestors/fast-forwards
+        // short-circuit without writing to disk).
+        let (main_sha, feature_sha) = squash_merged_fixture(&test);
 
         let repo = Repository::at(test.root_path()).unwrap();
 
-        // First call: feature is fully integrated → would_merge_add=false
+        // First call: feature is squash-integrated → would_merge_add=false
         let real = repo
             .merge_integration_probe_by_sha(&feature_sha, &main_sha)
             .unwrap();
@@ -607,20 +699,33 @@ mod tests {
         assert!(cached.is_patch_id_match);
     }
 
-    // Round-trip: is-ancestor, has-added-changes, diff-stats
+    // Round-trip: commit-patch-id, has-added-changes, diff-stats
 
     #[test]
-    fn test_is_ancestor_roundtrip() {
+    fn test_commit_patch_ids_roundtrip_and_bound() {
         let test = TestRepo::with_initial_commit();
         let repo = Repository::at(test.root_path()).unwrap();
 
-        assert_eq!(is_ancestor(&repo, "aaaa", "bbbb"), None);
+        assert!(commit_patch_ids(&repo).is_empty());
 
-        put_is_ancestor(&repo, "aaaa", "bbbb", true);
-        assert_eq!(is_ancestor(&repo, "aaaa", "bbbb"), Some(true));
+        let mut map = IndexMap::new();
+        map.insert("aaaa".to_string(), Some("1111".to_string()));
+        map.insert("bbbb".to_string(), None);
+        put_commit_patch_ids(&repo, &mut map);
 
-        // Asymmetric: swapped args miss
-        assert_eq!(is_ancestor(&repo, "bbbb", "aaaa"), None);
+        let loaded = commit_patch_ids(&repo);
+        assert_eq!(loaded.get("aaaa"), Some(&Some("1111".to_string())));
+        assert_eq!(loaded.get("bbbb"), Some(&None));
+
+        // Exceeding MAX_ENTRIES_PER_KIND trims the oldest entries to MAX_ENTRIES_PER_KIND.
+        let mut big = IndexMap::with_capacity(MAX_ENTRIES_PER_KIND + 5);
+        for i in 0..(MAX_ENTRIES_PER_KIND + 5) {
+            big.insert(format!("{i:040x}"), Some(format!("{i:040x}")));
+        }
+        put_commit_patch_ids(&repo, &mut big);
+        assert_eq!(big.len(), MAX_ENTRIES_PER_KIND);
+        assert!(!big.contains_key(&format!("{:040x}", 0)));
+        assert!(big.contains_key(&format!("{:040x}", MAX_ENTRIES_PER_KIND + 4)));
     }
 
     #[test]
@@ -674,10 +779,10 @@ mod tests {
         assert_eq!(ahead_behind(&repo, "aaaa", "bbbb"), Some((0, 0)));
     }
 
-    // Cache consultation: is_ancestor, has_added_changes, branch_diff_stats
+    // Cache consultation: is_ancestor (via merge-base), has_added_changes, branch_diff_stats
 
     #[test]
-    fn test_is_ancestor_reads_cache() {
+    fn test_is_ancestor_reads_merge_base_cache() {
         let test = TestRepo::with_initial_commit();
 
         test.run_git(&["checkout", "-b", "feature"]);
@@ -694,15 +799,15 @@ mod tests {
         // feature is NOT an ancestor of main (main didn't merge feature)
         assert!(!repo.is_ancestor_by_sha(&feature_sha, &main_sha).unwrap());
 
-        // Tamper with cache to flip the answer
-        let dir = cache::cache_dir(&repo, KIND_IS_ANCESTOR);
+        // Tamper with merge-base cache to report feature_sha as the merge base
+        let dir = cache::cache_dir(&repo, KIND_MERGE_BASE);
         let entries: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_str().is_some_and(|s| s.ends_with(".json")))
             .collect();
         assert_eq!(entries.len(), 1);
-        fs::write(entries[0].path(), "true").unwrap();
+        fs::write(entries[0].path(), format!("\"{feature_sha}\"")).unwrap();
 
         let repo2 = Repository::at(test.root_path()).unwrap();
         assert!(repo2.is_ancestor_by_sha(&feature_sha, &main_sha).unwrap());
@@ -743,6 +848,19 @@ mod tests {
         assert!(
             !repo2
                 .has_added_changes_by_sha(&feature_sha, &main_sha)
+                .unwrap()
+        );
+
+        // Advancing main leaves merge_base(main, feature) unchanged, so the
+        // cached (feature, merge_base) entry still hits without re-diffing.
+        fs::write(test.root_path().join("other.txt"), "main moved\n").unwrap();
+        test.run_git(&["add", "other.txt"]);
+        test.run_git(&["commit", "-m", "Advance main"]);
+        let main2_sha = test.git_output(&["rev-parse", "main"]);
+        let repo3 = Repository::at(test.root_path()).unwrap();
+        assert!(
+            !repo3
+                .has_added_changes_by_sha(&feature_sha, &main2_sha)
                 .unwrap()
         );
     }
@@ -819,6 +937,16 @@ mod tests {
         let cached = repo2.branch_diff_stats("main", "feature").unwrap();
         assert_eq!(cached.added, 999);
         assert_eq!(cached.deleted, 888);
+
+        // Advancing main leaves merge_base(main, feature) unchanged, so the
+        // cached (merge_base, feature) entry still hits without re-diffing.
+        fs::write(test.root_path().join("other.txt"), "main moved\n").unwrap();
+        test.run_git(&["add", "other.txt"]);
+        test.run_git(&["commit", "-m", "Advance main"]);
+        let repo3 = Repository::at(test.root_path()).unwrap();
+        let cached_after_advance = repo3.branch_diff_stats("main", "feature").unwrap();
+        assert_eq!(cached_after_advance.added, 999);
+        assert_eq!(cached_after_advance.deleted, 888);
     }
 
     /// Squash-merge `feature` into `main`, then land unrelated work on `main`.
@@ -963,7 +1091,10 @@ mod tests {
                 is_patch_id_match: false,
             },
         );
-        put_is_ancestor(&repo, "a", "b", true);
+        put_branch_patch_id(&repo, "a", "b", "deadbeef");
+        let mut patch_ids = IndexMap::new();
+        patch_ids.insert("a".to_string(), Some("1".to_string()));
+        put_commit_patch_ids(&repo, &mut patch_ids);
         put_has_added_changes(&repo, "a", "b", true);
         put_diff_stats(
             &repo,
@@ -978,12 +1109,13 @@ mod tests {
         put_merge_base(&repo, "a", "b", &Some("c".to_string()));
 
         let cleared = clear_all(&repo).unwrap();
-        assert_eq!(cleared, 7, "should clear one entry per kind");
+        assert_eq!(cleared, 8, "should clear one entry per kind");
 
         // All kinds should be empty
         assert_eq!(merge_tree(&repo, "a", "b"), None);
         assert_eq!(integration_probe(&repo, "a", "b"), None);
-        assert_eq!(is_ancestor(&repo, "a", "b"), None);
+        assert_eq!(branch_patch_id(&repo, "a", "b"), None);
+        assert!(commit_patch_ids(&repo).is_empty());
         assert_eq!(has_added_changes(&repo, "a", "b"), None);
         assert_eq!(diff_stats(&repo, "a", "b"), None);
         assert_eq!(ahead_behind(&repo, "a", "b"), None);
@@ -1014,6 +1146,11 @@ mod tests {
         test.run_git(&["add", "new.txt"]);
         test.run_git(&["commit", "-m", "Feature"]);
         test.run_git(&["checkout", "main"]);
+        // Diverge main so the probe runs `merge-tree` and persists to
+        // `integration-probe` instead of short-circuiting as a fast-forward.
+        fs::write(test.root_path().join("other.txt"), "main\n").unwrap();
+        test.run_git(&["add", "other.txt"]);
+        test.run_git(&["commit", "-m", "Main"]);
 
         let feature_sha = test.git_output(&["rev-parse", "feature"]);
         let main_sha = test.git_output(&["rev-parse", "main"]);

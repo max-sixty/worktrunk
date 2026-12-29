@@ -217,9 +217,9 @@ fn bench_divergent_branches(c: &mut Criterion) {
 /// Cold vs warm measure different costs. Warm (plain `b.iter`, disk SHA cache
 /// kept hot by the criterion warm-up) is the *irreducible per-invocation* work:
 /// the in-memory caches (`Arc<RepoCache>`, `WORKTREE_ROOTS`, `GIT_DIRS`,
-/// `commit_tree`, `merge_base`) die with each `wt` process, so every re-run
-/// re-forks whatever those cover while the disk SHA cache (ahead-behind,
-/// is-ancestor, merge-tree, diff-stats) serves from file reads. Cold
+/// `commit_tree`) die with each `wt` process, so every re-run re-forks
+/// whatever those cover while the disk SHA cache (ahead-behind, merge-base,
+/// merge-tree, diff-stats) serves from file reads. Cold
 /// invalidates `.git/wt/cache/` before each measured iteration, so it pays the
 /// full #461 `%(ahead-behind)` walk and every integration probe from scratch.
 ///

@@ -162,7 +162,8 @@
 //! J2 rayon::scope ───────────────────────┬─ switch_previous
 //!    (global pool)                       ├─ inventory_snapshot    J1's branch inventories
 //!                                        │     for-each-ref refs/remotes/ unless J1 ran it
-//!                                        │     prime_ahead_behind for rendered comparisons
+//!                                        │     prime_ahead_behind || prime_merge_base
+//!                                        │       for rendered comparisons
 //!                                        └─ prime_worktree_path_caches
 //!                                              canonicalize + read .git × worktrees
 //!                                              └─ spawn start_fsmonitor_daemon_at × worktrees
@@ -206,6 +207,7 @@
 //! | W4 channel receive | `drain_results` | collect thread | all senders drop, or the drain deadline |
 //! | `RepoCache` `OnceCell` (`worktrees`, `local_branches`, `remote_branches`, `default_branch`, `project_config`, `resolved_config`, `comparison_base`, `sparse_checkout_paths`, …) | any accessor | any thread that reads a cell while another thread is initializing it (a caller that finds it empty runs the initializer itself) | the running initializer returns |
 //! | `DashMap` entry (`GIT_DIRS`, `WORKTREE_ROOTS`, `commit_tree`, `effective_remote_urls`, …) | per-key accessors | a thread touching the same shard while `or_insert_with` forks under the shard lock | that fork returns |
+//! | `RepoCache::commit_patch_ids` `Mutex` | `is_squash_merged_via_patch_id` | concurrent conflicting branches checking target patch-ids | the batch `diff-tree \| patch-id` for uncached target commits returns |
 //! | `CMD_SEMAPHORE` (32) | `Cmd::run`, `run_concurrently`, `pipe_into` on background threads | the caller | a running command exits (a permit spans one child, or one `run_concurrently` batch) |
 //! | `HEAVY_OPS_SEMAPHORE` (4), `LLM_SEMAPHORE` (8) | heavy diff/rev-list tasks; summaries | the task | a heavy op / LLM call finishes; each is taken before `CMD_SEMAPHORE`, never after |
 //! | Child processes | every fork | the forking thread | the child exits |
@@ -340,9 +342,10 @@
 //! |-----------|--------|-----|-----------|
 //! | `merge-tree/` | `git::repository::sha_cache` | `{target_sha}-{branch_sha}.json` | Never — content-addressed |
 //! | `integration-probe/` | `git::repository::sha_cache` | `{branch_sha}-{target_sha}.json` | Never — content-addressed |
-//! | `is-ancestor/` | `git::repository::sha_cache` | `{base_sha}-{head_sha}.json` | Never — content-addressed |
-//! | `has-added-changes/` | `git::repository::sha_cache` | `{branch_sha}-{target_sha}.json` | Never — content-addressed |
-//! | `diff-stats/` | `git::repository::sha_cache` | `{base_sha}-{head_sha}.json` | Never — content-addressed |
+//! | `branch-patch-id/` | `git::repository::sha_cache` | `{merge_base}-{branch_sha}.json` | Never — content-addressed |
+//! | `commit-patch-id/` | `git::repository::sha_cache` | `entries.json` (map keyed by target `{commit_sha}`) | Never — content-addressed |
+//! | `has-added-changes/` | `git::repository::sha_cache` | `{branch_sha}-{merge_base}.json` | Never — content-addressed |
+//! | `diff-stats/` | `git::repository::sha_cache` | `{merge_base}-{head_sha}.json` | Never — content-addressed |
 //! | `ahead-behind/` | `git::repository::sha_cache` | `{base_sha}-{head_sha}.json` | Never — content-addressed |
 //! | `merge-base/` | `git::repository::sha_cache` | `{sha1}-{sha2}.json` (sorted) | Never — content-addressed |
 //! | `ci-status/` | `commands::list::ci_status::cache` | `{branch}.json` | TTL 30–60s + HEAD SHA check |
@@ -350,9 +353,10 @@
 //!
 //! ### Key schemes
 //!
-//! - **SHA-pair**: pure function of two commit SHAs. Never stale, no TTL, no invalidation.
-//!   Used by all `sha_cache` kinds (merge-tree outcomes, integration probes, ancestry
-//!   checks, file-change probes, diff stats, ahead/behind counts, merge-base).
+//! - **SHA-pair**: pure function of two commit SHAs (or a single commit SHA for
+//!   `commit-patch-id`). Never stale, no TTL, no invalidation. Used by all
+//!   `sha_cache` kinds (merge-tree outcomes, integration probes, commit/branch
+//!   patch-ids, file-change probes, diff stats, ahead/behind counts, merge-base).
 //! - **Branch + TTL + HEAD**: external mutable state (CI API, remote refs). TTL bounds
 //!   staleness; the HEAD check invalidates early when the branch moves.
 //! - **Branch + content-addressed hash in filename**: content hash (SHA-256
@@ -367,10 +371,10 @@
 //! |------|-------|
 //! | `MergeTreeConflicts` | `sha_cache` (merge-tree) |
 //! | `WorkingTreeConflicts` | `sha_cache` (merge-tree, tree-SHA keyed) |
-//! | `WouldMergeAdd` | `sha_cache` (integration-probe, then merge-tree) |
-//! | `IsAncestor` | `sha_cache` (is-ancestor) |
-//! | `HasFileChanges` | `sha_cache` (has-added-changes) |
-//! | `BranchDiff` | `sha_cache` (merge-tree; diff-stats for the three-dot fallback on a conflicting merge; both skipped when sparse checkout is active) |
+//! | `WouldMergeAdd` | `sha_cache` (integration-probe, merge-tree, branch-patch-id, and commit-patch-id on conflicting merges) |
+//! | `IsAncestor` | `sha_cache` (merge-base, batch-primed in J2 via `git rev-parse`) |
+//! | `HasFileChanges` | `sha_cache` (has-added-changes, keyed by merge-base) |
+//! | `BranchDiff` | `sha_cache` (merge-tree; diff-stats keyed by merge-base for the three-dot fallback on a conflicting merge; both skipped when sparse checkout is active) |
 //! | `AheadBehind`, `Upstream` | One SHA cache for both columns, primed from scheduled comparisons. |
 //! | `CiStatus` | `ci_status::cache` |
 //! | `SummaryGenerate` | `summary` |
@@ -390,7 +394,9 @@
 //! `WorkingTreeConflicts` snapshots tracked changes as a tree SHA, then checks
 //! for merge conflicts via `has_merge_conflicts_by_tree_with_base_sha`. The tree
 //! SHA is content-addressed and stable — identical tracked state produces the
-//! same SHA.
+//! same SHA. Worktrees whose HEAD is level with or ahead of the default branch
+//! (`merge_base == base_sha`) return `Some(false)` immediately and skip the
+//! temp index, `write-tree`, `commit-tree`, and `merge-tree`.
 //!
 //! When tracked changes exist, the task copies the index to a temp file, runs
 //! `git add -u`, then `write-tree`. Untracked files remain part of the worktree
@@ -1750,22 +1756,68 @@ pub fn collect(
         options.integration_targets = default_branch
             .as_ref()
             .and_then(|_| repo.integration_targets(&snapshot));
-        let base = worktrunk::git::select_comparison_base(
+        let comparison_base = worktrunk::git::select_comparison_base(
             options.integration_targets.as_ref(),
             default_branch.as_deref(),
-        )
-        .filter(|_| options.tasks.contains(&TaskKind::AheadBehind));
+        );
+        let base = comparison_base.filter(|_| options.tasks.contains(&TaskKind::AheadBehind));
         let tracking = options.tasks.contains(&TaskKind::Upstream);
-        repo.prime_ahead_behind(all_items.iter().flat_map(|item| {
-            let upstream = item
-                .branch()
-                .filter(|_| tracking)
-                .and_then(|b| snapshot.upstream_of(b));
-            base.into_iter().chain(upstream).filter_map(|target| {
-                let name = item.branch_ref().full_ref()?;
-                Some((snapshot.resolve(target)?, name, snapshot.resolve(name)?))
-            })
-        }));
+        let needs_integration = options.tasks.iter().any(|t| {
+            matches!(
+                t,
+                TaskKind::HasFileChanges | TaskKind::WouldMergeAdd | TaskKind::IsAncestor
+            )
+        });
+        let needs_comparison = needs_integration
+            || options.tasks.iter().any(|t| {
+                matches!(
+                    t,
+                    TaskKind::AheadBehind | TaskKind::BranchDiff | TaskKind::SummaryGenerate
+                )
+            });
+        let needs_conflicts = options.tasks.iter().any(|t| {
+            matches!(
+                t,
+                TaskKind::MergeTreeConflicts | TaskKind::WorkingTreeConflicts
+            )
+        });
+        let merge_base_targets: Vec<&str> = comparison_base
+            .filter(|_| needs_comparison)
+            .into_iter()
+            .chain(
+                options
+                    .integration_targets
+                    .as_ref()
+                    .filter(|_| needs_integration)
+                    .and_then(|t| t.secondary.as_deref()),
+            )
+            .chain(default_branch.as_deref().filter(|_| needs_conflicts))
+            .filter_map(|target| snapshot.resolve(target))
+            .collect();
+        rayon::join(
+            || {
+                repo.prime_ahead_behind(all_items.iter().flat_map(|item| {
+                    let upstream = item
+                        .branch()
+                        .filter(|_| tracking)
+                        .and_then(|b| snapshot.upstream_of(b));
+                    base.into_iter().chain(upstream).filter_map(|target| {
+                        let name = item.branch_ref().full_ref()?;
+                        Some((snapshot.resolve(target)?, name, snapshot.resolve(name)?))
+                    })
+                }));
+            },
+            || {
+                repo.prime_merge_base(all_items.iter().flat_map(|item| {
+                    let head = item
+                        .branch_ref()
+                        .full_ref()
+                        .and_then(|name| snapshot.resolve(name))
+                        .unwrap_or_else(|| item.head());
+                    merge_base_targets.iter().map(move |&target| (target, head))
+                }));
+            },
+        );
         options.snapshot = Some(Arc::new(snapshot));
     });
 
@@ -1889,6 +1941,15 @@ pub fn collect(
     // Drop the original sender so drain_results knows when all spawned threads are done
     drop(tx);
 
+    let total_results = expected_results.count();
+    let progressive_row_limit = if progressive_handler.is_some() {
+        all_items.len()
+    } else {
+        progressive_table
+            .as_ref()
+            .map_or(0, ProgressiveTable::visible_row_count)
+    };
+
     // Workers are running now — paint the commit-derived columns (Age,
     // Message) while the git subprocesses spin up. They carry no task, so
     // without this they'd sit on the skeleton placeholder until the row's
@@ -1903,14 +1964,14 @@ pub fn collect(
     // fills them from `item.commit` while each task column keeps its blank
     // placeholder.
     if progressive_table.is_some() || progressive_handler.is_some() {
-        let commit_rows: Vec<String> = all_items
+        let commit_rows: Vec<String> = all_items[..progressive_row_limit]
             .iter()
             .map(|item| layout.render_skeleton_row(item, placeholder).render())
             .collect();
         if let Some(table) = progressive_table.as_mut() {
             table.update_footer(format_loading_footer(
                 &footer_base,
-                Some((0, expected_results.count())),
+                Some((0, total_results)),
             ));
             for (idx, row) in commit_rows.iter().enumerate() {
                 table.update_row(idx, row.clone());
@@ -1972,8 +2033,6 @@ pub fn collect(
         drain_deadline,
         primary_target,
         |event| {
-            let total_results = expected_results.count();
-
             match event {
                 results::DrainEvent::Result { item_idx, item } => {
                     has_data[item_idx] = true;
@@ -1983,12 +2042,6 @@ pub fn collect(
                     if progressive_state.is_none() && progressive_handler.is_none() {
                         return;
                     }
-
-                    // `update_row` and the picker handler both write through
-                    // an idempotent slot (terminal line / `Mutex<String>`),
-                    // so forwarding every result without dedup is safe; the
-                    // table dedups internally against its previous render.
-                    let rendered = layout.format_list_item_line(item, placeholder);
 
                     if let Some(state_cell) = progressive_state.as_ref() {
                         let mut s = state_cell.borrow_mut();
@@ -2013,7 +2066,12 @@ pub fn collect(
                             Some((s.completed_results, total_results)),
                         );
                         s.table.update_footer(footer_msg);
-                        s.table.update_row(item_idx, rendered.clone());
+                        if item_idx < progressive_row_limit {
+                            s.table.update_row(
+                                item_idx,
+                                layout.format_list_item_line(item, placeholder),
+                            );
+                        }
 
                         if let Err(e) = s.table.flush() {
                             tracing::debug!(error = %e, "Progressive table flush failed: {}", e);
@@ -2021,12 +2079,21 @@ pub fn collect(
                     }
 
                     if let Some(handler) = progressive_handler.as_ref() {
-                        handler.on_update(item_idx, rendered, item);
+                        handler.on_update(
+                            item_idx,
+                            layout.format_list_item_line(item, placeholder),
+                            item,
+                        );
                     }
                 }
                 results::DrainEvent::Reveal { items } => {
                     placeholder = super::render::PLACEHOLDER;
-                    let updates = render_reveal(&has_data, items, &layout, placeholder);
+                    let updates = render_reveal(
+                        &has_data[..progressive_row_limit],
+                        &items[..progressive_row_limit],
+                        &layout,
+                        placeholder,
+                    );
 
                     if let Some(state_cell) = progressive_state.as_ref() {
                         let mut s = state_cell.borrow_mut();
