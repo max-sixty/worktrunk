@@ -114,9 +114,11 @@ impl Merge for CommitGenerationConfig {
 
 /// A custom column in the `wt list` table, keyed by its header text.
 ///
-/// The value is a minijinja template rendered per row with `{{ branch }}`,
-/// `{{ worktree_path }}`, `{{ worktree_name }}` (empty for branch-only rows),
-/// and `{{ vars.* }}` (per-branch state from `wt config state vars set`).
+/// The value is a minijinja template sharing the same context as `[list] url`:
+/// `branch`, `worktree_path`, `worktree_name` (both empty for branch-only rows),
+/// `commit`, `short_commit`, `upstream`, `repo`, `repo_path`, `owner`,
+/// `remote_repo`, `primary_worktree_path`, `default_branch`, `remote`,
+/// `remote_url`, `vars.<key>`, and `git.branch.<key>`.
 /// Rows where the template renders empty show an empty cell; a column that is
 /// empty for every row is dropped from the table.
 ///
@@ -186,7 +188,7 @@ pub struct ListConfig {
     /// gutter type indicator always shows. A custom column omitted from a
     /// non-empty selection is hidden; with no selection, custom columns append
     /// to the default set. Set as a TOML array, in config files and in
-    /// `WORKTRUNK__LIST__COLUMNS` alike.
+    /// `WORKTRUNK_LIST__COLUMNS` alike.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<String>,
 

@@ -224,9 +224,11 @@ fn force_kill_fsmonitor_via_socket(socket: &Path) {
         }
     };
 
+    let self_pid = std::process::id();
     let pids: Vec<u32> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
+        .filter(|&pid| pid != self_pid)
         .collect();
     super::reap::reap_pids(&pids);
 }

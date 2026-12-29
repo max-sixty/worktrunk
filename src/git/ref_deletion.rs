@@ -18,6 +18,7 @@
 //! Git error, and a failure affects only its caller. Once wt has received a
 //! signal that cancels the command, waiting and later calls delete nothing.
 
+use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 
 use super::Repository;
@@ -82,8 +83,18 @@ impl Repository {
 impl Drop for DeferredConfigCleanup<'_> {
     fn drop(&mut self) {
         let mut deferred_config = self.0.branch_deletions().lock();
-        for branch in deferred_config.take().into_iter().flatten() {
-            self.0.remove_branch_config(&branch);
+        let branches: Vec<String> = deferred_config.take().into_iter().flatten().collect();
+        if !branches.is_empty()
+            && let Ok(output) =
+                self.0
+                    .run_command(&["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"])
+        {
+            let live: HashSet<&str> = output.lines().collect();
+            for branch in branches {
+                if !live.contains(branch.as_str()) {
+                    self.0.remove_branch_config(&branch);
+                }
+            }
         }
     }
 }
@@ -173,6 +184,30 @@ mod tests {
         assert_eq!(read_config(), before);
         drop(cleanup);
         assert!(!read_config().contains("feature"));
+    }
+
+    #[test]
+    fn deferred_cleanup_preserves_config_of_recreated_branch() {
+        let test = TestRepo::with_initial_commit();
+        test.run_git(&["branch", "feature"]);
+        let sha = test.git_output(&["rev-parse", "feature"]);
+        let repo = Repository::at(test.root_path()).unwrap();
+
+        let cleanup = repo.defer_branch_config_cleanup();
+        assert!(
+            repo.branch_deletions()
+                .delete(&repo, "feature", &sha)
+                .unwrap()
+        );
+        // Recreate the branch (plus a same-name tag so %(refname:short) would
+        // disambiguate to "heads/feature") and configure it before cleanup runs.
+        test.run_git(&["branch", "feature"]);
+        test.run_git(&["tag", "feature"]);
+        test.run_git(&["config", "branch.feature.remote", "upstream"]);
+        drop(cleanup);
+
+        let config = std::fs::read_to_string(repo.git_common_dir().join("config")).unwrap();
+        assert!(config.contains("upstream"));
     }
 
     #[test]

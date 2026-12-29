@@ -252,23 +252,30 @@ pub fn collect_reapable(worktree_path: &Path) -> Vec<CwdProcess> {
 ///
 /// Serves `--reap` and [`stop_fsmonitor_daemon`](super::remove::stop_fsmonitor_daemon).
 pub fn reap_pids(pids: &[u32]) -> usize {
-    let send = |pid: u32, signal| kill(Pid::from_raw(pid as i32), signal);
+    // Reject 0 (signals the current process group) and values above i32::MAX
+    // (wrap to negative PIDs, including -1 which signals every user process).
+    let valid: Vec<i32> = pids
+        .iter()
+        .copied()
+        .filter_map(|pid| i32::try_from(pid).ok().filter(|&p| p > 0))
+        .collect();
+    let send = |pid: i32, signal| kill(Pid::from_raw(pid), signal);
     // Signal `None` only checks existence; `EPERM` means the process exists.
-    let is_alive = |pid: u32| matches!(send(pid, None), Ok(()) | Err(Errno::EPERM));
+    let is_alive = |pid: i32| matches!(send(pid, None), Ok(()) | Err(Errno::EPERM));
 
-    for &pid in pids {
+    for &pid in &valid {
         let _ = send(pid, Some(Signal::SIGTERM));
     }
     let start = Instant::now();
-    while pids.iter().any(|&pid| is_alive(pid)) && start.elapsed() < REAP_KILL_DEADLINE {
+    while valid.iter().any(|&pid| is_alive(pid)) && start.elapsed() < REAP_KILL_DEADLINE {
         std::thread::sleep(Duration::from_millis(50));
     }
-    for &pid in pids {
+    for &pid in &valid {
         if is_alive(pid) {
             let _ = send(pid, Some(Signal::SIGKILL));
         }
     }
-    pids.iter().filter(|&&pid| !is_alive(pid)).count()
+    valid.iter().filter(|&&pid| !is_alive(pid)).count()
 }
 
 /// Pluralized noun for a process count (`"process"` / `"processes"`).
@@ -468,5 +475,12 @@ header junk
         let status = child.wait().unwrap();
 
         assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
+    }
+
+    #[test]
+    fn reap_pids_ignores_non_positive_and_overflowing_pids() {
+        // 0 would signal the current process group; values > i32::MAX would
+        // wrap to negative PIDs (u32::MAX -> -1 signals every user process).
+        assert_eq!(reap_pids(&[0, u32::MAX, (i32::MAX as u32) + 1]), 0);
     }
 }
