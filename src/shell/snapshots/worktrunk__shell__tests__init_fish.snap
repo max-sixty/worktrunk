@@ -69,4 +69,14 @@ function wt
     return $exit_code
 end
 
-# Completions are in ~/.config/fish/completions/wt.fish (installed by `wt config shell install`)
+# Register completions unless fish will autoload a completions/wt.fish;
+# with both, each Tab runs the completer twice.
+set -l autoloaded
+for dir in $fish_complete_path
+    test -f "$dir/wt.fish"; and set autoloaded true; and break
+end
+if test -z "$autoloaded"
+    # Loading the config again adds no second registration.
+    complete --erase --command wt
+    complete --keep-order --exclusive --command wt --arguments "(test -n \"\$WORKTRUNK_BIN\"; or set -l WORKTRUNK_BIN (type -P wt 2>/dev/null); and COMPLETE=fish \$WORKTRUNK_BIN -- (commandline --current-process --tokenize --cut-at-cursor) (commandline --current-token))"
+end

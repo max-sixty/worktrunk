@@ -1139,12 +1139,11 @@ pub fn prompt_for_install(
     Ok(response == PromptResponse::Accepted)
 }
 
-/// Fish completion content - finds command in PATH, with WORKTRUNK_BIN as optional override
+/// Contents of fish's `completions/{cmd}.fish`.
 pub(crate) fn fish_completion_content(cmd: &str) -> String {
     format!(
-        r#"# worktrunk completions for fish
-complete --keep-order --exclusive --command {cmd} --arguments "(test -n \"\$WORKTRUNK_BIN\"; or set -l WORKTRUNK_BIN (type -P {cmd} 2>/dev/null); and COMPLETE=fish \$WORKTRUNK_BIN -- (commandline --current-process --tokenize --cut-at-cursor) (commandline --current-token))"
-"#
+        "# worktrunk completions for fish\n{}\n",
+        shell::fish_completion_line(cmd)
     )
 }
 
@@ -1315,7 +1314,8 @@ pub fn handle_unconfigure_shell(
 /// name), this lists the owning directories and admits any file whose content
 /// matches the worktrunk marker (`is_worktrunk_managed_content`, or the
 /// completion header for `completions/`). For Bash/Zsh/PowerShell (line-based),
-/// it scans the rc/profile files and uses `is_shell_integration_line_for_uninstall_any_cmd`.
+/// and for the line a manual Fish setup puts in `config.fish`, it scans the
+/// rc/profile files and uses `is_shell_integration_line_for_uninstall_any_cmd`.
 /// No `--cmd` is needed because the marker is the content, not the file name.
 fn scan_for_uninstall(shell_filter: Option<Shell>) -> Result<UninstallScanResult, String> {
     // For uninstall, scan every shell (Shell::all includes PowerShell) to clean
@@ -1344,7 +1344,15 @@ fn scan_for_uninstall(shell_filter: Option<Shell>) -> Result<UninstallScanResult
                 let canonical =
                     scan_managed_files(&functions_dir, "fish", is_worktrunk_managed_content)?;
                 let legacy = scan_managed_files(&confd_dir, "fish", is_worktrunk_managed_content)?;
-                let found_any = !canonical.is_empty() || !legacy.is_empty();
+                // The manual setup is a line in fish's own config.
+                let config_file = shell::fish_config_dir(&home).join("config.fish");
+                let manual = if config_file.is_file() {
+                    scan_rc_file_for_uninstall(shell, &config_file)?
+                } else {
+                    None
+                };
+                let found_any = !canonical.is_empty() || !legacy.is_empty() || manual.is_some();
+                results.extend(manual);
 
                 for (path, content) in &canonical {
                     results.push(UninstallResult {

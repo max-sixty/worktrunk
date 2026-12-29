@@ -65,4 +65,14 @@ function {{ cmd }}
     return $exit_code
 end
 
-# Completions are in ~/.config/fish/completions/{{ cmd }}.fish (installed by `{{ cmd }} config shell install`)
+# Register completions unless fish will autoload a completions/{{ cmd }}.fish;
+# with both, each Tab runs the completer twice.
+set -l autoloaded
+for dir in $fish_complete_path
+    test -f "$dir/{{ cmd }}.fish"; and set autoloaded true; and break
+end
+if test -z "$autoloaded"
+    # Loading the config again adds no second registration.
+    complete --erase --command {{ cmd }}
+    {{ completion_line }}
+end

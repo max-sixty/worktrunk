@@ -113,7 +113,7 @@ Use --yes to skip confirmation."#
 
     /// Remove shell integration from config files
     #[command(
-        after_long_help = r#"Removes Worktrunk initialization lines from bash, zsh, and PowerShell config files, and Worktrunk wrapper and completion files for fish and Nushell.
+        after_long_help = r#"Removes Worktrunk initialization lines from bash, zsh, PowerShell, and fish config files, and Worktrunk wrapper and completion files for fish and Nushell.
 
 ## Examples
 
