@@ -153,8 +153,9 @@ session:
    incomplete or corrupted.
 
 3. `Get-Command git-wt -CommandType Application | Select-Object Source` — shows
-   what the wrapper resolves as `$wtBin`. If empty, the wrapper can't find the
-   binary and will fail silently.
+   the binaries the wrapper chooses from: it takes the first one outside
+   `WindowsApps` (unless `$env:WORKTRUNK_BIN` is set). If none qualifies, the
+   wrapper prints `worktrunk not found on PATH` and returns exit code 127.
 
 ### Detection logic
 
