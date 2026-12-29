@@ -1,7 +1,6 @@
 //! Integration tests for `wt step copy-ignored`
 
 use crate::common::{TestRepo, make_snapshot_cmd, make_snapshot_cmd_with_global_flags, repo};
-use ansi_str::AnsiStr;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 use std::fs;
@@ -1179,6 +1178,7 @@ fn test_copy_ignored_force_keeps_tracked_files(mut repo: TestRepo) {
 #[rstest]
 #[cfg(unix)]
 fn test_copy_ignored_force_keeps_tracked_files_behind_symlinks(mut repo: TestRepo) {
+    use ansi_str::AnsiStr;
     use std::os::unix::fs::symlink;
 
     let feature_path = repo.add_worktree("feature");

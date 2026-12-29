@@ -331,19 +331,26 @@ pub fn step_copy_ignored(
                     format!("copying directory {}", format_path_for_display(relative))
                 })?;
             } else {
-                if let Some(parent) = dest_entry.parent() {
+                let resolved_dest = if let Some(parent) = dest_entry.parent() {
                     // Before creating anything: a symlinked directory in the
                     // destination must not get directories made beyond it.
-                    ensure_path_within_root(parent, &dest_path)?;
-                    fs::create_dir_all(parent).with_context(|| {
+                    let resolved_parent = ensure_path_within_root(parent, &dest_path)?;
+                    fs::create_dir_all(&resolved_parent).with_context(|| {
                         format!(
                             "creating directory for {}",
                             format_path_for_display(relative)
                         )
                     })?;
-                }
+                    resolved_parent.join(dest_entry.file_name().unwrap_or_default())
+                } else {
+                    dest_entry
+                };
+                // Re-check tracking at copy time (matching directory leaves) so
+                // a tracked file restored between pre-filter and copy is never
+                // overwritten.
+                let leaf_force = force && !tracked.contains(&resolved_dest);
                 if let Some((bytes, data)) =
-                    copy_leaf_with_mode(src_entry, &dest_entry, Some(&dest_path), force, copy_mode)?
+                    copy_leaf_with_mode(src_entry, &resolved_dest, None, leaf_force, copy_mode)?
                 {
                     progress.record(bytes, data);
                 }
