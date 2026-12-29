@@ -580,7 +580,9 @@ fn preserve_modified(path: &Path, src_meta: &fs::Metadata) {
 /// Fails when `path`, with its existing ancestors' symlinks resolved, lies
 /// outside `root`: a symlinked directory in a destination worktree must not
 /// carry a copy or move out of it.
-pub fn ensure_path_within_root(path: &Path, root: &Path) -> anyhow::Result<()> {
+///
+/// Returns the resolved path.
+pub fn ensure_path_within_root(path: &Path, root: &Path) -> anyhow::Result<PathBuf> {
     let canonical_root = canonicalize_with_parents(root);
     let canonical_path = canonicalize_with_parents(path);
 
@@ -591,7 +593,7 @@ pub fn ensure_path_within_root(path: &Path, root: &Path) -> anyhow::Result<()> {
         format_path_for_display(root)
     );
 
-    Ok(())
+    Ok(canonical_path)
 }
 
 /// A leaf item (file or symlink) collected during the directory walk.
@@ -644,10 +646,16 @@ pub fn copy_dir_recursive(
     force: bool,
     progress: &Progress,
 ) -> anyhow::Result<usize> {
-    copy_dir_recursive_with_mode(src, dest, root, force, CopyMode::Auto, progress)
+    copy_dir_recursive_with_mode(src, dest, root, force, CopyMode::Auto, &|_| false, progress)
 }
 
 /// Like [`copy_dir_recursive`], honoring `mode` for every regular file leaf.
+///
+/// `preserve` names destination paths below `dest` (under their resolved
+/// directory when `root` is given) that `force` must not overwrite. A matched
+/// path behaves as `force = false` — existing entries (files, symlinks, or
+/// tracked paths under a source directory) are left untouched while missing
+/// files are still written.
 #[must_use = "a caller that deletes the source must refuse on a non-zero skip count"]
 pub fn copy_dir_recursive_with_mode(
     src: &Path,
@@ -655,6 +663,7 @@ pub fn copy_dir_recursive_with_mode(
     root: Option<&Path>,
     force: bool,
     mode: CopyMode,
+    preserve: &(dyn Fn(&Path) -> bool + Sync),
     progress: &Progress,
 ) -> anyhow::Result<usize> {
     // Phase 1: Walk directories iteratively, creating dest dirs and collecting leaves.
@@ -668,9 +677,10 @@ pub fn copy_dir_recursive_with_mode(
     let mut dirs_for_perms: Vec<(PathBuf, PathBuf)> = Vec::new();
 
     while let Some((src_dir, dest_dir, is_root)) = dir_stack.pop() {
-        if let Some(root) = root {
-            ensure_path_within_root(&dest_dir, root)?;
-        }
+        let dest_dir = match root {
+            Some(root) => ensure_path_within_root(&dest_dir, root)?,
+            None => dest_dir,
+        };
 
         // Read the source before creating the destination directory, so a
         // subtree that vanished leaves no empty directory behind.
@@ -717,6 +727,10 @@ pub fn copy_dir_recursive_with_mode(
             let dest_path = dest_dir.join(entry.file_name());
 
             if file_type.is_dir() {
+                if force && preserve(&dest_path) && dest_path.symlink_metadata().is_ok() {
+                    skipped += 1;
+                    continue;
+                }
                 dir_stack.push((src_path, dest_path, false));
             } else if file_type.is_file() || file_type.is_symlink() {
                 leaves.push(CopyLeaf {
@@ -735,7 +749,8 @@ pub fn copy_dir_recursive_with_mode(
         leaves
             .par_iter()
             .try_for_each(|leaf| -> anyhow::Result<()> {
-                match copy_leaf_with_mode(&leaf.src, &leaf.dest, None, force, mode)? {
+                let leaf_force = force && !preserve(&leaf.dest);
+                match copy_leaf_with_mode(&leaf.src, &leaf.dest, None, leaf_force, mode)? {
                     Some((bytes, data)) => progress.record(bytes, data),
                     None => {
                         skipped_leaves.fetch_add(1, Ordering::Relaxed);
