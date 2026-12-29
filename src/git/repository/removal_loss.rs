@@ -271,7 +271,6 @@ mod tests {
             .map(|p| p.parse::<u32>().unwrap_or(0));
         let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
         if (major, minor) < (2, 46) {
-            eprintln!("skipping: Git {major}.{minor} has no `git refs migrate`");
             return;
         }
         test.run_git(&["refs", "migrate", "--ref-format=reftable"]);
