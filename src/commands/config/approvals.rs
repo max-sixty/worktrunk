@@ -10,9 +10,7 @@ use anyhow::Context;
 use color_print::cformat;
 use strum::IntoEnumIterator;
 use worktrunk::HookType;
-use worktrunk::config::{
-    Approvals, ProjectConfig, ProjectId, require_approvals_location, require_approvals_path,
-};
+use worktrunk::config::{Approvals, ProjectConfig, ProjectId, require_approvals_path};
 use worktrunk::git::{GitError, Repository};
 use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{
@@ -261,7 +259,7 @@ pub fn add_approvals(show_all: bool, yes: bool) -> anyhow::Result<()> {
         .approve_commands(
             project_id.to_string(),
             templates,
-            &require_approvals_location()?,
+            &require_approvals_path()?,
         )
         .context("Failed to save command approval")?;
 
@@ -289,7 +287,7 @@ pub fn clear_approvals(global: bool, stale: bool) -> anyhow::Result<()> {
             .collect();
 
         let removed = approvals
-            .revoke_stale(&project_id, &templates, &require_approvals_location()?)
+            .revoke_stale(&project_id, &templates, &require_approvals_path()?)
             .context("Failed to clear stale approvals")?;
 
         if removed.is_empty() {
@@ -324,7 +322,7 @@ pub fn clear_approvals(global: bool, stale: bool) -> anyhow::Result<()> {
         }
 
         approvals
-            .clear_all(&require_approvals_location()?)
+            .clear_all(&require_approvals_path()?)
             .context("Failed to clear approvals")?;
 
         eprintln!(
@@ -348,7 +346,7 @@ pub fn clear_approvals(global: bool, stale: bool) -> anyhow::Result<()> {
         }
 
         approvals
-            .revoke_project(&project_id, &require_approvals_location()?)
+            .revoke_project(&project_id, &require_approvals_path()?)
             .context("Failed to clear project approvals")?;
 
         eprintln!(

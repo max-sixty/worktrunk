@@ -41,28 +41,6 @@ pub struct ProjectListConfig {
     pub url: Option<String>,
 }
 
-/// Project-level CI configuration. Deprecated: use `[forge]` instead.
-///
-/// Names the CI platform explicitly, for repos where URL-based detection can't
-/// determine it (e.g., GitHub Enterprise or self-hosted GitLab with custom
-/// domains).
-///
-/// # Example
-///
-/// ```toml
-/// [ci]
-/// platform = "github"  # or "gitlab"
-/// ```
-#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, JsonSchema)]
-pub struct ProjectCiConfig {
-    /// CI platform. When unset, the platform is detected from the remote URL.
-    ///
-    /// Deprecated alias for `[forge].platform`; same accepted values
-    /// ("github", "gitlab", "gitea", "azure-devops").
-    #[serde(default)]
-    pub platform: Option<String>,
-}
-
 /// Project-level commit message configuration.
 ///
 /// Only fields appropriate as shared, checked-in settings live here. The LLM
@@ -118,14 +96,6 @@ pub struct ProjectForgeConfig {
 }
 
 impl ProjectConfig {
-    /// The configured forge platform, checking `[forge]` first then `[ci]`.
-    pub fn forge_platform(&self) -> Option<&str> {
-        self.forge
-            .platform
-            .as_deref()
-            .or(self.ci.platform.as_deref())
-    }
-
     /// Get `wt step copy-ignored` configuration if configured.
     pub fn copy_ignored(&self) -> Option<&CopyIgnoredConfig> {
         self.step.copy_ignored.as_ref()
@@ -184,9 +154,6 @@ pub struct ProjectConfig {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub list: ProjectListConfig,
-
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub ci: ProjectCiConfig,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub forge: ProjectForgeConfig,
@@ -279,8 +246,9 @@ impl ProjectConfig {
         // merge` runs from the feature worktree, so a project `[merge]`
         // section was silently dropped with nothing said (#4144).
         //
-        // Runs on the raw contents so deprecated keys are detected as written;
-        // `DEPRECATED_SECTION_KEYS` defers them to the deprecation messaging.
+        // Runs on the raw contents so deprecated keys are detected as written
+        // while `collect_unknown_warnings` suppresses nested keys already
+        // handled by deprecation migrations.
         super::deprecation::warn_unknown_fields::<ProjectConfig>(
             &contents,
             &config_path,
@@ -388,45 +356,6 @@ reflink-only = true
     }
 
     // ============================================================================
-    // CiConfig Tests
-    // ============================================================================
-
-    #[test]
-    fn test_deserialize_ci_platform_github() {
-        let contents = r#"
-[ci]
-platform = "github"
-"#;
-        let config: ProjectConfig = toml::from_str(contents).unwrap();
-        assert_eq!(config.ci.platform.as_deref(), Some("github"));
-    }
-
-    #[test]
-    fn test_deserialize_ci_platform_gitlab() {
-        let contents = r#"
-[ci]
-platform = "gitlab"
-"#;
-        let config: ProjectConfig = toml::from_str(contents).unwrap();
-        assert_eq!(config.ci.platform.as_deref(), Some("gitlab"));
-    }
-
-    #[test]
-    fn test_deserialize_ci_empty() {
-        let contents = r#"
-[ci]
-"#;
-        let config: ProjectConfig = toml::from_str(contents).unwrap();
-        assert!(config.ci.platform.is_none());
-    }
-
-    #[test]
-    fn test_ci_config_default() {
-        let config = ProjectCiConfig::default();
-        assert!(config.platform.is_none());
-    }
-
-    // ============================================================================
     // ForgeConfig Tests
     // ============================================================================
 
@@ -437,33 +366,7 @@ platform = "gitlab"
 platform = "github"
 "#;
         let config: ProjectConfig = toml::from_str(contents).unwrap();
-        assert_eq!(config.forge_platform(), Some("github"));
-    }
-
-    #[test]
-    fn test_forge_platform_falls_back_to_ci() {
-        let contents = r#"
-[ci]
-platform = "gitlab"
-"#;
-        let config: ProjectConfig = toml::from_str(contents).unwrap();
-        // forge.platform not set, falls back to ci.platform
-        assert_eq!(config.forge_platform(), Some("gitlab"));
-    }
-
-    #[test]
-    fn test_forge_platform_takes_precedence_over_ci() {
-        let contents = r#"
-[ci]
-platform = "gitlab"
-
-[forge]
-platform = "github"
-"#;
-        let config: ProjectConfig = toml::from_str(contents).unwrap();
-        // forge.platform takes precedence
-        assert_eq!(config.forge_platform(), Some("github"));
-        assert_eq!(config.ci.platform.as_deref(), Some("gitlab"));
+        assert_eq!(config.forge.platform.as_deref(), Some("github"));
     }
 
     #[test]

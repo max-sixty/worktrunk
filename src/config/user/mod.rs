@@ -1,6 +1,6 @@
 //! User-level configuration
 //!
-//! Personal preferences and per-project approved commands, not checked into git.
+//! Personal preferences, not checked into git.
 //!
 //! # Precedence
 //!
@@ -63,8 +63,8 @@ fn cli_config_overrides() -> &'static [String] {
 // Re-export public types
 pub use merge::Merge;
 pub use path::{
-    config_path, config_path_for_display, config_path_override, default_config_path,
-    require_config_path, set_config_path, system_config_path,
+    config_path, config_path_for_display, default_config_path, require_config_path,
+    set_config_path, system_config_path,
 };
 pub use resolved::ResolvedConfig;
 pub use schema::valid_user_config_keys;
@@ -221,10 +221,10 @@ fn parse_worktrunk_env_vars() -> Vec<EnvVar> {
 
 /// Canonicalize a built env-var overlay through the same deprecation migration
 /// as config files and `--config-set`, so a deprecated env var such as
-/// `WORKTRUNK__MERGE__NO_FF` (which resolves to the deprecated key
-/// `merge.no-ff`) takes effect as `merge.ff` instead of falling through as an
-/// unknown field. Migrating before the deep-merge keeps env winning over a
-/// lower layer's canonical key — the same fragment-before-merge ordering
+/// `WORKTRUNK_PRE_CREATE` (which resolves to `pre-create`) or
+/// `WORKTRUNK__LIST__TASK_TIMEOUT_MS` runs through the same rules as config
+/// files. Migrating before the deep-merge keeps env winning over a lower
+/// layer's canonical key — the same fragment-before-merge ordering
 /// [`UserConfig::apply_cli_overrides`] uses.
 ///
 /// The rewrite is silent, matching the other ephemeral layer: an env overlay
@@ -870,11 +870,10 @@ impl UserConfig {
     /// `--config-set list.full=true` leaves `list.branches` untouched.
     ///
     /// Each fragment first runs through the same deprecation migration as a
-    /// config file ([`super::deprecation::migrate_content`] — structural and
-    /// silent rewrites, no `UpdateOnly`), so a deprecated key such as
-    /// `merge.no-ff` is canonicalized to `merge.ff` *before* the fragment is
-    /// parsed and merged, instead of falling through as an unknown field.
-    /// Migrating the fragment
+    /// config file ([`super::deprecation::migrate_content`]), so a deprecated
+    /// key such as `pre-create` or `list.task-timeout-ms` is canonicalized
+    /// *before* the fragment is parsed and merged, instead of falling through
+    /// as an unknown field. Migrating the fragment
     /// (not the merged document) keeps layer precedence intact: the
     /// canonicalized override wins over a lower layer's canonical key, rather
     /// than colliding with it. The rewrite is silent — there is no file to

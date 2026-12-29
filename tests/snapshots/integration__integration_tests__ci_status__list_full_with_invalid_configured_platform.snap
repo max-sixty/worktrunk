@@ -17,13 +17,17 @@ info:
     GIT_COMMITTER_DATE: "2025-01-01T00:00:00Z"
     GIT_COMMITTER_EMAIL: test@example.com
     GIT_COMMITTER_NAME: Test User
-    GIT_CONFIG_COUNT: "2"
+    GIT_CONFIG_COUNT: "4"
     GIT_CONFIG_GLOBAL: /nonexistent/wt/gitconfig
     GIT_CONFIG_KEY_0: user.useConfigOnly
     GIT_CONFIG_KEY_1: rerere.enabled
+    GIT_CONFIG_KEY_2: core.excludesFile
+    GIT_CONFIG_KEY_3: core.attributesFile
     GIT_CONFIG_SYSTEM: /nonexistent/wt/gitconfig
     GIT_CONFIG_VALUE_0: "true"
     GIT_CONFIG_VALUE_1: "false"
+    GIT_CONFIG_VALUE_2: /nonexistent/wt/gitignore
+    GIT_CONFIG_VALUE_3: /nonexistent/wt/gitattributes
     GIT_TERMINAL_PROMPT: "0"
     HOME: "[TEST_HOME]"
     LANG: C
@@ -37,15 +41,16 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
     WORKTRUNK_TEST_MOCK_CONFIG_DIR: "[TEST_MOCK_CONFIG]"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -53,6 +58,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
     XDG_CONFIG_HOME: "[TEST_CONFIG_HOME]"
@@ -68,8 +74,6 @@ exit_code: 0
 + feature-c      [2m↑[22m[2m|[22m                [32m↑1[0m        [32m+1[0m          [2m|[0m     [2m[32m#1[0m     ../repo.feature-c  [2m345c7c9[0m   [2m16h[0m  [2mAdd feature-c file[0m
 
 ----- stderr -----
-[33m▲[39m [33mProject config: [1m[ci][22m is deprecated in favor of [1m[forge][22m[39m
-[2m↳[22m [2mTo see details, run [4mwt config show[24m; to apply updates, run [4mwt config update[24m[22m
 [2m[W][22m Invalid CI platform 'invalid_platform' (from `[forge]` in project config or a `[projects]` entry in user config). Expected 'github', 'gitlab', 'gitea', or 'azure-devops'.
 
 [2m○[22m [2mShowing 5 worktrees, 1 with changes, 3 ahead  (? untracked files  ^ primary worktree  | in sync with remote  _ clean at default commit  ↑ ahead of default)[0m

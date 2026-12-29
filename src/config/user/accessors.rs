@@ -173,9 +173,7 @@ impl UserConfig {
     /// Returns the commit generation config for a specific project.
     ///
     /// Merges project-specific settings with global settings, where project
-    /// settings take precedence for fields that are set. Deprecated
-    /// `[commit-generation]` sections are normalized into `[commit.generation]`
-    /// during config loading.
+    /// settings take precedence for fields that are set.
     pub fn commit_generation(&self, project: Option<&ProjectId>) -> CommitGenerationConfig {
         self.project_overrides(project)
             .into_iter()
@@ -239,8 +237,7 @@ impl UserConfig {
     /// Returns the switch picker config for a specific project.
     ///
     /// Merges project-specific settings with global settings, where project
-    /// settings take precedence for fields that are set. Deprecated `[select]`
-    /// sections are normalized into `[switch.picker]` during config loading.
+    /// settings take precedence for fields that are set.
     pub fn switch_picker(&self, project: Option<&ProjectId>) -> SwitchPickerConfig {
         self.project_overrides(project)
             .into_iter()

@@ -47,8 +47,7 @@ fn needs_paging_disabled(pager_cmd: &str) -> bool {
 /// Returns the pager command with any necessary flags (like `--paging=never`)
 /// already appended. Precedence:
 /// 1. `[switch.picker] pager` in user config, with any `[projects."<id>"]`
-///    override for `repo` applied (used as-is). A deprecated `[select] pager`
-///    is migrated into `[switch.picker]` before the config parses.
+///    override for `repo` applied (used as-is).
 /// 2. `GIT_PAGER` environment variable (auto-detection applied)
 /// 3. `core.pager` git config (auto-detection applied)
 ///

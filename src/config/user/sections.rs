@@ -393,9 +393,7 @@ impl Merge for RemoveConfig {
     }
 }
 
-/// Configuration for the `wt switch` interactive picker.
-///
-/// New format under `[switch.picker]`. Replaces the deprecated `[select]` section.
+/// Configuration for the `wt switch` interactive picker (`[switch.picker]`).
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default, JsonSchema)]
 pub struct SwitchPickerConfig {
     /// Pager command with flags for diff preview
@@ -571,14 +569,6 @@ impl Merge for StepConfig {
 /// ```
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default, JsonSchema)]
 pub struct UserProjectOverrides {
-    /// Deprecated: approvals live in `approvals.toml`; `wt config update` moves them there.
-    #[serde(
-        default,
-        rename = "approved-commands",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub approved_commands: Vec<String>,
-
     /// Per-project hooks (append to global hooks)
     #[serde(flatten, default)]
     pub hooks: HooksConfig,

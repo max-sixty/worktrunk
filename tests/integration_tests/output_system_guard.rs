@@ -623,11 +623,12 @@ fn test_stdout_surfaces_survive_a_closed_consumer(repo: TestRepo) {
 /// both printers, so every snapshot agrees no matter which macro is in scope.
 /// This test clears it and sets `NO_COLOR`, which only anstream honors.
 ///
-/// The trigger is a deprecated `[ci]` block, whose warning is emitted by the
-/// pre-deserialization deprecation pass on every command that loads config.
+/// The trigger is a deprecated `[forge] hostname` key, whose warning is emitted
+/// by the pre-deserialization deprecation pass on every command that loads
+/// config.
 #[rstest]
 fn test_stderr_narration_strips_ansi_when_piped(repo: TestRepo) {
-    repo.write_project_config("[ci]\nplatform = \"github\"\n");
+    repo.write_project_config("[forge]\nhostname = \"ghe.example\"\n");
 
     let output = repo
         .wt_command()
@@ -639,8 +640,8 @@ fn test_stderr_narration_strips_ansi_when_piped(repo: TestRepo) {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("deprecated"),
-        "expected the [ci] deprecation warning on stderr; got: {stderr:?}"
+        stderr.contains("forge.hostname"),
+        "expected the forge.hostname deprecation warning on stderr; got: {stderr:?}"
     );
     assert!(
         !stderr.contains('\x1b'),

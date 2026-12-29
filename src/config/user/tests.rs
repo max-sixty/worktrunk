@@ -165,19 +165,16 @@ fn test_stage_mode_serde() {
 fn test_user_project_config_default() {
     let config = UserProjectOverrides::default();
     assert!(config.worktree_path.is_none());
-    assert!(config.approved_commands.is_empty());
 }
 
 #[test]
 fn test_user_project_config_with_worktree_path_serde() {
     let config = UserProjectOverrides {
         worktree_path: Some(".worktrees/{{ branch | sanitize }}".to_string()),
-        approved_commands: vec!["npm install".to_string()],
         ..Default::default()
     };
     let toml = toml::to_string(&config).unwrap();
     insta::assert_snapshot!(toml, @r#"
-    approved-commands = ["npm install"]
     worktree-path = ".worktrees/{{ branch | sanitize }}"
     "#);
 
@@ -186,7 +183,6 @@ fn test_user_project_config_with_worktree_path_serde() {
         parsed.worktree_path,
         Some(".worktrees/{{ branch | sanitize }}".to_string())
     );
-    assert_eq!(parsed.approved_commands, vec!["npm install".to_string()]);
 }
 
 #[test]
@@ -217,7 +213,6 @@ fn test_worktree_path_for_project_falls_back_to_global() {
         "github.com/user/repo".to_string(),
         UserProjectOverrides {
             worktree_path: None, // No project-specific path
-            approved_commands: vec!["npm install".to_string()],
             ..Default::default()
         },
     );
@@ -1158,19 +1153,6 @@ fn test_merge_config_accessor_methods_with_values() {
 }
 
 #[test]
-fn test_deprecated_no_ff_migrated_to_ff() {
-    let config = UserConfig::load_from_str("[merge]\nno-ff = true\n").unwrap();
-    assert!(!config.merge.ff());
-}
-
-#[test]
-fn test_deprecated_no_ff_does_not_override_explicit_ff() {
-    // If both `ff` and `no-ff` are set, `ff` wins (no-ff is ignored)
-    let config = UserConfig::load_from_str("[merge]\nff = true\nno-ff = true\n").unwrap();
-    assert!(config.merge.ff());
-}
-
-#[test]
 fn test_commit_config_accessor_methods() {
     let config = CommitConfig::default();
     assert_eq!(config.stage(), StageMode::All);
@@ -1346,58 +1328,6 @@ cd = false
 }
 
 #[test]
-fn test_deprecated_no_cd_migrated_to_cd() {
-    let config = UserConfig::load_from_str("[switch]\nno-cd = true\n").unwrap();
-    assert!(!config.switch.cd());
-}
-
-#[test]
-fn test_deprecated_no_cd_does_not_override_explicit_cd() {
-    let config = UserConfig::load_from_str("[switch]\ncd = true\nno-cd = true\n").unwrap();
-    assert!(config.switch.cd());
-}
-
-#[test]
-fn test_switch_picker_fallback_from_select() {
-    let config = UserConfig::load_from_str(
-        r#"
-[select]
-pager = "bat"
-"#,
-    )
-    .unwrap();
-
-    let picker = config.switch_picker(None);
-    assert_eq!(picker.pager.as_deref(), Some("bat"));
-    // [select] is migrated to [switch.picker] at the TOML level before parsing
-    assert_eq!(
-        config
-            .switch
-            .picker
-            .as_ref()
-            .and_then(|picker| picker.pager.as_deref()),
-        Some("bat")
-    );
-}
-
-#[test]
-fn test_switch_picker_prefers_new_over_select() {
-    let config = UserConfig::load_from_str(
-        r#"
-[switch.picker]
-pager = "delta"
-
-[select]
-pager = "bat"
-"#,
-    )
-    .unwrap();
-
-    let picker = config.switch_picker(None);
-    assert_eq!(picker.pager.as_deref(), Some("delta"));
-}
-
-#[test]
 fn test_switch_picker_project_override() {
     use crate::config::user::{SwitchConfig, SwitchPickerConfig};
 
@@ -1428,36 +1358,6 @@ fn test_switch_picker_project_override() {
 
     let picker = config.switch_picker(Some(&ProjectId::from("github.com/user/repo")));
     assert_eq!(picker.pager.as_deref(), Some("bat")); // From project
-}
-
-#[test]
-fn test_switch_picker_project_fallback_from_select() {
-    let config = UserConfig::load_from_str(
-        r#"
-[switch.picker]
-pager = "delta"
-
-[projects."github.com/user/repo".select]
-pager = "bat"
-"#,
-    )
-    .unwrap();
-
-    let picker = config.switch_picker(Some(&ProjectId::from("github.com/user/repo")));
-    assert_eq!(picker.pager.as_deref(), Some("bat"));
-    // [select] is migrated to [switch.picker] at the TOML level before parsing,
-    // so it ends up in the switch.picker field, not select
-    assert!(
-        config
-            .projects
-            .get("github.com/user/repo")
-            .unwrap()
-            .switch
-            .picker
-            .as_ref()
-            .and_then(|p| p.pager.as_deref())
-            == Some("bat")
-    );
 }
 
 #[test]
@@ -1507,7 +1407,6 @@ fn test_resolved_config_for_project() {
 #[test]
 fn test_user_project_config_with_nested_configs_serde() {
     let config = UserProjectOverrides {
-        approved_commands: vec!["npm install".to_string()],
         worktree_path: Some(".worktrees/{{ branch }}".to_string()),
         list: ListConfig {
             full: Some(true),
@@ -1545,7 +1444,6 @@ fn test_user_project_config_with_nested_configs_serde() {
 
 #[test]
 fn test_full_config_with_per_project_sections_serde() {
-    // Test new format: [commit.generation] instead of [commit-generation]
     let content = r#"
 worktree-path = "../{{ repo }}.{{ branch | sanitize }}"
 
@@ -1554,7 +1452,6 @@ command = "llm -m claude-haiku-4.5"
 
 [projects."github.com/user/repo"]
 worktree-path = ".worktrees/{{ branch | sanitize }}"
-approved-commands = ["npm install"]
 
 [projects."github.com/user/repo".commit.generation]
 command = "claude -p --model opus"
@@ -1693,67 +1590,6 @@ exclude = [".cache/"]
             .merged_with(&UserConfig::default().copy_ignored(None))
             .include,
         Some(vec!["node_modules/".to_string()])
-    );
-}
-
-#[test]
-fn test_deprecated_commit_generation_migrated_on_load() {
-    // [commit-generation] is migrated to [commit.generation] at the TOML level
-    // before serde parsing, so it lands in configs.commit.generation
-    let content = r#"
-[commit-generation]
-command = "llm -m claude-haiku-4.5"
-
-[projects."github.com/user/repo".commit-generation]
-command = "claude -p --model opus"
-"#;
-
-    let config = UserConfig::load_from_str(content).unwrap();
-
-    assert_eq!(
-        config
-            .commit
-            .generation
-            .as_ref()
-            .and_then(|generation| generation.command.as_deref()),
-        Some("llm -m claude-haiku-4.5")
-    );
-
-    let project = config.projects.get("github.com/user/repo").unwrap();
-    assert_eq!(
-        project
-            .commit
-            .generation
-            .as_ref()
-            .and_then(|generation| generation.command.as_deref()),
-        Some("claude -p --model opus")
-    );
-
-    let effective_cg = config.commit_generation(Some(&ProjectId::from("github.com/user/repo")));
-    assert_eq!(
-        effective_cg.command,
-        Some("claude -p --model opus".to_string())
-    );
-}
-
-#[test]
-fn test_deprecated_commit_generation_with_args_field() {
-    // Test that old format with args field is migrated: args merged into command
-    let content = r#"
-[commit-generation]
-command = "llm"
-args = ["-m", "claude-haiku-4.5"]
-"#;
-
-    let config = UserConfig::load_from_str(content).unwrap();
-    // Migration merges args into command and renames section
-    assert_eq!(
-        config
-            .commit
-            .generation
-            .as_ref()
-            .and_then(|g| g.command.as_deref()),
-        Some("llm -m claude-haiku-4.5")
     );
 }
 
@@ -1977,8 +1813,7 @@ fn test_valid_user_config_keys_all_deserialize() {
             "worktree-path" => {
                 scalar_lines.push(format!("{key} = \"test-value\""));
             }
-            "list" | "commit" | "merge" | "remove" | "switch" | "step" | "select"
-            | "commit-generation" | "aliases" => {
+            "list" | "commit" | "merge" | "remove" | "switch" | "step" | "aliases" => {
                 // Table sections with minimal content
                 table_lines.push(format!("[{key}]"));
             }
@@ -2485,22 +2320,24 @@ fn test_cli_override_validation_failure_drops_layer() {
 #[test]
 fn test_cli_override_migrates_deprecated_keys() {
     // A deprecated key passed via `--config-set` runs through the same
-    // deprecation migration as a config file, so it is canonicalized and takes
-    // effect instead of falling through as an unknown field (which serde
-    // silently drops). The rewrite is silent — there is no file to materialize,
-    // so no deprecation warning is recorded.
+    // deprecation migration as a config file. The rewrite is silent — there is
+    // no file to materialize, so no deprecation warning is recorded.
 
-    // merge.no-ff = true → merge.ff = false
-    let (table, warnings) = apply_overrides(toml::Table::new(), &["merge.no-ff = true"]);
-    assert!(warnings.is_empty(), "merge.no-ff: {warnings:?}");
+    // pre-create → pre-start
+    let (table, warnings) = apply_overrides(toml::Table::new(), &["pre-create = \"echo hi\""]);
+    assert!(warnings.is_empty(), "pre-create: {warnings:?}");
     let config: UserConfig = toml::Value::Table(table).try_into().unwrap();
-    assert_eq!(config.merge.ff, Some(false));
+    assert!(config.hooks.pre_create.is_some());
 
-    // switch.no-cd = true → switch.cd = false
-    let (table, warnings) = apply_overrides(toml::Table::new(), &["switch.no-cd = true"]);
-    assert!(warnings.is_empty(), "switch.no-cd: {warnings:?}");
-    let config: UserConfig = toml::Value::Table(table).try_into().unwrap();
-    assert_eq!(config.switch.cd, Some(false));
+    // list.task-timeout-ms is stripped cleanly
+    let (table, warnings) = apply_overrides(toml::Table::new(), &["list.task-timeout-ms = 500"]);
+    assert!(warnings.is_empty(), "list.task-timeout-ms: {warnings:?}");
+    assert!(
+        table
+            .get("list")
+            .and_then(toml::Value::as_table)
+            .is_none_or(|t| !t.contains_key("task-timeout-ms"))
+    );
 }
 
 #[test]
@@ -2508,13 +2345,21 @@ fn test_cli_override_deprecated_key_wins_over_lower_canonical() {
     // Each fragment is migrated *before* it is merged, so the canonicalized
     // override replaces a lower layer's canonical key rather than colliding
     // with it. (Migrating the merged document instead would leave both
-    // `merge.ff` and `merge.no-ff` present, and the migration would keep the
-    // lower layer's `ff`, silently dropping the override.)
-    let base: toml::Table = "[merge]\nff = true\n".parse().unwrap();
-    let (table, warnings) = apply_overrides(base, &["merge.no-ff = true"]);
+    // `pre-start` and `pre-create` present, and the migration would keep the
+    // lower layer's `pre-start`, silently dropping the override.)
+    let base: toml::Table = "pre-start = \"echo base\"\n".parse().unwrap();
+    let (table, warnings) = apply_overrides(base, &["pre-create = \"echo override\""]);
     assert!(warnings.is_empty());
     let config: UserConfig = toml::Value::Table(table).try_into().unwrap();
-    assert_eq!(config.merge.ff, Some(false)); // override (no-ff=true → ff=false) wins
+    let templates: Vec<&str> = config
+        .hooks
+        .pre_create
+        .as_ref()
+        .unwrap()
+        .commands()
+        .map(|c| c.template.as_str())
+        .collect();
+    assert_eq!(templates, vec!["echo override"]);
 }
 
 #[test]
@@ -2883,22 +2728,21 @@ fn test_dropped_layer_leaves_projects_intact() {
 #[test]
 fn test_env_overlay_migrates_deprecated_key() {
     use super::{EnvVar, try_parse_value};
-    // `WORKTRUNK__MERGE__NO_FF=true` resolves to the deprecated key
-    // `merge.no-ff`. The env overlay runs through the same deprecation migration
-    // as config files and `--config-set`, so it takes effect as `merge.ff =
-    // false` instead of falling through as an unknown field.
+    // `WORKTRUNK_PRE_CREATE="echo hi"` resolves to `pre-create`, which runs
+    // through the same deprecation migration as config files and `--config-set`.
     let var = EnvVar {
-        name: "WORKTRUNK__MERGE__NO_FF".to_string(),
-        segments: vec!["merge".to_string(), "no-ff".to_string()],
-        typed_value: try_parse_value("true"),
-        raw_value: "true".to_string(),
+        name: "WORKTRUNK_PRE_CREATE".to_string(),
+        segments: vec!["pre-create".to_string()],
+        typed_value: try_parse_value("echo hi"),
+        raw_value: "echo hi".to_string(),
     };
     let mut table = toml::Table::new();
     let mut warnings = Vec::new();
     UserConfig::apply_env_vars(&[var], &mut table, &mut warnings).unwrap();
     assert!(warnings.is_empty());
+    assert!(table.contains_key("pre-start"));
     let config = loaded(table);
-    assert_eq!(config.merge.ff, Some(false));
+    assert!(config.hooks.pre_create.is_some());
 }
 
 // =========================================================================
@@ -3021,72 +2865,6 @@ fn test_config_edit_fails_when_a_parent_is_not_a_table() {
     .apply(&mut doc)
     .unwrap_err();
     insta::assert_snapshot!(err.to_string(), @"Failed to write config file: `commit` is not a table");
-}
-
-#[test]
-fn test_edit_takes_the_migrations_when_one_lands_on_its_path() {
-    // A deprecated `[commit-generation]` migrates to `[commit.generation]` only
-    // while that table is absent, so the command can't be written there as the
-    // file stands: the edit takes the load-time migrations with it, and says so.
-    let dir = crate::testing::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    std::fs::write(
-        &config_path,
-        "[commit-generation]\ntemplate = \"MINE\"\n\n[select]\npager = \"delta\"\nheight = 5\n",
-    )
-    .unwrap();
-
-    let file = super::persistence::ConfigFile::read(&config_path).unwrap();
-    let mut changed = file.config.clone();
-    changed
-        .commit
-        .generation
-        .get_or_insert_with(Default::default)
-        .command = Some("llm".to_string());
-    let edit = super::persistence::ConfigEdit {
-        tables: vec!["commit", "generation"],
-        key: "command",
-        value: "llm".into(),
-    };
-
-    let super::persistence::Edited::Migrated { content, changes } =
-        file.edited(&edit, &changed).unwrap()
-    else {
-        panic!("the edit should have taken the migrations with it");
-    };
-    // `[switch.picker]` has no `height`, so the migration drops it. Every
-    // change is reported, which is what the caller's warning prints.
-    insta::assert_snapshot!(
-        ansi_str::AnsiStr::ansi_strip(&crate::config::deprecation::format_applied_lines(&changes)),
-        @r"
-    ▲ Moved [commit-generation] to [commit.generation]
-    ▲ Moved [select] to [switch.picker]
-    ▲ Removed [select] height, which its replacement has no field for
-    "
-    );
-    // The migrated file carries every load-path migration, so the unrelated
-    // `[select]` moves too — what the caller's warning tells the user about.
-    insta::assert_snapshot!(content, @r#"
-    [commit.generation]
-    template = "MINE"
-    command = "llm"
-
-    [switch.picker]
-    pager = "delta"
-    "#);
-
-    // An edit no migration lands on leaves the file's own spelling alone.
-    let mut only_flag = file.config.clone();
-    only_flag.skip_shell_integration_prompt = true;
-    let flag_edit = super::persistence::ConfigEdit {
-        tables: vec![],
-        key: "skip-shell-integration-prompt",
-        value: true.into(),
-    };
-    assert!(matches!(
-        file.edited(&flag_edit, &only_flag).unwrap(),
-        super::persistence::Edited::AsWritten(_)
-    ));
 }
 
 #[test]
@@ -3328,35 +3106,6 @@ fn test_with_locked_mutation_propagates_write_error() {
     assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "# valid\n");
 }
 
-/// A mutator sets a value and returns the edit that writes it, so the file
-/// loads back as the config the mutation asked for. One whose edit says
-/// something else is refused rather than written — the same test both candidate
-/// documents face, whether or not writing them takes the migrations along.
-#[test]
-fn test_with_locked_mutation_refuses_an_edit_that_does_not_load_back() {
-    let dir = crate::testing::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    std::fs::write(&config_path, "# valid\n").unwrap();
-
-    let mut config = UserConfig::default();
-    let err = config
-        .with_locked_mutation(&config_path, |_config| {
-            // The edit, without the matching change to the config beside it.
-            Some(super::persistence::ConfigEdit {
-                tables: vec![],
-                key: "skip-shell-integration-prompt",
-                value: true.into(),
-            })
-        })
-        .unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("skip-shell-integration-prompt would not load as written"),
-        "the refusal should name the key, got: {msg}"
-    );
-    assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "# valid\n");
-}
-
 #[test]
 fn test_pattern_project_key_applies_to_every_repo_on_a_host() {
     let config = UserConfig::load_from_str(
@@ -3499,12 +3248,12 @@ fn test_env_failure_keeps_other_overrides() {
         env_var("WORKTRUNK__LIST__COLUMNS", &["list", "columns"], "oops"),
         env_var("WORKTRUNK__LIST__FULL", &["list", "full"], "true"),
         env_var("WORKTRUNK_WORKTREE_PATH", &["worktree-path"], "/tmp/zzz"),
-        // The old select section drops unsupported fields completely. An
-        // empty migrated overlay must not become a spurious validation unit.
+        // Removing a deprecated project-scoped `forge.hostname` leaves an empty
+        // migrated overlay, which must not become a spurious validation unit.
         env_var(
-            "WORKTRUNK__SELECT__OBSOLETE",
-            &["select", "obsolete"],
-            "old",
+            "WORKTRUNK__PROJECTS__FOO__FORGE__HOSTNAME",
+            &["projects", "foo", "forge", "hostname"],
+            "ghe.example",
         ),
     ];
     let mut table = "[list]\nbranches=true\ncolumns=[\"path\"]\n"
@@ -3512,7 +3261,7 @@ fn test_env_failure_keeps_other_overrides() {
         .unwrap();
     let mut warnings = Vec::new();
     UserConfig::apply_env_vars(&vars, &mut table, &mut warnings).unwrap();
-    assert!(!table.contains_key("select"));
+    assert!(!table.contains_key("projects"));
     let config = loaded(table);
     assert_eq!(config.list.full, Some(true));
     assert_eq!(config.worktree_path.as_deref(), Some("/tmp/zzz"));

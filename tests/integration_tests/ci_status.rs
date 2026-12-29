@@ -344,7 +344,7 @@ fn test_list_full_with_configured_platform_github(mut repo: TestRepo) {
     // Set the platform explicitly in project config
     repo.write_project_config(
         r#"
-[ci]
+[forge]
 platform = "github"
 "#,
     );
@@ -440,7 +440,7 @@ fn test_list_full_with_invalid_configured_platform(mut repo: TestRepo) {
     // Set an invalid platform value - should warn and fall back to URL detection
     repo.write_project_config(
         r#"
-[ci]
+[forge]
 platform = "invalid_platform"
 "#,
     );

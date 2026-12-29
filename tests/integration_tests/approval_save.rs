@@ -1,7 +1,7 @@
 use insta::assert_snapshot;
 use std::fs;
+use worktrunk::config::Approvals;
 use worktrunk::config::UserConfig;
-use worktrunk::config::{Approvals, ApprovalsLocation};
 
 ///
 /// This test uses `approve_commands()` to ensure it never writes to the user's config
@@ -18,7 +18,7 @@ fn test_approval_saves_to_disk() {
         .approve_commands(
             "github.com/test/repo".to_string(),
             vec!["test command".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
 
@@ -54,14 +54,14 @@ fn test_duplicate_approvals_not_saved_twice() {
         .approve_commands(
             "github.com/test/repo".to_string(),
             vec!["test".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .ok();
     approvals
         .approve_commands(
             "github.com/test/repo".to_string(),
             vec!["test".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .ok();
 
@@ -87,21 +87,21 @@ fn test_multiple_project_approvals() {
         .approve_commands(
             "github.com/user1/repo1".to_string(),
             vec!["npm install".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
     approvals
         .approve_commands(
             "github.com/user2/repo2".to_string(),
             vec!["cargo build".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
     approvals
         .approve_commands(
             "github.com/user1/repo1".to_string(),
             vec!["npm test".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
 
@@ -158,7 +158,7 @@ fn test_isolated_config_safety() {
         .approve_commands(
             "github.com/safety-test/repo".to_string(),
             vec!["THIS SHOULD NOT APPEAR IN USER APPROVALS".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
 
@@ -194,7 +194,7 @@ fn test_approval_saves_to_new_approvals_file() {
         .approve_commands(
             "github.com/test/nested".to_string(),
             vec!["test command".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
 
@@ -212,53 +212,10 @@ fn test_approval_saves_to_new_approvals_file() {
     "#);
 }
 
-/// A deprecated `[commit-generation]` section loads as `[commit.generation]`,
-/// but its migration declines once the canonical table exists. Writing the
-/// command there directly would leave the section's template unread, so the
-/// edit goes into the migrated file and the saved config keeps both — taking
-/// the rest of the load-path migrations with it, including a `[select]` key
-/// `[switch.picker]` has no field for.
-#[test]
-fn test_saving_command_beside_deprecated_commit_generation_keeps_its_template() {
-    let temp_dir = worktrunk::testing::tempdir().unwrap();
-    let config_path = temp_dir.path().join("config.toml");
-    fs::write(
-        &config_path,
-        "[commit-generation]\ntemplate = \"MY TEMPLATE {{ git_diff }}\"\n\n[select]\npager = \"delta\"\nheight = 5\n",
-    )
-    .unwrap();
-
-    UserConfig::default()
-        .set_commit_generation_command("llm".to_string(), &config_path)
-        .unwrap();
-
-    let saved = fs::read_to_string(&config_path).unwrap();
-    let loaded: UserConfig = toml::from_str(&worktrunk::config::migrate_content(
-        &saved,
-        worktrunk::config::ConfigFileKind::User,
-    ))
-    .unwrap();
-    let generation = loaded.commit.generation.unwrap();
-    assert_eq!(generation.command.as_deref(), Some("llm"));
-    assert_eq!(
-        generation.template.as_deref(),
-        Some("MY TEMPLATE {{ git_diff }}")
-    );
-    assert_snapshot!(saved, @r#"
-    [commit.generation]
-    template = "MY TEMPLATE {{ git_diff }}"
-    command = "llm"
-
-    [switch.picker]
-    pager = "delta"
-    "#);
-}
-
 /// A config mutation writes only the value it changes. Everything else stays as
-/// the user wrote it, including what the load path rewrites in memory: a retired
-/// template variable, a hook under its `pre-create` alias, and a deprecated
-/// `[select]` section, none of which a save may write in its canonical form
-/// beside the original.
+/// the user wrote it, including what the load path rewrites in memory: a hook
+/// under its `pre-create` alias and a deprecated `list.task-timeout-ms` key,
+/// neither of which a save may rewrite beside the original.
 #[test]
 fn test_saving_config_mutation_changes_only_its_value() {
     let temp_dir = worktrunk::testing::tempdir().unwrap();
@@ -266,17 +223,14 @@ fn test_saving_config_mutation_changes_only_its_value() {
 
     let initial_content = r#"# User preferences for worktrunk
 
-worktree-path = "../{{ main_worktree }}.{{ branch }}"  # retired name
+worktree-path = "../{{ repo }}.{{ branch }}"  # custom path
 skip-shell-integration-prompt = false  # keep asking
 pre-create = "npm install"  # alias for pre-start
 post-start = [{ server = "npm run dev" }]  # port 3000
 
 [list]
 columns = []  # pick later
-
-# picker look
-[select]
-pager = "delta"
+task-timeout-ms = 500  # deprecated
 
 # LLM commit generation settings
 [commit]
@@ -308,17 +262,14 @@ notify = "echo switched"
     assert_snapshot!(fs::read_to_string(&config_path).unwrap(), @r#"
     # User preferences for worktrunk
 
-    worktree-path = "../{{ main_worktree }}.{{ branch }}"  # retired name
+    worktree-path = "../{{ repo }}.{{ branch }}"  # custom path
     skip-shell-integration-prompt = false  # keep asking
     pre-create = "npm install"  # alias for pre-start
     post-start = [{ server = "npm run dev" }]  # port 3000
 
     [list]
     columns = []  # pick later
-
-    # picker look
-    [select]
-    pager = "delta"
+    task-timeout-ms = 500  # deprecated
 
     # LLM commit generation settings
     [commit]
@@ -358,7 +309,7 @@ fn test_concurrent_approve_preserves_all_approvals() {
         .approve_commands(
             "github.com/user/repo".to_string(),
             vec!["npm install".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
 
@@ -375,7 +326,7 @@ fn test_concurrent_approve_preserves_all_approvals() {
         .approve_commands(
             "github.com/user/repo".to_string(),
             vec!["npm test".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
 
@@ -410,14 +361,14 @@ fn test_concurrent_revoke_preserves_all_changes() {
         .approve_commands(
             "github.com/user/repo".to_string(),
             vec!["npm install".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
     setup_approvals
         .approve_commands(
             "github.com/user/repo".to_string(),
             vec!["npm test".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
 
@@ -429,10 +380,7 @@ fn test_concurrent_revoke_preserves_all_changes() {
     // Process A: revokes the project
     let mut approvals_a = Approvals::default();
     approvals_a
-        .revoke_project(
-            &"github.com/user/repo".into(),
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
-        )
+        .revoke_project(&"github.com/user/repo".into(), &approvals_path)
         .unwrap();
 
     // Read the final state from disk
@@ -465,7 +413,7 @@ fn test_concurrent_approve_different_projects() {
         .approve_commands(
             "github.com/user/project1".to_string(),
             vec!["npm install".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
 
@@ -475,7 +423,7 @@ fn test_concurrent_approve_different_projects() {
         .approve_commands(
             "github.com/user/project2".to_string(),
             vec!["cargo build".to_string()],
-            &ApprovalsLocation::with_sibling_config(&approvals_path),
+            &approvals_path,
         )
         .unwrap();
 
@@ -533,7 +481,7 @@ fn test_truly_concurrent_approve_with_threads() {
                     .approve_commands(
                         "github.com/user/repo".to_string(),
                         vec![format!("command_{i}")],
-                        &ApprovalsLocation::with_sibling_config(&approvals_path),
+                        &approvals_path,
                     )
                     .unwrap();
             })
@@ -578,7 +526,7 @@ fn test_unwritable_location_prevents_save() {
     let result = approvals.approve_commands(
         "github.com/test/readonly".to_string(),
         vec!["test command".to_string()],
-        &ApprovalsLocation::with_sibling_config(&approvals_path),
+        &approvals_path,
     );
 
     assert!(

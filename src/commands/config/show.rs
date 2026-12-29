@@ -683,7 +683,9 @@ fn render_user_config(out: &mut String) -> anyhow::Result<bool> {
         Ok(result) => {
             if let Some(info) = result.info {
                 out.push_str(&worktrunk::config::format_deprecation_details(
-                    &info, &contents,
+                    &info,
+                    &contents,
+                    &result.migrated_content,
                 ));
                 true
             } else {
@@ -813,11 +815,6 @@ fn format_show_warning(warning: &worktrunk::config::UnknownWarning) -> String {
             other_description,
             key,
         ),
-        UnknownWarning::TopLevelDeprecatedWrongConfig {
-            key,
-            other_description,
-            canonical_display,
-        } => cformat!("Key <bold>{key}</> belongs in {other_description} as {canonical_display}"),
         UnknownWarning::NestedWrongConfig {
             path,
             other_description,
@@ -931,16 +928,16 @@ fn render_project_config(out: &mut String, repo: Option<&Repository>) -> anyhow:
                             "To apply these updates, commit them to <underline>.config/wt.toml</> on <underline>{branch}</>"
                         ))
                     );
-                    let migrated = worktrunk::config::compute_migrated_content(
-                        &contents,
-                        ConfigFileKind::Project,
-                    );
                     out.push_str(&worktrunk::config::format_migration_diff_block(
-                        &contents, &migrated, "wt.toml",
+                        &contents,
+                        &result.migrated_content,
+                        "wt.toml",
                     ));
                 } else {
                     out.push_str(&worktrunk::config::format_deprecation_details(
-                        &info, &contents,
+                        &info,
+                        &contents,
+                        &result.migrated_content,
                     ));
                 }
                 true

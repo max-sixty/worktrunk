@@ -130,7 +130,7 @@ Use anyhow context for I/O and child command failures, and bail! for business-ru
 
 ## Config Deprecation
 
-Migrate deprecated TOML before deserialization in src/config/deprecation.rs; never silently drop a key. Each DEPRECATION_RULES row uses one idempotent migrate-and-report function for detection and rewrite. Warning rules fire exactly when wt config update changes the file, and what an update writes must load without deprecation or unknown-field warnings. The module spec and test_warning_fires_iff_update_changes own the details.
+Migrate deprecated TOML before deserialization in src/config/deprecation.rs; never silently drop a key. Each deprecation in `migrate()` detects, rewrites, and reports idempotently in one pass. Warning rules fire exactly when wt config update changes the file, and what an update writes must load without deprecation or unknown-field warnings. The module spec and test_warning_fires_iff_update_changes own the details.
 
 ## Releases
 

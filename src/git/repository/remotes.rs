@@ -328,7 +328,7 @@ impl Repository {
             .project_config()
             .ok()
             .flatten()
-            .and_then(|config| config.forge_platform().map(str::to_string))
+            .and_then(|config| config.forge.platform.clone())
         {
             return Some(platform);
         }

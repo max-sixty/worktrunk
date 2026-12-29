@@ -8,11 +8,9 @@ use fs2::FileExt;
 use crate::config::ConfigError;
 
 use crate::path::format_path_for_display;
-use crate::styling::{eprint, eprintln, warning_message};
-use color_print::cformat;
 
 use super::UserConfig;
-use super::persistence::{ConfigEdit, ConfigFile, Edited};
+use super::persistence::{ConfigEdit, ConfigFile};
 use super::sections::CommitGenerationConfig;
 
 /// Acquire an exclusive lock on the config file for read-modify-write operations.
@@ -64,37 +62,20 @@ impl UserConfig {
     {
         let _lock = acquire_config_lock(config_path)?;
         let file = ConfigFile::read(config_path)?;
-        let mut changed = file.config.clone();
-        let edit = mutate(&mut changed);
+        let edit = mutate(&mut file.config.clone());
         mutate(self);
 
         let Some(edit) = edit else {
             return Ok(());
         };
-        let edited = file.edited(&edit, &changed)?;
-        crate::utils::write_atomically(config_path, edited.content()).map_err(|e| {
+        let content = file.edited(&edit)?;
+        crate::utils::write_atomically(config_path, &content).map_err(|e| {
             ConfigError::Message(format!(
                 "Failed to write config file {}: {}",
                 format_path_for_display(config_path),
                 e
             ))
         })?;
-
-        // Reported only once the file is written, and only for the fallback:
-        // `wt config update` is otherwise what materializes migrations.
-        if let Edited::Migrated { changes, .. } = &edited {
-            eprintln!(
-                "{}",
-                warning_message(cformat!(
-                    "Migrated deprecated settings @ <bold>{}</> — the setting being written can't be read beside them",
-                    format_path_for_display(config_path)
-                ))
-            );
-            eprint!(
-                "{}",
-                crate::config::deprecation::format_applied_lines(changes)
-            );
-        }
         Ok(())
     }
 
