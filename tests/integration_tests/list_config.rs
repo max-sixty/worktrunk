@@ -400,16 +400,13 @@ fn test_list_config_env_deprecated_numeric_string_field(repo: TestRepo) {
     fs::write(repo.test_config_path(), "[list]\nbranches = true\n").unwrap();
 
     let mut cmd = repo.wt_command();
-    cmd.env("WORKTRUNK__COMMIT_GENERATION__COMMAND", "42");
+    cmd.env("WORKTRUNK_PRE_CREATE", "42");
     cmd.args(["config", "show", "--format=json"]);
 
     let output = cmd.output().unwrap();
     assert!(output.status.success());
     let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        config["user"]["config"]["commit"]["generation"]["command"],
-        "42"
-    );
+    assert_eq!(config["user"]["config"]["pre-start"], "42");
     assert!(output.stderr.is_empty());
 }
 
@@ -737,14 +734,11 @@ fn test_list_config_cli_override_after_subcommand(repo: TestRepo) {
 }
 
 /// A *deprecated* key passed via `--config-set` is run through the same
-/// deprecation migration as a config file (`merge.no-ff` → `merge.ff`), so the
-/// override layer is accepted rather than dropped as unknown. The migration is
-/// silent — an inline override has no file for `wt config update` to rewrite —
-/// so no deprecation or `--config-set` warning appears and `list` runs
-/// normally. (That the migrated value takes effect is covered by the
-/// `apply_cli_overrides` unit tests and
-/// `test_switch_config_set_migrates_deprecated_no_cd`; `list` output does not
-/// reflect a `merge` key.)
+/// deprecation migration as a config file (`list.task-timeout-ms` stripped), so
+/// the override layer is accepted rather than dropped as unknown. The migration
+/// is silent — an inline override has no file for `wt config update` to rewrite
+/// — so no deprecation or `--config-set` warning appears and `list` runs
+/// normally.
 #[rstest]
 fn test_list_config_cli_override_deprecated_key_silently_migrated(repo: TestRepo) {
     fs::write(repo.test_config_path(), "[list]\nbranches = true\n").unwrap();
@@ -753,7 +747,7 @@ fn test_list_config_cli_override_deprecated_key_silently_migrated(repo: TestRepo
     let settings = setup_snapshot_settings(&repo);
     settings.bind(|| {
         let mut cmd = repo.wt_command();
-        cmd.args(["--config-set", "merge.no-ff = true", "list"]);
+        cmd.args(["--config-set", "list.task-timeout-ms = 500", "list"]);
 
         assert_cmd_snapshot!(cmd);
     });

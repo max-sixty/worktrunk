@@ -1261,12 +1261,12 @@ fn test_bare_repo_object_store_config_deprecation_not_pointed_at_config_update()
     let main_worktree = test.create_worktree("main", "main");
     test.commit_in(&main_worktree, "Initial commit");
 
-    // `main_worktree` is a deprecated template variable (renamed to `repo`).
+    // `forge.hostname` is a deprecated setting removed by `wt config update`.
     let config_dir = main_worktree.join(".config");
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(
         config_dir.join("wt.toml"),
-        "pre-start = \"echo {{ main_worktree }}\"\n",
+        "[forge]\nhostname = \"ghe.example\"\n",
     )
     .unwrap();
     let output = test
@@ -1295,7 +1295,7 @@ fn test_bare_repo_object_store_config_deprecation_not_pointed_at_config_update()
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stderr: {stderr}");
     assert!(
-        !stderr.contains("wt config update") && !stderr.contains("deprecated"),
+        !stderr.contains("wt config update") && !stderr.contains("forge.hostname"),
         "deprecation in the object-store config must not point at `wt config update`, got: {stderr}"
     );
 
@@ -1308,7 +1308,7 @@ fn test_bare_repo_object_store_config_deprecation_not_pointed_at_config_update()
     let show_stdout = String::from_utf8_lossy(&show_out.stdout);
     assert!(show_out.status.success(), "stdout: {show_stdout}");
     assert!(
-        show_stdout.contains("deprecated")
+        show_stdout.contains("forge.hostname")
             && show_stdout.contains("commit them to")
             && !show_stdout.contains("wt config update"),
         "expected `wt config show` to point at a commit on main, got: {show_stdout}"

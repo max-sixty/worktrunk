@@ -11,15 +11,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use color_print::cformat;
 use worktrunk::config::{
-    ConfigFileKind, DeprecationInfo, DeprecationKind, compute_migrated_content, config_path,
-    copy_approved_commands_to_approvals_file, ensure_config_parses, format_deprecation_warnings,
+    ConfigFileKind, DeprecationInfo, config_path, format_deprecation_warnings,
     format_migration_diff_block,
 };
 use worktrunk::git::{Repository, resolve_input_path};
-use worktrunk::path::{format_path_for_display, paths_match};
+use worktrunk::path::format_path_for_display;
 use worktrunk::styling::{
     eprint, eprintln, format_bash_with_gutter, hint_message, info_message, print, success_message,
-    suggest_command_in_dir, warning_message,
+    suggest_command_in_dir,
 };
 use worktrunk::utils::write_atomically;
 
@@ -27,33 +26,12 @@ use crate::output::prompt::{PromptResponse, prompt_yes_no_preview};
 
 /// A config file that needs updating.
 struct UpdateCandidate {
-    /// Path to the config file
-    config_path: PathBuf,
     /// Current on-disk content
     original: String,
     /// Migrated content to write
     migrated: String,
     /// Detected deprecations for display
     info: DeprecationInfo,
-}
-
-impl UpdateCandidate {
-    /// Compute the migration, refusing one whose content wt could not load.
-    ///
-    /// Checking here rather than at the write covers both destinations — the
-    /// in-place update and `--output` — and fails before the preview asks for
-    /// confirmation.
-    fn new(config_path: PathBuf, original: String, info: DeprecationInfo) -> anyhow::Result<Self> {
-        let migrated = compute_migrated_content(&original, info.kind);
-        ensure_config_parses(&migrated)
-            .with_context(|| format!("Failed to migrate {}", info.label().to_lowercase()))?;
-        Ok(Self {
-            config_path,
-            original,
-            migrated,
-            info,
-        })
-    }
 }
 
 /// Handle the `wt config update` command.
@@ -103,7 +81,7 @@ pub fn handle_config_update(yes: bool, output: Option<PathBuf>) -> anyhow::Resul
     // this check and the rename stays open to a non-cooperating editor, the same
     // boundary the shell-config writes accept.
     for candidate in &candidates {
-        let current = std::fs::read_to_string(&candidate.config_path).with_context(|| {
+        let current = std::fs::read_to_string(&candidate.info.config_path).with_context(|| {
             format!(
                 "Failed to re-read {}",
                 candidate.info.label().to_lowercase()
@@ -113,15 +91,13 @@ pub fn handle_config_update(yes: bool, output: Option<PathBuf>) -> anyhow::Resul
             bail!(cformat!(
                 "{} changed @ <bold>{}</> since the preview; to migrate the current contents, re-run <bold>wt config update</>",
                 candidate.info.label(),
-                format_path_for_display(&candidate.config_path)
+                format_path_for_display(&candidate.info.config_path)
             ));
         }
     }
 
     for candidate in &candidates {
-        move_approvals_out_of(candidate)?;
-
-        write_atomically(&candidate.config_path, &candidate.migrated)
+        write_atomically(&candidate.info.config_path, &candidate.migrated)
             .with_context(|| format!("Failed to update {}", candidate.info.label()))?;
         eprintln!(
             "{}",
@@ -138,18 +114,8 @@ pub fn handle_config_update(yes: bool, output: Option<PathBuf>) -> anyhow::Resul
 /// paths rather than one path testing `-` at each step. Stdout labels and
 /// concatenates every candidate. A file takes exactly one migration, so the
 /// check below and the success line can name the config it came from.
-///
-/// The named path is written, replacing whatever is there, the way `cp` and a
-/// shell redirect do. Pointed at the config being migrated, that write drops
-/// the config's `approved-commands`, so they move to approvals.toml first,
-/// exactly as the in-place update moves them — otherwise the warning's
-/// "run `wt config update`" would name a command with nothing left to migrate.
-/// Any other destination leaves the config alone, so the warning stands.
 fn write_migrated_output(output: &Path, candidates: &[UpdateCandidate]) -> anyhow::Result<()> {
     if output == Path::new("-") {
-        for candidate in candidates {
-            eprint!("{}", format_dropped_approvals_warning(candidate));
-        }
         print!("{}", format_migrated_output(candidates));
         return Ok(());
     }
@@ -169,43 +135,12 @@ fn write_migrated_output(output: &Path, candidates: &[UpdateCandidate]) -> anyho
     let label = candidate.info.label().to_lowercase();
     let display_path = format_path_for_display(&output);
 
-    if paths_match(&output, &candidate.config_path) {
-        move_approvals_out_of(candidate)?;
-    } else {
-        eprint!("{}", format_dropped_approvals_warning(candidate));
-    }
-
     write_atomically(&output, &format_migrated_output(candidates))
         .with_context(|| format!("Failed to write output @ {display_path}"))?;
     eprintln!(
         "{}",
         success_message(format!("Wrote {label} migration @ {display_path}"))
     );
-    Ok(())
-}
-
-/// Move a config's deprecated `approved-commands` into approvals.toml, before a
-/// migration that drops them is written over that config.
-///
-/// approvals.toml becomes the authoritative source, so this runs first and a
-/// failure aborts the write: rewriting the config first would lose them with
-/// nothing left to read them from. Both writes that land a migration on top of
-/// the config it came from reach this — the in-place update, and `--output`
-/// naming that same path.
-fn move_approvals_out_of(candidate: &UpdateCandidate) -> anyhow::Result<()> {
-    if drops_approved_commands(candidate)
-        && let Some(approvals_path) =
-            copy_approved_commands_to_approvals_file(&candidate.config_path)?
-    {
-        let filename = approvals_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        eprintln!(
-            "{}",
-            info_message(cformat!("Copied approved commands to <bold>{filename}</>"))
-        );
-    }
     Ok(())
 }
 
@@ -223,33 +158,13 @@ fn format_migrated_output(candidates: &[UpdateCandidate]) -> String {
                 artifact,
                 "# {} ({})",
                 candidate.info.label(),
-                candidate.config_path.display()
+                candidate.info.config_path.display()
             );
         }
         artifact.push_str(&candidate.migrated);
     }
 
     artifact
-}
-
-fn format_dropped_approvals_warning(candidate: &UpdateCandidate) -> String {
-    if !drops_approved_commands(candidate) {
-        return String::new();
-    }
-    format!(
-        "{}\n",
-        warning_message(cformat!(
-            "Output omits deprecated <bold>approved-commands</>; to migrate them to approvals.toml, run <bold>wt config update</>"
-        ))
-    )
-}
-
-fn drops_approved_commands(candidate: &UpdateCandidate) -> bool {
-    candidate
-        .info
-        .deprecations
-        .iter()
-        .any(|kind| matches!(kind, DeprecationKind::ApprovedCommands))
 }
 
 /// Format update preview for display.
@@ -263,6 +178,7 @@ fn format_update_preview(candidate: &UpdateCandidate) -> String {
     out.push_str(&format_deprecation_warnings(&candidate.info));
 
     let label = candidate
+        .info
         .config_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -295,11 +211,15 @@ fn check_user_config() -> anyhow::Result<Option<UpdateCandidate>> {
         false, // emit_inline_warnings — we render the diff ourselves
     )?;
 
-    let Some(info) = result.info.filter(DeprecationInfo::has_deprecations) else {
+    let Some(info) = result.info else {
         return Ok(None);
     };
 
-    UpdateCandidate::new(config_path, original, info).map(Some)
+    Ok(Some(UpdateCandidate {
+        original,
+        migrated: result.migrated_content,
+        info,
+    }))
 }
 
 fn check_project_config(read_only: bool) -> anyhow::Result<Option<UpdateCandidate>> {
@@ -331,7 +251,7 @@ fn check_project_config(read_only: bool) -> anyhow::Result<Option<UpdateCandidat
         false,
     )?;
 
-    let Some(info) = result.info.filter(DeprecationInfo::has_deprecations) else {
+    let Some(info) = result.info else {
         return Ok(None);
     };
 
@@ -342,5 +262,9 @@ fn check_project_config(read_only: bool) -> anyhow::Result<Option<UpdateCandidat
         return Ok(None);
     }
 
-    UpdateCandidate::new(config_path, original, info).map(Some)
+    Ok(Some(UpdateCandidate {
+        original,
+        migrated: result.migrated_content,
+        info,
+    }))
 }

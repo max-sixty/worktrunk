@@ -35,7 +35,7 @@ mod user;
 /// Both config types expose their valid key lists derived from JsonSchema (plus
 /// silent serde aliases the schema cannot list). `unknown_tree` uses them at
 /// the `#[serde(flatten)]` levels where `serde_ignored` cannot observe unknown
-/// keys, and `classify_unknown_key` uses `is_valid_key` for misplaced-key
+/// keys, and `key_belongs_in` uses `is_valid_key` for misplaced-key
 /// classification.
 pub trait WorktrunkConfig: for<'de> serde::Deserialize<'de> + Default + Sized {
     /// The other config type (UserConfig ↔ ProjectConfig).
@@ -144,10 +144,7 @@ pub(crate) fn schema_top_level_keys<T: schemars::JsonSchema>() -> Vec<String> {
 /// aliases itself, as [`schema_top_level_keys`] does for
 /// `pre-create`/`post-create`.
 ///
-/// [`schema_top_level_keys`] builds on this for whole-config types; the
-/// deprecation layer uses it for *section* types, to tell which keys a
-/// deprecated section can carry into its replacement (see
-/// `drop_unsupported_keys` in `deprecation.rs`).
+/// [`schema_top_level_keys`] builds on this for whole-config types.
 pub(crate) fn schema_property_names<T: schemars::JsonSchema>() -> Vec<String> {
     schemars::SchemaGenerator::default()
         .into_root_schema_for::<T>()
@@ -180,49 +177,21 @@ pub fn is_user_project_override_key(key: &str) -> bool {
     user_project_override_keys().iter().any(|k| k == key)
 }
 
-/// Refuse to write a config file that is not valid TOML.
-///
-/// wt can't load such a file: every later command skips user config with a
-/// warning, and the commands that need project config fail, until the user
-/// hand-edits it. `wt config update` runs this over the migration it computed,
-/// before either destination is written. A `UserConfig` mutation faces a
-/// stronger test of its own — that the file it is about to write loads back as
-/// the config the mutation asked for — so it needs no second, weaker one.
-/// Neither starts from invalid TOML, so this fires only when the migration
-/// itself broke the syntax, and the file on disk stays as it was.
-pub fn ensure_config_parses(content: &str) -> Result<(), ConfigError> {
-    content.parse::<toml::Table>().map(|_| ()).map_err(|e| {
-        ConfigError::Message(format!(
-            "Refusing to write a config file wt could not read back: {e}"
-        ))
-    })
-}
-
 // Re-export public types
-pub use approvals::{
-    Approvals, ApprovalsLocation, approvals_path, require_approvals_location,
-    require_approvals_path,
-};
+pub use approvals::{Approvals, approvals_path, require_approvals_path};
 pub use commands::{Command, CommandConfig, HookStep, append_aliases};
-pub use deprecation::CheckAndMigrateResult;
 pub use deprecation::ConfigFileKind;
 pub use deprecation::DeprecationInfo;
 pub use deprecation::check_and_migrate;
-pub use deprecation::compute_migrated_content;
-pub use deprecation::copy_approved_commands_to_approvals_file;
 pub use deprecation::format_deprecation_details;
 pub use deprecation::format_deprecation_warnings;
 pub use deprecation::format_migration_diff_block;
 pub use deprecation::migrate_content;
-pub use deprecation::normalize_template_vars;
 pub use deprecation::suppress_warnings;
 pub use deprecation::warnings_suppressed;
 pub use deprecation::{
-    DEPRECATED_SECTION_KEYS, DeprecatedSection, UnknownKeyKind, classify_unknown_key,
-    key_belongs_in, nested_key_belongs_in, scope_to_repo_note, warn_unknown_fields,
-    with_scope_note,
+    key_belongs_in, nested_key_belongs_in, scope_to_repo_note, warn_unknown_fields, with_scope_note,
 };
-pub use deprecation::{DeprecationKind, Deprecations};
 pub use expansion::{
     ACTIVE_VARS, ALIAS_ARGS_KEY, EXEC_BASE_VARS, REPO_VARS, TemplateContext, TemplateExpandError,
     ValidationScope, VarScope, VarsMode, alias_context_filter, base_vars, binds_cli_var,
@@ -234,8 +203,8 @@ pub use expansion::{
 };
 pub use hooks::{HookSource, HooksConfig};
 pub use project::{
-    ProjectCiConfig, ProjectCommitConfig, ProjectCommitGenerationConfig, ProjectConfig,
-    ProjectForgeConfig, ProjectListConfig, valid_project_config_keys,
+    ProjectCommitConfig, ProjectCommitGenerationConfig, ProjectConfig, ProjectForgeConfig,
+    ProjectListConfig, valid_project_config_keys,
 };
 pub use schema::{project_config_schema_document, user_config_schema_document};
 pub use unknown_tree::{
@@ -262,16 +231,6 @@ mod tests {
 
     fn test_repo() -> TestRepo {
         TestRepo::new()
-    }
-
-    #[test]
-    fn test_ensure_config_parses_rejects_a_header_holding_the_key_decor() {
-        // The shape an inline-to-table rewrite once wrote: the key's leading
-        // comment rendered inside the brackets.
-        let err =
-            ensure_config_parses("[# why squash is off\nmerge ]\nsquash = true\n").unwrap_err();
-        assert!(err.to_string().contains("could not read back"), "{}", err);
-        ensure_config_parses("# why squash is off\n[merge]\nsquash = true\n").unwrap();
     }
 
     #[test]
@@ -795,21 +754,21 @@ test = "cargo test"
 
     #[test]
     fn test_project_config_key_in_user_config_is_detected() {
-        // ci is a project-config-only key
+        // forge is a project-config-only top-level key
         let toml_str = r#"
-[ci]
+[forge]
 platform = "github"
 "#;
         let tree = user_warn_tree(toml_str);
         assert!(
-            tree.keys.contains("ci"),
-            "ci should be unknown in user config"
+            tree.keys.contains("forge"),
+            "forge should be unknown in user config"
         );
 
         // Verify it's valid in project config
         assert!(
             project_warn_tree(toml_str).is_empty(),
-            "ci should be valid in project config"
+            "forge should be valid in project config"
         );
     }
 }

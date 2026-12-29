@@ -38,10 +38,9 @@ fn test_config_update_prompt_accept(repo: TestRepo) {
     let config_path = repo.test_config_path();
     fs::write(
         config_path,
-        r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-pre-start = "ln -sf {{ repo_root }}/node_modules"
-
-[list]
+        r#"[list]
+branches = true
+task-timeout-ms = 500
 json-schema = 1
 "#,
     )
@@ -57,17 +56,16 @@ json-schema = 1
 
     // Verify config was actually updated
     let updated = fs::read_to_string(config_path).unwrap();
-    assert!(updated.contains("{{ repo }}"));
-    assert!(updated.contains("{{ repo_path }}"));
+    assert!(!updated.contains("task-timeout-ms"));
+    assert!(updated.contains("branches = true"));
 }
 
 #[rstest]
 fn test_config_update_prompt_decline(repo: TestRepo) {
     let config_path = repo.test_config_path();
-    let original_content = r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-pre-start = "ln -sf {{ repo_root }}/node_modules"
-
-[list]
+    let original_content = r#"[list]
+branches = true
+task-timeout-ms = 500
 json-schema = 1
 "#;
     fs::write(config_path, original_content).unwrap();
@@ -91,7 +89,8 @@ json-schema = 1
 #[rstest]
 fn test_config_update_rejects_preview_stale_at_apply(repo: TestRepo) {
     let config_path = repo.test_config_path().to_path_buf();
-    let original = r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
+    let original = r#"[list]
+task-timeout-ms = 500
 "#;
     fs::write(&config_path, original).unwrap();
 
@@ -131,7 +130,8 @@ fn test_config_update_rejects_config_removed_at_apply(repo: TestRepo) {
     let config_path = repo.test_config_path().to_path_buf();
     fs::write(
         &config_path,
-        r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
+        r#"[list]
+task-timeout-ms = 500
 "#,
     )
     .unwrap();

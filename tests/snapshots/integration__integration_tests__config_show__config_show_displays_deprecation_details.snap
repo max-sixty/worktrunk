@@ -17,13 +17,17 @@ info:
     GIT_COMMITTER_DATE: "2025-01-01T00:00:00Z"
     GIT_COMMITTER_EMAIL: test@example.com
     GIT_COMMITTER_NAME: Test User
-    GIT_CONFIG_COUNT: "2"
+    GIT_CONFIG_COUNT: "4"
     GIT_CONFIG_GLOBAL: /nonexistent/wt/gitconfig
     GIT_CONFIG_KEY_0: user.useConfigOnly
     GIT_CONFIG_KEY_1: rerere.enabled
+    GIT_CONFIG_KEY_2: core.excludesFile
+    GIT_CONFIG_KEY_3: core.attributesFile
     GIT_CONFIG_SYSTEM: /nonexistent/wt/gitconfig
     GIT_CONFIG_VALUE_0: "true"
     GIT_CONFIG_VALUE_1: "false"
+    GIT_CONFIG_VALUE_2: /nonexistent/wt/gitignore
+    GIT_CONFIG_VALUE_3: /nonexistent/wt/gitattributes
     GIT_TERMINAL_PROMPT: "0"
     HOME: "[TEST_HOME]"
     LANG: C
@@ -36,15 +40,16 @@ info:
     WORKTRUNK_APPROVALS_PATH: "[TEST_APPROVALS]"
     WORKTRUNK_CONFIG_PATH: "[TEST_CONFIG]"
     WORKTRUNK_SYSTEM_CONFIG_PATH: "[TEST_SYSTEM_CONFIG]"
+    WORKTRUNK_TEST_AGY_INSTALLED: "0"
     WORKTRUNK_TEST_BASH_INSTALLED: "0"
     WORKTRUNK_TEST_CLAUDE_INSTALLED: "0"
     WORKTRUNK_TEST_CODEX_INSTALLED: "0"
+    WORKTRUNK_TEST_COPILOT_INSTALLED: "0"
     WORKTRUNK_TEST_DELAYED_STREAM_MS: "-1"
     WORKTRUNK_TEST_EPOCH: "1735776000"
     WORKTRUNK_TEST_FISH_INSTALLED: "0"
-    WORKTRUNK_TEST_GEMINI_INSTALLED: "0"
     WORKTRUNK_TEST_MOCK_CONFIG_DIR: "[TEST_MOCK_CONFIG]"
-    WORKTRUNK_TEST_NUSHELL_ENV: "0"
+    WORKTRUNK_TEST_NU_INSTALLED: "0"
     WORKTRUNK_TEST_OMP_INSTALLED: "0"
     WORKTRUNK_TEST_OPENCODE_INSTALLED: "0"
     WORKTRUNK_TEST_PARENT_SHELL: ""
@@ -52,6 +57,7 @@ info:
     WORKTRUNK_TEST_POWERSHELL_ENV: "0"
     WORKTRUNK_TEST_POWERSHELL_INSTALLED: "0"
     WORKTRUNK_TEST_PROBE_TIMEOUT_MS: "60000"
+    WORKTRUNK_TEST_PWSH_INSTALLED: "0"
     WORKTRUNK_TEST_SKIP_URL_HEALTH_CHECK: "1"
     WORKTRUNK_TEST_ZSH_INSTALLED: "0"
     XDG_CONFIG_HOME: "[TEST_CONFIG_HOME]"
@@ -60,19 +66,17 @@ success: true
 exit_code: 0
 ----- stdout -----
 [36mUSER CONFIG[39m @ ~/.config/worktrunk/config.toml
-[33m▲[39m [33mUser config: template variable [1mrepo_root[22m is deprecated in favor of [1mrepo_path[22m[39m
-[33m▲[39m [33mUser config: template variable [1mmain_worktree[22m is deprecated in favor of [1mrepo[22m[39m
+[33m▲[39m [33mUser config: [1mlist.task-timeout-ms[22m is no longer used — [1mlist.timeout-ms[22m bounds the collect phase[39m
 [2m↳[22m [2mTo apply these updates, run [4mwt config update[24m[22m
 [2m○[22m Proposed diff:
 [107m [0m [1mdiff --git a/config.toml/current b/config.toml/migrated[m
-[107m [0m [1mindex dee4883..5eef8a6 100644[m
+[107m [0m [1mindex 4839a96..a0c2071 100644[m
 [107m [0m [1m--- a/config.toml/current[m
 [107m [0m [1m+++ b/config.toml/migrated[m
-[107m [0m [36m@@ -1,2 +1,2 @@[m
-[107m [0m [31m-worktree-path = "../{{ main_worktree }}.{{ branch }}"[m
-[107m [0m [31m-pre-start = "ln -sf {{ repo_root }}/node_modules"[m
-[107m [0m [32m+[m[32mworktree-path = "../{{ repo }}.{{ branch }}"[m
-[107m [0m [32m+[m[32mpre-start = "ln -sf {{ repo_path }}/node_modules"[m
+[107m [0m [36m@@ -1,3 +1,2 @@[m
+[107m [0m  [list][m
+[107m [0m  branches = true[m
+[107m [0m [31m-task-timeout-ms = 500[m
 [2m○[22m Optional system config not found @ [2m/etc/xdg/worktrunk/config.toml[22m
 
 [36mPROJECT CONFIG[39m @ _REPO_/.config/wt.toml
@@ -90,6 +94,5 @@ exit_code: 0
 [2m○[22m Hyperlinks: [1minactive[22m
 
 ----- stderr -----
-[33m▲[39m [33mUser config: template variable [1mrepo_root[22m is deprecated in favor of [1mrepo_path[22m[39m
-[33m▲[39m [33mUser config: template variable [1mmain_worktree[22m is deprecated in favor of [1mrepo[22m[39m
+[33m▲[39m [33mUser config: [1mlist.task-timeout-ms[22m is no longer used — [1mlist.timeout-ms[22m bounds the collect phase[39m
 [2m↳[22m [2mTo see details, run [4mwt config show[24m; to apply updates, run [4mwt config update[24m[22m

@@ -3417,11 +3417,7 @@ pub mod tests {
         let approvals_path = approvals_dir.path().join("approvals.toml");
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands(
-                pid.to_string(),
-                vec!["false".to_string()],
-                &worktrunk::config::ApprovalsLocation::with_sibling_config(&approvals_path),
-            )
+            .approve_commands(pid.to_string(), vec!["false".to_string()], &approvals_path)
             .unwrap();
 
         assert!(
@@ -4215,11 +4211,7 @@ pub mod tests {
         let approvals_path = approvals_dir.path().join("approvals.toml");
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands(
-                pid.to_string(),
-                vec!["false".to_string()],
-                &worktrunk::config::ApprovalsLocation::with_sibling_config(&approvals_path),
-            )
+            .approve_commands(pid.to_string(), vec!["false".to_string()], &approvals_path)
             .unwrap();
 
         // Build the row from the git-reported worktree path, not the raw temp
@@ -4423,11 +4415,7 @@ pub mod tests {
         let approvals_path = approvals_dir.path().join("approvals.toml");
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands(
-                pid.to_string(),
-                vec![command.to_string()],
-                &worktrunk::config::ApprovalsLocation::with_sibling_config(&approvals_path),
-            )
+            .approve_commands(pid.to_string(), vec![command.to_string()], &approvals_path)
             .unwrap();
 
         let reported_path = repo

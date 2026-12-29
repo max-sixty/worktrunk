@@ -60,21 +60,6 @@
       },
       "type": "object"
     },
-    "ProjectCiConfig": {
-      "additionalProperties": false,
-      "description": "Project-level CI configuration. Deprecated: use `[forge]` instead.\n\nNames the CI platform explicitly, for repos where URL-based detection can't\ndetermine it (e.g., GitHub Enterprise or self-hosted GitLab with custom\ndomains).\n\n# Example\n\n```toml\n[ci]\nplatform = \"github\"  # or \"gitlab\"\n```",
-      "properties": {
-        "platform": {
-          "default": null,
-          "description": "CI platform. When unset, the platform is detected from the remote URL.\n\nDeprecated alias for `[forge].platform`; same accepted values\n(\"github\", \"gitlab\", \"gitea\", \"azure-devops\").",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
     "ProjectCommitConfig": {
       "additionalProperties": false,
       "description": "Project-level commit message configuration.\n\nOnly fields appropriate as shared, checked-in settings live here. The LLM\ncommand and full prompt template stay in user/system config — they\ndescribe per-developer environment (which CLI is installed, which agent\nthey prefer).",
@@ -166,9 +151,6 @@
       },
       "description": "Command aliases for `wt <name>`.\n\nEach alias is a string for a single command, a named table\n(`[aliases.NAME]`) for concurrent commands, or `[[aliases.NAME]]`\nblocks for sequential pipeline steps. All hook\ntemplate variables are available (e.g., `{{ branch }}`,\n`{{ worktree_path }}`).\n\n```toml\n[aliases]\ndeploy = \"cd {{ worktree_path }} && make deploy\"\nlint = \"npm run lint\"\n```",
       "type": "object"
-    },
-    "ci": {
-      "$ref": "#/$defs/ProjectCiConfig"
     },
     "commit": {
       "$ref": "#/$defs/ProjectCommitConfig"

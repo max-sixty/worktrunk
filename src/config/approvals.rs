@@ -12,12 +12,6 @@
 //!     "npm test",
 //! ]
 //! ```
-//!
-//! **Fallback**: When `approvals.toml` doesn't exist, `approved-commands` are
-//! silently read from `config.toml` for backward compatibility. Once any approval
-//! is saved (creating `approvals.toml`), it becomes the authoritative source.
-//! Users can then remove stale `approved-commands` from `config.toml` at their
-//! convenience.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,7 +20,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{ConfigError, ProjectId};
 
-use crate::config::deprecation::normalize_template_vars;
 use crate::path::format_path_for_display;
 use crate::utils::write_atomically;
 
@@ -61,9 +54,8 @@ struct ApprovedProject {
 /// 2. Lib-crate test builds with the variable unset: panic (see below)
 /// 3. Production: `approvals.toml` beside `config.toml`
 ///
-/// Called by [`Approvals::load`], [`require_approvals_path`] and
-/// [`require_approvals_location`]. The mutation methods take an explicit
-/// [`ApprovalsLocation`], so they never resolve here.
+/// Called by [`Approvals::load`] and [`require_approvals_path`]. The mutation
+/// methods take an explicit path, so they never resolve here.
 ///
 /// The step-2 guard is `#[cfg(test)]`, so it fires only when the `worktrunk`
 /// lib crate is itself compiled as a test target. A unit test in the `wt` bin
@@ -102,77 +94,25 @@ pub fn require_approvals_path() -> Result<PathBuf, ConfigError> {
     })
 }
 
-/// Where approvals are saved, and the config file whose legacy
-/// `approved-commands` stand in for the approvals file until it exists.
-///
-/// The global boundary builds one with [`require_approvals_location`]; the
-/// mutation methods take it explicitly, so they never resolve a global path.
-#[derive(Debug, Clone)]
-pub struct ApprovalsLocation {
-    path: PathBuf,
-    legacy_config: PathBuf,
-}
-
-impl ApprovalsLocation {
-    /// An approvals file with an explicit legacy config source.
-    pub fn new(path: PathBuf, legacy_config: PathBuf) -> Self {
-        Self {
-            path,
-            legacy_config,
-        }
-    }
-
-    /// An approvals file whose legacy config source is the `config.toml`
-    /// beside it, the default layout.
-    pub fn with_sibling_config(path: &Path) -> Self {
-        Self::new(path.to_path_buf(), path.with_file_name("config.toml"))
-    }
-}
-
-/// Resolve the approvals file and its legacy config source.
-///
-/// The legacy source is the user config the user chose with `--config` or
-/// `WORKTRUNK_CONFIG_PATH`, under whatever name. Otherwise it is the
-/// `config.toml` beside the approvals file: in the default layout that is the
-/// user config, and when only `WORKTRUNK_APPROVALS_PATH` relocates approvals it
-/// keeps the platform default config out of the fallback.
-pub fn require_approvals_location() -> Result<ApprovalsLocation, ConfigError> {
-    require_approvals_path().map(location_for)
-}
-
-fn location_for(path: PathBuf) -> ApprovalsLocation {
-    match super::user::config_path_override() {
-        Some(legacy_config) => ApprovalsLocation::new(path, legacy_config),
-        None => ApprovalsLocation::with_sibling_config(&path),
-    }
-}
-
 // =========================================================================
 // Loading
 // =========================================================================
 
 impl Approvals {
-    /// Load approvals from `approvals.toml`, with silent fallback to the user config.
-    ///
-    /// 1. If `approvals.toml` exists → load from it (authoritative)
-    /// 2. If not → silently read `approved-commands` from the legacy config
-    ///    (see [`require_approvals_location`])
-    /// 3. If none found → return empty
-    ///
-    /// The fallback is silent (no file writes, no warnings). Once any approval is
-    /// saved via mutation methods, `approvals.toml` is created and becomes the
-    /// source of truth. Users can clean up stale `approved-commands` in config.toml
-    /// at their convenience.
+    /// Load approvals from `approvals.toml`, returning empty when absent.
     pub fn load() -> Result<Self, ConfigError> {
         let Some(path) = approvals_path() else {
             return Ok(Self::default());
         };
 
-        Self::load_with_fallback(&location_for(path))
+        Self::load_from_path(&path)
     }
 
-    /// Load approvals from a specific file path.
-    fn load_from_file(path: &Path) -> Result<Self, ConfigError> {
+    /// Load approvals from `path`, returning empty when the file does not exist.
+    fn load_from_path(path: &Path) -> Result<Self, ConfigError> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
         let content = std::fs::read_to_string(path).map_err(|e| {
             ConfigError::Message(format!(
                 "Failed to read approvals file {}: {}",
@@ -183,23 +123,6 @@ impl Approvals {
         let approvals: Self = toml::from_str(&content)
             .map_err(|e| ConfigError::Parse(super::ConfigParseError::approvals(path, e)))?;
         Ok(approvals)
-    }
-
-    /// Load approvals from an approvals file, falling back to the user config.
-    ///
-    /// 1. If the approvals file exists → load from it (authoritative)
-    /// 2. If not → read `approved-commands` from the location's legacy config
-    /// 3. If neither exists → return empty
-    fn load_with_fallback(location: &ApprovalsLocation) -> Result<Self, ConfigError> {
-        if location.path.exists() {
-            return Self::load_from_file(&location.path);
-        }
-
-        if location.legacy_config.exists() {
-            return Self::load_from_config_file(&location.legacy_config);
-        }
-
-        Ok(Self::default())
     }
 }
 
@@ -262,23 +185,15 @@ fn save_parent(path: &Path) -> &Path {
 impl Approvals {
     /// Check if a command is approved for the given project.
     ///
-    /// Normalizes template variables before comparing, so approvals match
-    /// regardless of whether they were saved with deprecated variable names.
-    ///
     /// A `*` pattern key approves its commands for every project it matches,
     /// the same keys `[projects."…"]` settings use. Only a hand-written entry
     /// is ever a pattern: [`Self::approve_commands`] records under the exact
     /// project identifier and refuses one that contains `*`, so approving a
     /// command in one repository never widens to another.
     pub fn is_command_approved(&self, project: &ProjectId, command: &str) -> bool {
-        let normalized_command = normalize_template_vars(command);
         crate::config::matching_project_keys(&self.projects, project)
             .into_iter()
-            .any(|p| {
-                p.approved_commands
-                    .iter()
-                    .any(|c| normalize_template_vars(c) == normalized_command)
-            })
+            .any(|p| p.approved_commands.iter().any(|c| c == command))
     }
 
     /// Iterate over projects and their approved commands.
@@ -307,9 +222,8 @@ impl Approvals {
             .collect()
     }
 
-    /// Approved commands for `project` that match none of `templates` (after
-    /// template-variable normalization) — approvals left behind when a config
-    /// command was edited or removed.
+    /// Approved commands for `project` that match none of `templates` —
+    /// approvals left behind when a config command was edited or removed.
     ///
     /// Reads the exact keys only (the current and legacy identifiers),
     /// unlike [`Self::is_command_approved`]. A pattern entry's commands are
@@ -318,19 +232,13 @@ impl Approvals {
     /// config would let that repository revoke approvals the others still
     /// rely on.
     pub fn stale_approvals<'a>(&'a self, project: &ProjectId, templates: &[&str]) -> Vec<&'a str> {
-        let normalized: Vec<_> = templates
-            .iter()
-            .map(|t| normalize_template_vars(t))
-            .collect();
         let mut stale: Vec<&str> = Vec::new();
         for command in project
             .exact_keys()
             .filter_map(|key| self.projects.get(key))
             .flat_map(|p| &p.approved_commands)
         {
-            if !normalized.contains(&normalize_template_vars(command))
-                && !stale.contains(&command.as_str())
-            {
+            if !templates.contains(&command.as_str()) && !stale.contains(&command.as_str()) {
                 stale.push(command);
             }
         }
@@ -346,61 +254,17 @@ impl Approvals {
     /// Execute a mutation under an exclusive file lock.
     ///
     /// Acquires lock, reloads from disk, calls the mutator, and saves if mutator returns true.
-    fn with_locked_mutation<F>(
-        &mut self,
-        location: &ApprovalsLocation,
-        mutate: F,
-    ) -> Result<(), ConfigError>
+    fn with_locked_mutation<F>(&mut self, path: &Path, mutate: F) -> Result<(), ConfigError>
     where
         F: FnOnce(&mut Self) -> bool,
     {
-        let _lock = super::user::mutation::acquire_config_lock(&location.path)?;
-        self.reload_from(location)?;
+        let _lock = super::user::mutation::acquire_config_lock(path)?;
+        *self = Self::load_from_path(path)?;
 
         if mutate(self) {
-            self.save_to(&location.path)?;
+            self.save_to(path)?;
         }
         Ok(())
-    }
-
-    /// Reload approvals from disk (under lock), with the legacy config fallback.
-    fn reload_from(&mut self, location: &ApprovalsLocation) -> Result<(), ConfigError> {
-        let fresh = Self::load_with_fallback(location)?;
-        self.projects = fresh.projects;
-        Ok(())
-    }
-
-    /// Extract approved-commands from a specific config file.
-    pub(crate) fn load_from_config_file(config_path: &Path) -> Result<Self, ConfigError> {
-        let content = std::fs::read_to_string(config_path).map_err(|e| {
-            ConfigError::Message(format!(
-                "Failed to read config file {}: {}",
-                format_path_for_display(config_path),
-                e
-            ))
-        })?;
-
-        let config: super::UserConfig = toml::from_str(&content).map_err(|e| {
-            ConfigError::Parse(super::ConfigParseError::new(
-                crate::config::ConfigFileKind::User,
-                config_path,
-                e,
-            ))
-        })?;
-
-        let mut approvals = Approvals::default();
-        for (project_id, project_config) in &config.projects {
-            if !project_config.approved_commands.is_empty() {
-                approvals.projects.insert(
-                    project_id.clone(),
-                    ApprovedProject {
-                        approved_commands: project_config.approved_commands.clone(),
-                    },
-                );
-            }
-        }
-
-        Ok(approvals)
     }
 
     /// Add multiple approved commands in a single locked operation.
@@ -415,7 +279,7 @@ impl Approvals {
         &mut self,
         project: String,
         commands: Vec<String>,
-        location: &ApprovalsLocation,
+        path: &Path,
     ) -> Result<(), ConfigError> {
         if project.contains('*') {
             return Err(ConfigError::Message(format!(
@@ -423,16 +287,11 @@ impl Approvals {
                  pattern, so the entry would apply to every repository it matches"
             )));
         }
-        self.with_locked_mutation(location, |approvals| {
+        self.with_locked_mutation(path, |approvals| {
             let entry = approvals.projects.entry(project).or_default();
             let mut changed = false;
             for command in commands {
-                let normalized = normalize_template_vars(&command);
-                if !entry
-                    .approved_commands
-                    .iter()
-                    .any(|c| normalize_template_vars(c) == normalized)
-                {
+                if !entry.approved_commands.iter().any(|c| c == &command) {
                     entry.approved_commands.push(command);
                     changed = true;
                 }
@@ -443,12 +302,8 @@ impl Approvals {
 
     /// Remove all approvals for a project and save, including any saved under
     /// its legacy identifier.
-    pub fn revoke_project(
-        &mut self,
-        project: &ProjectId,
-        location: &ApprovalsLocation,
-    ) -> Result<(), ConfigError> {
-        self.with_locked_mutation(location, |approvals| {
+    pub fn revoke_project(&mut self, project: &ProjectId, path: &Path) -> Result<(), ConfigError> {
+        self.with_locked_mutation(path, |approvals| {
             let mut changed = false;
             for key in project.exact_keys() {
                 changed |= approvals
@@ -480,10 +335,10 @@ impl Approvals {
         &mut self,
         project: &ProjectId,
         templates: &[&str],
-        location: &ApprovalsLocation,
+        path: &Path,
     ) -> Result<Vec<String>, ConfigError> {
         let mut removed = Vec::new();
-        self.with_locked_mutation(location, |approvals| {
+        self.with_locked_mutation(path, |approvals| {
             let stale: Vec<String> = approvals
                 .stale_approvals(project, templates)
                 .into_iter()
@@ -510,8 +365,8 @@ impl Approvals {
     }
 
     /// Clear all approvals for all projects and save.
-    pub fn clear_all(&mut self, location: &ApprovalsLocation) -> Result<(), ConfigError> {
-        self.with_locked_mutation(location, |approvals| {
+    pub fn clear_all(&mut self, path: &Path) -> Result<(), ConfigError> {
+        self.with_locked_mutation(path, |approvals| {
             if approvals.projects.is_empty() {
                 return false;
             }
@@ -549,14 +404,6 @@ mod tests {
         let temp_dir = crate::testing::tempdir().unwrap();
         let approvals_path = temp_dir.path().join("approvals.toml");
         (temp_dir, approvals_path)
-    }
-
-    /// Load approvals from a specific path (no fallback).
-    fn load_from_path(path: &Path) -> Result<Approvals, ConfigError> {
-        if !path.exists() {
-            return Ok(Approvals::default());
-        }
-        Approvals::load_from_file(path)
     }
 
     #[cfg(unix)]
@@ -649,7 +496,7 @@ approved-commands = ["make"]
             .approve_commands(
                 "git.company.example/owner/re*po".to_string(),
                 vec!["npm install".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap_err();
         assert!(err.to_string().contains("pattern"), "got: {err}");
@@ -681,7 +528,7 @@ approved-commands = ["npm install"]
             .approve_commands(
                 "git.company.example/owner/repo".to_string(),
                 vec!["npm test".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
 
@@ -710,10 +557,7 @@ approved-commands = ["npm test"]
         approvals.save_to(&path).unwrap();
 
         approvals
-            .revoke_project(
-                &"git.company.example/owner/repo".into(),
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .revoke_project(&"git.company.example/owner/repo".into(), &path)
             .unwrap();
 
         assert!(
@@ -735,7 +579,7 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
 
@@ -753,14 +597,14 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
         approvals
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
 
@@ -782,7 +626,7 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string(), "npm test".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
 
@@ -799,22 +643,19 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo1".to_string(),
                 vec!["npm install".to_string(), "npm test".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
         approvals
             .approve_commands(
                 "github.com/user/repo2".to_string(),
                 vec!["cargo build".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
 
         approvals
-            .revoke_project(
-                &"github.com/user/repo1".into(),
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .revoke_project(&"github.com/user/repo1".into(), &path)
             .unwrap();
         assert!(!approvals.projects.contains_key("github.com/user/repo1"));
         assert!(approvals.projects.contains_key("github.com/user/repo2"));
@@ -838,11 +679,7 @@ approved-commands = ["npm test"]
             ("github.com/user/other", "cargo build"),
         ] {
             approvals
-                .approve_commands(
-                    key.to_string(),
-                    vec![command.to_string()],
-                    &ApprovalsLocation::with_sibling_config(&path),
-                )
+                .approve_commands(key.to_string(), vec![command.to_string()], &path)
                 .unwrap();
         }
         assert!(approvals.is_command_approved(&project, "npm install"));
@@ -853,19 +690,13 @@ approved-commands = ["npm test"]
         );
 
         let removed = approvals
-            .revoke_stale(
-                &project,
-                &["npm test"],
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .revoke_stale(&project, &["npm test"], &path)
             .unwrap();
         assert_eq!(removed, ["npm install"]);
         assert!(!approvals.projects.contains_key("GitHub.com/user/repo"));
         assert!(approvals.is_command_approved(&project, "npm test"));
 
-        approvals
-            .revoke_project(&project, &ApprovalsLocation::with_sibling_config(&path))
-            .unwrap();
+        approvals.revoke_project(&project, &path).unwrap();
         assert!(!approvals.is_command_approved(&project, "npm test"));
         assert_eq!(
             approvals.projects.keys().collect::<Vec<_>>(),
@@ -882,20 +713,18 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo1".to_string(),
                 vec!["npm install".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
         approvals
             .approve_commands(
                 "github.com/user/repo2".to_string(),
                 vec!["cargo build".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
 
-        approvals
-            .clear_all(&ApprovalsLocation::with_sibling_config(&path))
-            .unwrap();
+        approvals.clear_all(&path).unwrap();
         assert!(approvals.projects.is_empty());
     }
 
@@ -908,12 +737,12 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string(), "npm test".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
 
         // Load from disk
-        let loaded = load_from_path(&path).unwrap();
+        let loaded = Approvals::load_from_path(&path).unwrap();
         assert!(loaded.is_command_approved(&"github.com/user/repo".into(), "npm install"));
         assert!(loaded.is_command_approved(&"github.com/user/repo".into(), "npm test"));
     }
@@ -981,7 +810,7 @@ approved-commands = ["npm test"]
         );
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original_content);
-        let loaded = Approvals::load_from_file(&path).unwrap();
+        let loaded = Approvals::load_from_path(&path).unwrap();
         assert!(loaded.is_command_approved(&"github.com/user/repo".into(), "npm install"));
         assert!(!loaded.is_command_approved(&"github.com/user/repo".into(), "npm test"));
     }
@@ -995,7 +824,7 @@ approved-commands = ["npm test"]
             .approve_commands(
                 "github.com/user/repo".to_string(),
                 vec!["npm install".to_string(), "npm test".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
 
@@ -1007,40 +836,6 @@ approved-commands = ["npm test"]
             "npm test",
         ]
         "#);
-    }
-
-    #[test]
-    fn test_normalized_approval_matching() {
-        let (_temp_dir, path) = test_dir();
-
-        let mut approvals = Approvals::default();
-        // Approve with deprecated variable name
-        approvals
-            .approve_commands(
-                "project".to_string(),
-                vec!["echo {{ repo_root }}".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
-            .unwrap();
-
-        // Should match with canonical variable name
-        assert!(approvals.is_command_approved(&"project".into(), "echo {{ repo_path }}"));
-    }
-
-    #[test]
-    fn test_literal_command_text_is_not_normalized_for_approval_matching() {
-        let (_temp_dir, path) = test_dir();
-
-        let mut approvals = Approvals::default();
-        approvals
-            .approve_commands(
-                "project".to_string(),
-                vec!["echo repo_root".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
-            .unwrap();
-
-        assert!(!approvals.is_command_approved(&"project".into(), "echo repo_path"));
     }
 
     #[test]
@@ -1065,7 +860,7 @@ approved-commands = ["npm test"]
                         .approve_commands(
                             "github.com/user/repo".to_string(),
                             vec![format!("command_{i}")],
-                            &ApprovalsLocation::with_sibling_config(&config_path),
+                            &config_path,
                         )
                         .unwrap();
                 })
@@ -1085,110 +880,11 @@ approved-commands = ["npm test"]
         }
     }
 
-    /// `load_from_config_file` extracts approved-commands from a config.toml file.
-    #[test]
-    fn test_load_from_config_file() {
-        let temp_dir = crate::testing::tempdir().unwrap();
-        let config_path = temp_dir.path().join("config.toml");
-
-        std::fs::write(
-            &config_path,
-            r#"
-[projects."github.com/user/repo"]
-approved-commands = ["npm install", "npm test"]
-
-[projects."github.com/other/repo"]
-approved-commands = ["cargo build"]
-"#,
-        )
-        .unwrap();
-
-        let approvals = Approvals::load_from_config_file(&config_path).unwrap();
-        assert!(approvals.is_command_approved(&"github.com/user/repo".into(), "npm install"));
-        assert!(approvals.is_command_approved(&"github.com/user/repo".into(), "npm test"));
-        assert!(approvals.is_command_approved(&"github.com/other/repo".into(), "cargo build"));
-    }
-
-    /// Given a bare approvals path, a mutation's legacy fallback is the
-    /// `config.toml` beside it: with no `approvals.toml` yet, the first mutation
-    /// reads that file and preserves its commands alongside the new one.
-    #[test]
-    fn test_mutation_picks_up_config_toml_fallback() {
-        let temp_dir = crate::testing::tempdir().unwrap();
-        let approvals_path = temp_dir.path().join("approvals.toml");
-        let config_path = temp_dir.path().join("config.toml");
-
-        // Write config.toml with existing approved-commands (no approvals.toml yet)
-        std::fs::write(
-            &config_path,
-            r#"
-[projects."github.com/user/repo"]
-approved-commands = ["npm install"]
-"#,
-        )
-        .unwrap();
-
-        // Approve a new command — reload_from should pick up config.toml fallback
-        let mut approvals = Approvals::default();
-        approvals
-            .approve_commands(
-                "github.com/user/repo".to_string(),
-                vec!["npm test".to_string()],
-                &ApprovalsLocation::with_sibling_config(&approvals_path),
-            )
-            .unwrap();
-
-        // Both the fallback command and the new one should be present
-        assert!(approvals.is_command_approved(&"github.com/user/repo".into(), "npm install"));
-        assert!(approvals.is_command_approved(&"github.com/user/repo".into(), "npm test"));
-
-        // approvals.toml should now exist with both commands
-        let content = std::fs::read_to_string(&approvals_path).unwrap();
-        assert!(content.contains("npm install"));
-        assert!(content.contains("npm test"));
-    }
-
-    /// A location's explicit legacy config is the fallback a mutation reads,
-    /// whatever its name and wherever it lives; the sibling `config.toml` is
-    /// not consulted.
-    #[test]
-    fn test_mutation_reads_explicit_legacy_config() {
-        let temp_dir = crate::testing::tempdir().unwrap();
-        let approvals_path = temp_dir.path().join("approvals.toml");
-        let legacy_config = temp_dir.path().join("dotfiles").join("wt.toml");
-        std::fs::create_dir_all(legacy_config.parent().unwrap()).unwrap();
-        std::fs::write(
-            &legacy_config,
-            "[projects.\"github.com/user/repo\"]\napproved-commands = [\"npm install\"]\n",
-        )
-        .unwrap();
-        std::fs::write(
-            temp_dir.path().join("config.toml"),
-            "[projects.\"github.com/user/repo\"]\napproved-commands = [\"sibling\"]\n",
-        )
-        .unwrap();
-
-        let mut approvals = Approvals::default();
-        approvals
-            .approve_commands(
-                "github.com/user/repo".to_string(),
-                vec!["npm test".to_string()],
-                &ApprovalsLocation::new(approvals_path.clone(), legacy_config),
-            )
-            .unwrap();
-
-        let saved = load_from_path(&approvals_path).unwrap();
-        let project = "github.com/user/repo".into();
-        assert!(saved.is_command_approved(&project, "npm install"));
-        assert!(saved.is_command_approved(&project, "npm test"));
-        assert!(!saved.is_command_approved(&project, "sibling"));
-    }
-
     #[test]
     fn test_load_from_path_nonexistent() {
         let temp_dir = crate::testing::tempdir().unwrap();
         let path = temp_dir.path().join("nonexistent.toml");
-        let approvals = load_from_path(&path).unwrap();
+        let approvals = Approvals::load_from_path(&path).unwrap();
         assert!(approvals.projects.is_empty());
     }
 
@@ -1197,7 +893,7 @@ approved-commands = ["npm install"]
         let temp_dir = crate::testing::tempdir().unwrap();
         let path = temp_dir.path().join("approvals.toml");
         std::fs::write(&path, "this is { not valid toml").unwrap();
-        let err = Approvals::load_from_file(&path).unwrap_err();
+        let err = Approvals::load_from_path(&path).unwrap_err();
         assert!(
             err.to_string().contains("Approvals @"),
             "Expected parse error, got: {}",
@@ -1217,7 +913,7 @@ approved-commands = ["npm test"]
 "#,
         )
         .unwrap();
-        let err = Approvals::load_from_file(&path).unwrap_err();
+        let err = Approvals::load_from_path(&path).unwrap_err();
         assert!(
             err.to_string().contains("Approvals @"),
             "Expected parse error, got: {}",
@@ -1237,22 +933,9 @@ approved-command = ["npm test"]
 "#,
         )
         .unwrap();
-        let err = Approvals::load_from_file(&path).unwrap_err();
+        let err = Approvals::load_from_path(&path).unwrap_err();
         assert!(
             err.to_string().contains("Approvals @"),
-            "Expected parse error, got: {}",
-            err
-        );
-    }
-
-    #[test]
-    fn test_load_from_config_file_invalid_toml() {
-        let temp_dir = crate::testing::tempdir().unwrap();
-        let config_path = temp_dir.path().join("config.toml");
-        std::fs::write(&config_path, "not { valid toml here").unwrap();
-        let err = Approvals::load_from_config_file(&config_path).unwrap_err();
-        assert!(
-            err.to_string().contains("User config @"),
             "Expected parse error, got: {}",
             err
         );
@@ -1263,18 +946,11 @@ approved-command = ["npm test"]
         let (_temp_dir, path) = test_dir();
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands(
-                "project-a".to_string(),
-                vec!["cmd1".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .approve_commands("project-a".to_string(), vec!["cmd1".to_string()], &path)
             .unwrap();
         // Revoke a project that doesn't exist — should be a no-op
         approvals
-            .revoke_project(
-                &"nonexistent".into(),
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .revoke_project(&"nonexistent".into(), &path)
             .unwrap();
         assert!(approvals.is_command_approved(&"project-a".into(), "cmd1"));
     }
@@ -1284,9 +960,7 @@ approved-command = ["npm test"]
         let (_temp_dir, path) = test_dir();
         let mut approvals = Approvals::default();
         // Clear when there's nothing — should be a no-op
-        approvals
-            .clear_all(&ApprovalsLocation::with_sibling_config(&path))
-            .unwrap();
+        approvals.clear_all(&path).unwrap();
         assert!(approvals.projects.is_empty());
     }
 
@@ -1320,11 +994,7 @@ approved-command = ["npm test"]
         let (_temp_dir, path) = test_dir();
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands(
-                "project-a".to_string(),
-                vec!["cmd1".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .approve_commands("project-a".to_string(), vec!["cmd1".to_string()], &path)
             .unwrap();
         // Manually clear the commands (without removing the project entry)
         approvals
@@ -1337,16 +1007,11 @@ approved-command = ["npm test"]
         approvals.save_to(&path).unwrap();
         // Now revoke_project should find the project but see empty commands → no-op
         approvals
-            .revoke_project(
-                &"project-a".into(),
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .revoke_project(&"project-a".into(), &path)
             .unwrap();
     }
 
-    /// Stale = approved but matching no config template, with the same
-    /// normalization as `is_command_approved`: an approval saved with a
-    /// deprecated variable name still matches its canonical config command.
+    /// Stale = approved but matching no config template.
     #[test]
     fn test_stale_approvals() {
         let (_temp_dir, path) = test_dir();
@@ -1357,10 +1022,10 @@ approved-command = ["npm test"]
                 "project".to_string(),
                 vec![
                     "npm test".to_string(),
-                    "echo {{ repo_root }}".to_string(),
+                    "echo {{ repo_path }}".to_string(),
                     "removed command".to_string(),
                 ],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
 
@@ -1374,9 +1039,8 @@ approved-command = ["npm test"]
         );
     }
 
-    /// `revoke_stale` removes only approvals matching no template (same
-    /// normalization as `stale_approvals`), keeps the rest, and drops the
-    /// project entry entirely when nothing remains.
+    /// `revoke_stale` removes only approvals matching no template, keeps the
+    /// rest, and drops the project entry entirely when nothing remains.
     #[test]
     fn test_revoke_stale() {
         let (_temp_dir, path) = test_dir();
@@ -1387,42 +1051,30 @@ approved-command = ["npm test"]
                 "project".to_string(),
                 vec![
                     "npm test".to_string(),
-                    "echo {{ repo_root }}".to_string(),
+                    "echo {{ repo_path }}".to_string(),
                     "removed command".to_string(),
                 ],
-                &ApprovalsLocation::with_sibling_config(&path),
+                &path,
             )
             .unwrap();
 
         let templates = ["npm test", "echo {{ repo_path }}"];
         let removed = approvals
-            .revoke_stale(
-                &"project".into(),
-                &templates,
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .revoke_stale(&"project".into(), &templates, &path)
             .unwrap();
         assert_eq!(removed, vec!["removed command"]);
         assert!(approvals.is_command_approved(&"project".into(), "npm test"));
-        assert!(approvals.is_command_approved(&"project".into(), "echo {{ repo_root }}"));
+        assert!(approvals.is_command_approved(&"project".into(), "echo {{ repo_path }}"));
 
         // Nothing stale left — a second call is a no-op.
         let removed = approvals
-            .revoke_stale(
-                &"project".into(),
-                &templates,
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .revoke_stale(&"project".into(), &templates, &path)
             .unwrap();
         assert!(removed.is_empty());
 
         // Every remaining approval stale — the project entry disappears.
         let removed = approvals
-            .revoke_stale(
-                &"project".into(),
-                &[],
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .revoke_stale(&"project".into(), &[], &path)
             .unwrap();
         assert_eq!(removed.len(), 2);
         assert!(!approvals.projects.contains_key("project"));
@@ -1434,18 +1086,10 @@ approved-command = ["npm test"]
 
         let mut approvals = Approvals::default();
         approvals
-            .approve_commands(
-                "project1".to_string(),
-                vec!["cmd1".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .approve_commands("project1".to_string(), vec!["cmd1".to_string()], &path)
             .unwrap();
         approvals
-            .approve_commands(
-                "project2".to_string(),
-                vec!["cmd2".to_string()],
-                &ApprovalsLocation::with_sibling_config(&path),
-            )
+            .approve_commands("project2".to_string(), vec!["cmd2".to_string()], &path)
             .unwrap();
 
         let projects: Vec<_> = approvals.projects().collect();

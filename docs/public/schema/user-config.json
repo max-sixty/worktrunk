@@ -369,7 +369,7 @@
     },
     "SwitchPickerConfig": {
       "additionalProperties": false,
-      "description": "Configuration for the `wt switch` interactive picker.\n\nNew format under `[switch.picker]`. Replaces the deprecated `[select]` section.",
+      "description": "Configuration for the `wt switch` interactive picker (`[switch.picker]`).",
       "properties": {
         "pager": {
           "description": "Pager command with flags for diff preview\n\nOverrides git's core.pager for the interactive picker's preview panel.\nUse this to specify pager flags needed for non-TTY contexts.\n\nExample: `pager = \"delta --paging=never\"`",
@@ -397,13 +397,6 @@
             "$ref": "#/$defs/CommandConfig"
           },
           "type": "object"
-        },
-        "approved-commands": {
-          "description": "Deprecated: approvals live in `approvals.toml`; `wt config update` moves them there.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "commit": {
           "$ref": "#/$defs/CommitConfig"

@@ -198,7 +198,7 @@ impl TemplateContext {
         // the changing ones are those a bare environment lacks.
         let builtins = Environment::new();
         let vars_can_change = self.get("branch").is_some();
-        let reads_later_state = analysis.reads.iter().any(|(read, _)| {
+        let reads_later_state = analysis.reads.iter().any(|read| {
             (*read == "vars" && vars_can_change)
                 || (env.globals().any(|(global, _)| global == *read)
                     && builtins.globals().all(|(global, _)| global != *read))
@@ -332,11 +332,7 @@ const HOOK_INFRASTRUCTURE_VARS: &[&str] = &["hook_type", "hook_name"];
 ///
 /// The returned list is [`base_vars`] + scope-specific extras. Used by
 /// [`validate_template`] to build the placeholder context and by error
-/// messages to list what the user could have typed. Retired names
-/// (`repo_root`, `worktree`, …) are absent: the deprecation layer renames them
-/// before serde parses the config, so a template reaching here carries only
-/// current names, and one typed on the command line gets the undefined-variable
-/// error with this list attached.
+/// messages to list what the user could have typed.
 pub fn vars_available_in(scope: ValidationScope) -> Vec<&'static str> {
     let mut vars = Vec::with_capacity(ACTIVE_VARS.len() + REPO_VARS.len() + EXEC_BASE_VARS.len());
     vars.extend_from_slice(ACTIVE_VARS);
@@ -3399,9 +3395,7 @@ mod tests {
             .is_ok()
         );
 
-        // Retired names resolve nowhere: the deprecation layer renames them
-        // before serde parses, so one reaching validation was typed on the
-        // command line and gets the undefined-variable error.
+        // Retired names resolve nowhere and fail validation as undefined variables.
         assert!(validate_template("{{ main_worktree }}", hook, &test.repo, "test").is_err());
 
         // `args` validates in both Hook and Alias scopes.

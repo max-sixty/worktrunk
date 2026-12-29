@@ -1162,7 +1162,7 @@ fn test_project_config_source_generates_example_toml() {
 fn test_config_docs_include_all_sections() {
     use std::collections::HashSet;
     use strum::IntoEnumIterator;
-    use worktrunk::config::{DEPRECATED_SECTION_KEYS, valid_user_config_keys};
+    use worktrunk::config::valid_user_config_keys;
     use worktrunk::git::HookType;
 
     let project_root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1195,28 +1195,16 @@ fn test_config_docs_include_all_sections() {
         .filter(|k| !hook_keys.contains(*k) && !non_section_keys.contains(k.as_str()))
         .collect();
 
-    // Check non-deprecated sections appear as TOML headers ([key] or [key.something])
+    // Check every section appears as a TOML header ([key] or [key.something])
     for key in &section_keys {
-        if DEPRECATED_SECTION_KEYS
-            .iter()
-            .any(|d| d.key == key.as_str())
-        {
-            let header = format!("[{key}]");
-            assert!(
-                !user_config_content.contains(&header),
-                "Deprecated section `{header}` should not appear in user config docs.\n\
-                 Use the new section name instead."
-            );
-        } else {
-            let header = format!("[{key}]");
-            let nested = format!("[{key}.");
-            assert!(
-                user_config_content.contains(&header) || user_config_content.contains(&nested),
-                "Config section `[{key}]` (from UserConfig schema) is missing from user \
-                 config docs in src/cli/mod.rs.\nAll config sections must be documented between \
-                 USER_CONFIG_START/END markers."
-            );
-        }
+        let header = format!("[{key}]");
+        let nested = format!("[{key}.");
+        assert!(
+            user_config_content.contains(&header) || user_config_content.contains(&nested),
+            "Config section `[{key}]` (from UserConfig schema) is missing from user \
+             config docs in src/cli/mod.rs.\nAll config sections must be documented between \
+             USER_CONFIG_START/END markers."
+        );
     }
 }
 
@@ -1228,7 +1216,7 @@ fn test_config_docs_include_all_sections() {
 fn test_project_config_docs_include_all_sections() {
     use std::collections::HashSet;
     use strum::IntoEnumIterator;
-    use worktrunk::config::{DEPRECATED_SECTION_KEYS, valid_project_config_keys};
+    use worktrunk::config::valid_project_config_keys;
     use worktrunk::git::HookType;
 
     let project_root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1252,29 +1240,16 @@ fn test_project_config_docs_include_all_sections() {
         .filter(|k| !hook_keys.contains(*k))
         .collect();
 
-    // Check non-deprecated sections appear as TOML headers ([key] or [key.something])
+    // Check every section appears as a TOML header ([key] or [key.something])
     for key in &section_keys {
-        if DEPRECATED_SECTION_KEYS
-            .iter()
-            .any(|d| d.key == key.as_str())
-        {
-            let header = format!("[{key}]");
-            assert!(
-                !project_config_content.contains(&header),
-                "Deprecated section `{header}` should not appear in project config docs.\n\
-                 Use the new section name instead."
-            );
-        } else {
-            let header = format!("[{key}]");
-            let nested = format!("[{key}.");
-            assert!(
-                project_config_content.contains(&header)
-                    || project_config_content.contains(&nested),
-                "Config section `[{key}]` (from ProjectConfig schema) is missing from project \
-                 config docs in src/cli/mod.rs.\nAll config sections must be documented between \
-                 PROJECT_CONFIG_START/END markers."
-            );
-        }
+        let header = format!("[{key}]");
+        let nested = format!("[{key}.");
+        assert!(
+            project_config_content.contains(&header) || project_config_content.contains(&nested),
+            "Config section `[{key}]` (from ProjectConfig schema) is missing from project \
+             config docs in src/cli/mod.rs.\nAll config sections must be documented between \
+             PROJECT_CONFIG_START/END markers."
+        );
     }
 
     // Hooks section should exist (individual hook keys are documented in user config

@@ -375,13 +375,9 @@ mod tests {
     #[test]
     fn test_warn_unknown_keys_user_only_commit_key_redirects_to_user_config() {
         // The LLM `command` is user-config-only. In a *project* config it must
-        // redirect the user to user config — both via the legacy flat
-        // `[commit-generation]` and the canonical `[commit.generation]`, since
-        // `[commit.generation]` is now a valid project section (for
-        // `template-append`) so the offending key surfaces nested.
-        assert_snapshot!(
-            warn_unknown_keys::<ProjectConfig>("[commit-generation]\ncommand = \"llm\"\n"),
-            @"[33m▲[39m [33mKey [1mcommit.generation.command[22m belongs in user config (will be ignored); to scope it to this repo, add it under [projects.\"<id>\"] in user config[39m");
+        // redirect the user to user config: `[commit.generation]` is a valid
+        // project section (for `template-append`), so the offending key
+        // surfaces nested.
         assert_snapshot!(
             warn_unknown_keys::<ProjectConfig>("[commit.generation]\ncommand = \"llm\"\n"),
             @"[33m▲[39m [33mKey [1mcommit.generation.command[22m belongs in user config (will be ignored); to scope it to this repo, add it under [projects.\"<id>\"] in user config[39m");
@@ -395,26 +391,6 @@ mod tests {
         assert!(
             warn_unknown_keys::<UserConfig>("[commit.generation]\ncommand = \"llm\"\n").is_empty()
         );
-    }
-
-    #[test]
-    fn test_warn_unknown_keys_deprecated_section_in_wrong_config() {
-        // `ci` is deprecated in favor of `[forge]`, which is project-only; in
-        // user config it redirects with the canonical form.
-        assert_snapshot!(
-            warn_unknown_keys::<UserConfig>("[ci]\nplatform = \"github\"\n"),
-            @"[33m▲[39m [33mKey [1mci[22m belongs in project config as [forge][39m");
-    }
-
-    #[test]
-    fn test_warn_unknown_keys_deprecated_in_right_config_is_skipped() {
-        // commit-generation in user config should be skipped (deprecation system handles it)
-        assert!(
-            warn_unknown_keys::<UserConfig>("[commit-generation]\ncommand = \"llm\"\n").is_empty()
-        );
-
-        // ci in project config should be skipped (deprecation system handles it)
-        assert!(warn_unknown_keys::<ProjectConfig>("[ci]\nplatform = \"github\"\n").is_empty());
     }
 
     // ==================== render_ci_tool_status tests ====================

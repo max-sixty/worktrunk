@@ -124,13 +124,6 @@ pub enum UnknownWarning {
         key: String,
         other_description: &'static str,
     },
-    /// A top-level key that's deprecated and whose canonical form belongs in
-    /// the other config (e.g., `[commit-generation]` in project config).
-    TopLevelDeprecatedWrongConfig {
-        key: String,
-        other_description: &'static str,
-        canonical_display: &'static str,
-    },
     /// A nested key, valid in the *other* config type, found below a
     /// schema-valid shared section (e.g. `commit.generation.command` in
     /// project config — the `[commit.generation]` section is valid there for
@@ -192,11 +185,9 @@ impl<'a> OtherStatus<'a> {
 
 /// Collect structured warnings for `raw_contents` under config type `C`.
 ///
-/// Top-level classification reads the *raw* tree (so deprecated top-level
-/// sections surface informative messages like "belongs in user config as
-/// `[commit.generation]`"). Nested classification reads the *migrated* tree,
-/// so patterns the deprecation system already warns about (e.g.,
-/// `switch.no-cd`, `merge.no-ff`) don't double-warn here.
+/// Classification reads the *migrated* tree, so patterns the deprecation system
+/// already warns about (e.g., `list.task-timeout-ms`, `forge.hostname`) don't
+/// double-warn here.
 ///
 /// A misplaced *nested* key is redirected to `C::Other` when it's valid there
 /// — determined by walking `C::Other`'s own unknown tree for the same content
@@ -206,23 +197,13 @@ impl<'a> OtherStatus<'a> {
 /// [`nested_key_belongs_in`](crate::config::nested_key_belongs_in) redirects
 /// still fire.
 ///
-/// A deprecated top-level section is left to the deprecation channel only
-/// when migration removed it; one that survived non-empty is reported here
-/// (see the private `deprecated_key_declined` helper).
-///
-/// Returns an empty vec if the raw or migrated content doesn't parse as `C` —
-/// the load path surfaces parse/type errors elsewhere.
+/// Returns an empty vec if the migrated content doesn't parse as `C` — the
+/// load path surfaces parse/type errors elsewhere.
 pub fn collect_unknown_warnings<C: WorktrunkConfig>(raw_contents: &str) -> Vec<UnknownWarning> {
-    let Some(raw_tree) = compute_unknown_tree::<C>(raw_contents) else {
-        return Vec::new();
-    };
     let migrated = crate::config::migrate_content(raw_contents, C::file_kind());
-    let Some(migrated_tree) = compute_unknown_tree::<C>(&migrated) else {
+    let Some(tree) = compute_unknown_tree::<C>(&migrated) else {
         return Vec::new();
     };
-    // `compute_unknown_tree` returned a tree above, so this parse cannot
-    // fail; the fallback just keeps the path panic-free.
-    let migrated_root = migrated.parse::<toml::Table>().unwrap_or_default();
     // The same content viewed as the *other* config type: a nested key absent
     // from this tree is valid there. No tree → no generalized redirect.
     let other_tree = compute_unknown_tree::<C::Other>(&migrated);
@@ -232,60 +213,20 @@ pub fn collect_unknown_warnings<C: WorktrunkConfig>(raw_contents: &str) -> Vec<U
     };
 
     let mut out = Vec::new();
-    for key in &raw_tree.keys {
-        use crate::config::UnknownKeyKind;
-        let warning = match crate::config::classify_unknown_key::<C>(key) {
-            UnknownKeyKind::DeprecatedHandled if deprecated_key_declined(&migrated_root, key) => {
-                UnknownWarning::TopLevelUnknown { key: key.clone() }
-            }
-            UnknownKeyKind::DeprecatedHandled => continue,
-            UnknownKeyKind::DeprecatedWrongConfig {
-                other_description,
-                canonical_display,
-            } => UnknownWarning::TopLevelDeprecatedWrongConfig {
+    for key in &tree.keys {
+        let warning = match crate::config::key_belongs_in::<C>(key) {
+            Some(other_description) => UnknownWarning::TopLevelWrongConfig {
                 key: key.clone(),
                 other_description,
-                canonical_display,
             },
-            UnknownKeyKind::WrongConfig { other_description } => {
-                UnknownWarning::TopLevelWrongConfig {
-                    key: key.clone(),
-                    other_description,
-                }
-            }
-            UnknownKeyKind::Unknown => UnknownWarning::TopLevelUnknown { key: key.clone() },
+            None => UnknownWarning::TopLevelUnknown { key: key.clone() },
         };
         out.push(warning);
     }
-    for (key, sub) in &migrated_tree.nested {
-        if !C::is_valid_key(key) {
-            continue; // top-level unknowns were classified above against raw
-        }
+    for (key, sub) in &tree.nested {
         walk_nested::<C>(sub, key, other_root.descend(key), &mut out);
     }
     out
-}
-
-/// Whether `key` — a registered deprecated section — still carries config
-/// after migration.
-///
-/// [`classify_unknown_key`](crate::config::classify_unknown_key) answers from
-/// the registry alone: the name is deprecated, so the deprecation channel owns
-/// the message. That holds only when the rewrite actually ran. A migration
-/// that declines — a malformed scalar (`select = "x"`), a destination already
-/// occupied — deliberately leaves the key in place and emits nothing, and the
-/// documented handoff is for the unknown-field message to speak instead. Left
-/// suppressed, the setting is read by nobody and reported by no one.
-///
-/// An empty deprecated section is the one survivor that stays silent: it
-/// contributes no config, which is why the migration leaves it alone in the
-/// first place.
-fn deprecated_key_declined(migrated: &toml::Table, key: &str) -> bool {
-    match migrated.get(key) {
-        Some(toml::Value::Table(t)) => !t.is_empty(),
-        Some(_) => true,
-        None => false,
-    }
 }
 
 fn walk_nested<C: WorktrunkConfig>(

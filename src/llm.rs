@@ -16,17 +16,10 @@ use minijinja::{Environment, UndefinedBehavior};
 /// minijinja view of one squashed commit, exposed to squash templates as an
 /// element of `commit_details`.
 ///
-/// It renders as its bare subject (`{{ detail }}` yields the subject line) so a
-/// template that iterates the list and prints the loop variable directly
-/// behaves exactly like the retired `commits` list of subject strings. That
-/// equivalence is what lets the deprecation layer rewrite a `commits` template
-/// to `commit_details` as a plain identifier rename — on every load, and in the
-/// file itself via `wt config update` — with no shape-changing hand edits (see
-/// #2984 and `RETIRED_VARS`). The `.subject` and `.body` properties remain
-/// available for
-/// templates that want the structured form, and because minijinja coerces an
-/// object to a string via its `render`, string filters (`{{ c | upper }}`)
-/// operate on the subject too.
+/// Renders as its bare subject (`{{ detail }}` yields the subject line) while
+/// exposing `.subject` and `.body` properties for templates that want the
+/// structured form. Because minijinja coerces an object to a string via its
+/// `render`, string filters (`{{ c | upper }}`) operate on the subject too.
 #[derive(Debug)]
 struct CommitDetailValue {
     subject: String,
@@ -574,10 +567,6 @@ enum TemplateType {
 ///   Capped at [`MAX_SQUASH_COMMITS`]; the older tail is represented by one
 ///   synthetic "(N earlier commits omitted)" entry.
 /// - `target_branch`: Target branch for merge
-///
-/// The retired `commits` variable is not supplied: the deprecation layer
-/// rewrites it to `commit_details` before serde parses the config, so an
-/// unmigrated template still renders its commit list (see `RETIRED_VARS`).
 fn build_prompt(
     config: &CommitGenerationConfig,
     template_type: TemplateType,
@@ -626,15 +615,6 @@ fn build_prompt(
     };
 
     // Reverse commits so they're in chronological order (oldest first).
-    //
-    // `commit_details` is the only commit list supplied. The retired `commits`
-    // variable (a list of bare subject strings) is handled entirely by the
-    // config deprecation layer (`RETIRED_VARS`), which rewrites it to
-    // `commit_details` on every load and warns, so an unmigrated template
-    // arrives here already renamed — nothing is detected or warned here. The
-    // rename is safe because each `commit_details` element renders as its
-    // subject (see `CommitDetailValue`), so `{% for c in commit_details %}{{ c
-    // }}` reads identically to the old `{% for c in commits %}{{ c }}`.
     //
     // The list is capped at `MAX_SQUASH_COMMITS` — the one prompt input the
     // diff budget doesn't bound. Details arrive newest-first, so the newest
@@ -1101,10 +1081,7 @@ mod tests {
     }
 
     /// A `commit_details` element renders as its bare subject and exposes
-    /// `.subject` / `.body`. This is the equivalence that lets the
-    /// `commits` → `commit_details` rename be a mechanical identifier rewrite,
-    /// which is what the config deprecation layer applies on every load now
-    /// that nothing supplies `commits` (see #2984 and `CommitDetailValue`).
+    /// `.subject` / `.body` (see #2984 and `CommitDetailValue`).
     #[test]
     fn test_commit_detail_value_render_and_properties() {
         assert_eq!(render_with_detail("{{ c }}", "Add a", "body a"), "Add a");

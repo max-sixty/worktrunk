@@ -6,18 +6,11 @@
 //! wt doesn't know, and deprecated spellings the load path migrates in memory.
 //! `cargo add`, uv, and poetry edit user-owned TOML the same way; no library
 //! merges a serialized struct into a document while keeping all of that.
-//!
-//! The exception is an edit the load path wouldn't read as written. A load-time
-//! migration that moves config onto the edit's path — a deprecated
-//! `[commit-generation]` onto `[commit.generation]` — declines once the
-//! canonical table exists, so the edit goes into the migrated file instead,
-//! which writes those migrations too ([`ConfigFile::edited`]).
 
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 use crate::config::ConfigError;
-use crate::config::Deprecations;
-use crate::config::deprecation::{ConfigFileKind, migrate_doc};
+use crate::config::deprecation::{ConfigFileKind, migrate_content};
 use crate::path::format_path_for_display;
 
 use super::UserConfig;
@@ -31,16 +24,6 @@ pub(super) struct ConfigEdit<'a> {
 }
 
 impl ConfigEdit<'_> {
-    /// The dotted key this edit writes, for naming it in an error.
-    fn key_path(&self) -> String {
-        self.tables
-            .iter()
-            .chain(std::iter::once(&self.key))
-            .copied()
-            .collect::<Vec<_>>()
-            .join(".")
-    }
-
     /// Set the value in `doc`, leaving everything else as it is.
     ///
     /// An existing value is replaced in place and keeps its decor — the spacing
@@ -126,80 +109,18 @@ impl ConfigFile {
         Ok(Self { doc, config })
     }
 
-    /// The file's content with `edit` applied, such that it loads as `expected`.
-    ///
-    /// The edit goes into the file as written when that loads as `expected`.
-    /// Otherwise a load-time migration touches the edit's path — a deprecated
-    /// `[commit-generation]` migrates to `[commit.generation]` only while that
-    /// table is absent — and the edit goes into the migrated file, which carries
-    /// *every* load-path migration, not just the one on the edit's path, so it
-    /// can also move an unrelated deprecated section and drop the keys its
-    /// destination has no field for. A mutation is otherwise not what
-    /// materializes migrations — `wt config update` is — so [`Edited::Migrated`]
-    /// says so, and its caller tells the user.
-    ///
-    /// Both candidates face the same test, [`loads_as`], and no content leaves
-    /// here untested: the migrated file is expected to pass by construction (the
-    /// migrations are idempotent and the edit lands after them), and an error
-    /// rather than a silent write is what says so.
-    pub(super) fn edited(
-        &self,
-        edit: &ConfigEdit,
-        expected: &UserConfig,
-    ) -> Result<Edited, ConfigError> {
+    /// The file's content with `edit` applied.
+    pub(super) fn edited(&self, edit: &ConfigEdit) -> Result<String, ConfigError> {
         let mut doc = self.doc.clone();
         edit.apply(&mut doc)?;
-        if loads_as(&doc, expected) {
-            return Ok(Edited::AsWritten(doc.to_string()));
-        }
-
-        let mut doc = self.doc.clone();
-        let changes = migrate_doc(&mut doc, ConfigFileKind::User);
-        edit.apply(&mut doc)?;
-        if !loads_as(&doc, expected) {
-            return Err(ConfigError::Message(format!(
-                "Refusing to write a config file wt could not read back: {} would not load as written",
-                edit.key_path()
-            )));
-        }
-        Ok(Edited::Migrated {
-            content: doc.to_string(),
-            changes,
-        })
-    }
-}
-
-/// Whether `doc` loads as `expected` — the one test a mutation's content has to
-/// pass before it is written.
-fn loads_as(doc: &DocumentMut, expected: &UserConfig) -> bool {
-    load(doc).is_ok_and(|config| &config == expected)
-}
-
-/// A config file with an edit applied, and whether writing it took the load-path
-/// migrations with it.
-pub(super) enum Edited {
-    AsWritten(String),
-    /// The migrations came too, `changes` reporting each one — the sections
-    /// they moved and the keys they removed.
-    Migrated {
-        content: String,
-        changes: Deprecations,
-    },
-}
-
-impl Edited {
-    pub(super) fn content(&self) -> &str {
-        match self {
-            Self::AsWritten(content) | Self::Migrated { content, .. } => content,
-        }
+        Ok(doc.to_string())
     }
 }
 
 /// The config a document loads as, after the load-time migrations.
 fn load(doc: &DocumentMut) -> Result<UserConfig, toml::de::Error> {
-    let mut migrated = doc.clone();
-    migrate_doc(&mut migrated, ConfigFileKind::User);
-    toml::from_str(&migrated.to_string())
+    let migrated = migrate_content(&doc.to_string(), ConfigFileKind::User);
+    toml::from_str(&migrated)
 }
 
 // =========================================================================

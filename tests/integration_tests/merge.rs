@@ -3960,16 +3960,11 @@ squash-template = "repo={{{{ repo }}}}"
     assert_eq!(fs::read_to_string(&capture).unwrap().trim(), expected);
 }
 
-/// A custom squash template that references the retired `commits` variable
-/// still renders, even though the prompt renderer no longer supplies that name:
-/// the config-deprecation layer rewrites it to `commit_details` on load, warns
-/// that it is replaced, and points at `wt config update` to write the rename
-/// into the file (see #2984 and `RETIRED_VARS`). The rename is mechanical
-/// because each `commit_details` element renders as its subject when printed
-/// bare — which is why the rendered count below is the real commit count and
-/// not the zero an undefined variable would produce.
+/// A custom squash template referencing the retired `commits` variable fails
+/// loudly under `SemiStrict` rendering instead of silently producing an empty
+/// list, naming `commit_details` among the available variables.
 #[rstest]
-fn test_step_squash_show_prompt_deprecated_commits_warns(mut repo: TestRepo) {
+fn test_step_squash_show_prompt_retired_commits_errors(mut repo: TestRepo) {
     let feature_wt = repo.add_worktree("feature");
 
     repo.commit_in_worktree(&feature_wt, "a.txt", "a\n", "Add a");
@@ -3981,12 +3976,23 @@ squash-template = "Squashing {{ commits | length }} commits from {{ branch }}"
 "#;
     fs::write(repo.test_config_path(), worktrunk_config).unwrap();
 
-    assert_cmd_snapshot!(make_snapshot_cmd(
+    let output = make_snapshot_cmd(
         &repo,
         "step",
         &["squash", "--show-prompt"],
         Some(&feature_wt),
-    ));
+    )
+    .output()
+    .unwrap();
+    assert!(
+        !output.status.success(),
+        "retired `commits` must fail instead of rendering empty"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("commits") && stderr.contains("commit_details"),
+        "error should name the undefined `commits` variable and list `commit_details`: {stderr}"
+    );
 }
 
 // =============================================================================

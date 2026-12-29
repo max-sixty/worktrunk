@@ -653,8 +653,8 @@ fn test_system_config_deprecations_pass_through_gate(repo: TestRepo) {
         &system_config_path,
         r#"post-create = "npm install"
 
-[select]
-pager = "delta --paging=never"
+[list]
+task-timeout-ms = 500
 "#,
     )
     .unwrap();
@@ -673,7 +673,7 @@ pager = "delta --paging=never"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("System config") && stderr.contains("[select]"),
+        stderr.contains("System config") && stderr.contains("list.task-timeout-ms"),
         "non-fatal deprecation in system config should warn, got: {stderr}"
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -690,7 +690,7 @@ pager = "delta --paging=never"
 fn test_system_config_deprecation_hint_points_at_the_file(repo: TestRepo) {
     let system_config_dir = worktrunk::testing::tempdir().unwrap();
     let system_config_path = system_config_dir.path().join("config.toml");
-    fs::write(&system_config_path, "[select]\npager = \"less\"\n").unwrap();
+    fs::write(&system_config_path, "[list]\ntask-timeout-ms = 500\n").unwrap();
 
     let run = |user_config: Option<&Path>| {
         let mut cmd = repo.wt_command();
@@ -711,7 +711,7 @@ fn test_system_config_deprecation_hint_points_at_the_file(repo: TestRepo) {
 
     let stderr = run(None);
     assert!(
-        stderr.contains("System config: [select] is deprecated"),
+        stderr.contains("System config: list.task-timeout-ms is no longer used"),
         "system config deprecation should warn, got: {stderr}"
     );
     assert!(
@@ -725,7 +725,7 @@ fn test_system_config_deprecation_hint_points_at_the_file(repo: TestRepo) {
 
     let user_config_dir = worktrunk::testing::tempdir().unwrap();
     let user_config_path = user_config_dir.path().join("config.toml");
-    fs::write(&user_config_path, "[select]\npager = \"less\"\n").unwrap();
+    fs::write(&user_config_path, "[list]\ntask-timeout-ms = 500\n").unwrap();
     let stderr = run(Some(&user_config_path));
     assert!(
         stderr.contains("to apply updates, edit") && stderr.contains("run wt config update"),
@@ -1340,7 +1340,7 @@ fn test_misplaced_project_key_warns_from_linked_worktree(mut repo: TestRepo, tem
     );
 }
 
-/// Tests that when a user-config-only key (commit-generation) appears in project config,
+/// Tests that when a user-config-only key (`commit.generation.command`) appears in project config,
 /// the warning suggests moving it to user config.
 #[rstest]
 fn test_config_show_suggests_user_config_for_commit_generation(
@@ -1358,12 +1358,12 @@ fn test_config_show_suggests_user_config_for_commit_generation(
     )
     .unwrap();
 
-    // Create project config with commit-generation (which belongs in user config)
+    // Create project config with commit.generation.command (which belongs in user config)
     let config_dir = repo.root_path().join(".config");
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(
         config_dir.join("wt.toml"),
-        "[commit-generation]\ncommand = \"claude\"",
+        "[commit.generation]\ncommand = \"claude\"",
     )
     .unwrap();
 
@@ -1378,18 +1378,18 @@ fn test_config_show_suggests_user_config_for_commit_generation(
     });
 }
 
-/// Tests that when a project-config-only key (ci) appears in user config,
+/// Tests that when a project-config-only key (`forge`) appears in user config,
 /// the warning suggests moving it to project config.
 #[rstest]
-fn test_config_show_suggests_project_config_for_ci(mut repo: TestRepo, temp_home: TempDir) {
+fn test_config_show_suggests_project_config_for_forge(mut repo: TestRepo, temp_home: TempDir) {
     repo.setup_mock_ci_tools_unauthenticated();
 
-    // Create global config with ci section (which belongs in project config)
+    // Create global config with forge section (which belongs in project config)
     let global_config_dir = temp_home.path().join(".config").join("worktrunk");
     fs::create_dir_all(&global_config_dir).unwrap();
     fs::write(
         global_config_dir.join("config.toml"),
-        "worktree-path = \"../{{ repo }}.{{ branch }}\"\n\n[ci]\nplatform = \"github\"",
+        "worktree-path = \"../{{ repo }}.{{ branch }}\"\n\n[forge]\nplatform = \"github\"",
     )
     .unwrap();
 
@@ -2129,89 +2129,12 @@ alias wt="git worktree"
     });
 }
 
-/// When a config uses deprecated variables (repo_root, worktree, main_worktree),
-/// the CLI should warn and `wt config update` should apply the variable
-/// renames in place.
-#[rstest]
-fn test_deprecated_template_variables_show_warning(repo: TestRepo, temp_home: TempDir) {
-    // Write config with deprecated variables to the test config path
-    // (WORKTRUNK_CONFIG_PATH overrides XDG paths in tests)
-    let config_path = repo.test_config_path();
-    fs::write(
-        config_path,
-        // Use all deprecated variables: repo_root, worktree, main_worktree
-        // Note: hooks are at top-level in user config, not in a [hooks] section
-        r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-pre-start = "ln -sf {{ repo_root }}/node_modules {{ worktree }}/node_modules"
-"#,
-    )
-    .unwrap();
-
-    // Use `wt list` which loads config through UserConfig::load() and triggers deprecation check
-    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
-    settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
-        set_temp_home_env(&mut cmd, temp_home.path());
-        cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-
-        assert_cmd_snapshot!(cmd);
-    });
-
-    // `wt list` emits warnings but never writes a .new file — that's
-    // `wt config update`'s job. Drive an update explicitly and verify the
-    // in-place migration applies all three variable renames.
-    let mut cmd = repo.wt_command();
-    cmd.args(["config", "update", "--yes"])
-        .current_dir(repo.root_path());
-    set_temp_home_env(&mut cmd, temp_home.path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-    assert!(cmd.output().unwrap().status.success());
-
-    let migrated = fs::read_to_string(config_path).unwrap();
-    assert!(migrated.contains("{{ repo }}"));
-    assert!(migrated.contains("{{ repo_path }}"));
-    assert!(migrated.contains("{{ worktree_path }}"));
-    assert!(
-        !config_path.with_extension("toml.new").exists(),
-        "config update must not leave a .new file"
-    );
-}
-
-/// With -v flag, template expansion logs appear alongside the deprecation
-/// warnings
-#[rstest]
-fn test_deprecated_template_variables_verbose_shows_content(repo: TestRepo, temp_home: TempDir) {
-    // Write config with deprecated variables
-    let config_path = repo.test_config_path();
-    fs::write(
-        config_path,
-        r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-pre-start = "ln -sf {{ repo_root }}/node_modules {{ worktree }}/node_modules"
-"#,
-    )
-    .unwrap();
-
-    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
-    settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.args(["-v", "list"]).current_dir(repo.root_path());
-        set_temp_home_env(&mut cmd, temp_home.path());
-        cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-
-        assert_cmd_snapshot!(cmd);
-    });
-}
-
 /// Loading deprecated project config warns but leaves the config untouched.
 /// Materializing migrations is `wt config update`'s job.
 #[rstest]
 fn test_wt_list_never_writes_migration_file(repo: TestRepo, temp_home: TempDir) {
     let project_config_path = repo.root_path().join(".config").join("wt.toml");
-    let original = r#"pre-start = "echo {{ main_worktree }}"
-"#;
+    let original = "[forge]\nhostname = \"ghe.example\"\n";
     repo.write_project_config(original);
 
     let mut cmd = repo.wt_command();
@@ -2221,10 +2144,8 @@ fn test_wt_list_never_writes_migration_file(repo: TestRepo, temp_home: TempDir) 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "wt list should succeed: {stderr}");
     assert!(
-        stderr.contains("Project config")
-            && stderr.contains("main_worktree")
-            && stderr.contains("is deprecated"),
-        "Expected the project-config template deprecation warning, got: {stderr}"
+        stderr.contains("Project config") && stderr.contains("forge.hostname"),
+        "Expected the project-config deprecation warning, got: {stderr}"
     );
     assert!(
         !project_config_path.with_extension("toml.new").exists(),
@@ -2247,8 +2168,7 @@ fn test_deprecated_project_config_silent_in_linked_worktree(
 ) {
     let linked_path = repo.add_worktree("feature");
     let config_path = linked_path.join(".config").join("wt.toml");
-    let original = r#"pre-start = "echo linked-project-hook {{ main_worktree }}"
-"#;
+    let original = "pre-start = \"echo linked-project-hook {{ repo }}\"\n\n[forge]\nhostname = \"ghe.example\"\n";
     fs::create_dir_all(config_path.parent().unwrap()).unwrap();
     fs::write(&config_path, original).unwrap();
 
@@ -2275,17 +2195,12 @@ fn test_deprecated_project_config_silent_in_linked_worktree(
         .iter()
         .find(|hook| hook["source"] == "project" && hook["type"] == "pre-start")
         .expect("linked-worktree project hook should be listed");
-    // The linked-worktree gate silences the warning, not the migration: the
-    // retired name is rewritten before serde parses, here as everywhere, since
-    // nothing would resolve it at render time.
     assert_eq!(
         project_hook["template"],
         "echo linked-project-hook {{ repo }}"
     );
     assert!(
-        !(stderr.contains("Project config")
-            && stderr.contains("main_worktree")
-            && stderr.contains("deprecated")),
+        !(stderr.contains("Project config") && stderr.contains("forge.hostname")),
         "Project-config deprecation warning should be silent in a linked worktree, got: {stderr}"
     );
     assert_eq!(
@@ -2304,10 +2219,7 @@ fn test_deprecated_project_config_silent_in_linked_worktree(
 /// commands stay side-effect-free on disk.
 #[rstest]
 fn test_user_config_deprecation_warns_without_writing(repo: TestRepo, temp_home: TempDir) {
-    repo.write_test_config(
-        r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-"#,
-    );
+    repo.write_test_config("[list]\ntask-timeout-ms = 500\n");
     let user_config_path = repo.test_config_path().to_path_buf();
     let original = fs::read_to_string(&user_config_path).unwrap();
 
@@ -2320,7 +2232,7 @@ fn test_user_config_deprecation_warns_without_writing(repo: TestRepo, temp_home:
 
     assert!(output.status.success(), "wt list should succeed: {stderr}");
     assert!(
-        stderr.contains("User config:") && stderr.contains("is deprecated"),
+        stderr.contains("User config:") && stderr.contains("list.task-timeout-ms"),
         "Should emit user-config deprecation warning, got: {stderr}"
     );
     assert!(
@@ -3635,114 +3547,20 @@ fn test_config_show_runs_real_ancestry_walk(mut repo: TestRepo, temp_home: TempD
     );
 }
 
-/// Test that deprecated [commit-generation] section shows warning and that
-/// `wt config update` migrates it in place
-#[rstest]
-fn test_deprecated_commit_generation_section_shows_warning(repo: TestRepo, temp_home: TempDir) {
-    // Write user config with deprecated [commit-generation] section
-    let config_path = repo.test_config_path();
-    fs::write(
-        config_path,
-        r#"worktree-path = "../{{ repo }}.{{ branch }}"
-
-[commit-generation]
-command = "llm"
-args = ["-m", "haiku"]
-"#,
-    )
-    .unwrap();
-
-    // Use `wt list` which loads config through UserConfig::load() and triggers deprecation check
-    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
-    settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
-        set_temp_home_env(&mut cmd, temp_home.path());
-        cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-
-        assert_cmd_snapshot!(cmd);
-    });
-
-    // Drive the migration explicitly via `wt config update`; `wt list` only warns.
-    let mut cmd = repo.wt_command();
-    cmd.args(["config", "update", "--yes"])
-        .current_dir(repo.root_path());
-    set_temp_home_env(&mut cmd, temp_home.path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-    assert!(cmd.output().unwrap().status.success());
-
-    let migrated = fs::read_to_string(config_path).unwrap();
-    assert!(
-        migrated.contains("[commit.generation]"),
-        "Should rename [commit-generation] to [commit.generation]"
-    );
-    assert!(
-        migrated.contains("command = \"llm -m haiku\""),
-        "Should merge args into command"
-    );
-    assert!(!migrated.contains("[commit-generation]"));
-    assert!(!migrated.contains("args ="));
-}
-
-/// Test that deprecated project-level [projects."...".commit-generation] shows warning
-#[rstest]
-fn test_deprecated_commit_generation_project_level_shows_warning(
-    repo: TestRepo,
-    temp_home: TempDir,
-) {
-    // Write user config with deprecated project-level commit-generation
-    let config_path = repo.test_config_path();
-    fs::write(
-        config_path,
-        r#"worktree-path = "../{{ repo }}.{{ branch }}"
-
-[projects."github.com/example/repo".commit-generation]
-command = "llm -m gpt-4"
-"#,
-    )
-    .unwrap();
-
-    // Use `wt list` which loads config through UserConfig::load() and triggers deprecation check
-    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
-    settings.bind(|| {
-        let mut cmd = wt_command();
-        repo.configure_wt_cmd(&mut cmd);
-        cmd.arg("list").current_dir(repo.root_path());
-        set_temp_home_env(&mut cmd, temp_home.path());
-        cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-
-        assert_cmd_snapshot!(cmd);
-    });
-
-    // Drive the migration explicitly via `wt config update`; `wt list` only warns.
-    let mut cmd = repo.wt_command();
-    cmd.args(["config", "update", "--yes"])
-        .current_dir(repo.root_path());
-    set_temp_home_env(&mut cmd, temp_home.path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-    assert!(cmd.output().unwrap().status.success());
-
-    let migrated = fs::read_to_string(config_path).unwrap();
-    assert!(
-        migrated.contains("[projects.\"github.com/example/repo\".commit.generation]"),
-        "Should rename project-level section"
-    );
-}
-
 /// Test that `wt config show` displays full deprecation details including inline diff
 #[rstest]
 fn test_config_show_displays_deprecation_details(mut repo: TestRepo, temp_home: TempDir) {
     repo.setup_mock_ci_tools_unauthenticated();
 
-    // Write user config with deprecated variables at XDG path
+    // Write user config with a deprecated key at XDG path
     let global_config_dir = temp_home.path().join(".config").join("worktrunk");
     fs::create_dir_all(&global_config_dir).unwrap();
     let config_path = global_config_dir.join("config.toml");
     fs::write(
         &config_path,
-        r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-pre-start = "ln -sf {{ repo_root }}/node_modules"
+        r#"[list]
+branches = true
+task-timeout-ms = 500
 "#,
     )
     .unwrap();
@@ -3767,7 +3585,7 @@ pre-start = "ln -sf {{ repo_root }}/node_modules"
 /// Test that `wt config show` from linked worktree shows hint to run from main worktree
 ///
 /// When project config has deprecations and you run from a linked worktree, it should
-/// show a hint to run `wt config show` from the main worktree.
+/// show a hint to run `wt config update` from the main worktree.
 #[rstest]
 fn test_config_show_from_linked_worktree_shows_main_worktree_hint(
     mut repo: TestRepo,
@@ -3776,13 +3594,12 @@ fn test_config_show_from_linked_worktree_shows_main_worktree_hint(
     // Setup mock gh/glab/claude for deterministic output
     repo.setup_mock_ci_tools_unauthenticated();
 
-    // Write project config with deprecated variables
+    // Write project config with deprecated key
     let project_config_dir = repo.root_path().join(".config");
     fs::create_dir_all(&project_config_dir).unwrap();
     fs::write(
         project_config_dir.join("wt.toml"),
-        r#"pre-start = "ln -sf {{ main_worktree }}/node_modules"
-"#,
+        "[forge]\nplatform = \"github\"\nhostname = \"ghe.example\"\n",
     )
     .unwrap();
     repo.commit("Add deprecated project config");
@@ -3809,184 +3626,13 @@ fn test_config_show_from_linked_worktree_shows_main_worktree_hint(
     });
 }
 
-/// Test that `wt config show` displays project-level commit-generation deprecations
-#[rstest]
-fn test_config_show_displays_project_commit_generation_deprecations(
-    mut repo: TestRepo,
-    temp_home: TempDir,
-) {
-    repo.setup_mock_ci_tools_unauthenticated();
-
-    // Write user config with deprecated project-level commit-generation
-    let global_config_dir = temp_home.path().join(".config").join("worktrunk");
-    fs::create_dir_all(&global_config_dir).unwrap();
-    let config_path = global_config_dir.join("config.toml");
-    fs::write(
-        &config_path,
-        r#"worktree-path = "../{{ repo }}.{{ branch }}"
-
-[projects."github.com/example/repo".commit-generation]
-command = "llm -m gpt-4"
-"#,
-    )
-    .unwrap();
-
-    let settings = setup_snapshot_settings_with_home(&repo, &temp_home);
-    settings.bind(|| {
-        let mut cmd = repo.wt_command();
-        cmd.arg("config").arg("show").current_dir(repo.root_path());
-        set_temp_home_env(&mut cmd, temp_home.path());
-        set_xdg_config_path(&mut cmd, temp_home.path());
-
-        assert_cmd_snapshot!(cmd);
-    });
-
-    // `wt config show` renders the diff in memory — nothing persists on disk.
-    assert!(
-        !config_path.with_extension("toml.new").exists(),
-        "wt config show must not leave a .new file behind"
-    );
-}
-
-/// Test that deprecated approved-commands in [projects] sections are copied to approvals.toml
-#[rstest]
-fn test_config_update_copies_approved_commands_to_approvals_file(
-    repo: TestRepo,
-    temp_home: TempDir,
-) {
-    let config_path = repo.test_config_path();
-    fs::write(
-        config_path,
-        r#"worktree-path = "../{{ repo }}.{{ branch }}"
-
-[projects."github.com/user/repo"]
-approved-commands = ["npm install", "npm test"]
-"#,
-    )
-    .unwrap();
-
-    // Passive load must NOT copy approvals or modify the config.
-    {
-        let mut cmd = repo.wt_command();
-        cmd.arg("list").current_dir(repo.root_path());
-        set_temp_home_env(&mut cmd, temp_home.path());
-        cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-        assert!(cmd.output().unwrap().status.success());
-    }
-    assert!(
-        !config_path.with_file_name("approvals.toml").exists(),
-        "wt list must not copy approvals"
-    );
-    assert!(
-        !config_path.with_extension("toml.new").exists(),
-        "wt list must not write .new file"
-    );
-
-    // `wt config update --yes` migrates in place: config.toml is rewritten
-    // without approved-commands, and approvals.toml is created alongside it.
-    let mut cmd = repo.wt_command();
-    cmd.args(["config", "update", "--yes"])
-        .current_dir(repo.root_path());
-    set_temp_home_env(&mut cmd, temp_home.path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-    let output = cmd.output().unwrap();
-    assert!(
-        output.status.success(),
-        "config update should succeed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let migrated = fs::read_to_string(config_path).unwrap();
-    assert!(
-        !migrated.contains("approved-commands"),
-        "config.toml should no longer contain approved-commands: {migrated}"
-    );
-    assert!(
-        !config_path.with_extension("toml.new").exists(),
-        "config update must not leave a .new file behind"
-    );
-
-    let approvals_file = config_path.with_file_name("approvals.toml");
-    assert!(approvals_file.exists(), "approvals.toml should be created");
-    let approvals = fs::read_to_string(&approvals_file).unwrap();
-    assert!(
-        approvals.contains("npm install") && approvals.contains("npm test"),
-        "approvals.toml should carry both commands: {approvals}"
-    );
-}
-
-/// A deprecated section carrying a key its replacement has no field for must
-/// not have that key relocated: `[switch.picker]` has only `pager`, so a
-/// `[select] height` written into it would warn as an unknown field on every
-/// later command, for a key the user never typed and no `wt config update` can
-/// clear. The migration drops it and says so instead, leaving a config that
-/// loads clean.
-#[rstest]
-fn test_config_update_drops_keys_the_replacement_cannot_hold(repo: TestRepo, temp_home: TempDir) {
-    let config_path = repo.test_config_path();
-    fs::write(
-        config_path,
-        r#"[select]
-pager = "delta"
-height = "50%"
-"#,
-    )
-    .unwrap();
-
-    let mut cmd = repo.wt_command();
-    cmd.args(["config", "update", "--yes"])
-        .current_dir(repo.root_path());
-    set_temp_home_env(&mut cmd, temp_home.path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-    let output = cmd.output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr)
-        .ansi_strip()
-        .into_owned();
-    assert!(
-        output.status.success(),
-        "config update should succeed: {stderr}"
-    );
-    assert!(
-        stderr.contains("[select] height is no longer supported"),
-        "the unsupported key must be reported: {stderr}"
-    );
-
-    let migrated = fs::read_to_string(config_path).unwrap();
-    assert!(
-        migrated.contains("[switch.picker]") && migrated.contains(r#"pager = "delta""#),
-        "the supported key should migrate: {migrated}"
-    );
-    assert!(
-        !migrated.contains("height"),
-        "the unsupported key should be dropped, not relocated: {migrated}"
-    );
-
-    // The loop closes: the rewritten config warns about nothing.
-    let mut cmd = repo.wt_command();
-    cmd.arg("list").current_dir(repo.root_path());
-    set_temp_home_env(&mut cmd, temp_home.path());
-    cmd.env("WORKTRUNK_CONFIG_PATH", config_path);
-    let output = cmd.output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr)
-        .ansi_strip()
-        .into_owned();
-    assert!(output.status.success(), "wt list should succeed: {stderr}");
-    assert!(
-        !stderr.contains("unknown field"),
-        "updated config must not warn on load: {stderr}"
-    );
-}
-
 // ==================== config update tests ====================
 
 /// `wt config update` migrates project config in place (from the main
 /// worktree). Covers the project-config path in `check_project_config`.
 #[rstest]
 fn test_config_update_applies_project_config_migration(repo: TestRepo) {
-    repo.write_project_config(
-        r#"pre-start = "ln -sf {{ main_worktree }}/node_modules"
-"#,
-    );
+    repo.write_project_config("[forge]\nplatform = \"github\"\nhostname = \"ghe.example\"\n");
     repo.commit("Add deprecated project config");
     let project_config_path = repo.root_path().join(".config").join("wt.toml");
 
@@ -4002,9 +3648,8 @@ fn test_config_update_applies_project_config_migration(repo: TestRepo) {
     );
 
     let updated = fs::read_to_string(&project_config_path).unwrap();
-    assert!(updated.contains("pre-start"));
-    assert!(updated.contains("{{ repo }}"));
-    assert!(!updated.contains("main_worktree"));
+    assert!(updated.contains("platform = \"github\""));
+    assert!(!updated.contains("hostname"));
 }
 
 /// `wt config update` from a linked worktree declines to mutate project
@@ -4012,10 +3657,7 @@ fn test_config_update_applies_project_config_migration(repo: TestRepo) {
 /// branch in `check_project_config`.
 #[rstest]
 fn test_config_update_project_config_from_linked_worktree_shows_hint(repo: TestRepo) {
-    repo.write_project_config(
-        r#"pre-start = "ln -sf {{ main_worktree }}/node_modules"
-"#,
-    );
+    repo.write_project_config("[forge]\nplatform = \"github\"\nhostname = \"ghe.example\"\n");
     repo.commit("Add deprecated project config");
     let project_config_path = repo.root_path().join(".config").join("wt.toml");
     let before = fs::read_to_string(&project_config_path).unwrap();
@@ -4053,11 +3695,9 @@ fn test_config_update_project_config_from_linked_worktree_shows_hint(repo: TestR
 #[rstest]
 fn test_config_update_output_file_rejects_multiple_configs(repo: TestRepo) {
     let user_config_path = repo.test_config_path();
-    let user_original = r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-"#;
+    let user_original = "[list]\nbranches = true\ntask-timeout-ms = 500\n";
     fs::write(user_config_path, user_original).unwrap();
-    let project_original = r#"pre-start = "ln -sf {{ main_worktree }}/node_modules"
-"#;
+    let project_original = "[forge]\nplatform = \"github\"\nhostname = \"ghe.example\"\n";
     repo.write_project_config(project_original);
     repo.commit("Add deprecated project config");
 
@@ -4071,8 +3711,10 @@ fn test_config_update_output_file_rejects_multiple_configs(repo: TestRepo) {
     let stdout = String::from_utf8_lossy(&stdout_output.stdout);
     assert!(stdout.contains("# User config"));
     assert!(stdout.contains("# Project config"));
-    assert!(stdout.contains("{{ repo }}"));
-    assert!(stdout.contains("pre-start"));
+    assert!(stdout.contains("branches = true"));
+    assert!(stdout.contains("platform = \"github\""));
+    assert!(!stdout.contains("task-timeout-ms"));
+    assert!(!stdout.contains("hostname"));
 
     fs::write(
         repo.root_path().join("migrated.toml"),
@@ -4110,8 +3752,7 @@ fn test_config_update_output_file_rejects_multiple_configs(repo: TestRepo) {
 #[rstest]
 fn test_config_update_output_destinations_emit_same_config(repo: TestRepo) {
     let config_path = repo.test_config_path();
-    let original = r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-"#;
+    let original = "[list]\nbranches = true\ntask-timeout-ms = 500\n";
     fs::write(config_path, original).unwrap();
 
     let stdout_output = repo
@@ -4206,8 +3847,7 @@ json-schema = 1
 fn test_config_update_output_file_surfaces_write_failure(repo: TestRepo) {
     fs::write(
         repo.test_config_path(),
-        r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-"#,
+        "[list]\nbranches = true\ntask-timeout-ms = 500\n",
     )
     .unwrap();
 
@@ -4235,8 +3875,7 @@ fn test_config_update_output_file_surfaces_write_failure(repo: TestRepo) {
 #[rstest]
 fn test_config_update_output_stdout_emits_migrated_without_writing(repo: TestRepo) {
     let config_path = repo.test_config_path();
-    let original = r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-"#;
+    let original = "[list]\nbranches = true\ntask-timeout-ms = 500\n";
     fs::write(config_path, original).unwrap();
 
     let output = repo
@@ -4257,7 +3896,7 @@ fn test_config_update_output_stdout_emits_migrated_without_writing(repo: TestRep
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("{{ repo }}") && !stdout.contains("{{ main_worktree }}"),
+        stdout.contains("branches = true") && !stdout.contains("task-timeout-ms"),
         "stdout should contain migrated content, got: {stdout}"
     );
     assert_eq!(
@@ -4275,10 +3914,7 @@ fn test_config_update_output_stdout_emits_migrated_without_writing(repo: TestRep
 /// changing either checkout's copy.
 #[rstest]
 fn test_config_update_output_stdout_from_linked_worktree(repo: TestRepo) {
-    repo.write_project_config(
-        r#"pre-start = "ln -sf {{ main_worktree }}/node_modules"
-"#,
-    );
+    repo.write_project_config("[forge]\nplatform = \"github\"\nhostname = \"ghe.example\"\n");
     repo.commit("Add deprecated project config");
 
     let project_config_path = repo.root_path().join(".config").join("wt.toml");
@@ -4302,8 +3938,8 @@ fn test_config_update_output_stdout_from_linked_worktree(repo: TestRepo) {
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("{{ repo }}"));
-    assert!(!stdout.contains("{{ main_worktree }}"));
+    assert!(stdout.contains("platform = \"github\""));
+    assert!(!stdout.contains("hostname"));
     assert_eq!(
         fs::read_to_string(feature_path.join(".config").join("wt.toml")).unwrap(),
         before,
@@ -4334,55 +3970,13 @@ fn test_config_update_rejects_print(repo: TestRepo) {
     );
 }
 
-#[rstest]
-fn test_config_update_output_warns_about_dropped_approvals(repo: TestRepo) {
-    fs::write(
-        repo.test_config_path(),
-        r#"[list]
-json-schema = 1
-
-[projects."github.com/user/repo"]
-approved-commands = ["npm ci", "npm test"]
-
-[projects."github.com/other/repo"]
-approved-commands = ["cargo test"]
-"#,
-    )
-    .unwrap();
-
-    let output = repo
-        .wt_command()
-        .args(["config", "update", "--output=-"])
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stderr = stderr.ansi_strip();
-    assert!(
-        stderr.contains("approved-commands") && stderr.contains("wt config update"),
-        "stderr should explain how to preserve approvals, got: {stderr}"
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains("approved-commands"),
-        "the printed config drops them, got: {stdout}"
-    );
-}
-
 /// `--output` writes the path it was given, including the config being
-/// migrated. That write drops the config's `approved-commands`, so they move to
-/// approvals.toml first, exactly as the in-place update moves them — warning
-/// instead would point at a `wt config update` with nothing left to migrate.
+/// migrated.
 #[rstest]
 fn test_config_update_output_writes_the_config_it_migrates(repo: TestRepo) {
     fs::write(
         repo.test_config_path(),
-        r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-
-[projects."github.com/user/repo"]
-approved-commands = ["npm test"]
-"#,
+        "[list]\nbranches = true\ntask-timeout-ms = 500\n",
     )
     .unwrap();
 
@@ -4400,14 +3994,8 @@ approved-commands = ["npm test"]
     );
     let written = fs::read_to_string(repo.test_config_path()).unwrap();
     assert!(
-        written.contains("{{ repo }}") && !written.contains("approved-commands"),
+        written.contains("branches = true") && !written.contains("task-timeout-ms"),
         "the migration should land at the path it named:\n{written}"
-    );
-    let approvals = fs::read_to_string(repo.test_config_path().with_file_name("approvals.toml"))
-        .expect("approvals.toml should carry the commands the write removed");
-    assert!(
-        approvals.contains("npm test"),
-        "the approvals should survive the overwrite:\n{approvals}"
     );
 }
 
@@ -4425,10 +4013,7 @@ hi = "echo hi"
 "#,
     )
     .unwrap();
-    repo.write_project_config(
-        r#"pre-start = "ln -sf {{ main_worktree }}/node_modules"
-"#,
-    );
+    repo.write_project_config("[forge]\nplatform = \"github\"\nhostname = \"ghe.example\"\n");
     repo.commit("Add deprecated project config");
 
     let overwritten = repo
@@ -4444,7 +4029,7 @@ hi = "echo hi"
     );
     assert_eq!(
         fs::read_to_string(repo.test_config_path()).unwrap(),
-        "pre-start = \"ln -sf {{ repo }}/node_modules\"\n"
+        "[forge]\nplatform = \"github\"\n"
     );
 }
 
@@ -4476,15 +4061,33 @@ json-schema = 1
 /// migrations it still owns.
 #[rstest]
 fn test_config_update_leaves_retired_keys_for_unknown_field_warnings(repo: TestRepo) {
-    let content = r#"[commit.generation]
+    let content = r#"[commit-generation]
+command = "llm"
+
+[commit.generation]
 template-file = "/tmp/commit-template"
 squash-template-file = "/tmp/squash-template"
+
+[select]
+pager = "delta"
+
+[ci]
+platform = "github"
+
+[merge]
+no-ff = true
+
+[switch]
+no-cd = true
 
 [switch.picker]
 timeout-ms = 500
 
 [list]
 json-schema = 1
+
+[projects."github.com/user/repo"]
+approved-commands = ["npm test"]
 "#;
     fs::write(repo.test_config_path(), content).unwrap();
 
@@ -4496,9 +4099,15 @@ json-schema = 1
     );
     let stderr = String::from_utf8_lossy(&load_output.stderr);
     for key in [
+        "commit-generation",
         "commit.generation.template-file",
         "commit.generation.squash-template-file",
+        "select",
+        "ci",
+        "merge.no-ff",
+        "switch.no-cd",
         "switch.picker.timeout-ms",
+        "projects.github.com/user/repo.approved-commands",
     ] {
         assert!(
             stderr.contains("has unknown field") && stderr.contains(key),
@@ -4556,7 +4165,11 @@ fn test_config_update_leaves_json_schema_unset(repo: TestRepo) {
 /// schema in the user config.
 #[rstest]
 fn test_config_update_does_not_materialize_json_schema(repo: TestRepo) {
-    fs::write(repo.test_config_path(), "[merge]\nno-ff = true\n").unwrap();
+    fs::write(
+        repo.test_config_path(),
+        "[list]\nbranches = true\ntask-timeout-ms = 500\n",
+    )
+    .unwrap();
 
     let mut cmd = repo.wt_command();
     cmd.args(["config", "update", "--yes"]);
@@ -4565,55 +4178,8 @@ fn test_config_update_does_not_materialize_json_schema(repo: TestRepo) {
 
     assert_eq!(
         fs::read_to_string(repo.test_config_path()).unwrap(),
-        "[merge]\nff = false\n",
-        "the no-ff rewrite applies; the json-schema write must not"
-    );
-}
-
-/// `wt config update` migrates the deprecated `commits` squash-template
-/// variable to `commit_details` (see #2984). The rewrite is a plain identifier
-/// rename — the loop variable stays bare — because each `commit_details`
-/// element renders as its subject, so the migrated template renders identically
-/// to the original.
-#[rstest]
-fn test_config_update_migrates_commits_squash_var(repo: TestRepo) {
-    let config_path = repo.test_config_path();
-    fs::write(
-        config_path,
-        r#"[commit.generation]
-squash-template = """
-Combine {{ commits | length }} commits:
-{% for c in commits %}- {{ c }}
-{% endfor %}"""
-"#,
-    )
-    .unwrap();
-
-    let output = repo
-        .wt_command()
-        .args(["config", "update", "--yes"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-
-    let updated = fs::read_to_string(config_path).unwrap();
-    assert!(
-        updated.contains("{{ commit_details | length }}"),
-        "filter use of commits should migrate: {updated}"
-    );
-    assert!(
-        updated.contains("for c in commit_details"),
-        "loop source should migrate: {updated}"
-    );
-    // The loop variable stays bare — no `.subject` is injected, since the
-    // element renders as its subject on its own.
-    assert!(
-        updated.contains("- {{ c }}"),
-        "loop body should be left untouched: {updated}"
-    );
-    assert!(
-        !updated.contains("{{ commits"),
-        "no deprecated commits reference should remain: {updated}"
+        "[list]\nbranches = true\n",
+        "the task-timeout-ms removal applies; the json-schema write must not"
     );
 }
 
@@ -8294,8 +7860,7 @@ fn test_project_config_path_env_var_half_anchored_errors(repo: TestRepo) {
 }
 
 /// A deprecated config whose migration diff `wt config show` renders.
-const DEPRECATED_CONFIG_FOR_DIFF: &str = r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
-"#;
+const DEPRECATED_CONFIG_FOR_DIFF: &str = "[list]\nbranches = true\ntask-timeout-ms = 500\n";
 
 /// Worktrunk renders its own migration patch, so a user's `diff.external`
 /// program must not be consulted — a broken or interactive one would otherwise
@@ -8317,7 +7882,7 @@ fn test_config_show_migration_diff_ignores_external_diff(repo: TestRepo) {
     let raw = String::from_utf8_lossy(&output.stdout);
     let stdout = raw.ansi_strip();
     assert!(
-        stdout.contains("Proposed diff:") && stdout.contains("{{ repo }}"),
+        stdout.contains("Proposed diff:") && stdout.contains("task-timeout-ms"),
         "expected the migration patch, got:\n{stdout}"
     );
 }

@@ -2015,8 +2015,8 @@ fn test_config_alias_show_suppresses_deprecation_warnings(repo: TestRepo) {
         r#"
 [aliases]
 deploy = "echo hi"
-[commit-generation]
-command = "echo message"
+[list]
+task-timeout-ms = 500
 "#,
     );
     let settings = setup_snapshot_settings(&repo);
@@ -2030,31 +2030,6 @@ command = "echo message"
     ] {
         assert_cmd_snapshot!(snapshot, make_snapshot_cmd(&repo, "config", &args, None));
     }
-}
-
-/// Project and user aliases display the templates that run: a retired
-/// template variable shows as its replacement in both sources, matching the
-/// migration execution applies.
-#[rstest]
-fn test_config_alias_show_migrates_retired_template_vars(repo: TestRepo) {
-    repo.write_project_config(
-        r#"
-[aliases]
-open = "code {{ repo_root }}"
-"#,
-    );
-    repo.commit("Add alias config");
-    repo.write_test_config(
-        r#"
-[aliases]
-here = "echo {{ worktree }}"
-"#,
-    );
-
-    let settings = setup_snapshot_settings(&repo);
-    let _guard = settings.bind_to_scope();
-
-    assert_cmd_snapshot!(make_snapshot_cmd(&repo, "config", &["alias", "show"], None));
 }
 
 /// `wt config alias show` with no name and no aliases configured prints a note
@@ -2405,9 +2380,9 @@ deploy = "make deploy BRANCH={{ branch }}"
 #[cfg(not(windows))]
 #[rstest]
 fn test_step_help_silent_with_deprecated_user_config(repo: TestRepo) {
-    // Deprecated `main_worktree` template variable — migrated to `repo`.
     repo.write_test_config(
-        r#"worktree-path = "../{{ main_worktree }}.{{ branch }}"
+        r#"[list]
+task-timeout-ms = 500
 "#,
     );
     let migration_file = repo.test_config_path().with_extension("toml.new");

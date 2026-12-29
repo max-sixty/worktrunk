@@ -875,11 +875,9 @@ fn render_aliases_help_section(
 ///
 /// Callers (`augment_help`, `wt config alias show`) latch
 /// `suppress_warnings()` before reaching here so the standard `UserConfig::load()`
-/// stays quiet: no deprecation warnings, no `.new` file writes, no
-/// approved-commands copy. Project config is migrated and parsed directly
-/// rather than via `ProjectConfig::load`, avoiding its diagnostic side
-/// effects; the migration rewrites retired template variables, so both
-/// sources show the template that runs.
+/// stays quiet with no deprecation or unknown-field warnings. Project config is
+/// migrated and parsed directly rather than via `ProjectConfig::load`, avoiding
+/// its diagnostic side effects.
 ///
 /// Tolerates missing or unloadable config: this is a discovery surface, not
 /// an execution surface, so we'd rather show the built-in commands than

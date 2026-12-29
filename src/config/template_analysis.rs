@@ -1,4 +1,4 @@
-//! MiniJinja syntax analysis shared by config migration and error diagnostics.
+//! MiniJinja syntax analysis for template diagnostics and pre-expansion checks.
 //!
 //! The dependency parser owns grammar and source spans. This exhaustive visitor
 //! records reads, bindings, and unambiguous output expressions; it does not
@@ -12,13 +12,11 @@ use std::ops::Range;
 use minijinja::machinery::{ast, parse as parse_template};
 
 pub(super) struct TemplateVars<'a> {
-    /// The name and byte range of every `Expr::Var`, in visit order.
-    pub(super) reads: Vec<(&'a str, Range<usize>)>,
-    /// Locally bound names are excluded conservatively across the template.
-    /// Migration checks both retired and replacement names: renaming a global
-    /// to a name bound by a loop or assignment would capture the local value.
-    /// Diagnostics similarly avoid assigning a missing local to a global.
-    pub(super) bound: HashSet<&'a str>,
+    /// The name of every `Expr::Var`, in visit order.
+    pub(super) reads: Vec<&'a str>,
+    /// Locally bound names are excluded conservatively across the template so
+    /// diagnostics avoid assigning a missing local to a global.
+    bound: HashSet<&'a str>,
     outputs: Vec<(&'a str, Range<usize>)>,
 }
 
@@ -124,13 +122,7 @@ impl<'a> TemplateVars<'a> {
 
     fn expr(&mut self, expr: &ast::Expr<'a>) {
         match expr {
-            ast::Expr::Var(node) => {
-                let span = node.span();
-                self.reads.push((
-                    node.id,
-                    span.start_offset as usize..span.end_offset as usize,
-                ));
-            }
+            ast::Expr::Var(node) => self.reads.push(node.id),
             ast::Expr::Const(_) => {}
             ast::Expr::Slice(node) => {
                 self.expr(&node.expr);
@@ -168,8 +160,8 @@ impl<'a> TemplateVars<'a> {
                 self.expr(&node.expr);
                 self.args(&node.args);
             }
-            // `{{ foo.repo_root }}` reads `foo`; the attribute belongs to
-            // whatever that resolves to, never to the deprecated global.
+            // `{{ foo.bar }}` reads `foo`; the attribute belongs to whatever
+            // that resolves to, not to a global named `bar`.
             ast::Expr::GetAttr(node) => self.expr(&node.expr),
             ast::Expr::GetItem(node) => {
                 self.expr(&node.expr);
@@ -225,8 +217,8 @@ impl<'a> TemplateVars<'a> {
                 }
             }
             // A dotted target mutates an attribute of whatever the path
-            // resolves to, so `{% set repo_root.x = … %}` reads the global
-            // rather than binding it.
+            // resolves to, so `{% set ns.x = … %}` reads `ns` rather than
+            // binding it.
             read => self.expr(read),
         }
     }

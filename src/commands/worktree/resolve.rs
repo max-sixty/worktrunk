@@ -92,9 +92,6 @@ pub fn worktree_display_name(
 const BARE_REPO_WORKTREE_PATH: &str = "{{ repo_path }}/../{{ branch | sanitize }}";
 
 /// Check whether a template string references `{{ repo }}`.
-///
-/// The template comes from the loaded config, so the deprecation layer has
-/// already renamed the retired `main_worktree` to `repo` before it gets here.
 fn template_references_repo_name(template: &str) -> bool {
     worktrunk::config::template_references_var(template, "repo")
 }
