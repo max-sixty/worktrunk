@@ -323,7 +323,7 @@ fn class_of_cause(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorClas
 mod tests {
     use super::*;
     use crate::config::HookSource;
-    use crate::git::{ErrorExt, HookType, add_hook_skip_hint};
+    use crate::git::{ErrorExt, HookType, OccupiedPathRemedy, add_hook_skip_hint};
     use ErrorCategory::*;
     use anyhow::Context;
 
@@ -372,6 +372,7 @@ mod tests {
             branch: "feature".into(),
             path: PathBuf::from("/repo.feature"),
             occupant: None,
+            remedy: OccupiedPathRemedy::AddPath,
         };
         assert_eq!(
             anyhow::Error::from(occupied).class(),
@@ -496,6 +497,7 @@ mod tests {
             branch: "feature".into(),
             path: PathBuf::from("/repo.feature"),
             occupant: None,
+            remedy: OccupiedPathRemedy::AddPath,
         };
         assert_eq!(status(occupied.into()), 6);
         assert_eq!(ErrorClass::from(Cancelled).exit_status(), 130);

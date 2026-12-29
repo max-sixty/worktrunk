@@ -2296,6 +2296,34 @@ fn test_switch_error_path_occupied_different_branch(repo: TestRepo) {
     );
 }
 
+/// `fix/login` and `fix-login` map to one path. The worktree there is where it
+/// belongs, so the hint offers another path rather than `git switch`, which
+/// would fail for a branch that doesn't exist and otherwise take the worktree
+/// from whoever is working in it.
+#[rstest]
+#[case::new_branch(true)]
+#[case::existing_branch(false)]
+fn test_switch_path_shared_by_two_branch_names(mut repo: TestRepo, #[case] create: bool) {
+    repo.add_worktree("fix/login");
+    let args: &[&str] = if create {
+        &["switch", "--create", "fix-login"]
+    } else {
+        repo.run_git(&["branch", "fix-login"]);
+        &["switch", "fix-login"]
+    };
+
+    let output = repo.wt_command().args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert_eq!(output.status.code(), Some(6), "{stderr}");
+    assert!(!stderr.contains("git switch"), "{stderr}");
+    assert!(
+        stderr.contains("To place the worktree elsewhere, add --path"),
+        "{stderr}"
+    );
+}
+
 #[rstest]
 fn test_switch_error_path_occupied_detached(repo: TestRepo) {
     // Create a worktree for "feature" branch at expected path
