@@ -22,6 +22,7 @@
 //!   emits its rendered output.
 
 use super::error_class::{ErrorCategory, ErrorClass};
+use super::repository::UnreferencedCommits;
 use crate::config::HookSource;
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -614,6 +615,13 @@ pub enum GitError {
         path: PathBuf,
         reason: Option<String>,
     },
+    /// Removing a detached worktree would lose commits that no ref holds.
+    UnreferencedCommits {
+        /// The worktree's branch, or its directory name.
+        name: String,
+        path: PathBuf,
+        commits: Box<UnreferencedCommits>,
+    },
 
     // Merge/push errors
     ConflictingChanges {
@@ -987,6 +995,11 @@ impl GitError {
                     _ => String::new(),
                 };
                 cformat!("Cannot remove <bold>{branch}</>, worktree is locked{reason_text}")
+            }
+
+            GitError::UnreferencedCommits { name, commits, .. } => {
+                let has_commits = commits.description();
+                cformat!("Cannot remove <bold>{name}</>; it {has_commits}")
             }
 
             GitError::ConflictingChanges { target_branch, .. } => cformat!(
@@ -1507,6 +1520,23 @@ impl GitError {
                     error_message(&title),
                     hint_message(cformat!(
                         "To unlock, run <underline>git worktree unlock {path_display}</>"
+                    ))
+                )
+            }
+
+            GitError::UnreferencedCommits { path, commits, .. } => {
+                let path = format_path_for_display(path);
+                let start = match &commits.start {
+                    Some(start) => format!(" {start}"),
+                    None => String::new(),
+                };
+                write!(
+                    f,
+                    "{}\n{}\n{}",
+                    error_message(self.title()),
+                    format_with_gutter(&commits.log, None),
+                    hint_message(cformat!(
+                        "To save on a branch, run <underline>git -C {path} branch NAME{start}</>; to discard, run <underline>wt remove --force {path}</>"
                     ))
                 )
             }

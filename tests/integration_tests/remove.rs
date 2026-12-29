@@ -1415,10 +1415,21 @@ fn test_remove_ctrl_c_caught_by_hook_stops_batch(mut repo: TestRepo, #[case] hoo
 /// the target is kept and later targets are still removed.
 #[cfg(unix)]
 #[rstest]
-fn test_remove_killed_git_child_fails_its_target(mut repo: TestRepo) {
+#[case::status("status", &[])]
+#[case::force_over_commits("--count", &["--force"])]
+#[case::detached_commit("--no-walk=unsorted", &[])]
+#[case::force_over_detached_commit("--no-walk=unsorted", &["--force"])]
+fn test_remove_killed_git_child_fails_its_target(
+    mut repo: TestRepo,
+    #[case] killed: &str,
+    #[case] args: &[&str],
+) {
     use std::os::unix::fs::PermissionsExt;
 
     let target = repo.add_worktree("target");
+    if killed != "status" {
+        repo.detach_head_in_worktree("target");
+    }
     let later = repo.add_worktree("later");
     let bin_dir = repo.home_path().join("git-wrapper");
     fs::create_dir_all(&bin_dir).unwrap();
@@ -1428,7 +1439,7 @@ fn test_remove_killed_git_child_fails_its_target(mut repo: TestRepo) {
         &git,
         format!(
             r#"#!/bin/sh
-case " $* " in *" status "*) [ "$PWD" = {target} ] && kill -TERM $$ ;; esac
+case "$PWD $* " in {target}*" {killed} "*) kill -TERM $$ ;; esac
 exec {real_git} "$@"
 "#,
             target = shell_escape::unix::escape(target.to_string_lossy()),
@@ -1440,7 +1451,9 @@ exec {real_git} "$@"
     let mut cmd = repo.wt_command();
     crate::common::prepend_path(&mut cmd, &bin_dir);
     let output = cmd
-        .args(["remove", "target", "later", "--foreground", "--yes"])
+        .args(["remove", "--foreground", "--yes"])
+        .args(args)
+        .args([target.as_path(), later.as_path()])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr)
@@ -4192,6 +4205,372 @@ fn test_remove_detached_worktree_by_path(mut repo: TestRepo) {
     );
 }
 
+/// A detached worktree with `count` commits that are on no ref.
+fn add_worktree_with_unreferenced_commits(repo: &mut TestRepo, count: usize) -> PathBuf {
+    let path = repo.add_worktree("feature-detached");
+    repo.detach_head_in_worktree("feature-detached");
+    for n in 1..=count {
+        std::fs::write(path.join(format!("work{n}.txt")), "work").unwrap();
+        repo.run_git_in(&path, &["add", "."]);
+        repo.run_git_in(&path, &["commit", "-m", &format!("detached work {n}")]);
+    }
+    path
+}
+
+/// Nothing but a detached worktree's own HEAD and reflog holds the commits made
+/// in it, so removing it refuses while they are on no ref.
+#[rstest]
+#[case::one(1)]
+#[case::several(2)]
+fn test_remove_refuses_unreferenced_commits(mut repo: TestRepo, #[case] count: usize) {
+    let path = add_worktree_with_unreferenced_commits(&mut repo, count);
+
+    let mut settings = insta::Settings::clone_current();
+    settings.set_snapshot_suffix(count.to_string());
+    settings.bind(|| {
+        assert_cmd_snapshot!(make_snapshot_cmd(
+            &repo,
+            "remove",
+            &["../repo.feature-detached"],
+            None
+        ));
+    });
+    assert!(path.join("work1.txt").exists());
+
+    // The hint's command puts them on a branch, and the removal goes ahead.
+    repo.run_git_in(&path, &["branch", "rescued"]);
+    let output = repo
+        .wt_command()
+        .args(["remove", "--foreground", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!path.exists());
+}
+
+/// Commits that a hook makes after the removal was planned count too.
+#[rstest]
+fn test_remove_refuses_commit_made_by_pre_remove_hook(mut repo: TestRepo) {
+    let path = add_worktree_with_unreferenced_commits(&mut repo, 0);
+    repo.write_test_config(
+        r#"pre-remove = "echo work > hook.txt && git add hook.txt && git commit -m 'hook work'"
+"#,
+    );
+
+    let output = repo
+        .wt_command()
+        .args(["remove", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("hook work"), "{stderr}");
+    assert!(path.exists());
+}
+
+/// During a rebase git lists the branch being rebased, which doesn't hold the
+/// commits made since. A rebase begun on a detached HEAD has no branch at all.
+#[rstest]
+#[case::on_branch(false)]
+#[case::on_detached_head(true)]
+fn test_remove_refuses_commits_made_during_a_rebase(mut repo: TestRepo, #[case] detached: bool) {
+    let path = repo.add_worktree_with_commit("feature", "a.txt", "a", "feature work");
+    if detached {
+        repo.detach_head_in_worktree("feature");
+    }
+    let rebase = repo
+        .git_command()
+        .args(["rebase", "-i", "--force-rebase", "main"])
+        .env("GIT_SEQUENCE_EDITOR", "sed -i.bak s/^pick/edit/")
+        .current_dir(&path)
+        .run()
+        .unwrap();
+    assert!(rebase.status.success(), "{rebase:?}");
+    repo.commit_in_worktree(&path, "b.txt", "b", "made at the stop");
+    let commit = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "HEAD"]);
+    let remove = |args: &[&str]| {
+        repo.wt_command()
+            .args(["remove", path.to_str().unwrap(), "--no-delete-branch"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let output = remove(&[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("made at the stop"), "{stderr}");
+    assert!(path.exists());
+
+    let output = remove(&["--force"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        repo.git_output(&["rev-parse", "refs/wt-backup/HEAD"]),
+        commit
+    );
+}
+
+/// A rebase or bisect begun on a detached HEAD moves HEAD off the commits it
+/// began at. Independent-tip reduction ensures the hint names the top commit
+/// (not the midpoint) and `--force` leaves `refs/wt-backup/HEAD` on it.
+#[rstest]
+#[case::rebase(&["rebase", "-i", "--force-rebase", "main"])]
+#[case::bisect(&["bisect", "start", "HEAD", "HEAD~3"])]
+fn test_remove_refuses_commits_an_operation_began_at(
+    mut repo: TestRepo,
+    #[case] operation: &[&str],
+) {
+    let path = add_worktree_with_unreferenced_commits(&mut repo, 3);
+    let tip = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "HEAD"]);
+    let short_tip = repo.git_output(&["rev-parse", "--short", &tip]);
+    let started = repo
+        .git_command()
+        .args(operation.iter().copied())
+        .env(
+            "GIT_SEQUENCE_EDITOR",
+            r#"f() { { echo break; cat "$1"; } > "$1.new" && mv "$1.new" "$1"; }; f"#,
+        )
+        .current_dir(&path)
+        .run()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let remove = |args: &[&str]| {
+        repo.wt_command()
+            .args(["remove", path.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let output = remove(&[]);
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("detached work 3"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("branch NAME {short_tip}")),
+        "hint must name the top commit, not midpoint HEAD: {stderr}"
+    );
+    let force = remove(&["--force"]);
+    assert!(force.status.success(), "{force:?}");
+    assert_eq!(
+        repo.git_output(&["rev-parse", "refs/wt-backup/HEAD"]),
+        tip,
+        "refs/wt-backup/HEAD must land on the top commit, not the midpoint"
+    );
+}
+
+/// A bisect begun on a branch records only its name. Git won't delete a branch
+/// that is being bisected, but `git update-ref` does. The bisect's own refs are
+/// then all that hold its commits, and they go with the worktree.
+#[rstest]
+#[case::bad(&[])]
+#[case::own_terms(&["--term-new=broken", "--term-old=works"])]
+fn test_remove_refuses_commits_of_a_branch_deleted_during_a_bisect(
+    mut repo: TestRepo,
+    #[case] terms: &[&str],
+) {
+    let path = repo.add_worktree("feature");
+    for i in 1..=4 {
+        repo.commit_in_worktree(&path, "a.txt", &i.to_string(), &format!("feature work {i}"));
+    }
+    let tip = repo.git_output(&["rev-parse", "feature"]);
+    repo.run_git_in(
+        &path,
+        &[&["bisect", "start"], terms, &["feature", "main"]].concat(),
+    );
+    repo.run_git(&["update-ref", "-d", "refs/heads/feature"]);
+    let remove = |args: &[&str]| {
+        repo.wt_command()
+            .args(["remove", path.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let output = remove(&[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("feature work 4"), "{stderr}");
+    let force = remove(&["--force"]);
+    assert!(force.status.success(), "{force:?}");
+    assert_eq!(repo.git_output(&["rev-parse", "refs/wt-backup/HEAD"]), tip);
+}
+
+/// A stash holds its worktree's commits only until it is popped.
+#[rstest]
+fn test_remove_refuses_commits_held_by_a_stash(mut repo: TestRepo) {
+    let path = add_worktree_with_unreferenced_commits(&mut repo, 1);
+    std::fs::write(path.join("draft.txt"), "draft").unwrap();
+    repo.run_git_in(&path, &["stash", "-u"]);
+
+    let output = repo
+        .wt_command()
+        .args(["remove", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(path.exists());
+}
+
+/// A broken ref leaves unknown which commits are held, and a broken index what
+/// has changed. `--force` still removes the worktree, and still keeps HEAD.
+#[rstest]
+#[case::ref_(false)]
+#[case::index(true)]
+fn test_remove_force_keeps_head_when_git_cannot_read(mut repo: TestRepo, #[case] index: bool) {
+    let path = add_worktree_with_unreferenced_commits(&mut repo, 12);
+    let git = |args: &[&str]| repo.git_output(&[&["-C", path.to_str().unwrap()], args].concat());
+    let commit = git(&["rev-parse", "HEAD"]);
+    if index {
+        let index = git(&["rev-parse", "--absolute-git-dir"]) + "/index";
+        std::fs::write(index, "broken").unwrap();
+    } else {
+        let output = repo
+            .wt_command()
+            .args(["remove", path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains("… and 2 more"));
+        let broken = repo.root_path().join(".git/refs/broken/ref");
+        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        std::fs::write(broken, format!("{}\n", "1".repeat(40))).unwrap();
+    }
+
+    let output = repo
+        .wt_command()
+        .args(["remove", path.to_str().unwrap(), "--force"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(repo.root_path().join(".git/refs/wt-backup/HEAD"))
+            .unwrap()
+            .trim(),
+        commit
+    );
+}
+
+/// `--force` removes the worktree and keeps the commits under a backup ref.
+/// When uncommitted changes are also present, a single backup commit on top of
+/// HEAD retains both without writing `refs/wt-backup/HEAD` twice.
+#[rstest]
+#[case::clean(false)]
+#[case::dirty(true)]
+fn test_remove_force_backs_up_unreferenced_commits(mut repo: TestRepo, #[case] dirty: bool) {
+    let path = add_worktree_with_unreferenced_commits(&mut repo, 1);
+    let commit = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "HEAD"]);
+    repo.run_git(&["update-ref", "refs/wt-backup/HEAD", &commit]);
+    let remove = |args: &[&str]| {
+        repo.wt_command()
+            .args(["remove", path.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    assert_eq!(remove(&[]).status.code(), Some(2));
+    repo.run_git(&["update-ref", "-d", "refs/wt-backup/HEAD"]);
+
+    if dirty {
+        std::fs::write(path.join("wip.txt"), "wip").unwrap();
+    }
+    let output = remove(&["--force"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let reflog_entries = repo.git_output(&["reflog", "show", "--format=%H", "refs/wt-backup/HEAD"]);
+    assert_eq!(
+        reflog_entries.lines().count(),
+        1,
+        "refs/wt-backup/HEAD should be written once: {reflog_entries}"
+    );
+    if dirty {
+        assert_eq!(
+            repo.git_output(&["rev-parse", "refs/wt-backup/HEAD^"]),
+            commit
+        );
+    } else {
+        assert!(stderr.contains("on no branch or tag"), "{stderr}");
+        assert_eq!(
+            repo.git_output(&["rev-parse", "refs/wt-backup/HEAD"]),
+            commit
+        );
+    }
+}
+
+/// Removing a dirty detached worktree mid-rebase (`--force`) backs up the
+/// pre-rebase `orig-head` and the dirty snapshot onto distinct `refs/wt-backup/`
+/// refs so neither overwrites the other and every printed hint stays accurate.
+#[rstest]
+fn test_remove_force_conflicted_rebase_keeps_distinct_backup_refs(mut repo: TestRepo) {
+    // Advance main with a conflicting edit to shared.txt
+    fs::write(repo.root_path().join("shared.txt"), "base\n").unwrap();
+    repo.run_git(&["add", "shared.txt"]);
+    repo.run_git(&["commit", "-m", "add shared.txt"]);
+
+    let path = repo.add_worktree("rebase-wt");
+    repo.run_git_in(&path, &["checkout", "--detach"]);
+    fs::write(path.join("shared.txt"), "side change\n").unwrap();
+    repo.run_git_in(&path, &["add", "shared.txt"]);
+    repo.run_git_in(&path, &["commit", "-m", "side commit"]);
+    let orig_head = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "HEAD"]);
+    let short_orig = repo.git_output(&["rev-parse", "--short", &orig_head]);
+
+    // Conflicting commit on main, then start a rebase in the detached worktree.
+    fs::write(repo.root_path().join("shared.txt"), "main change\n").unwrap();
+    repo.run_git(&["add", "shared.txt"]);
+    repo.run_git(&["commit", "-m", "main commit"]);
+    let rebase = repo
+        .git_command()
+        .current_dir(&path)
+        .args(["rebase", "main"])
+        .run()
+        .unwrap();
+    assert!(!rebase.status.success(), "expected rebase conflict");
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--force", "--foreground", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+
+    let extra_ref = format!("refs/wt-backup/HEAD-{short_orig}");
+    assert_eq!(repo.git_output(&["rev-parse", &extra_ref]), orig_head);
+    assert!(
+        stderr.contains(&format!("Backup created @ {extra_ref} ({short_orig})")),
+        "expected distinct backup ref hint for orig-head: {stderr}"
+    );
+    assert!(
+        stderr.contains("Backup created @ refs/wt-backup/HEAD ("),
+        "expected dirty snapshot hint on refs/wt-backup/HEAD: {stderr}"
+    );
+    let dirty_backup = repo.git_output(&["rev-parse", "refs/wt-backup/HEAD"]);
+    assert_ne!(dirty_backup, orig_head);
+}
+
+/// Commits whose content the default branch already has are as safe to lose as
+/// an integrated branch's.
+#[rstest]
+fn test_remove_detached_worktree_after_squash_merge(mut repo: TestRepo) {
+    let path = add_worktree_with_unreferenced_commits(&mut repo, 2);
+    let head = repo.git_output(&["-C", path.to_str().unwrap(), "rev-parse", "HEAD"]);
+    repo.run_git(&["merge", "--squash", &head]);
+    repo.run_git(&["commit", "-m", "squashed"]);
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--foreground", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!path.exists());
+}
+
 /// Verify that detached worktrees can be removed by relative path.
 /// This tests `Repository::resolve_worktree`'s path resolution, which here runs
 /// from a cwd inside the repo.
@@ -5155,11 +5534,83 @@ fn test_remove_foreground_with_submodules(mut repo: TestRepo) {
     assert!(!stderr.contains("has commits on no remote"), "{stderr}");
 }
 
+/// A gitlink with no `.gitmodules` entry, left by committing a nested clone,
+/// fails `git submodule status`. Every worktree of that repository checks it
+/// out as an empty directory with nothing to lose, so removal goes ahead. One
+/// that holds a repository with its own commit refuses, and so does one that
+/// holds a file (even with `GIT_LITERAL_PATHSPECS=1`), which `git status` never shows.
+#[rstest]
+#[case::empty("")]
+#[case::holds_a_commit("commit")]
+#[case::holds_a_file("file")]
+fn test_remove_with_unmapped_gitlink(
+    mut repo: TestRepo,
+    #[case] holds: &str,
+    #[values(false, true)] through_git: bool,
+) {
+    if through_git {
+        // A file where the trash directory goes makes removal fall back to git.
+        fs::create_dir_all(repo.root_path().join(".git/wt")).unwrap();
+        fs::write(repo.root_path().join(".git/wt/trash"), "").unwrap();
+    }
+    let head = repo.git_output(&["rev-parse", "HEAD"]);
+    let entry = format!("160000,{head},stray");
+    repo.run_git(&["update-index", "--add", "--cacheinfo", &entry]);
+    std::fs::create_dir_all(repo.root_path().join("stray")).unwrap();
+    repo.run_git(&["commit", "-m", "Commit a nested clone by mistake"]);
+    let worktree_path = repo.add_worktree("feature-stray");
+    let stray = worktree_path.join("stray");
+    if holds == "file" {
+        std::fs::write(stray.join("notes.txt"), "only copy").unwrap();
+    } else if holds == "commit" {
+        let source = repo.root_path().to_str().unwrap();
+        repo.run_git_in(&worktree_path, &["clone", "--quiet", source, "stray"]);
+        repo.run_git_in(&stray, &["commit", "--allow-empty", "-m", "Only here"]);
+        repo.run_git_in(&worktree_path, &["commit", "-am", "Pin it"]);
+    }
+
+    let mut cmd = repo.wt_command();
+    if holds == "file" {
+        cmd.env("GIT_LITERAL_PATHSPECS", "1");
+    }
+    let output = cmd
+        .args(["remove", "--foreground", "feature-stray"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.success(), holds.is_empty(), "{stderr}");
+    assert_eq!(worktree_path.exists(), !holds.is_empty(), "{stderr}");
+}
+
+/// Background fallback (`rename_into_trash` unavailable) still removes a clean
+/// worktree with initialized submodules by synthesizing `--force` for
+/// `git worktree remove`.
+#[rstest]
+fn test_remove_background_fallback_succeeds_with_initialized_submodule(mut repo: TestRepo) {
+    fs::create_dir_all(repo.root_path().join(".git/wt")).unwrap();
+    fs::write(repo.root_path().join(".git/wt/trash"), "").unwrap();
+    let worktree_path = add_worktree_with_submodule(&mut repo, "feature-submod-bg-fallback");
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "feature-submod-bg-fallback"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    crate::common::wait_for_worktree_removed(&worktree_path);
+}
+
 /// A submodule commit reachable from no remote-tracking ref lives only in the
 /// worktree's module store, so removal warns before deleting it, and still
-/// removes: shallow or SHA-fetched pins can look the same.
+/// removes: shallow or SHA-fetched pins can look the same. `--force` warns too,
+/// since no backup holds the commit.
 #[rstest]
-fn test_remove_warns_about_local_submodule_commits(mut repo: TestRepo) {
+fn test_remove_warns_about_local_submodule_commits(
+    mut repo: TestRepo,
+    #[values(false, true)] force: bool,
+) {
     let worktree_path = add_worktree_with_submodule(&mut repo, "feature-submod-local");
     let submodule = worktree_path.join("submod");
     repo.run_git_in(&submodule, &["commit", "--allow-empty", "-m", "local only"]);
@@ -5169,6 +5620,7 @@ fn test_remove_warns_about_local_submodule_commits(mut repo: TestRepo) {
     let output = repo
         .wt_command()
         .args(["remove", "--foreground", "feature-submod-local"])
+        .args(force.then_some("--force"))
         .output()
         .unwrap();
 
@@ -5183,6 +5635,197 @@ fn test_remove_warns_about_local_submodule_commits(mut repo: TestRepo) {
         "{stderr}"
     );
     assert!(!worktree_path.exists());
+}
+
+/// The `--force` backup holds a submodule only as its checked-out commit's id,
+/// so removal says when files inside one go without a copy.
+#[rstest]
+#[case::edited("sub.txt", true)]
+#[case::untracked("new.txt", true)]
+#[case::new_pin("", false)]
+fn test_remove_force_names_submodules_the_backup_leaves_out(
+    mut repo: TestRepo,
+    #[case] change: &str,
+    #[case] left_out: bool,
+) {
+    let worktree_path = add_worktree_with_submodule(&mut repo, "feature-submod-dirty");
+    let submodule = worktree_path.join("submod");
+    if change.is_empty() {
+        repo.run_git_in(&submodule, &["commit", "--allow-empty", "-m", "new pin"]);
+    } else {
+        std::fs::write(submodule.join(change), "uncommitted").unwrap();
+    }
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--force", "--foreground", "feature-submod-dirty"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Backup created"), "{stderr}");
+    assert_eq!(
+        stderr.contains("▲ Backup leaves out uncommitted changes in submodule submod\n"),
+        left_out,
+        "{stderr}"
+    );
+    assert!(!worktree_path.exists());
+}
+
+/// `git submodule` fails over a clone committed without a `.gitmodules` entry.
+/// `--force` still removes the worktree.
+#[rstest]
+fn test_remove_force_with_unmapped_clone(mut repo: TestRepo) {
+    let worktree_path = repo.add_worktree("feature-stray");
+    let source = repo.root_path().to_str().unwrap();
+    repo.run_git_in(&worktree_path, &["clone", "--quiet", source, "stray"]);
+    repo.run_git_in(&worktree_path, &["add", "stray"]);
+    repo.run_git_in(&worktree_path, &["commit", "-m", "Commit a nested clone"]);
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--force", "--foreground", "feature-stray"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!worktree_path.exists(), "{stderr}");
+}
+
+/// A refused removal (post-hook dirty/locked or fallback refusal) leaves the
+/// shell in the worktree, writes no `cd` directive, and does not announce that
+/// the directory was removed or is being removed in background.
+#[rstest]
+#[case::bg_post_hook_dirty(false, "dirty")]
+#[case::fg_post_hook_dirty(true, "dirty")]
+#[case::bg_post_hook_locked(false, "locked")]
+#[case::fg_fallback_unmapped_gitlink(true, "fallback_gitlink")]
+fn test_remove_refused_leaves_shell_in_worktree(
+    mut repo: TestRepo,
+    #[case] foreground: bool,
+    #[case] failure_mode: &str,
+) {
+    if failure_mode == "fallback_gitlink" {
+        fs::create_dir_all(repo.root_path().join(".git/wt")).unwrap();
+        fs::write(repo.root_path().join(".git/wt/trash"), "").unwrap();
+        let head = repo.git_output(&["rev-parse", "HEAD"]);
+        repo.run_git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{head},stray"),
+        ]);
+        fs::create_dir_all(repo.root_path().join("stray")).unwrap();
+        repo.run_git(&["commit", "-m", "Add unmapped gitlink"]);
+    }
+    let worktree = repo.add_worktree("feature");
+    match failure_mode {
+        "dirty" => repo.write_test_config("pre-remove = \"echo dirty > dirty.txt\"\n"),
+        "locked" => repo.write_test_config("pre-remove = \"git worktree lock .\"\n"),
+        "fallback_gitlink" => {
+            fs::write(worktree.join("stray/notes.txt"), "keep").unwrap();
+        }
+        _ => unreachable!(),
+    }
+
+    let (cd_path, _guard) = directive_file();
+    let mut cmd = repo.wt_command();
+    configure_directive_file(&mut cmd, &cd_path);
+    cmd.current_dir(&worktree).arg("remove");
+    if foreground {
+        cmd.arg("--foreground");
+    }
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(!output.status.success(), "{stderr}");
+    assert!(worktree.exists(), "refused worktree must stay on disk");
+    assert!(
+        fs::read_to_string(&cd_path).unwrap().is_empty(),
+        "refused removal must not write cd directive: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Current directory was removed"),
+        "must not claim cwd was removed: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Removing feature worktree"),
+        "must not announce removal before gates pass: {stderr}"
+    );
+}
+
+/// A worktree whose submodule was deinitialized still keeps `.git/modules`,
+/// which makes `git worktree remove` require `--force` on the fallback path.
+#[rstest]
+fn test_remove_fallback_removes_deinitialized_submodule(mut repo: TestRepo) {
+    let worktree = add_worktree_with_submodule(&mut repo, "feature-deinit");
+    repo.run_git_in(&worktree, &["submodule", "deinit", "--force", "submod"]);
+    fs::create_dir_all(repo.root_path().join(".git/wt")).unwrap();
+    fs::write(repo.root_path().join(".git/wt/trash"), "").unwrap();
+
+    let output = repo
+        .wt_command()
+        .args(["remove", "--foreground", "feature-deinit"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        !worktree.exists(),
+        "deinitialized submodule worktree stayed"
+    );
+}
+
+/// When `--force --foreground` falls back to `git worktree remove --force` and
+/// fails partway (deleting `.git` before hitting an unremovable directory),
+/// it still prints the safety backup hints and moves the shell out.
+#[cfg(unix)]
+#[rstest]
+fn test_remove_force_partial_fallback_failure_prints_backup_and_leaves_worktree(
+    mut repo: TestRepo,
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let worktree = repo.add_worktree("feature-partial");
+    fs::write(worktree.join("wip.txt"), "important wip").unwrap();
+    let locked_dir = worktree.join("z_locked");
+    fs::create_dir_all(&locked_dir).unwrap();
+    fs::write(locked_dir.join("keep.txt"), "locked").unwrap();
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    // Skip when running as root (chmod 0555 does not block unlink).
+    if fs::remove_file(locked_dir.join("keep.txt")).is_ok() {
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    fs::create_dir_all(repo.root_path().join(".git/wt")).unwrap();
+    fs::write(repo.root_path().join(".git/wt/trash"), "").unwrap();
+
+    let (cd_path, _guard) = directive_file();
+    let mut cmd = repo.wt_command();
+    configure_directive_file(&mut cmd, &cd_path);
+    cmd.current_dir(&worktree)
+        .args(["remove", "--force", "--foreground"]);
+    let output = cmd.output().unwrap();
+    let _ = fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755));
+
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .ansi_strip()
+        .into_owned();
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Backup created @ refs/wt-backup/feature-partial"),
+        "expected backup recovery hint on partial failure: {stderr}"
+    );
+    assert!(
+        !fs::read_to_string(&cd_path).unwrap().is_empty(),
+        "half-deleted worktree should still emit cd directive: {stderr}"
+    );
 }
 
 /// Add a `submod` submodule cloned from a local source repository, then create

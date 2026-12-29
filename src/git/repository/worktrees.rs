@@ -412,7 +412,7 @@ impl Repository {
         let use_force = if force {
             true
         } else {
-            self.worktree_at(path).has_initialized_submodules()?
+            self.worktree_at(path).has_submodules()?
         };
         let mut args = vec![OsStr::new("worktree"), OsStr::new("remove")];
         if use_force {

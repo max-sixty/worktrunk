@@ -311,6 +311,25 @@ pub fn validate_candidates(
 
             let is_main = paths_match(&candidate.wt.path, repo_path);
 
+            // `git worktree move` refuses a worktree with a populated
+            // submodule. Finding out at the move would stop the run, with the
+            // other half of a swap already parked in staging. The main worktree
+            // isn't moved that way.
+            let worktree = repo.worktree_at(&candidate.wt.path);
+            if !is_main && worktree.has_submodules()? {
+                eprintln!(
+                    "{}",
+                    warning_message(cformat!(
+                        "Skipping <bold>{branch}</> (git can't move a worktree with submodules)"
+                    ))
+                );
+                skipped.push(SkippedEntry {
+                    branch: branch.to_string(),
+                    reason: "submodules",
+                });
+                continue;
+            }
+
             // Check dirty.
             //
             // `git worktree move` carries modified-tracked and untracked files
@@ -320,7 +339,6 @@ pub fn validate_candidates(
             // `git switch <default-branch>` which refuses to switch over
             // uncommitted changes — so we still skip dirty main worktrees unless
             // `--commit` was passed.
-            let worktree = repo.worktree_at(&candidate.wt.path);
             if worktree.is_dirty()? && (auto_commit || is_main) {
                 if auto_commit {
                     // An unresolved conflict can't be committed by anyone until
