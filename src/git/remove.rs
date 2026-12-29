@@ -1278,10 +1278,14 @@ mod tests {
         let repo = Repository::at(test.root_path()).unwrap();
         let snapshot = repo.capture_refs().unwrap();
         let result = delete_branch_if_safe(&repo, &snapshot, "feature", "main", false).unwrap();
-        let BranchDeletionOutcome::RetainedCheckedOut { path } = result.outcome else {
-            panic!("a branch under bisect must be retained");
-        };
-        assert!(crate::path::paths_match(&path, &checkout));
+        assert!(
+            matches!(
+                &result.outcome,
+                BranchDeletionOutcome::RetainedCheckedOut { path }
+                    if crate::path::paths_match(path, &checkout)
+            ),
+            "a branch under bisect must be retained, naming the bisecting worktree"
+        );
         test.run_git_in(&checkout, &["bisect", "reset"]);
     }
 
