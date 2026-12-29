@@ -252,11 +252,14 @@ pub fn collect_reapable(worktree_path: &Path) -> Vec<CwdProcess> {
 ///
 /// Serves `--reap` and [`stop_fsmonitor_daemon`](super::remove::stop_fsmonitor_daemon).
 pub fn reap_pids(pids: &[u32]) -> usize {
-    // Reject 0 (signals the current process group) and values above i32::MAX
-    // (wrap to negative PIDs, including -1 which signals every user process).
+    // Reject 0 (signals the current process group), our own PID, and values
+    // above i32::MAX (wrap to negative PIDs, including -1 which signals every
+    // user process).
+    let self_pid = std::process::id();
     let valid: Vec<i32> = pids
         .iter()
         .copied()
+        .filter(|&pid| pid != self_pid)
         .filter_map(|pid| i32::try_from(pid).ok().filter(|&p| p > 0))
         .collect();
     let send = |pid: i32, signal| kill(Pid::from_raw(pid), signal);
@@ -478,9 +481,13 @@ header junk
     }
 
     #[test]
-    fn reap_pids_ignores_non_positive_and_overflowing_pids() {
-        // 0 would signal the current process group; values > i32::MAX would
-        // wrap to negative PIDs (u32::MAX -> -1 signals every user process).
-        assert_eq!(reap_pids(&[0, u32::MAX, (i32::MAX as u32) + 1]), 0);
+    fn reap_pids_ignores_unsafe_pids() {
+        // 0 would signal the current process group, self would kill the caller,
+        // and values > i32::MAX would wrap to negative PIDs (u32::MAX -> -1
+        // signals every user process).
+        assert_eq!(
+            reap_pids(&[0, std::process::id(), u32::MAX, (i32::MAX as u32) + 1]),
+            0
+        );
     }
 }
