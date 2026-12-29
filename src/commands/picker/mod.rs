@@ -1619,7 +1619,6 @@ impl PipelineFactory {
                     collect::ShowConfig::Resolved {
                         show_branches,
                         show_remotes,
-                        collect_deadline: None,
                         list_width: Some(skim_list_width),
                         progressive_handler: Some(bg_handler),
                     },
@@ -1903,8 +1902,8 @@ pub fn handle_picker(
 
     // Progressive rendering means the picker never blocks waiting for
     // collect — so there's no UI-freeze budget to bound. The drain runs
-    // until its results channel closes or the fallback DRAIN_TIMEOUT
-    // (120s) fires.
+    // until its results channel closes or the fallback inactivity timeout
+    // (`DRAIN_INACTIVITY_TIMEOUT`, 120s of silence) fires.
 
     // Lay the table out at full terminal width regardless of the preview
     // layout. With the preview shown (Right), skim splits the screen and renders
@@ -2264,10 +2263,10 @@ pub fn handle_picker(
     // as it mutates rows in place.
     //
     // Don't join `collect_handle` after skim exits: drain may still be running
-    // network tasks, and joining would block exit for up to DRAIN_TIMEOUT
-    // (120s). Process exit terminates the bg thread; everything it started is
-    // read-only, and the cancellation below stops the subprocesses it spawned,
-    // which process exit does not.
+    // network tasks, and joining would block exit until they finish or the
+    // inactivity timeout fires. Process exit terminates the bg thread;
+    // everything it started is read-only, and the cancellation below stops the
+    // subprocesses it spawned, which process exit does not.
     let output = run_skim(options, rx, &render_tx);
     drop(collect_handle);
     // Same rationale as `collect_handle`: don't join — the forge call may still be

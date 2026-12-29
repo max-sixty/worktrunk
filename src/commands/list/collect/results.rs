@@ -20,26 +20,46 @@ use super::super::model::ListItem;
 use super::execution::ExpectedResults;
 use super::types::{DrainOutcome, MissingResult, TaskError, TaskKind, TaskResult};
 
-/// Deadline for the entire drain operation. Generous to avoid flaky timeouts
-/// under CI load where process spawning for ~70 work items can be slow.
-pub(super) const DRAIN_TIMEOUT: Duration = Duration::from_secs(120);
+/// Default inactivity timeout for the drain loop when no explicit
+/// `[list] timeout-ms` budget is set. Resets on every incoming task result,
+/// so large repositories making steady progress never time out early while a
+/// hung command still exits with diagnostics after this much silence.
+pub(super) const DRAIN_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Stall detection timings used by production callers of `drain_results`.
-pub(super) const STALL_TIMINGS: StallTimings = StallTimings {
-    threshold: Duration::from_secs(5),
-    tick: Duration::from_millis(500),
-};
+/// Resolve the default inactivity timeout. Tests can override via
+/// `WORKTRUNK_TEST_DRAIN_INACTIVITY_MS` to exercise the timeout path without
+/// waiting 120 seconds.
+pub(super) fn drain_inactivity_timeout() -> Duration {
+    std::env::var("WORKTRUNK_TEST_DRAIN_INACTIVITY_MS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(DRAIN_INACTIVITY_TIMEOUT)
+}
 
-/// Timings controlling `DrainEvent::Stall` emission.
+/// Timings controlling stall detection and the default inactivity timeout in
+/// `drain_results`.
 ///
 /// `threshold` is how long the drain waits with no incoming result before
 /// emitting a stall event. `tick` is how often the drain wakes up while idle
 /// to re-check — lower values surface the hint faster at the cost of a few
-/// extra syscalls per second.
+/// extra syscalls per second. `inactivity_timeout` is the silence bound used
+/// when the caller supplies no explicit `deadline`.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StallTimings {
     pub threshold: Duration,
     pub tick: Duration,
+    pub inactivity_timeout: Duration,
+}
+
+impl StallTimings {
+    fn production() -> Self {
+        Self {
+            threshold: Duration::from_secs(5),
+            tick: Duration::from_millis(500),
+            inactivity_timeout: drain_inactivity_timeout(),
+        }
+    }
 }
 
 /// Events emitted by `drain_results`. A single callback handles every
@@ -54,11 +74,11 @@ pub(super) enum DrainEvent<'a> {
     /// The `reveal_at` deadline passed — fires exactly once. `wt list` uses
     /// this to promote blank placeholders to the `·` loading indicator.
     Reveal { items: &'a [ListItem] },
-    /// No results for at least `STALL_TIMINGS.threshold`. `pending_count`
+    /// No results for at least `StallTimings::threshold`. `pending_count`
     /// is the total number of expected-but-not-yet-received results
     /// (includes both queued and running tasks); `first_kind` / `first_name`
     /// identify one of them deterministically. Fires repeatedly (each
-    /// `STALL_TIMINGS.tick`) while stalled.
+    /// `StallTimings::tick`) while stalled.
     Stall {
         pending_count: usize,
         first_kind: TaskKind,
@@ -96,8 +116,11 @@ fn pick_pending_hint<'a>(
 /// The `on_result` callback fires after each result so progressive mode can
 /// refresh the live table; buffered mode passes a no-op.
 ///
-/// Uses a caller-provided `deadline` to cap wall-clock time. When the deadline
-/// is reached, returns `DrainOutcome::TimedOut` with diagnostic info.
+/// Uses an optional caller-provided `deadline` to cap total wall-clock time
+/// (`[list] timeout-ms`). When `deadline` is `None`, bounds the drain by an
+/// inactivity window (`DRAIN_INACTIVITY_TIMEOUT`) that resets whenever a task
+/// result arrives. When either fires, returns `DrainOutcome::TimedOut` with
+/// diagnostic info.
 ///
 /// Errors are collected in the `errors` vec for display after rendering. No
 /// defaults are applied — an errored field stays `None`, so the renderer
@@ -105,7 +128,8 @@ fn pick_pending_hint<'a>(
 /// `refresh_status_symbols` stays unresolved.
 ///
 /// Callers decide how to handle timeout:
-/// - `collect()`: Shows user-facing diagnostic (interactive command)
+/// - `collect()`: Shows user-facing diagnostic for inactivity timeouts
+///   (interactive command); silent for explicit `Some(deadline)` budgets
 /// - `populate_item()`: Logs silently (used by statusline)
 #[allow(clippy::too_many_arguments)]
 pub(super) fn drain_results(
@@ -113,7 +137,7 @@ pub(super) fn drain_results(
     items: &mut [ListItem],
     errors: &mut Vec<TaskError>,
     expected_results: &ExpectedResults,
-    deadline: Instant,
+    deadline: Option<Instant>,
     integration_target: Option<&str>,
     on_event: impl FnMut(DrainEvent<'_>),
     reveal_at: Option<Instant>,
@@ -125,21 +149,21 @@ pub(super) fn drain_results(
         expected_results,
         deadline,
         integration_target,
-        STALL_TIMINGS,
+        StallTimings::production(),
         on_event,
         reveal_at,
     )
 }
 
-/// Core drain loop. Stall timings are parameterized so tests can trigger the
-/// stall path quickly; production callers use [`drain_results`].
+/// Core drain loop. Timings are parameterized so tests can trigger stall and
+/// inactivity paths quickly; production callers use [`drain_results`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn drain_results_with_timings(
     rx: chan::Receiver<Result<TaskResult, TaskError>>,
     items: &mut [ListItem],
     errors: &mut Vec<TaskError>,
     expected_results: &ExpectedResults,
-    deadline: Instant,
+    deadline: Option<Instant>,
     integration_target: Option<&str>,
     stall_timings: StallTimings,
     mut on_event: impl FnMut(DrainEvent<'_>),
@@ -148,11 +172,11 @@ pub(super) fn drain_results_with_timings(
     // Track which result kinds we've received per item (for timeout diagnostics)
     let mut received_by_item: Vec<Vec<TaskKind>> = vec![Vec::new(); items.len()];
 
-    // Last time a result arrived (start with now so stall is measured from
-    // the beginning of collection, not from the Unix epoch).
+    // Last time a result arrived (start with now so stall and inactivity are
+    // measured from the beginning of collection, not from the Unix epoch).
     let mut last_result_time = Instant::now();
 
-    // Process task results as they arrive (with deadline)
+    // Process task results as they arrive
     loop {
         // Fire the one-shot reveal when its deadline has passed. Reveal fires
         // between channel recvs, so it never races with `DrainEvent::Result`.
@@ -164,17 +188,23 @@ pub(super) fn drain_results_with_timings(
         }
 
         let now = Instant::now();
-        let remaining = deadline.saturating_duration_since(now);
-        // Clamp recv timeout to the nearest of: real deadline, stall tick
+        let active_deadline =
+            deadline.unwrap_or_else(|| last_result_time + stall_timings.inactivity_timeout);
+        let remaining = active_deadline.saturating_duration_since(now);
+        // Clamp recv timeout to the nearest of: active deadline, stall tick
         // (so we can fire stall events promptly), and the reveal deadline
         // (so we wake to emit it).
         let mut recv_timeout_dur = remaining.min(stall_timings.tick);
         if let Some(at) = reveal_at {
             recv_timeout_dur = recv_timeout_dur.min(at.saturating_duration_since(now));
         }
-        if remaining.is_zero() {
-            // Deadline exceeded - build diagnostic info showing MISSING results
+        // Under the inactivity window, drain any result already queued in `rx`
+        // before declaring silence (e.g., if this thread was descheduled after
+        // a result arrived). Explicit wall-clock budgets still cut off at once.
+        if remaining.is_zero() && (deadline.is_some() || rx.is_empty()) {
+            // Limit exceeded - build diagnostic info showing MISSING results
             let received_count: usize = received_by_item.iter().map(|v| v.len()).sum();
+            let expected_count = expected_results.count();
 
             // Find items with missing results by comparing received vs expected
             let mut items_with_missing: Vec<MissingResult> = Vec::new();
@@ -208,6 +238,7 @@ pub(super) fn drain_results_with_timings(
 
             return DrainOutcome::TimedOut {
                 received_count,
+                expected_count,
                 items_with_missing,
             };
         }
@@ -462,7 +493,7 @@ mod tests {
             &mut items,
             &mut errors,
             &expected,
-            Instant::now() + DRAIN_TIMEOUT,
+            None,
             None,
             |_| {},
             None,
@@ -541,7 +572,7 @@ mod tests {
             std::slice::from_mut(&mut item),
             &mut errors,
             &expected,
-            Instant::now() + DRAIN_TIMEOUT,
+            None,
             Some("main"),
             |_| {},
             None,
@@ -585,7 +616,7 @@ mod tests {
             std::slice::from_mut(&mut item),
             &mut errors,
             &expected,
-            Instant::now() + DRAIN_TIMEOUT,
+            None,
             Some("main"),
             |_| {},
             None,
@@ -626,7 +657,7 @@ mod tests {
             std::slice::from_mut(&mut item),
             &mut errors,
             &expected,
-            Instant::now() + DRAIN_TIMEOUT,
+            None,
             Some("main"),
             |_| {},
             None,
@@ -657,7 +688,7 @@ mod tests {
             &mut items,
             &mut errors,
             &expected,
-            Instant::now(),
+            Some(Instant::now()),
             None,
             |_| {},
             None,
@@ -665,6 +696,7 @@ mod tests {
 
         let DrainOutcome::TimedOut {
             received_count,
+            expected_count,
             items_with_missing,
         } = outcome
         else {
@@ -672,6 +704,7 @@ mod tests {
         };
 
         assert_eq!(received_count, 0);
+        assert_eq!(expected_count, 2);
         assert_eq!(items_with_missing.len(), 1);
         assert_eq!(items_with_missing[0].name, "feat");
         assert!(
@@ -709,11 +742,12 @@ mod tests {
             &mut items,
             &mut errors,
             &expected,
-            Instant::now() + Duration::from_millis(200),
+            Some(Instant::now() + Duration::from_millis(200)),
             None,
             StallTimings {
                 threshold: Duration::from_millis(20),
                 tick: Duration::from_millis(20),
+                inactivity_timeout: DRAIN_INACTIVITY_TIMEOUT,
             },
             |event| {
                 if let DrainEvent::Stall {
@@ -744,11 +778,11 @@ mod tests {
         // The result is already queued and tx is dropped before draining, so
         // the drain processes the result and then exits on channel disconnect
         // without ever hitting a recv timeout — the stall path is never taken.
-        // The deadline is just a guard that must never win the race against the
-        // already-available work, so use the generous DRAIN_TIMEOUT (like the
-        // sibling Complete tests) rather than a tight wall-clock bound: a slow
+        // The limit is just a guard that must never win the race against the
+        // already-available work, so use the generous DRAIN_INACTIVITY_TIMEOUT
+        // (like the sibling Complete tests) rather than a tight bound: a slow
         // runner's scheduling delay before the first recv could otherwise let
-        // an undersized deadline fire first and flip the outcome to TimedOut.
+        // an undersized bound fire first and flip the outcome to TimedOut.
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut items = vec![ListItem::new_branch("abc123".into(), "feat".into())];
         let mut errors = Vec::new();
@@ -769,11 +803,12 @@ mod tests {
             &mut items,
             &mut errors,
             &expected,
-            Instant::now() + DRAIN_TIMEOUT,
+            None,
             None,
             StallTimings {
                 threshold: Duration::from_secs(10),
                 tick: Duration::from_millis(20),
+                inactivity_timeout: DRAIN_INACTIVITY_TIMEOUT,
             },
             |event| {
                 if matches!(event, DrainEvent::Stall { .. }) {
@@ -818,11 +853,12 @@ mod tests {
             &mut items,
             &mut errors,
             &expected,
-            Instant::now() + Duration::from_secs(5),
+            Some(Instant::now() + Duration::from_secs(5)),
             None,
             StallTimings {
                 threshold: Duration::from_millis(20),
                 tick: Duration::from_millis(10),
+                inactivity_timeout: DRAIN_INACTIVITY_TIMEOUT,
             },
             |event| match event {
                 DrainEvent::Stall { .. } => {
@@ -854,6 +890,72 @@ mod tests {
         assert!(
             stalls_after_result >= 1,
             "drain should keep emitting stalls after a mid-stall result"
+        );
+    }
+
+    #[test]
+    fn test_drain_results_inactivity_resets_on_progress() {
+        // Results keep arriving at intervals shorter than the inactivity bound
+        // until total elapsed time exceeds the bound. Driven causally through
+        // `DrainEvent::Stall` so each step waits at least `threshold` without
+        // background threads or sleeps: 5 stalls × 80ms >= 400ms > 300ms bound,
+        // leaving 220ms of scheduler slack per step, and the inactivity check
+        // drains any already-queued result before timing out. Each stall
+        // completes a distinct expected item so `pick_pending_hint` keeps
+        // finding pending work for the next stall.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut items: Vec<ListItem> = (0..5)
+            .map(|i| ListItem::new_branch(format!("abc{i}"), format!("feat-{i}")))
+            .collect();
+        let mut errors = Vec::new();
+        let expected = ExpectedResults::default();
+        for idx in 0..items.len() {
+            expected.expect(idx, TaskKind::SummaryGenerate);
+        }
+
+        let inactivity = Duration::from_millis(300);
+        let start = Instant::now();
+        let mut sender = Some(tx);
+        let mut next_item = 0usize;
+
+        let outcome = drain_results_with_timings(
+            rx,
+            &mut items,
+            &mut errors,
+            &expected,
+            None,
+            None,
+            StallTimings {
+                threshold: Duration::from_millis(80),
+                tick: Duration::from_millis(10),
+                inactivity_timeout: inactivity,
+            },
+            |event| {
+                if matches!(event, DrainEvent::Stall { .. }) {
+                    if let Some(tx) = sender.as_ref() {
+                        tx.send(Ok(TaskResult::SummaryGenerate {
+                            item_idx: next_item,
+                            summary: None,
+                        }))
+                        .unwrap();
+                    }
+                    next_item += 1;
+                    if next_item == 5 {
+                        sender.take();
+                    }
+                }
+            },
+            None,
+        );
+
+        assert!(
+            matches!(outcome, DrainOutcome::Complete),
+            "steady progress past the inactivity window must complete, got: {outcome:?}"
+        );
+        assert!(
+            start.elapsed() >= inactivity,
+            "test must span past the inactivity window ({:?} < {inactivity:?})",
+            start.elapsed()
         );
     }
 }

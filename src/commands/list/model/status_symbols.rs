@@ -184,8 +184,7 @@
 //!
 //! # Timeout behavior
 //!
-//! When the drain deadline fires (`wt switch` picker budget,
-//! `[list].timeout-ms`):
+//! When the drain deadline fires (`[list].timeout-ms`):
 //!
 //! 1. Each position's last-known state is displayed: resolved positions show
 //!    their symbol; unresolved positions show `·`.
