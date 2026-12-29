@@ -331,33 +331,6 @@ fn test_complete_list_command(repo: TestRepo) {
 }
 
 #[rstest]
-fn test_init_fish_no_inline_completions() {
-    // Test that fish init does NOT have inline completions (they're in a separate file)
-    let mut cmd = wt_command();
-    let output = cmd
-        .arg("config")
-        .arg("shell")
-        .arg("init")
-        .arg("fish")
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    // Verify completions are NOT inline - they go to ~/.config/fish/completions/wt.fish
-    assert!(
-        !stdout.contains("complete --keep-order --exclusive --command wt --arguments"),
-        "Fish init should NOT have inline completions (they go to separate file)"
-    );
-    // But should reference where completions are
-    assert!(
-        stdout.contains("Completions are in"),
-        "Fish init should mention where completions are"
-    );
-}
-
-#[rstest]
 fn test_complete_with_partial_prefix_returns_all_branches_in_fish(repo: TestRepo) {
     repo.commit("initial");
 

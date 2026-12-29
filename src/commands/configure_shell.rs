@@ -1139,12 +1139,11 @@ pub fn prompt_for_install(
     Ok(response == PromptResponse::Accepted)
 }
 
-/// Fish completion content - finds command in PATH, with WORKTRUNK_BIN as optional override
+/// Contents of fish's `completions/{cmd}.fish`.
 pub(crate) fn fish_completion_content(cmd: &str) -> String {
     format!(
-        r#"# worktrunk completions for fish
-complete --keep-order --exclusive --command {cmd} --arguments "(test -n \"\$WORKTRUNK_BIN\"; or set -l WORKTRUNK_BIN (type -P {cmd} 2>/dev/null); and COMPLETE=fish \$WORKTRUNK_BIN -- (commandline --current-process --tokenize --cut-at-cursor) (commandline --current-token))"
-"#
+        "# worktrunk completions for fish\n{}\n",
+        shell::fish_completion_line(cmd)
     )
 }
 
