@@ -167,15 +167,14 @@ pub(super) fn put_commit_patch_ids(
         entries.drain(..excess);
     }
     let dir = cache::cache_dir(repo, KIND_COMMIT_PATCH_ID);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        tracing::debug!(path = %dir.display(), error = %e, "cache: failed to create dir");
-        return;
-    }
-    let Ok(json) = serde_json::to_string(entries) else {
-        return;
-    };
     let path = dir.join(COMMIT_PATCH_IDS_FILE);
-    if let Err(e) = crate::utils::write_atomically(&path, &json) {
+    let result: anyhow::Result<()> = (|| {
+        std::fs::create_dir_all(&dir)?;
+        let json = serde_json::to_string(entries)?;
+        crate::utils::write_atomically(&path, &json)?;
+        Ok(())
+    })();
+    if let Err(e) = result {
         tracing::debug!(path = %path.display(), error = %e, "cache: failed to write {}", path.display());
     }
 }

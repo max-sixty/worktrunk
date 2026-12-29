@@ -570,9 +570,9 @@ impl Repository {
         // per-row tasks, which also cover misses and failed batches.
         cold.into_par_iter()
             .filter(|(_, heads)| heads.len() >= 8)
-            .for_each(|(base, heads)| {
+            .filter_map(|(base, heads)| {
                 let format = format!("--format=%(objectname) %(ahead-behind:{base})");
-                let Ok(output) = self
+                let output = self
                     .with_object_store_env(
                         Cmd::new("git")
                             .args(["for-each-ref", "--stdin", &format])
@@ -581,32 +581,26 @@ impl Repository {
                             .stdin_bytes(heads.into_values().collect::<Vec<_>>().join("\n")),
                     )
                     .run()
-                else {
-                    return;
-                };
-                if !output.status.success() {
-                    return;
-                }
+                    .ok()?;
+                output.status.success().then_some(())?;
                 // Git counts all base commits as behind on an unrelated history.
-                let Some(total) = self
+                let total: usize = self
                     .run_command(&["rev-list", "--count", base])
-                    .ok()
-                    .and_then(|s| s.trim().parse::<usize>().ok())
-                else {
-                    return;
-                };
-                let Ok(rows) = String::from_utf8(output.stdout) else {
-                    return;
-                };
-                for line in rows.lines() {
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()?;
+                Some((base, String::from_utf8(output.stdout).ok()?, total))
+            })
+            .for_each(|(base, rows, total)| {
+                for (head, ahead, behind) in rows.lines().filter_map(|line| {
                     let mut fields = line.split_ascii_whitespace();
-                    let (Some(head), Some(ahead), Some(behind)) = (
-                        fields.next(),
-                        fields.next().and_then(|s| s.parse().ok()),
-                        fields.next().and_then(|s| s.parse().ok()),
-                    ) else {
-                        continue;
-                    };
+                    Some((
+                        fields.next()?,
+                        fields.next()?.parse().ok()?,
+                        fields.next()?.parse().ok()?,
+                    ))
+                }) {
                     let counts = if behind == total {
                         (0, 0)
                     } else {
@@ -954,6 +948,19 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+
+    #[test]
+    fn parse_rev_parse_merge_bases_rejects_misaligned_and_trailing_output() {
+        let chunk = [("aaaa", "bbbb")];
+        assert_eq!(
+            super::parse_rev_parse_merge_bases(&chunk, "wrong\naaaa\n"),
+            None
+        );
+        assert_eq!(
+            super::parse_rev_parse_merge_bases(&chunk, "bbbb\naaaa\n^cccc\nextra\n"),
+            None
+        );
+    }
 }
 
 #[cfg(test)]
@@ -991,11 +998,10 @@ mod count_tests {
         // Exercise batched merge-base priming before scalar lookups populate
         // caches: covers ancestor, fast-forward, diverged, orphan, criss-cross,
         // identical, and null-OID pairs.
-        let (peer_lo, peer_hi) = if base <= peer {
-            (base.as_str(), peer.as_str())
-        } else {
-            (peer.as_str(), base.as_str())
-        };
+        fn ordered<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
+            (a.min(b), a.max(b))
+        }
+        let (peer_lo, peer_hi) = ordered(&base, &peer);
         let expected_peer_base = test.git_output(&["merge-base", peer_lo, peer_hi]);
         let mb_pairs = [
             (base.as_str(), left.as_str()),
@@ -1020,15 +1026,39 @@ mod count_tests {
             );
             assert_eq!(repo.merge_base_by_sha(a, b).unwrap(), expected);
         }
+        // Orphan and ancestor short-circuits in `branch_diff_stats_by_sha`
+        // return empty without writing to `diff-stats/`.
+        assert_eq!(
+            repo.branch_diff_stats_by_sha(&base, &orphan).unwrap(),
+            crate::git::LineDiff::default()
+        );
+        assert_eq!(
+            repo.branch_diff_stats_by_sha(&base, &left).unwrap(),
+            crate::git::LineDiff::default()
+        );
+        assert_eq!(
+            super::super::sha_cache::diff_stats(&repo, &base, &left),
+            None
+        );
+        // A failing chunk (missing commit object) leaves its pairs unprimed.
+        let missing = "1111111111111111111111111111111111111111";
+        repo.prime_merge_base([
+            (missing, left.as_str()),
+            (missing, right.as_str()),
+            (missing, base.as_str()),
+            (missing, orphan.as_str()),
+        ]);
+        assert_eq!(
+            super::super::sha_cache::merge_base(&repo, missing, &base),
+            None
+        );
+
         // A warm prime loads disk hits (including cached `None` orphans) into
         // memory so row tasks don't re-read disk.
         let warm_repo = Repository::at(test.root_path()).unwrap();
         warm_repo.prime_merge_base(mb_pairs);
-        let orphan_key = if base <= orphan {
-            (base.clone(), orphan.clone())
-        } else {
-            (orphan.clone(), base.clone())
-        };
+        let (orphan_lo, orphan_hi) = ordered(&base, &orphan);
+        let orphan_key = (orphan_lo.to_owned(), orphan_hi.to_owned());
         assert_eq!(
             warm_repo
                 .cache

@@ -514,8 +514,6 @@ impl Repository {
         let target_commits: Vec<&str> = rev_list.lines().filter(|line| !line.is_empty()).collect();
         if target_commits.len() > PATCH_ID_SCAN_MAX_COMMITS {
             tracing::debug!(
-                merge_base = %merge_base,
-                target = %target_sha,
                 "skipping patch-id squash-merge check: {range} exceeds cap of {PATCH_ID_SCAN_MAX_COMMITS} commits"
             );
             return Ok(false);
@@ -595,9 +593,7 @@ impl Repository {
                 if pid == branch_pid {
                     matched = true;
                 }
-                if let Some(slot) = map.get_mut(sha) {
-                    *slot = Some(pid.to_owned());
-                }
+                map.insert(sha.to_owned(), Some(pid.to_owned()));
             }
         }
 
@@ -1362,11 +1358,41 @@ mod patch_id_tests {
             Some(squash_pid.as_str()),
         );
 
-        // Advance target by one uncached commit and tamper with the cached
-        // squash entry: a fresh Repository must reuse the cached entry (seeing
-        // the tampered value) and also persist the newly added commit.
+        // Warm cross-run positive hit: a fresh Repository finds the match
+        // directly in `commit-patch-id/entries.json` + `branch-patch-id/`.
+        let repo_warm = Repository::at(test.root_path()).unwrap();
+        assert!(
+            repo_warm
+                .is_squash_merged_via_patch_id(&merge_base, &feature, &target)
+                .unwrap(),
+            "warm cross-run cache should match directly"
+        );
+
+        // An empty branch diff produces no patch-id and is not persisted.
+        assert!(
+            !repo_warm
+                .is_squash_merged_via_patch_id(&merge_base, &merge_base, &target)
+                .unwrap(),
+            "empty branch diff has no patch-id match"
+        );
+        assert_eq!(
+            super::super::sha_cache::branch_patch_id(&repo_warm, &merge_base, &merge_base),
+            None
+        );
+
+        // Tamper with the cached squash entry: first check a warm negative hit
+        // (all target commits cached, no match), then advance target by one
+        // uncached commit so a fresh Repository reuses the tampered entry AND
+        // persists the newly added commit.
         cached.insert(squash.clone(), Some("0".repeat(40)));
         super::super::sha_cache::put_commit_patch_ids(&repo, &mut cached);
+        let repo_tampered = Repository::at(test.root_path()).unwrap();
+        assert!(
+            !repo_tampered
+                .is_squash_merged_via_patch_id(&merge_base, &feature, &target)
+                .unwrap(),
+            "warm negative hit should respect tampered cached squash patch-id"
+        );
         test.run_git(&["checkout", "target"]);
         test.run_git(&["commit", "--allow-empty", "-m", "extra pad"]);
         let target2 = rev_parse(&repo, "refs/heads/target");
@@ -1403,6 +1429,26 @@ mod patch_id_tests {
                 .is_squash_merged_via_patch_id(&merge_base, &feature, &target)
                 .unwrap(),
             "should bail (return false) when base..target exceeds {PATCH_ID_SCAN_MAX_COMMITS}"
+        );
+
+        // When ahead/behind is already cached with behind > cap, skip
+        // `rev-list` immediately (a bogus merge-base would fail if `rev-list` ran).
+        super::super::sha_cache::put_ahead_behind(
+            &repo,
+            &target,
+            &feature,
+            (1, PATCH_ID_SCAN_MAX_COMMITS + 1),
+        );
+        let repo2 = Repository::at(test.root_path()).unwrap();
+        assert!(
+            !repo2
+                .is_squash_merged_via_patch_id(
+                    "0000000000000000000000000000000000000000",
+                    &feature,
+                    &target,
+                )
+                .unwrap(),
+            "cached behind > cap should return false before running rev-list"
         );
     }
 
