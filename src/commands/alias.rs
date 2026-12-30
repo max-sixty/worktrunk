@@ -778,8 +778,8 @@ pub(crate) enum HelpContext {
 /// `Aliases:` block is a name list plus a shadowed-by-builtin flag and a
 /// pointer to `wt config alias show`, none of which has a clap analogue.
 pub(crate) fn augment_help(help: &str, context: HelpContext) -> String {
-    // Help must not emit deprecation/unknown-field warnings or write `.new`
-    // migration files as a side effect of rendering the alias list.
+    // Help must not emit deprecation/unknown-field warnings as a side effect
+    // of rendering the alias list.
     worktrunk::config::suppress_warnings();
 
     let aliases = load_aliases_for_listing();
@@ -874,10 +874,12 @@ fn render_aliases_help_section(
 /// reduce to an uninformative step count when both are unnamed singles.
 ///
 /// Callers (`augment_help`, `wt config alias show`) latch
-/// `suppress_warnings()` before reaching here so the standard `UserConfig::load()`
-/// stays quiet with no deprecation or unknown-field warnings. Project config is
-/// migrated and parsed directly rather than via `ProjectConfig::load`, avoiding
-/// its diagnostic side effects.
+/// `suppress_warnings()` before reaching here so `UserConfig::load()` and
+/// `ProjectConfig::load` stay quiet with no deprecation or unknown-field
+/// warnings. Project config loads with `write_hints = false`, so listing writes
+/// nothing, and goes through the same resolution as execution — including the
+/// committed default-branch copy a bare repo falls back to when that branch is
+/// checked out nowhere.
 ///
 /// Tolerates missing or unloadable config: this is a discovery surface, not
 /// an execution surface, so we'd rather show the built-in commands than
@@ -894,7 +896,8 @@ pub(crate) fn load_aliases_for_listing() -> Vec<(String, CommandConfig, HookSour
 
     let project_aliases = repo
         .as_ref()
-        .and_then(load_project_aliases_silent)
+        .and_then(|r| ProjectConfig::load(r, false).ok().flatten())
+        .map(|c| c.aliases)
         .unwrap_or_default();
 
     let mut entries: Vec<(String, CommandConfig, HookSource)> = user_aliases
@@ -911,21 +914,6 @@ pub(crate) fn load_aliases_for_listing() -> Vec<(String, CommandConfig, HookSour
     // so duplicates display in runtime execution order.
     entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
     entries
-}
-
-/// Migrate and parse `.config/wt.toml`, extracting just `aliases`, without
-/// triggering `ProjectConfig::load`'s deprecation warning and hint-writing
-/// side effects. See `load_aliases_for_listing` for why.
-fn load_project_aliases_silent(repo: &Repository) -> Option<BTreeMap<String, CommandConfig>> {
-    let path = repo.project_config_path().ok().flatten()?;
-    if !path.exists() {
-        return None;
-    }
-    let contents = std::fs::read_to_string(&path).ok()?;
-    let migrated =
-        worktrunk::config::migrate_content(&contents, worktrunk::config::ConfigFileKind::Project);
-    let config: ProjectConfig = toml::from_str(&migrated).ok()?;
-    Some(config.aliases)
 }
 
 #[cfg(test)]
