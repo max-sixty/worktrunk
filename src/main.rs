@@ -589,7 +589,9 @@ fn handle_config_shell_command(action: ConfigShellCommand, yes: bool) -> anyhow:
             handle_unconfigure_shell(shell, yes, dry_run)
                 .map_err(|e| anyhow::anyhow!("{e}"))
                 .map(|result| {
-                    if !dry_run {
+                    if dry_run {
+                        crate::output::print_skipped_manual_lines(&result.skipped_manual);
+                    } else {
                         crate::output::print_shell_uninstall_result(&result, explicit_shell);
                     }
                 })

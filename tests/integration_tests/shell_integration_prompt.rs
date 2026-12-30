@@ -756,7 +756,11 @@ mod pty_tests {
         let conf_d = temp_home.path().join(".config/fish/conf.d");
         fs::create_dir_all(&conf_d).unwrap();
         let legacy_file = conf_d.join("wt.fish");
-        fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
+        fs::write(
+            &legacy_file,
+            worktrunk::shell::Shell::Fish.config_line("wt"),
+        )
+        .unwrap();
 
         let mut env_vars = repo.test_env_vars();
         env_vars.push(("SHELL".to_string(), "/bin/bash".to_string()));

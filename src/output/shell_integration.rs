@@ -582,6 +582,28 @@ pub fn prompt_shell_integration(
     Ok(true)
 }
 
+/// Print warnings for manually added or user-edited rc-file lines left untouched
+/// by `wt config shell uninstall` (both real runs and `--dry-run`).
+pub fn print_skipped_manual_lines(skipped_manual: &[(Shell, std::path::PathBuf, Vec<String>)]) {
+    for (shell, path, lines) in skipped_manual {
+        let path = format_path_for_display(path);
+        let what = shell_extension_label(*shell);
+        eprintln!(
+            "{}{}",
+            warning_message(cformat!(
+                "Skipped manual {what} for <bold>{shell}</> @ <bold>{path}</> (added or edited by hand)"
+            )),
+            format_matched_lines(lines),
+        );
+    }
+    if !skipped_manual.is_empty() {
+        eprintln!(
+            "{}",
+            hint_message("Remove manually added or edited lines by hand")
+        );
+    }
+}
+
 /// Print the result of shell integration uninstallation.
 ///
 /// Shows removed extensions/completions, not-found warnings, summary, and restart hint.
@@ -629,6 +651,9 @@ pub fn print_shell_uninstall_result(scan_result: &UninstallScanResult, explicit_
         );
     }
 
+    // Show manually added or edited lines left untouched in rc files
+    print_skipped_manual_lines(&scan_result.skipped_manual);
+
     // Show not found - warning if explicit shell, hint if auto-scan
     for (shell, path) in &scan_result.not_found {
         let path = format_path_for_display(path);
@@ -669,7 +694,9 @@ pub fn print_shell_uninstall_result(scan_result: &UninstallScanResult, explicit_
     }
 
     // Exit with info if nothing was found
-    let all_not_found = scan_result.not_found.len() + scan_result.completion_not_found.len();
+    let all_not_found = scan_result.not_found.len()
+        + scan_result.completion_not_found.len()
+        + scan_result.skipped_manual.len();
     if shell_count == 0 {
         if all_not_found == 0 {
             eprintln!();
