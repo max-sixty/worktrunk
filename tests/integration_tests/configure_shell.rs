@@ -1751,10 +1751,16 @@ fn test_uninstall_scan_removes_installed_zsh_lines(
 }
 
 /// When an rc file holds only a manual init line (from `wt config shell init --help`),
-/// `uninstall` leaves the file untouched and warns naming the kept line instead
-/// of claiming no integration was found.
+/// `uninstall` (both `--dry-run` and real runs) leaves the file untouched and
+/// warns naming the kept line instead of claiming no integration was found.
 #[rstest]
-fn test_uninstall_shell_reports_kept_manual_line(repo: TestRepo, temp_home: TempDir) {
+#[case::real(&["config", "shell", "uninstall", "zsh", "--yes"])]
+#[case::dry_run(&["config", "shell", "uninstall", "zsh", "--dry-run"])]
+fn test_uninstall_shell_reports_kept_manual_line(
+    repo: TestRepo,
+    temp_home: TempDir,
+    #[case] args: &[&str],
+) {
     let zshrc_path = temp_home.path().join(".zshrc");
     let original = "# Existing config\neval \"$(wt config shell init zsh)\"\n";
     fs::write(&zshrc_path, original).unwrap();
@@ -1765,9 +1771,9 @@ fn test_uninstall_shell_reports_kept_manual_line(repo: TestRepo, temp_home: Temp
         repo.configure_wt_cmd(&mut cmd);
         set_temp_home_env(&mut cmd, temp_home.path());
         cmd.env("SHELL", "/bin/zsh");
-        cmd.args(["config", "shell", "uninstall", "zsh", "--yes"])
-            .current_dir(repo.root_path());
-        assert_cmd_snapshot!(cmd, @r#"
+        cmd.args(args).current_dir(repo.root_path());
+        insta::allow_duplicates! {
+            assert_cmd_snapshot!(cmd, @r#"
         success: true
         exit_code: 0
         ----- stdout -----
@@ -1777,6 +1783,7 @@ fn test_uninstall_shell_reports_kept_manual_line(repo: TestRepo, temp_home: Temp
         [107m [0m [2m[0m[2m[34meval[0m[2m [0m[2m[32m"$([0m[2m[34mwt[0m[2m config shell init zsh)"[0m
         [2m↳[22m [2mRemove manually added or edited lines by hand[22m
         "#);
+        }
     });
 
     assert_eq!(fs::read_to_string(&zshrc_path).unwrap(), original);
