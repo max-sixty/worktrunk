@@ -172,7 +172,7 @@ fi
 
 Run with `wt move-changes --to=feature-xyz`. The guard skips the stash when nothing is in flight; otherwise `git stash push` captures everything and the explicit `sh -c` step pops it in the new worktree with the staged/unstaged split intact. If the switch or the pop fails, for example because the branch exists, the changes go back where they were. Anything after `--` is forwarded as argv and runs in the new worktree after pop. For example, `wt move-changes --to=feature-xyz -- claude` opens Claude there.
 
-To copy instead of move, add `git stash apply --index --quiet` after the `if` line that follows the push, and in the last block run `git stash drop --quiet` in place of the pop.
+To copy instead of move, add `git stash apply --index --quiet || exit` after the `if` line that follows the push, and in the last block run `git stash drop --quiet` in place of the pop.
 
 ### Recipe: tail a specific hook log
 

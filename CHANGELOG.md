@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.86.0
+
+### Improved
+
+- **`project-config` user key**: User config accepts a top-level `project-config` path template (such as `~/private/wt/{{ owner }}/{{ remote_repo }}.toml`) that replaces `.config/wt.toml` across all worktrees of a repository when the file exists, keeping private hooks out of version control. [Docs](https://worktrunk.dev/config/#private-project-config) ([#5153](https://github.com/max-sixty/worktrunk/pull/5153), [#5160](https://github.com/max-sixty/worktrunk/pull/5160), thanks @indexzero for [#3454](https://github.com/max-sixty/worktrunk/issues/3454))
+
+- **Retired old config keys and template variables**: Removed support and migration for `[commit-generation]`, `[select]`, `[ci]`, `approved-commands` in `config.toml`, `merge.no-ff`, `switch.no-cd`, and old template variables (`repo_root` → `repo_path`, `worktree` → `worktree_path`, `main_worktree` → `repo`, `main_worktree_path` → `primary_worktree_path`, `commits` → `commit_details`); approvals still in `config.toml` or saved before v0.78.0 with old names need re-approval. (Breaking) ([#5320](https://github.com/max-sixty/worktrunk/pull/5320))
+
+- **Nested worktrees match Git behavior**: `wt remove`, `wt merge`, and `wt step prune` no longer refuse or skip worktrees containing another worktree. Removing an outer worktree deletes nested worktrees inside it, locked or not, and the `--force` backup omits their files. (Breaking: reverses 0.83.0's guard) [Docs](https://worktrunk.dev/faq/#worktree-removal) ([#5151](https://github.com/max-sixty/worktrunk/pull/5151), [#5300](https://github.com/max-sixty/worktrunk/pull/5300))
+
+- **Branch git config deleted with branches**: `wt remove`, `wt merge`, and `wt step prune` now remove a branch's `branch.<name>` git config section when deleting the branch, matching `git branch -D` so old upstreams don't carry over to a later branch with the same name. (Breaking for scripts relying on `branch.<name>.*` surviving branch deletion) [Docs](https://worktrunk.dev/faq/#branch-deletion) ([#5224](https://github.com/max-sixty/worktrunk/pull/5224))
+
+- **List templates and LLM prompt validation**: `[list] url` and `[list.custom-columns]` share active-branch and repository variables (`branch`, `repo`, `owner`, `remote_repo`, `vars.*`, `git.branch.*`, etc.) in `wt list`, and `[list] url` shares them in `wt list statusline`. `wt config show` validates `[list] url`; custom LLM prompts reject unguarded undefined variables. (Breaking for custom LLM templates with unguarded undefined variables) [Docs](https://worktrunk.dev/config/#custom-columns) ([#5282](https://github.com/max-sixty/worktrunk/pull/5282))
+
+- **Faster `wt list` after `main` advances**: Reuses cached branch diffs, ancestry, and patch-IDs across `main` advances, batches `merge-base` lookups, and cuts cache and progressive-render overhead; on a 61-item `--branches --full` fixture after a `main` advance, subprocesses drop from 420 to 96 (2.7× faster). ([#5319](https://github.com/max-sixty/worktrunk/pull/5319))
+
+- **Faster `wt list statusline`**: Reads the current worktree and the branches it compares against instead of listing every worktree and branch in the repository; on a 488-worktree repository, CPU time drops from 0.93s to 0.28s and Git spawns from 40 to 11. ([#5222](https://github.com/max-sixty/worktrunk/pull/5222))
+
+- **Stale PR and MR branches in `wt switch`**: `wt switch pr:N` and `mr:N` fast-forward an unchecked-out local branch left from an earlier switch rather than opening an old commit, and warn with a `merge --ff-only` or `reset --keep` command when it is checked out or has diverged. `--base pr:N`/`mr:N` uses the fetched commit too. [Docs](https://worktrunk.dev/switch/#pull-requests-and-merge-requests) ([#5284](https://github.com/max-sixty/worktrunk/pull/5284))
+
+- **Detached-HEAD and bisect commit protection**: `wt remove` refuses to remove a detached worktree (including mid-rebase or mid-bisect) when it holds unintegrated commits on no branch or tag. `--force` backs up each independent tip to `refs/wt-backup/` first, and on any dirty worktree warns when uncommitted submodule changes are left out of the backup. [Docs](https://worktrunk.dev/remove/#detached-head-worktrees) ([#5285](https://github.com/max-sixty/worktrunk/pull/5285), [#5323](https://github.com/max-sixty/worktrunk/pull/5323))
+
+- **`wt step prune` continues past a removal failure**: When removing one candidate fails, `wt step prune` finishes the rest of the queue, lists what wasn't removed, and exits with their shared status (or 1 if they differ), matching `wt remove` and `wt step for-each`. [Docs](https://worktrunk.dev/step/#wt-step-prune) ([#5283](https://github.com/max-sixty/worktrunk/pull/5283))
+
+- **TOML arrays in `WORKTRUNK_*` environment variables**: List-only settings such as `WORKTRUNK_LIST__COLUMNS='["branch", "ci"]'` and `step.copy-ignored.exclude` now accept TOML arrays in environment variables. [Docs](https://worktrunk.dev/config/#environment-variables) ([#5232](https://github.com/max-sixty/worktrunk/pull/5232), thanks @Sprayer115)
+
+- **Colorless `wt switch` picker**: Honors `NO_COLOR` and `CLICOLOR=0`, using a monochrome highlight theme and stripping ANSI colors from rows and previews while preserving bold, dim, and underline. ([#5288](https://github.com/max-sixty/worktrunk/pull/5288))
+
+- **Claude Code statusline shown before replacement**: `wt config plugins claude install-statusline` prints any existing `statusLine` entry in `settings.json` before replacing it (including under `--yes`) and stops if `statusLine` changed while waiting for confirmation. ([#5302](https://github.com/max-sixty/worktrunk/pull/5302))
+
+### Fixed
+
+- **`wt list` timeouts, overflowing tables, and cancelled CI**: The default 120s timeout now resets on each completed task, and timeout warnings render after the table instead of being erased on overflow. Overflowing tables fill the viewport while loading; exiting cancels in-flight background commands, and cancelled CI lookups (including from the picker) are no longer cached. ([#5313](https://github.com/max-sixty/worktrunk/pull/5313), [#5314](https://github.com/max-sixty/worktrunk/pull/5314), [#5321](https://github.com/max-sixty/worktrunk/pull/5321))
+
+- **`git config` lock contention on Git before 2.56**: All `git config` writes (including `wt config state vars`, `wt switch pr:N`, default-branch caching, and branch config cleanup) now retry `.git/config.lock` contention for up to a second, matching activity-marker writes. ([#5280](https://github.com/max-sixty/worktrunk/pull/5280))
+
+- **`wt switch` hooks, empty directories, and error hints**: Declining a project `pre-switch` hook skips remaining switch hooks (and runs in the worktree root); `pre-start` template errors show the setup retry hint; `wt switch` uses empty directories; occupied-path errors suggest `--path` under `--create`, `--path`, or name collisions. ([#5242](https://github.com/max-sixty/worktrunk/pull/5242), [#5244](https://github.com/max-sixty/worktrunk/pull/5244), [#5304](https://github.com/max-sixty/worktrunk/pull/5304), [#5318](https://github.com/max-sixty/worktrunk/pull/5318))
+
+- **Output, hooks, and JSON in `wt merge`, `wt step squash`, and `wt remove`**: Direct commits during squash (`wt step squash` and `wt merge`) run `post-commit` and report `committed` in JSON; `wt merge` and `wt step push` report lost fast-forward races as not fast-forward; `wt remove` omits removal output and `cd` when refused. ([#5236](https://github.com/max-sixty/worktrunk/pull/5236), [#5241](https://github.com/max-sixty/worktrunk/pull/5241), [#5243](https://github.com/max-sixty/worktrunk/pull/5243), [#5285](https://github.com/max-sixty/worktrunk/pull/5285))
+
+- **Picker log tab when local default branch lags**: The `wt switch` picker's log tab now matches the committed tab's comparison base when the local default branch lags its upstream. ([#5257](https://github.com/max-sixty/worktrunk/pull/5257))
+
+- **Slow merge drivers and abandoned `wt list` temp stores**: An in-flight `merge-tree` probe that outlives `wt list` or the picker now caches its result for the next run, abandoned `$TMPDIR/worktrunk-list-objects-*` directories are swept after an hour, and `wt config state clear` clears retired cache directories. ([#4922](https://github.com/max-sixty/worktrunk/pull/4922), [#5135](https://github.com/max-sixty/worktrunk/pull/5135), [#5144](https://github.com/max-sixty/worktrunk/pull/5144), thanks @Jack-mi, and @mattconcord for [#4585](https://github.com/max-sixty/worktrunk/issues/4585))
+
+- **`wt step relocate` planning, `--dry-run`, and submodules**: `--dry-run` now runs real skip checks, `--commit` skips committing worktrees whose targets are blocked, missing parent directories are created before moving, duplicate targets and targets holding another worktree (even under `--clobber`) are skipped, and linked worktrees with submodules are skipped upfront. ([#5132](https://github.com/max-sixty/worktrunk/pull/5132), [#5133](https://github.com/max-sixty/worktrunk/pull/5133), [#5154](https://github.com/max-sixty/worktrunk/pull/5154), [#5285](https://github.com/max-sixty/worktrunk/pull/5285), [#5303](https://github.com/max-sixty/worktrunk/pull/5303))
+
+- **Repositories with custom merge drivers (`merge=ours`, `merge=union`)**: When `.gitattributes` configured a custom or union merge driver, `wt remove` and `wt step prune` could treat an unmerged branch as integrated. Clean merge probes are now confirmed without merge drivers. ([#5279](https://github.com/max-sixty/worktrunk/pull/5279))
+
+- **`wt step copy-ignored --force` with tracked destination files**: When a file ignored in the source worktree was tracked in the destination branch, `--force` overwrote it on disk. `--force` now leaves existing tracked paths alone and warns which ones were kept. ([#5316](https://github.com/max-sixty/worktrunk/pull/5316))
+
+- **`wt config shell uninstall` and legacy file cleanup**: In rc files, `wt config shell uninstall` now removes only exact lines written by `wt config shell install`, leaving hand-written, indented, or trailing-comment lines in place with a warning; `wt config shell install` now verifies Worktrunk-managed content before deleting legacy Fish or Nushell files. ([#5325](https://github.com/max-sixty/worktrunk/pull/5325))
+
+- **Linux `wt step relocate` with `core.fsmonitor=true`**: On Linux with Git 2.55+, a relocated worktree's fsmonitor daemon kept watching the old path so `git status` could miss later edits and `wt remove` could read the worktree as clean. `wt step relocate` now stops the daemon after each move. ([#5230](https://github.com/max-sixty/worktrunk/pull/5230), [#5231](https://github.com/max-sixty/worktrunk/pull/5231))
+
+- **Concurrent `wt step copy-ignored` hooks on macOS**: Retries directory reads interrupted by `EINTR` instead of aborting partway when several worktrees copy ignored files at once. ([#5186](https://github.com/max-sixty/worktrunk/pull/5186), thanks @fliaron for [#5185](https://github.com/max-sixty/worktrunk/issues/5185))
+
+- **Windows `wt remove --foreground` and `wt step prune` on junction directories**: When `git worktree remove` exited 0 while leaving a directory on disk, foreground removal and non-current prune reported success and deleted the branch. Both now fail with the remaining entries and keep the branch. ([#5317](https://github.com/max-sixty/worktrunk/pull/5317), thanks @TyceHerrman for [#5310](https://github.com/max-sixty/worktrunk/issues/5310))
+
+- **Manual Fish shell integration (`wt config shell init fish | source`)**: Sourcing the init script without running `wt config shell install` left Tab completions unregistered. The init output now registers completions automatically unless an autoloaded completion file already exists on `$fish_complete_path`. ([#5315](https://github.com/max-sixty/worktrunk/pull/5315))
+
+- **Messages in unusual setups**: `wt config show` prints the missing system-config hint without user config; `wt config shell install` names the current shell's command when its rc file is missing; `state` `set`/`clear` hide `--format` in help; `-vv` keeps `-v` template detail; background `wt remove` omits the unmerged hint on a stale default branch. ([#5198](https://github.com/max-sixty/worktrunk/pull/5198), [#5245](https://github.com/max-sixty/worktrunk/pull/5245), [#5246](https://github.com/max-sixty/worktrunk/pull/5246), [#5247](https://github.com/max-sixty/worktrunk/pull/5247), [#5286](https://github.com/max-sixty/worktrunk/pull/5286))
+
+- **Fixes for unusual setups**: Read-only status checks work on full/read-only `.git`; same-tick edits register in diffs/previews/backups; `wt switch` checks all worktrees' fetch times; backups avoid slash collisions; branch aliases delete only themselves; `TMPDIR` inside worktrees hides temp dirs; `tether` catches recreated dirs; PowerShell cleans up on throws; Bash keeps `EXIT` traps. ([#5159](https://github.com/max-sixty/worktrunk/pull/5159), [#5196](https://github.com/max-sixty/worktrunk/pull/5196), [#5209](https://github.com/max-sixty/worktrunk/pull/5209), [#5224](https://github.com/max-sixty/worktrunk/pull/5224), [#5240](https://github.com/max-sixty/worktrunk/pull/5240), [#5259](https://github.com/max-sixty/worktrunk/pull/5259), [#5281](https://github.com/max-sixty/worktrunk/pull/5281))
+
+### Documentation
+
+- **Recipes and configuration skill**: Updated database, Caddy, cmux, `move-changes`, `hook-log`, and `vars.config` recipes so special characters, defaults, and rollback work as documented; documented copying `skills/worktrunk/` for agent CLIs without a plugin. ([#5238](https://github.com/max-sixty/worktrunk/pull/5238), [#5265](https://github.com/max-sixty/worktrunk/pull/5265), [#5278](https://github.com/max-sixty/worktrunk/pull/5278), [#5287](https://github.com/max-sixty/worktrunk/pull/5287), thanks @sraizada42 for [#5277](https://github.com/max-sixty/worktrunk/issues/5277))
+
+- **Help and FAQ corrections**: Corrected `wt remove` and `wt step prune` `--format=json` docs (JSON array), `wt merge` `post-commit`/`post-remove` hook docs, the FAQ file inventory, PowerShell troubleshooting, and the Claude Code plugin README (`/wt-diff`). ([#5235](https://github.com/max-sixty/worktrunk/pull/5235), [#5271](https://github.com/max-sixty/worktrunk/pull/5271), [#5312](https://github.com/max-sixty/worktrunk/pull/5312))
+
+### Internal
+
+- **Dropped machine-wide orphan `fsmonitor` sweep**: `wt remove` stops only the removed worktree's own `git fsmonitor--daemon` rather than scanning the machine for orphaned daemons. ([#5229](https://github.com/max-sixty/worktrunk/pull/5229))
+
+- **MSRV raised to Rust 1.100**: Minimum supported Rust version moved from 1.99 to 1.100. ([#5276](https://github.com/max-sixty/worktrunk/pull/5276))
+
+- **Breaking library API**: Removed `worktrunk::git::fsmonitor`, `worktrunk::git::remove::nested_worktree`, `GitError::WorktreeContainsWorktree`, `validate_list_column_template`, `is_shell_integration_line_for_uninstall_any_cmd`, `Repository::worktree_nested_in`, `WorkingTree::has_initialized_submodules`, `Branch::{upstream_remote,push_remote,push_remote_url}`, and retired `worktrunk::config` deprecation/approval items (`ProjectCiConfig`, `ProjectConfig::{ci,forge_platform}`, `UserProjectOverrides.approved_commands`, `ApprovalsLocation`, `DeprecationKind`, `UnknownKeyKind`, etc.); changed `stage_worktree_removal`, `copy_dir_recursive_with_mode`, `ensure_path_within_root`, `format_deprecation_details`, `Approvals` mutation methods, and `HERMETIC_TEST_GIT_ENV`; added fields/variants to `UserConfig`, `RemovalOutput`, `GitError`, and `ValidationScope`. ([#5151](https://github.com/max-sixty/worktrunk/pull/5151), [#5153](https://github.com/max-sixty/worktrunk/pull/5153), [#5222](https://github.com/max-sixty/worktrunk/pull/5222), [#5229](https://github.com/max-sixty/worktrunk/pull/5229), [#5239](https://github.com/max-sixty/worktrunk/pull/5239), [#5282](https://github.com/max-sixty/worktrunk/pull/5282), [#5285](https://github.com/max-sixty/worktrunk/pull/5285), [#5300](https://github.com/max-sixty/worktrunk/pull/5300), [#5304](https://github.com/max-sixty/worktrunk/pull/5304), [#5316](https://github.com/max-sixty/worktrunk/pull/5316), [#5317](https://github.com/max-sixty/worktrunk/pull/5317), [#5320](https://github.com/max-sixty/worktrunk/pull/5320), [#5325](https://github.com/max-sixty/worktrunk/pull/5325))
+
 ## 0.85.1
 
 v0.85.0 was tagged but never published; this release includes its changes.

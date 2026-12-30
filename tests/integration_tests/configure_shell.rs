@@ -1774,15 +1774,15 @@ fn test_uninstall_shell_reports_kept_manual_line(
         cmd.args(args).current_dir(repo.root_path());
         insta::allow_duplicates! {
             assert_cmd_snapshot!(cmd, @r#"
-        success: true
-        exit_code: 0
-        ----- stdout -----
+            success: true
+            exit_code: 0
+            ----- stdout -----
 
-        ----- stderr -----
-        [33m▲[39m [33mSkipped manual shell extension & completions for [1mzsh[22m @ [1m~/.zshrc[22m (added or edited by hand)[39m
-        [107m [0m [2m[0m[2m[34meval[0m[2m [0m[2m[32m"$([0m[2m[34mwt[0m[2m config shell init zsh)"[0m
-        [2m↳[22m [2mRemove manually added or edited lines by hand[22m
-        "#);
+            ----- stderr -----
+            [33m▲[39m [33mSkipped shell extension & completions for [1mzsh[22m @ [1m~/.zshrc[22m (added or edited by hand)[39m
+            [107m [0m [2m[0m[2m[34meval[0m[2m [0m[2m[32m"$([0m[2m[34mwt[0m[2m config shell init zsh)"[0m
+            [2m↳[22m [2mRemove manual or edited lines from the shell config[22m
+            "#);
         }
     });
 

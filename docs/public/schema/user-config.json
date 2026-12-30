@@ -129,7 +129,7 @@
     },
     "ListColumnConfig": {
       "additionalProperties": false,
-      "description": "A custom column in the `wt list` table, keyed by its header text.\n\nThe value is a minijinja template rendered per row with `{{ branch }}`,\n`{{ worktree_path }}`, `{{ worktree_name }}` (empty for branch-only rows),\nand `{{ vars.* }}` (per-branch state from `wt config state vars set`).\nRows where the template renders empty show an empty cell; a column that is\nempty for every row is dropped from the table.\n\n*(Experimental — fields may change in future releases.)*\n\n```toml\n[list.custom-columns.Ticket]\ntemplate = \"{{ vars.ticket }}\"\n```",
+      "description": "A custom column in the `wt list` table, keyed by its header text.\n\nThe value is a minijinja template sharing the same context as `[list] url`:\n`branch`, `worktree_path`, `worktree_name` (both empty for branch-only rows),\n`commit`, `short_commit`, `upstream`, `repo`, `repo_path`, `owner`,\n`remote_repo`, `primary_worktree_path`, `default_branch`, `remote`,\n`remote_url`, `vars.<key>`, and `git.branch.<key>`.\nRows where the template renders empty show an empty cell; a column that is\nempty for every row is dropped from the table.\n\n*(Experimental — fields may change in future releases.)*\n\n```toml\n[list.custom-columns.Ticket]\ntemplate = \"{{ vars.ticket }}\"\n```",
       "properties": {
         "priority": {
           "description": "Drop order when the terminal narrows; lower = kept longer (default: 9,\nalongside the URL column; built-in columns range 0-13)",
@@ -172,7 +172,7 @@
           ]
         },
         "columns": {
-          "description": "Columns to render, in order. When non-empty this is exhaustive — only\nthese columns appear (a subset and/or reorder); empty means the default\nset. Built-ins are kebab identifiers (`branch`, `status`, `working-diff`,\n`ahead-behind`, `branch-diff`, `summary`, `upstream`, `ci`, `path`,\n`url`, `commit`, `age`, `message`); custom columns are named by their\n`[list.custom-columns]` header, so a selection mixes both in one list. A\nbuilt-in wins over a custom header that collides with its name. The\ngutter type indicator always shows. A custom column omitted from a\nnon-empty selection is hidden; with no selection, custom columns append\nto the default set. Set as a TOML array, in config files and in\n`WORKTRUNK__LIST__COLUMNS` alike.",
+          "description": "Columns to render, in order. When non-empty this is exhaustive — only\nthese columns appear (a subset and/or reorder); empty means the default\nset. Built-ins are kebab identifiers (`branch`, `status`, `working-diff`,\n`ahead-behind`, `branch-diff`, `summary`, `upstream`, `ci`, `path`,\n`url`, `commit`, `age`, `message`); custom columns are named by their\n`[list.custom-columns]` header, so a selection mixes both in one list. A\nbuilt-in wins over a custom header that collides with its name. The\ngutter type indicator always shows. A custom column omitted from a\nnon-empty selection is hidden; with no selection, custom columns append\nto the default set. Set as a TOML array, in config files and in\n`WORKTRUNK_LIST__COLUMNS` alike.",
           "items": {
             "type": "string"
           },

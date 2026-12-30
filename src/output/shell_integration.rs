@@ -591,7 +591,7 @@ pub fn print_skipped_manual_lines(skipped_manual: &[(Shell, std::path::PathBuf, 
         eprintln!(
             "{}{}",
             warning_message(cformat!(
-                "Skipped manual {what} for <bold>{shell}</> @ <bold>{path}</> (added or edited by hand)"
+                "Skipped {what} for <bold>{shell}</> @ <bold>{path}</> (added or edited by hand)"
             )),
             format_matched_lines(lines),
         );
@@ -599,7 +599,7 @@ pub fn print_skipped_manual_lines(skipped_manual: &[(Shell, std::path::PathBuf, 
     if !skipped_manual.is_empty() {
         eprintln!(
             "{}",
-            hint_message("Remove manually added or edited lines by hand")
+            hint_message("Remove manual or edited lines from the shell config")
         );
     }
 }

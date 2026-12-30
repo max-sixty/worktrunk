@@ -903,3 +903,43 @@ fn test_doc_move_changes_rollback_and_older_stash(repo: TestRepo) {
     assert_eq!(std::fs::read_to_string(moved).unwrap(), "untracked");
     assert_eq!(repo.git_output(&["stash", "list"]).lines().count(), 1);
 }
+
+/// The Caddy reverse-proxy recipe in `tips-patterns.md` renders valid shell-
+/// escaped JSON for ordinary and special-character repo/branch names.
+#[rstest]
+fn test_doc_caddy_reverse_proxy_recipe(repo: TestRepo) {
+    let repository = Repository::at(repo.root_path()).unwrap();
+    let config: toml::Table = doc_toml("tips-patterns.md", "reverse_proxy")
+        .parse()
+        .unwrap();
+    let proxy = config["post-start"]["proxy"].as_str().unwrap();
+    let pre_remove = config["pre-remove"]["proxy"].as_str().unwrap();
+
+    for (repo_name, branch) in [
+        ("myproject", "feature/auth"),
+        ("my'project", "fix/it's broken"),
+    ] {
+        let vars = HashMap::from([("repo", repo_name), ("branch", branch)]);
+        let rendered =
+            expand_template(proxy, &vars, ShellEscapeMode::Posix, &repository, "test").unwrap();
+        let expected_port = hash_port(branch);
+        assert!(
+            rendered.contains(&format!("127.0.0.1:{expected_port}")),
+            "expected port {expected_port} in:\n{rendered}"
+        );
+        assert!(rendered.contains("'@id'") || rendered.contains("\"@id\""));
+
+        let remove_rendered = expand_template(
+            pre_remove,
+            &vars,
+            ShellEscapeMode::Posix,
+            &repository,
+            "test",
+        )
+        .unwrap();
+        assert!(
+            remove_rendered.contains("http://localhost:2019/id/wt:"),
+            "expected route DELETE URL in:\n{remove_rendered}"
+        );
+    }
+}

@@ -234,9 +234,9 @@ pub fn step_copy_ignored(
             true
         });
     }
+    warn_kept(&kept);
 
     if entries_to_copy.is_empty() {
-        warn_kept(&kept);
         if json_mode {
             let mut payload = serde_json::json!({
                 "outcome": if dry_run { "planned" } else { "copied" },
@@ -268,7 +268,6 @@ pub fn step_copy_ignored(
     let verbose = verbosity();
 
     if dry_run {
-        warn_kept(&kept);
         if json_mode {
             let entries = json_entries(&entries_to_copy, &source_path);
             let payload = serde_json::json!({
@@ -361,7 +360,6 @@ pub fn step_copy_ignored(
     let (copied_count, copied_bytes) = progress.totals();
     let (reflinked, written) = progress.copy_split();
     progress.finish();
-    warn_kept(&kept);
 
     if json_mode {
         // `entries` mirrors dry-run: the top-level units selected for copy
