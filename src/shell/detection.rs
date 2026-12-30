@@ -18,7 +18,7 @@ use super::paths::{home_dir_required, powershell_profile_paths, zsh_config_dir};
 /// them alone rather than deleting other commands sharing the line.
 /// Returns the shell so installation need not parse the matched text again.
 pub fn shell_integration(line: &str, cmd: &str) -> Option<super::Shell> {
-    let integration = match_integration_line(line)?;
+    let integration = match_trimmed_integration_line(line)?;
     let name = integration
         .cmd
         .strip_suffix(".exe")
@@ -28,31 +28,50 @@ pub fn shell_integration(line: &str, cmd: &str) -> Option<super::Shell> {
         .then_some(integration.shell)
 }
 
-/// Uninstall also recognizes old PowerShell lines without `Out-String`, which
-/// no longer activate integration, and installations under other binary names.
-pub fn is_shell_integration_line_for_uninstall_any_cmd(line: &str) -> bool {
-    match_integration_line(line).is_some()
+/// Recognize lines written by `wt config shell install` for `shell` (current or
+/// historical, under any valid command name).
+///
+/// Compares the raw line (no indentation or appended `# comment`), so manual
+/// setup lines, indented blocks, `git wt` dispatch, and user-annotated lines
+/// are recognized by [`shell_integration`] for detection but never removed by
+/// `wt config shell uninstall`.
+pub fn is_shell_integration_line_for_uninstall(line: &str, shell: super::Shell) -> bool {
+    match_integration_line(line).is_some_and(|integration| {
+        integration.generated && integration.shell == shell && integration.cmd != "git wt"
+    })
+}
+
+/// Recognize any standalone Worktrunk integration line (manual, annotated,
+/// indented, or cross-shell) so `uninstall` can report lines it leaves behind
+/// rather than claiming no integration was found.
+pub fn is_recognized_shell_integration_line(line: &str) -> bool {
+    match_trimmed_integration_line(line).is_some()
 }
 
 struct IntegrationLine<'a> {
     shell: super::Shell,
     cmd: &'a str,
     active: bool,
+    generated: bool,
+}
+
+fn match_trimmed_integration_line(line: &str) -> Option<IntegrationLine<'_>> {
+    // None of our templates contains '#'. Accept an appended comment without
+    // interpreting quoting or comment rules in arbitrary shell expressions.
+    let line = line.trim();
+    let line = line
+        .split_once(" #")
+        .map_or(line, |(code, _)| code)
+        .trim_end();
+    match_integration_line(line)
 }
 
 fn match_integration_line(line: &str) -> Option<IntegrationLine<'_>> {
     use super::Shell;
 
-    // None of our templates contains '#'. Accept an appended comment without
-    // interpreting quoting or comment rules in arbitrary shell expressions.
-    let line = line.trim();
     if !line.contains(" config shell init ") {
         return None;
     }
-    let line = line
-        .split_once(" #")
-        .map_or(line, |(code, _)| code)
-        .trim_end();
     for shell in Shell::all() {
         let generated = shell.config_line(COMMAND_PLACEHOLDER);
         let manual = match shell {
@@ -67,20 +86,24 @@ fn match_integration_line(line: &str) -> Option<IntegrationLine<'_>> {
                 "Invoke-Expression (& {COMMAND_PLACEHOLDER} config shell init powershell | Out-String)"
             ),
         };
-        let mut templates = vec![generated];
+        let mut templates = vec![(generated, true)];
         if matches!(shell, Shell::Bash | Shell::Zsh | Shell::Fish) {
-            templates.push(manual.replace(
-                COMMAND_PLACEHOLDER,
-                &format!("command {COMMAND_PLACEHOLDER}"),
+            templates.push((
+                manual.replace(
+                    COMMAND_PLACEHOLDER,
+                    &format!("command {COMMAND_PLACEHOLDER}"),
+                ),
+                false,
             ));
         }
-        templates.push(manual);
-        for template in templates {
+        templates.push((manual, false));
+        for (template, generated) in templates {
             if let Some(cmd) = template_command(line, &template) {
                 return Some(IntegrationLine {
                     shell,
                     cmd,
                     active: true,
+                    generated,
                 });
             }
             // The installer used to pass --cmd explicitly. PowerShell also
@@ -100,6 +123,7 @@ fn match_integration_line(line: &str) -> Option<IntegrationLine<'_>> {
                         shell,
                         cmd,
                         active: shell != Shell::PowerShell,
+                        generated,
                     });
                 }
             }
@@ -401,9 +425,12 @@ mod tests {
         "Invoke-Expression (& wt config shell init powershell | Out-String)",
         crate::shell::Shell::PowerShell
     )]
-    fn documented_lines_match(#[case] line: &str, #[case] shell: crate::shell::Shell) {
+    fn manual_lines_detect_but_are_not_removed_by_uninstall(
+        #[case] line: &str,
+        #[case] shell: crate::shell::Shell,
+    ) {
         assert_eq!(shell_integration(line, "wt"), Some(shell));
-        assert!(is_shell_integration_line_for_uninstall_any_cmd(line));
+        assert!(!is_shell_integration_line_for_uninstall(line, shell));
     }
 
     #[test]
@@ -412,33 +439,71 @@ mod tests {
             crate::shell::Shell::Bash,
             crate::shell::Shell::Zsh,
             crate::shell::Shell::Fish,
-            crate::shell::Shell::PowerShell,
         ] {
-            let line = shell
-                .config_line("git-wt")
-                .replace(" | Out-String", "")
-                .replace(
-                    &format!("config shell init {shell}"),
-                    &format!("config shell init {shell} --cmd=git-wt"),
-                );
-            assert!(is_shell_integration_line_for_uninstall_any_cmd(&line));
-            assert_eq!(
-                shell_integration(&line, "git-wt").is_some(),
-                shell != crate::shell::Shell::PowerShell
+            let with_cmd = shell.config_line("git-wt").replace(
+                &format!("config shell init {shell}"),
+                &format!("config shell init {shell} --cmd=git-wt"),
             );
+            assert!(is_shell_integration_line_for_uninstall(&with_cmd, shell));
+            assert_eq!(shell_integration(&with_cmd, "git-wt"), Some(shell));
+
+            // Cross-shell, annotated, and indented lines are not claimed by uninstall.
+            let other_shell = if shell == crate::shell::Shell::Bash {
+                crate::shell::Shell::Zsh
+            } else {
+                crate::shell::Shell::Bash
+            };
+            assert!(!is_shell_integration_line_for_uninstall(
+                &with_cmd,
+                other_shell
+            ));
+            let commented = format!("{} # user note", shell.config_line("wt"));
+            assert_eq!(shell_integration(&commented, "wt"), Some(shell));
+            assert!(!is_shell_integration_line_for_uninstall(&commented, shell));
+            assert!(is_recognized_shell_integration_line(&commented));
+            let indented = format!("  {}", shell.config_line("wt"));
+            assert_eq!(shell_integration(&indented, "wt"), Some(shell));
+            assert!(!is_shell_integration_line_for_uninstall(&indented, shell));
+            assert!(is_recognized_shell_integration_line(&indented));
         }
-        let old_powershell = "Invoke-Expression (& wt config shell init powershell)";
-        assert!(is_shell_integration_line_for_uninstall_any_cmd(
-            old_powershell
+        // Pre-#888 installer-generated PowerShell lines (without `| Out-String`,
+        // with or without `--cmd=`) are broken for detection but removed on uninstall.
+        for old_installed_ps in [
+            "if (Get-Command wt -ErrorAction SilentlyContinue) { Invoke-Expression (& wt config shell init powershell) }",
+            "if (Get-Command git-wt -ErrorAction SilentlyContinue) { Invoke-Expression (& git-wt config shell init powershell --cmd=git-wt) }",
+        ] {
+            assert!(is_shell_integration_line_for_uninstall(
+                old_installed_ps,
+                crate::shell::Shell::PowerShell
+            ));
+            assert_eq!(shell_integration(old_installed_ps, "wt"), None);
+            assert_eq!(shell_integration(old_installed_ps, "git-wt"), None);
+        }
+        // Manual unguarded PowerShell and `git wt` dispatch are never emitted by install.
+        let manual_old_ps = "Invoke-Expression (& wt config shell init powershell)";
+        assert!(!is_shell_integration_line_for_uninstall(
+            manual_old_ps,
+            crate::shell::Shell::PowerShell
         ));
-        assert_eq!(shell_integration(old_powershell, "wt"), None);
+        assert!(is_recognized_shell_integration_line(manual_old_ps));
+        assert_eq!(shell_integration(manual_old_ps, "wt"), None);
         let dispatch = r#"eval "$(git wt config shell init zsh)""#;
         assert_eq!(
             shell_integration(dispatch, "git-wt"),
             Some(crate::shell::Shell::Zsh)
         );
         assert_eq!(shell_integration(dispatch, "wt"), None);
-        assert!(is_shell_integration_line_for_uninstall_any_cmd(dispatch));
+        assert!(!is_shell_integration_line_for_uninstall(
+            dispatch,
+            crate::shell::Shell::Zsh
+        ));
+        assert!(is_recognized_shell_integration_line(dispatch));
+        // Even wrapped in the installer's guard, `git wt` is not a valid `--cmd` name.
+        let guarded_dispatch = r#"if command -v git wt >/dev/null 2>&1; then eval "$(command git wt config shell init zsh)"; fi"#;
+        assert!(!is_shell_integration_line_for_uninstall(
+            guarded_dispatch,
+            crate::shell::Shell::Zsh
+        ));
     }
 
     #[rstest]
@@ -453,7 +518,9 @@ mod tests {
     #[case(r#"if command -v other >/dev/null 2>&1; then eval "$(command wt config shell init bash)"; fi"#)]
     fn custom_lines_are_not_claimed(#[case] line: &str) {
         assert_eq!(shell_integration(line, "wt"), None);
-        assert!(!is_shell_integration_line_for_uninstall_any_cmd(line));
+        for shell in crate::shell::Shell::all() {
+            assert!(!is_shell_integration_line_for_uninstall(line, shell));
+        }
     }
 
     // ==========================================================================

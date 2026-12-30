@@ -42,6 +42,9 @@ pub struct UninstallResult {
 pub struct UninstallScanResult {
     pub results: Vec<UninstallResult>,
     pub completion_results: Vec<UninstallResult>,
+    /// Manually added or user-modified integration lines found in rc files that
+    /// `uninstall` left untouched (not written by `wt config shell install`).
+    pub skipped_manual: Vec<(Shell, PathBuf, Vec<String>)>,
     /// Shell extensions not found (bash/zsh show as "integration", fish as "shell extension")
     pub not_found: Vec<(Shell, PathBuf)>,
     /// Completion files not found (only fish has separate completion files)
@@ -179,24 +182,16 @@ fn is_worktrunk_completion_content(content: &str) -> bool {
     content.starts_with(COMPLETION_MARKER)
 }
 
-/// Whether a whole file is one worktrunk generated, and so is `uninstall`'s to
-/// delete.
-///
-/// This is the one place ownership is read out of a file's contents, because
-/// it's the one place worktrunk doesn't know the name. `uninstall` takes no
-/// `--cmd`, so it lists the shell-owned directories and has to tell worktrunk's
-/// `{cmd}.fish` from the user's own files sitting beside it. Wherever the
-/// command name *is* known — install, and the legacy-location cleanups that
-/// accompany it — the path names the file worktrunk owns and nothing reads it.
+/// Whether a whole file is one worktrunk generated, and so is worktrunk's to
+/// delete during `uninstall` or legacy-location cleanup in `install`.
 ///
 /// The answer is independent of the binary name embedded in the file, so a
 /// wrapper installed as `wt.fish`, `git-wt.fish`, or `git-wt.nu` is recognized
 /// the same way. Every wrapper template worktrunk renders opens with the header,
 /// so that answers first. The fallback covers the legacy `conf.d/{cmd}.fish`,
-/// which predates the templates and holds nothing but the init line: a file
-/// qualifies only when every non-blank, non-comment line is an integration line
-/// (per the rc-file line detector, keeping one definition of "an integration
-/// line").
+/// which predates the templates and holds nothing but the `install`-written init
+/// line: a file qualifies only when every non-blank, non-comment line is an
+/// installer-generated Fish line.
 ///
 /// The directories walked are the user's, so the question is asked of every
 /// line rather than of the file as a blob. A user's own `wt.fish` that runs
@@ -210,7 +205,33 @@ fn is_worktrunk_managed_content(content: &str) -> bool {
     !code_lines.is_empty()
         && code_lines
             .into_iter()
-            .all(shell::is_shell_integration_line_for_uninstall_any_cmd)
+            .all(|line| shell::is_shell_integration_line_for_uninstall(line, Shell::Fish))
+}
+
+/// Preview or remove a legacy wrapper file if its contents are worktrunk-managed.
+fn clean_legacy_file(shell: Shell, path: PathBuf, dry_run: bool) -> Option<(Shell, PathBuf)> {
+    if !fs::read_to_string(&path).is_ok_and(|content| is_worktrunk_managed_content(&content)) {
+        return None;
+    }
+
+    if dry_run {
+        return Some((shell, path));
+    }
+
+    match fs::remove_file(&path) {
+        Ok(()) => Some((shell, path)),
+        Err(e) => {
+            // Warn but don't fail - the new integration will still work
+            eprintln!(
+                "{}",
+                warning_message(color_print::cformat!(
+                    "Failed to remove deprecated <bold>{}</>: {e}",
+                    format_path_for_display(&path)
+                ))
+            );
+            None
+        }
+    }
 }
 
 /// Take back the fish wrapper's legacy `conf.d` location after installing to
@@ -220,11 +241,8 @@ fn is_worktrunk_managed_content(content: &str) -> bool {
 /// which loads before Homebrew's PATH setup in `config.fish` (issue #566);
 /// installs now write `functions/{cmd}.fish`, autoloaded on first use.
 ///
-/// The path names the command being installed, so it's worktrunk's and the file
-/// goes whole — the contents are never read. Leaving it would also break the
-/// install it accompanies: `conf.d` is sourced at startup, so a `function
-/// {cmd}` defined there is already loaded by the time fish would autoload
-/// `functions/{cmd}.fish`, and the stale wrapper wins every time.
+/// Only removes the file when [`is_worktrunk_managed_content`] confirms
+/// worktrunk wrote it, so a user-authored `conf.d/{cmd}.fish` is preserved.
 ///
 /// With `dry_run`, the same detection runs but nothing is removed — the returned
 /// paths are what a real run *would* delete, so a preview and the confirmation
@@ -236,61 +254,26 @@ fn cleanup_legacy_fish_conf_d(
     cmd: &str,
     dry_run: bool,
 ) -> Vec<(Shell, PathBuf)> {
-    let mut cleaned = Vec::new();
-
-    // Clean up if fish was part of the install (regardless of whether it already existed)
-    // This handles the case where user manually created functions/wt.fish but still has
-    // the old conf.d/wt.fish hanging around
-    let fish_targeted = configured.iter().any(|r| r.shell == Shell::Fish);
-
-    if !fish_targeted {
-        return cleaned;
+    if !configured.iter().any(|r| r.shell == Shell::Fish) {
+        return Vec::new();
     }
 
-    // Check for legacy conf.d file
-    let Ok(legacy_path) = Shell::legacy_fish_conf_d_path(cmd) else {
-        return cleaned;
-    };
-
-    if !legacy_path.exists() {
-        return cleaned;
-    }
-
-    if dry_run {
-        cleaned.push((Shell::Fish, legacy_path));
-        return cleaned;
-    }
-
-    match fs::remove_file(&legacy_path) {
-        Ok(()) => {
-            cleaned.push((Shell::Fish, legacy_path));
-        }
-        Err(e) => {
-            // Warn but don't fail - the new integration will still work
-            eprintln!(
-                "{}",
-                warning_message(color_print::cformat!(
-                    "Failed to remove deprecated <bold>{}</>: {e}",
-                    format_path_for_display(&legacy_path)
-                ))
-            );
-        }
-    }
-
-    cleaned
+    Shell::legacy_fish_conf_d_path(cmd)
+        .ok()
+        .and_then(|legacy_path| clean_legacy_file(Shell::Fish, legacy_path, dry_run))
+        .into_iter()
+        .collect()
 }
 
 /// Clean up Nushell wrapper files stranded at legacy autoload locations.
 ///
 /// Older worktrunk installed the wrapper under `<config-dir>/vendor/autoload`,
 /// which Nushell never autoloads (issue #2878). After installing to the correct
-/// vendor-autoload dir (`<data-dir>/vendor/autoload`), this removes the wrapper
-/// left at the other candidate paths so a stale, never-loaded copy isn't left
-/// behind.
+/// vendor-autoload dir (`<data-dir>/vendor/autoload`), this removes any
+/// worktrunk-managed wrapper left at the other candidate paths.
 ///
-/// Every path considered is one worktrunk itself computes for this command name
-/// (`config_paths`), so — as with the fish `conf.d` cleanup — the path settles
-/// ownership and the file is removed whole, unread.
+/// Only removes a file when [`is_worktrunk_managed_content`] confirms worktrunk
+/// wrote it, so a user-authored `{cmd}.nu` is preserved.
 ///
 /// With `dry_run`, the same detection runs but nothing is removed — the returned
 /// paths are what a real run *would* delete, so a preview and the confirmation
@@ -302,43 +285,20 @@ fn cleanup_stranded_nushell(
     cmd: &str,
     dry_run: bool,
 ) -> Vec<(Shell, PathBuf)> {
-    let mut cleaned = Vec::new();
-
     // Only act if nushell was part of this install.
     let Some(nu_result) = configured.iter().find(|r| r.shell == Shell::Nushell) else {
-        return cleaned;
+        return Vec::new();
     };
     // The canonical write target — never remove this one.
     let canonical = &nu_result.path;
 
-    let Ok(candidates) = Shell::Nushell.config_paths(cmd) else {
-        return cleaned;
-    };
-
-    for path in candidates {
-        if &path == canonical || !path.exists() {
-            continue;
-        }
-        if dry_run {
-            cleaned.push((Shell::Nushell, path));
-            continue;
-        }
-        match fs::remove_file(&path) {
-            Ok(()) => cleaned.push((Shell::Nushell, path)),
-            Err(e) => {
-                // Warn but don't fail - the new integration still works.
-                eprintln!(
-                    "{}",
-                    warning_message(color_print::cformat!(
-                        "Failed to remove deprecated <bold>{}</>: {e}",
-                        format_path_for_display(&path)
-                    ))
-                );
-            }
-        }
-    }
-
-    cleaned
+    Shell::Nushell
+        .config_paths(cmd)
+        .into_iter()
+        .flatten()
+        .filter(|path| path != canonical)
+        .filter_map(|path| clean_legacy_file(Shell::Nushell, path, dry_run))
+        .collect()
 }
 
 /// Both legacy-location cleanups for one install, as one list.
@@ -1314,7 +1274,7 @@ pub fn handle_unconfigure_shell(
 /// name), this lists the owning directories and admits any file whose content
 /// matches the worktrunk marker (`is_worktrunk_managed_content`, or the
 /// completion header for `completions/`). For Bash/Zsh/PowerShell (line-based),
-/// it scans the rc/profile files and uses `is_shell_integration_line_for_uninstall_any_cmd`.
+/// it scans the rc/profile files and uses `is_shell_integration_line_for_uninstall`.
 /// No `--cmd` is needed because the marker is the content, not the file name.
 fn scan_for_uninstall(shell_filter: Option<Shell>) -> Result<UninstallScanResult, String> {
     // For uninstall, scan every shell (Shell::all includes PowerShell) to clean
@@ -1327,6 +1287,7 @@ fn scan_for_uninstall(shell_filter: Option<Shell>) -> Result<UninstallScanResult
         shell::home_dir_required().map_err(|e| format!("Cannot determine home directory: {e}"))?;
 
     let mut results = Vec::new();
+    let mut skipped_manual = Vec::new();
     let mut not_found = Vec::new();
 
     for &shell in &shells {
@@ -1405,8 +1366,13 @@ fn scan_for_uninstall(shell_filter: Option<Shell>) -> Result<UninstallScanResult
                         continue;
                     }
 
-                    if let Some(result) = scan_rc_file_for_uninstall(shell, path)? {
+                    let (uninstall, manual_lines) = scan_rc_file_for_uninstall(shell, path)?;
+                    if let Some(result) = uninstall {
                         results.push(result);
+                        found = true;
+                    }
+                    if !manual_lines.is_empty() {
+                        skipped_manual.push((shell, path.clone(), manual_lines));
                         found = true;
                     }
                 }
@@ -1444,6 +1410,7 @@ fn scan_for_uninstall(shell_filter: Option<Shell>) -> Result<UninstallScanResult
     Ok(UninstallScanResult {
         results,
         completion_results,
+        skipped_manual,
         not_found,
         completion_not_found,
     })
@@ -1487,38 +1454,29 @@ fn scan_managed_files(
 fn scan_rc_file_for_uninstall(
     shell: Shell,
     path: &Path,
-) -> Result<Option<UninstallResult>, String> {
+) -> Result<(Option<UninstallResult>, Vec<String>), String> {
     let content = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read {}: {}", format_path_for_display(path), e))?;
 
-    let lines: Vec<&str> = content.lines().collect();
-    let integration_lines: Vec<(usize, &str)> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| shell::is_shell_integration_line_for_uninstall_any_cmd(line))
-        .map(|(i, line)| (i, *line))
-        .collect();
-
-    if integration_lines.is_empty() {
-        return Ok(None);
+    let mut raw_lines = Vec::new();
+    let mut manual_lines = Vec::new();
+    for line in content.lines() {
+        if shell::is_shell_integration_line_for_uninstall(line, shell) {
+            raw_lines.push(line.to_string());
+        } else if shell::is_recognized_shell_integration_line(line) {
+            manual_lines.push(line.trim().to_string());
+        }
     }
 
-    let raw_lines: Vec<String> = integration_lines
-        .iter()
-        .map(|(_, line)| (*line).to_string())
-        .collect();
-    let matched_lines = raw_lines
-        .iter()
-        .map(|line| line.trim().to_string())
-        .collect();
-
-    Ok(Some(UninstallResult {
+    let uninstall = (!raw_lines.is_empty()).then(|| UninstallResult {
         shell,
         path: path.to_path_buf(),
         superseded_by: None,
-        matched_lines,
+        matched_lines: raw_lines.clone(),
         preimage: UninstallPreimage::RcLines(raw_lines),
-    }))
+    });
+
+    Ok((uninstall, manual_lines))
 }
 
 fn uninstall_previewed_lines(
@@ -1869,12 +1827,12 @@ mod tests {
     fn test_managed_content_matches_wrappers_not_mentions() {
         // Ours: the header every wrapper template carries, under any binary
         // name, plus the headerless legacy `conf.d/{cmd}.fish`, whose code
-        // lines are nothing but the init invocation.
+        // lines are nothing but the installer-generated fish init line.
         for content in [
             "# worktrunk shell integration for fish\nfunction git-wt\nend\n",
             "# worktrunk shell integration for nushell\ndef --env wt [] {}\n",
-            "wt config shell init fish | source",
             "# added by worktrunk\nif type -q wt; command wt config shell init fish | source; end\n",
+            "if type -q git-wt; command git-wt config shell init fish --cmd=git-wt | source; end\n",
         ] {
             assert!(is_worktrunk_managed_content(content), "{content}");
         }
@@ -1882,10 +1840,9 @@ mod tests {
         // Not ours: the uninstall scan walks directories the user owns and has
         // only the contents to go on, so a file that merely mentions the command
         // must survive — as must a user's own file that runs the init line amid
-        // other code, which a per-line any-match would delete whole. The second
-        // and third also carry the init command and a `| source` somewhere,
-        // which is all a whole-file substring test asks before deleting.
+        // other code, or a hand-written manual init line `install` never wrote.
         for content in [
+            "wt config shell init fish | source",
             "function notes\n    echo run wt config shell init fish to set up\nend\n",
             "# reminder: wt config shell init fish\nfunction helpers\n    cat ~/.aliases | source\nend\n",
             "function helper\n    command wt config shell init fish | source\nend\n",

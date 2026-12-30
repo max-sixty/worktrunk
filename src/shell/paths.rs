@@ -332,13 +332,11 @@ pub(super) fn config_paths(shell: super::Shell, cmd: &str) -> Result<Vec<PathBuf
 /// can clean it up.
 ///
 /// Hardcoded to `~/.config`, unlike [`fish_config_dir`], because this names a
-/// file worktrunk *wrote*, not a file fish reads: the write was hardcoded for
-/// as long as it existed, and install removes what this resolves to whole and
-/// unread. Resolving it through `$XDG_CONFIG_HOME` would both stop finding the
-/// stranded file and start deleting a `conf.d/{cmd}.fish` in the directory fish
-/// actually loads — one worktrunk never wrote and whose contents are never
-/// read. Uninstall's directory scan is gated on worktrunk-managed content and
-/// carries no such constraint.
+/// file older worktrunk *wrote*, not a file fish reads: the write was hardcoded
+/// for as long as it existed. Resolving it through `$XDG_CONFIG_HOME` would stop
+/// finding that stranded file when `$XDG_CONFIG_HOME` points elsewhere. Both
+/// `install`'s legacy cleanup and `uninstall`'s directory scan verify
+/// worktrunk-managed content before removing any file.
 pub(super) fn legacy_fish_conf_d_path(cmd: &str) -> Result<PathBuf, std::io::Error> {
     let home = home_dir_required()?;
     Ok(home

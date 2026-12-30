@@ -14,7 +14,7 @@ A subprocess can't change its parent shell's directory, so `wt` installs a shell
 
 See [`wt config shell install`](/config/#wt-config-shell-install) for automatic installation and [`wt config shell init`](/config/#wt-config-shell-init) for manual setup in each supported shell.
 
-Keep each initialization statement on its own line for automatic detection and removal. Customized initialization lines must be managed manually.
+Keep each initialization statement on its own line for automatic detection; see [`wt config shell uninstall`](/config/#wt-config-shell-uninstall) for what uninstall removes.
 
 ## Files created
 

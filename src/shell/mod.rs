@@ -15,8 +15,8 @@ use crate::shell_exec::program_installed;
 
 // Re-export public types and functions
 pub use detection::{
-    BypassAlias, DetectedLine, FileDetectionResult,
-    is_shell_integration_line_for_uninstall_any_cmd, scan_for_detection_details, shell_integration,
+    BypassAlias, DetectedLine, FileDetectionResult, is_recognized_shell_integration_line,
+    is_shell_integration_line_for_uninstall, scan_for_detection_details, shell_integration,
 };
 pub use paths::{
     fish_completion_path, fish_config_dir, home_dir_required, line_based_config_paths,
@@ -553,7 +553,7 @@ mod tests {
             Some(shell)
         );
         assert_eq!(shell_integration(&line, prefix), Some(shell));
-        assert!(is_shell_integration_line_for_uninstall_any_cmd(&line));
+        assert!(is_shell_integration_line_for_uninstall(&line, shell));
         assert_eq!(shell_integration(&line, "other"), None);
     }
 
