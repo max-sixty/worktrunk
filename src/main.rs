@@ -974,10 +974,7 @@ fn command_surfaces_hook_failures(command: &Commands) -> bool {
         Commands::Remove(args) => args.format == SwitchFormat::Text,
         Commands::Hook {
             action: HookCommand::Run(args),
-        } => !args
-            .iter()
-            .take_while(|arg| arg.as_os_str() != "--")
-            .any(|arg| matches!(arg.to_str(), Some("--dry-run" | "--help" | "-h"))),
+        } => HookOptions::parse(args).is_ok_and(|opts| !opts.dry_run),
         _ => false,
     }
 }

@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn first_line_error_detail_strips_ansi_and_extra_lines() {
-        let err = anyhow::anyhow!("\x1b[31mfirst line\x1b[0m\nsecond line");
+        let err = anyhow::anyhow!(cformat!("<red>first line</>\nsecond line"));
         assert_eq!(first_line_error_detail(&err), "first line");
     }
 }
