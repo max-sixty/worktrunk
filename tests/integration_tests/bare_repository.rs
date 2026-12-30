@@ -1583,6 +1583,76 @@ fn test_bare_repo_config_show_reflects_object_store_fallback() {
 }
 
 #[test]
+fn test_bare_repo_alias_show_reflects_object_store_fallback() {
+    // The alias listing (`wt config alias show`, the `Aliases:` block in
+    // `wt --help`) must see the project aliases that `wt <alias>` runs. In the
+    // #3461 state — a bare repo whose default branch (carrying
+    // `.config/wt.toml`) is checked out in no worktree — execution reads the
+    // committed copy from the object store, while the listing read only the
+    // on-disk file and reported the alias as unknown.
+    let test = BareRepoTest::new();
+
+    let main_worktree = test.create_worktree("main", "main");
+    test.commit_in(&main_worktree, "Initial commit");
+
+    let config_dir = main_worktree.join(".config");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("wt.toml"),
+        "[aliases]\ndeploy = \"echo deploying\"\n",
+    )
+    .unwrap();
+    let output = test
+        .git_command(&main_worktree)
+        .args(["add", ".config/wt.toml"])
+        .run()
+        .unwrap();
+    assert!(output.status.success());
+    test.commit_in(&main_worktree, "Add project config");
+
+    // A linked worktree whose branch drops the config on disk.
+    let other_worktree = test.create_worktree("other", "other");
+    let output = test
+        .git_command(&other_worktree)
+        .args(["rm", ".config/wt.toml"])
+        .run()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git rm failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    test.commit_in(&other_worktree, "Remove project config on other branch");
+
+    // Park the primary off the default branch, so `main` is checked out nowhere.
+    let output = test
+        .git_command(&main_worktree)
+        .args(["checkout", "-b", "feature-x"])
+        .run()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "checkout -b feature-x failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut cmd = test.wt_command();
+    cmd.args(["config", "alias", "show", "deploy"])
+        .current_dir(&other_worktree);
+    let output = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "alias show must find the object-store project alias\nstdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("echo deploying"),
+        "alias show must print the committed alias template, got: {stdout}"
+    );
+}
+
+#[test]
 fn test_bare_repo_config_show_reads_dash_prefixed_default_branch() {
     let test = BareRepoTest::new();
 
