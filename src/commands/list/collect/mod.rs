@@ -207,7 +207,7 @@
 //! | W4 channel receive | `drain_results` | collect thread | all senders drop, an explicit budget (`[list] timeout-ms`), or inactivity timeout |
 //! | `RepoCache` `OnceCell` (`worktrees`, `local_branches`, `remote_branches`, `default_branch`, `project_config`, `resolved_config`, `comparison_base`, `sparse_checkout_paths`, …) | any accessor | any thread that reads a cell while another thread is initializing it (a caller that finds it empty runs the initializer itself) | the running initializer returns |
 //! | `DashMap` entry (`GIT_DIRS`, `WORKTREE_ROOTS`, `commit_tree`, `effective_remote_urls`, …) | per-key accessors | a thread touching the same shard while `or_insert_with` forks under the shard lock | that fork returns |
-//! | `RepoCache::commit_patch_ids` `Mutex` | `is_squash_merged_via_patch_id` | concurrent conflicting branches checking target patch-ids | the batch `diff-tree \| patch-id` for uncached target commits returns |
+//! | `RepoCache::commit_patch_ids` `Mutex` | `is_merged_via_patch_id` | concurrent conflicting branches checking patch-ids | the batch `diff-tree \| patch-id` for uncached commits returns |
 //! | `CMD_SEMAPHORE` (32) | `Cmd::run`, `run_concurrently`, `pipe_into` on background threads | the caller | a running command exits (a permit spans one child, or one `run_concurrently` batch) |
 //! | `HEAVY_OPS_SEMAPHORE` (4), `LLM_SEMAPHORE` (8) | heavy diff/rev-list tasks; summaries | the task | a heavy op / LLM call finishes; each is taken before `CMD_SEMAPHORE`, never after |
 //! | Child processes | every fork | the forking thread | the child exits |
