@@ -1438,6 +1438,7 @@ fn test_state_clear_logs_with_files(repo: TestRepo) {
         "remove output",
     );
     std::fs::write(log_dir.join("commands.jsonl"), "jsonl data").unwrap();
+    std::fs::write(log_dir.join("hook-failures.jsonl"), "pending failure\n").unwrap();
 
     let output = wt_state_cmd(&repo, "logs", "clear", &[]).output().unwrap();
     assert!(output.status.success());

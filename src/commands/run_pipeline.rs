@@ -73,8 +73,10 @@ use worktrunk::shell_exec::Cmd;
 use worktrunk::trace::CommandTrace;
 
 use super::command_executor::{
-    PreparedCommand, PreparedStep, expand_shell_template, hook_error_wrapper, wait_first_error,
+    ErrorWrapper, PreparedCommand, PreparedStep, expand_shell_template, hook_error_wrapper,
+    wait_first_error,
 };
+use super::hook_failures::{HookFailure, first_line_error_detail, record_hook_failure};
 use super::process::{HookLog, LogTarget};
 use worktrunk::config::HookSource;
 
@@ -116,37 +118,170 @@ pub fn run_pipeline() -> anyhow::Result<()> {
         Repository::at(&spec.worktree_path).context("failed to open repository for pipeline")?;
 
     let log_dir = repo.wt_logs_dir();
-
-    let error_wrapper = hook_error_wrapper(spec.hook_type, spec.source, true);
+    let runner_log_path =
+        HookLog::hook(spec.source, spec.hook_type, "runner").path(&log_dir, &spec.branch);
+    let run = PipelineRun {
+        spec: &spec,
+        repo: &repo,
+        log_dir,
+        runner_log_path,
+        error_wrapper: hook_error_wrapper(spec.hook_type, spec.source, true),
+    };
     let mut cmd_index = 0usize;
 
     for step in &spec.steps {
-        match step {
-            PreparedStep::Single(cmd) => {
-                let log_name = command_log_name(cmd.name.as_deref(), cmd_index);
-                let log_file =
-                    create_command_log(&spec, &log_dir, &log_name, cmd.hook_head.as_deref())?;
-                let expanded =
-                    expand_shell_template(&cmd.template, &cmd.context, &repo, &cmd.template_name)?;
-                let (mut child, mut trace) =
-                    spawn_shell_command(&expanded, &spec.worktree_path, log_file)
-                        .map_err(|error| error_wrapper(cmd, error))?;
-                let status = wait_resolving(&mut child, &mut trace, &expanded)?;
-                if !status.success() {
-                    return Err(error_wrapper(
-                        cmd,
-                        WorktrunkError::from_child_status(&status, None).into(),
-                    ));
-                }
-                cmd_index += 1;
-            }
-            PreparedStep::Concurrent(commands) => {
-                run_concurrent_group(commands, &spec, &repo, &log_dir, &mut cmd_index)?;
-            }
-        }
+        run.run_step(step.commands(), &mut cmd_index)?;
     }
 
     Ok(())
+}
+
+/// Shared execution context for one `wt hook run-pipeline` run.
+struct PipelineRun<'a> {
+    spec: &'a PipelineSpec,
+    repo: &'a Repository,
+    log_dir: PathBuf,
+    runner_log_path: PathBuf,
+    error_wrapper: ErrorWrapper,
+}
+
+impl PipelineRun<'_> {
+    fn record_failure(&self, cmd: &PreparedCommand, log_path: PathBuf, detail: String) {
+        record_hook_failure(
+            &self.log_dir,
+            &HookFailure {
+                label: self
+                    .spec
+                    .source
+                    .hook_label(self.spec.hook_type, cmd.name.as_deref()),
+                detail,
+                log_path,
+            },
+        );
+    }
+
+    fn record_setup_error(&self, cmd: &PreparedCommand, err: &anyhow::Error) {
+        self.record_failure(
+            cmd,
+            self.runner_log_path.clone(),
+            first_line_error_detail(err),
+        );
+    }
+
+    fn wait_and_record(
+        &self,
+        child: &mut Child,
+        trace: &mut CommandTrace,
+        expanded: &str,
+        cmd: &PreparedCommand,
+        cmd_log_path: PathBuf,
+    ) -> anyhow::Result<()> {
+        let status = wait_resolving(child, trace, expanded)?;
+        if !status.success() {
+            let child_err = WorktrunkError::from_child_status(&status, None);
+            if !is_graceful_termination(&status) {
+                self.record_failure(cmd, cmd_log_path, child_err.to_string());
+            }
+            return Err((self.error_wrapper)(cmd, child_err.into()));
+        }
+        Ok(())
+    }
+
+    /// Spawn all commands in a step (a single command or concurrent group),
+    /// then wait for all.
+    ///
+    /// Waits every spawned child before returning. If any failed, the first
+    /// failure (in spawn order) is returned, matching the serial-step bail
+    /// format. Every failing command (except intentional shutdown via
+    /// SIGINT/SIGTERM) is recorded as a pending hook failure.
+    ///
+    /// When `WORKTRUNK_TEST_SERIAL_CONCURRENT` is set (to any value), each
+    /// command's child is awaited before the next is spawned so output ordering
+    /// is deterministic for snapshot tests. The serial path bails on the first
+    /// failure rather than running every child to completion (the test hatch is
+    /// for ordering, not error semantics).
+    fn run_step(&self, commands: &[PreparedCommand], cmd_index: &mut usize) -> anyhow::Result<()> {
+        let serial = super::force_serial_concurrent();
+        let mut children = Vec::with_capacity(if serial { 0 } else { commands.len() });
+
+        // Spawn (and, in serial mode, run) each command. Wrapped so that a
+        // mid-loop setup or expansion error tears down the children already
+        // spawned this group rather than dropping them with unresolved trace
+        // guards (and as unreaped orphans).
+        let spawn_result = (|| -> anyhow::Result<()> {
+            for cmd in commands {
+                let log_name = command_log_name(cmd.name.as_deref(), *cmd_index);
+                let (cmd_log_path, log_file) = create_command_log(
+                    self.spec,
+                    &self.log_dir,
+                    &log_name,
+                    cmd.hook_head.as_deref(),
+                )?;
+                let expanded = expand_shell_template(
+                    &cmd.template,
+                    &cmd.context,
+                    self.repo,
+                    &cmd.template_name,
+                )
+                .inspect_err(|err| self.record_setup_error(cmd, err))?;
+                let spawned = spawn_shell_command(&expanded, &self.spec.worktree_path, log_file)
+                    .inspect_err(|err| self.record_setup_error(cmd, err))
+                    .map_err(|error| (self.error_wrapper)(cmd, error));
+                *cmd_index += 1;
+
+                if serial {
+                    let (mut child, mut trace) = spawned?;
+                    self.wait_and_record(&mut child, &mut trace, &expanded, cmd, cmd_log_path)?;
+                } else {
+                    children.push((cmd, cmd_log_path, expanded, spawned));
+                }
+            }
+            Ok(())
+        })();
+
+        if let Err(e) = spawn_result {
+            for (_, _, _, spawned) in children {
+                if let Ok((mut child, mut trace)) = spawned {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    trace.complete(false);
+                }
+            }
+            return Err(e);
+        }
+
+        wait_first_error(children.into_iter().map(
+            |(cmd, cmd_log_path, expanded, spawned)| -> anyhow::Result<()> {
+                let (mut child, mut trace) = spawned?;
+                self.wait_and_record(&mut child, &mut trace, &expanded, cmd, cmd_log_path)
+            },
+        ))
+    }
+}
+
+/// Signals representing intentional shutdown (such as a `pre-remove` hook
+/// stopping a `post-start` dev server) rather than a hook failure.
+///
+/// Matches both direct signal termination (`ExitStatusExt::signal`) and the
+/// `128 + signal` exit code a shell or wrapper reports when its child dies to
+/// `SIGINT` or `SIGTERM`. `SIGHUP` (129) is excluded because Git uses exit
+/// code 129 for CLI usage errors; crashes (`SIGSEGV`) and hard kills
+/// (`SIGKILL`, including OOM) also still surface as failures.
+fn is_graceful_termination(status: &ExitStatus) -> bool {
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    const SIGNALS: [i32; 2] = [SIGINT, SIGTERM];
+
+    #[cfg(unix)]
+    if std::os::unix::process::ExitStatusExt::signal(status)
+        .is_some_and(|sig| SIGNALS.contains(&sig))
+    {
+        return true;
+    }
+
+    status
+        .code()
+        .is_some_and(|code| SIGNALS.iter().any(|&sig| code == 128 + sig))
 }
 
 /// Spawn a shell command with its output redirected to a log file.
@@ -210,86 +345,6 @@ fn wait_resolving(
     }
 }
 
-/// Spawn all commands in a concurrent group, then wait for all.
-///
-/// Waits every spawned child before returning. If any failed, the first
-/// failure (in spawn order) is returned, matching the serial-step bail
-/// format. Per-command output already lives in each command's log file.
-///
-/// When `WORKTRUNK_TEST_SERIAL_CONCURRENT` is set (to any value), each
-/// command's child is awaited before the next is spawned so output ordering
-/// is deterministic for snapshot tests. The serial path bails on the first failure rather than
-/// running every child to completion (the test hatch is for ordering, not
-/// error semantics).
-fn run_concurrent_group(
-    commands: &[PreparedCommand],
-    spec: &PipelineSpec,
-    repo: &Repository,
-    log_dir: &Path,
-    cmd_index: &mut usize,
-) -> anyhow::Result<()> {
-    let error_wrapper = hook_error_wrapper(spec.hook_type, spec.source, true);
-    let serial = super::force_serial_concurrent();
-    let mut children = Vec::with_capacity(if serial { 0 } else { commands.len() });
-
-    // Spawn (and, in serial mode, run) each command. Wrapped so that a mid-loop
-    // setup or expansion error tears down
-    // the children already spawned this group rather than dropping them with
-    // unresolved trace guards (and as unreaped orphans).
-    let spawn_result = (|| -> anyhow::Result<()> {
-        for cmd in commands {
-            let log_name = command_log_name(cmd.name.as_deref(), *cmd_index);
-            let log_file = create_command_log(spec, log_dir, &log_name, cmd.hook_head.as_deref())?;
-            let expanded =
-                expand_shell_template(&cmd.template, &cmd.context, repo, &cmd.template_name)?;
-            let spawned = spawn_shell_command(&expanded, &spec.worktree_path, log_file)
-                .map_err(|error| error_wrapper(cmd, error));
-            *cmd_index += 1;
-
-            if serial {
-                let (mut child, mut trace) = spawned?;
-                let status = wait_resolving(&mut child, &mut trace, &expanded)?;
-                if !status.success() {
-                    return Err(error_wrapper(
-                        cmd,
-                        WorktrunkError::from_child_status(&status, None).into(),
-                    ));
-                }
-            } else {
-                children.push((cmd, expanded, spawned));
-            }
-        }
-        Ok(())
-    })();
-
-    if let Err(e) = spawn_result {
-        for (_, _, spawned) in children {
-            if let Ok((mut child, mut trace)) = spawned {
-                let _ = child.kill();
-                let _ = child.wait();
-                trace.complete(false);
-            }
-        }
-        return Err(e);
-    }
-
-    wait_first_error(
-        children
-            .into_iter()
-            .map(|(cmd, expanded, spawned)| -> anyhow::Result<()> {
-                let (mut child, mut trace) = spawned?;
-                let status = wait_resolving(&mut child, &mut trace, &expanded)?;
-                if !status.success() {
-                    return Err(error_wrapper(
-                        cmd,
-                        WorktrunkError::from_child_status(&status, None).into(),
-                    ));
-                }
-                Ok(())
-            }),
-    )
-}
-
 /// Derive the log file name for a command.
 ///
 /// Named commands use their name; unnamed commands use `cmd-{index}`.
@@ -306,7 +361,7 @@ fn create_command_log(
     log_dir: &Path,
     name: &str,
     head: Option<&str>,
-) -> anyhow::Result<fs::File> {
+) -> anyhow::Result<(PathBuf, fs::File)> {
     let hook_log = HookLog::hook(spec.source, spec.hook_type, name);
     let log = LogTarget {
         kind: &hook_log,
@@ -314,7 +369,6 @@ fn create_command_log(
         head,
     };
     log.open(log_dir)
-        .map(|(_, file)| file)
         .with_context(|| format!("failed to create log file: {}", log.path(log_dir).display()))
 }
 
@@ -408,5 +462,37 @@ mod tests {
         assert_eq!(signal, None);
         assert_eq!(code, 2);
         assert_eq!(message, "pre-merge user:my-step failed: exit code 2");
+    }
+
+    #[test]
+    fn graceful_termination_matches_shutdown_signals_and_shell_codes() {
+        for sig in [2, 15] {
+            assert!(
+                is_graceful_termination(&ExitStatus::from_raw(sig)),
+                "signal {sig} should be treated as graceful termination"
+            );
+            assert!(
+                is_graceful_termination(&ExitStatus::from_raw((128 + sig) << 8)),
+                "shell exit code {} should be treated as graceful termination",
+                128 + sig
+            );
+        }
+        for sig in [1, 9, 11] {
+            assert!(
+                !is_graceful_termination(&ExitStatus::from_raw(sig)),
+                "signal {sig} should surface as a failure"
+            );
+            assert!(
+                !is_graceful_termination(&ExitStatus::from_raw((128 + sig) << 8)),
+                "shell exit code {} should surface as a failure",
+                128 + sig
+            );
+        }
+        for code in [1, 2, 101, 127, 129] {
+            assert!(
+                !is_graceful_termination(&ExitStatus::from_raw(code << 8)),
+                "exit code {code} should surface as a failure"
+            );
+        }
     }
 }

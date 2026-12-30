@@ -25,7 +25,7 @@ docs = "ASTRO_DEV_BACKGROUND=1 wt step tether -C docs -- npm run dev -- --host 1
 toolchain = "cargo --version"
 
 [[post-merge]]
-clippy = "pre-commit run clippy --all-files || true"
+clippy = "pre-commit run clippy --all-files"
 # Warms the cache the pre-merge `insta` gate reuses, so RUSTFLAGS and the
 # feature set must match that line: cargo fingerprints both, and a mismatch in
 # either leaves the gate rebuilding artifacts it can't reuse.
