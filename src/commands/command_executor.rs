@@ -230,7 +230,7 @@ impl<'a> CommandContext<'a> {
     /// Get the project identifier for per-project config lookup.
     ///
     /// Uses the remote URL if available, otherwise the canonical repository path.
-    /// Returns None only if the path is not valid UTF-8.
+    /// Returns None when the identifier can't be determined.
     pub fn project_id(&self) -> Option<worktrunk::config::ProjectId> {
         self.repo.project_identifier().ok()
     }

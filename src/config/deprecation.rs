@@ -828,10 +828,6 @@ mod tests {
         super::migrate_content(content, ConfigFileKind::Project)
     }
 
-    fn compute_migrated_content(content: &str) -> String {
-        super::migrate_content(content, ConfigFileKind::Project)
-    }
-
     /// Generate a unified diff between original and migrated content.
     fn migration_diff(original: &str, migrated: &str) -> String {
         use similar::{ChangeTag, TextDiff};
@@ -1424,7 +1420,7 @@ ff = true
         );
     }
 
-    /// Every `DEPRECATION_RULES` row's migration fires on one config, pinning
+    /// Every rule in `migrate()` fires on one config, pinning
     /// cross-rule interactions the per-rule tests can't see.
     #[test]
     fn snapshot_migrate_all_rules_combined() {
@@ -1441,9 +1437,9 @@ hostname = "ghe.example"
 [post-create]
 server = "npm run dev"
 "#;
-        let migrated = compute_migrated_content(content);
+        let migrated = migrate_content(content);
         assert_eq!(
-            compute_migrated_content(&migrated),
+            migrate_content(&migrated),
             migrated,
             "migration must be idempotent"
         );

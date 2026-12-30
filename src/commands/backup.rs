@@ -34,10 +34,8 @@ use std::path::{Path, PathBuf};
 
 use worktrunk::path::format_path_for_display;
 
-/// Generate a backup path for the given path with a timestamp suffix.
-///
-/// For paths with extensions: `file.txt` → `file.txt.bak.TIMESTAMP`
-/// For paths without extensions: `foo` → `foo.bak.TIMESTAMP`
+/// Generate a backup path for the given path with a timestamp suffix:
+/// `file.txt` → `file.txt.bak.TIMESTAMP`, `foo` → `foo.bak.TIMESTAMP`.
 ///
 /// Returns an error for unusual paths without a file name (e.g., `/` or `..`).
 fn generate_backup_path(path: &Path, suffix: &str) -> anyhow::Result<PathBuf> {
@@ -48,18 +46,9 @@ fn generate_backup_path(path: &Path, suffix: &str) -> anyhow::Result<PathBuf> {
         )
     })?;
 
-    if path.extension().is_none() {
-        // Path has no extension (e.g., /repo/feature)
-        Ok(path.with_file_name(format!("{}.bak.{suffix}", file_name.to_string_lossy())))
-    } else {
-        // Path has an extension (e.g., /repo.feature or /file.txt)
-        Ok(path.with_extension(format!(
-            "{}.bak.{suffix}",
-            path.extension()
-                .map(|e| e.to_string_lossy().to_string())
-                .unwrap_or_default()
-        )))
-    }
+    let mut backup_name = file_name.to_os_string();
+    backup_name.push(format!(".bak.{suffix}"));
+    Ok(path.with_file_name(backup_name))
 }
 
 /// Move `blocking_path` aside to a `.bak.<base_suffix>` sibling.
