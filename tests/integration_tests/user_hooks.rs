@@ -1682,6 +1682,203 @@ exit 9
     ");
 }
 
+/// Failed background hooks surface once on the next interactive command, while
+/// JSON and background-hook invocations leave pending failures intact.
+#[rstest]
+fn test_background_hook_failure_surfaces_once_on_next_command(repo: TestRepo) {
+    repo.write_test_config(r#"post-start = [{ broken = "exit 7" }]"#);
+
+    let spawn = repo
+        .wt_command()
+        .args(["hook", "post-start", "--yes"])
+        .output()
+        .unwrap();
+    assert!(spawn.status.success());
+    let spawn_stderr = String::from_utf8_lossy(&spawn.stderr);
+    assert!(
+        !spawn_stderr.contains("Background hook"),
+        "spawner must not report its own background failure:\n{spawn_stderr}"
+    );
+
+    let log_dir = resolve_git_common_dir(repo.root_path()).join("wt/logs");
+    let runner_log = log_dir
+        .join(worktrunk::path::sanitize_for_filename("main"))
+        .join("user/post-start/runner.log");
+    wait_for_file_content(&runner_log);
+
+    // JSON mode must neither print nor consume pending failures.
+    let json_list = repo
+        .wt_command()
+        .args(["list", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(json_list.status.success());
+    assert!(
+        !String::from_utf8_lossy(&json_list.stderr).contains("Background hook"),
+        "JSON command must not surface hook failures"
+    );
+
+    // Commands inside a background hook must not consume pending failures.
+    let nested_list = repo
+        .wt_command()
+        .env(
+            worktrunk::priority::FOREGROUND_ENV_VAR,
+            worktrunk::priority::BACKGROUND_HOOK_VALUE,
+        )
+        .args(["list"])
+        .output()
+        .unwrap();
+    assert!(nested_list.status.success());
+    assert!(
+        !String::from_utf8_lossy(&nested_list.stderr).contains("Background hook"),
+        "nested background-hook command must not surface hook failures"
+    );
+
+    // Next normal `wt list` surfaces the failure above its own output.
+    let first_list = repo.wt_command().args(["list"]).output().unwrap();
+    assert!(first_list.status.success());
+    let first_stderr = String::from_utf8_lossy(&first_list.stderr);
+    let settings = setup_snapshot_settings(&repo);
+    settings.bind(|| {
+        assert_snapshot!(ansi_str::AnsiStr::ansi_strip(first_stderr.as_ref()), @"
+        ▲ Background hook post-start user:broken failed (exit code 7)
+        ↳ Log @ _REPO_/.git/wt/logs/main/user/post-start/broken.log
+
+        ○ Showing 4 worktrees, 3 ahead  (^ primary worktree  | in sync with remote  ↑ ahead of default)
+        ");
+    });
+
+    // Subsequent `wt list` does not repeat the already-surfaced failure.
+    let second_list = repo.wt_command().args(["list"]).output().unwrap();
+    assert!(second_list.status.success());
+    assert!(
+        !String::from_utf8_lossy(&second_list.stderr).contains("Background hook"),
+        "drained failure must not repeat on subsequent commands"
+    );
+}
+
+/// Every failing command in a concurrent background hook group is recorded and
+/// surfaced together.
+#[rstest]
+fn test_concurrent_background_hook_failures_all_surface(repo: TestRepo) {
+    repo.write_test_config(
+        r#"[post-merge]
+first = "exit 3"
+second = "exit 4"
+"#,
+    );
+
+    let spawn = repo
+        .wt_command()
+        .args(["hook", "post-merge", "--yes"])
+        .output()
+        .unwrap();
+    assert!(spawn.status.success());
+
+    // `runner.log` is written after `wait_first_error` finishes waiting for
+    // every child in the concurrent group, so both failures are recorded.
+    let runner_log = resolve_git_common_dir(repo.root_path())
+        .join("wt/logs")
+        .join(worktrunk::path::sanitize_for_filename("main"))
+        .join("user/post-merge/runner.log");
+    wait_for_file_content(&runner_log);
+
+    let list = repo.wt_command().args(["list"]).output().unwrap();
+    assert!(list.status.success());
+    let stderr = String::from_utf8_lossy(&list.stderr);
+    let plain = ansi_str::AnsiStr::ansi_strip(stderr.as_ref());
+    assert!(
+        plain.contains("▲ Background hook post-merge user:first failed (exit code 3)"),
+        "expected first failure:\n{plain}"
+    );
+    assert!(
+        plain.contains("▲ Background hook post-merge user:second failed (exit code 4)"),
+        "expected second failure:\n{plain}"
+    );
+    assert!(
+        plain.contains("main/user/post-merge/first.log")
+            && plain.contains("main/user/post-merge/second.log"),
+        "expected both command log paths:\n{plain}"
+    );
+}
+
+/// Stopping a background hook with SIGTERM (or a shell returning 143) is
+/// treated as intentional shutdown (e.g. a `pre-remove` hook stopping a
+/// `post-start` dev server), not a failure to warn about.
+#[rstest]
+fn test_background_hook_graceful_termination_does_not_surface(repo: TestRepo) {
+    #[cfg(unix)]
+    let config = r#"[post-start]
+sigterm = "kill -TERM $$"
+wrapped = "exit 143"
+"#;
+    #[cfg(not(unix))]
+    let config = r#"[post-start]
+wrapped = "exit 143"
+"#;
+    repo.write_test_config(config);
+
+    let spawn = repo
+        .wt_command()
+        .args(["hook", "post-start", "--yes"])
+        .output()
+        .unwrap();
+    assert!(spawn.status.success());
+
+    let runner_log = resolve_git_common_dir(repo.root_path())
+        .join("wt/logs")
+        .join(worktrunk::path::sanitize_for_filename("main"))
+        .join("user/post-start/runner.log");
+    wait_for_file_content(&runner_log);
+
+    let list = repo.wt_command().args(["list"]).output().unwrap();
+    assert!(list.status.success());
+    let stderr = String::from_utf8_lossy(&list.stderr);
+    assert!(
+        !stderr.contains("Background hook"),
+        "graceful shutdown must not surface as a hook failure:\n{stderr}"
+    );
+}
+
+/// A runtime template error partway through a concurrent background group
+/// records a failure pointing to `runner.log`, tears down already-spawned
+/// siblings, and surfaces on the next interactive command.
+#[rstest]
+fn test_background_concurrent_template_error_surfaces_runner_log(repo: TestRepo) {
+    repo.write_test_config(
+        r#"[post-merge]
+sibling = "sleep 2"
+broken = "{% if not vars.ready %}echo {{ does_not_exist }}{% endif %}"
+"#,
+    );
+
+    let spawn = repo
+        .wt_command()
+        .args(["hook", "post-merge", "--yes"])
+        .output()
+        .unwrap();
+    assert!(spawn.status.success());
+
+    let runner_log = resolve_git_common_dir(repo.root_path())
+        .join("wt/logs")
+        .join(worktrunk::path::sanitize_for_filename("main"))
+        .join("user/post-merge/runner.log");
+    wait_for_file_content(&runner_log);
+
+    let list = repo.wt_command().args(["list"]).output().unwrap();
+    assert!(list.status.success());
+    let stderr = String::from_utf8_lossy(&list.stderr);
+    let plain = ansi_str::AnsiStr::ansi_strip(stderr.as_ref());
+    assert!(
+        plain.contains("▲ Background hook post-merge user:broken failed ("),
+        "expected runtime template failure warning:\n{plain}"
+    );
+    assert!(
+        plain.contains("main/user/post-merge/runner.log"),
+        "expected runner.log path for pre-spawn failure:\n{plain}"
+    );
+}
+
 /// A template error whose outcome depends on `vars`, which an earlier step
 /// could set, surfaces when that step runs: earlier steps execute first, then
 /// the broken step's render aborts the pipeline. An error the frozen context

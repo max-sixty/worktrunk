@@ -62,9 +62,9 @@
 //! # Log layout invariant
 //!
 //! Inside `wt_logs_dir()`, top-level *files* are shared logs (`commands.jsonl*`,
-//! `internal-*.log`, `trace.log`, `trace.jsonl`, `subprocess.log`,
-//! `diagnostic.md`) and top-level *directories* are per-branch log trees
-//! (`{branch}/{source|internal}/{hook-type}/{name}.log`).
+//! `hook-failures.jsonl`, `internal-*.log`, `trace.log`, `trace.jsonl`,
+//! `subprocess.log`, `diagnostic.md`) and top-level *directories* are
+//! per-branch log trees (`{branch}/{source|internal}/{hook-type}/{name}.log`).
 //! Categorization
 //! relies on this file-vs-directory distinction: new top-level shared entries
 //! must remain files. If a future category needs multiple files, it should live
@@ -338,6 +338,11 @@ fn clear_logs(repo: &Repository) -> anyhow::Result<usize> {
             if is_command_log_file(name) || is_diagnostic_file(name) || name.ends_with(".log") {
                 std::fs::remove_file(&path)?;
                 cleared += 1;
+            } else if name == crate::commands::hook_failures::HOOK_FAILURES_FILE {
+                // Pending hook-failure notices are internal bookkeeping (like
+                // `.log.head` sidecars), cleared with logs without inflating
+                // the reported log file count.
+                std::fs::remove_file(&path)?;
             }
         }
     }

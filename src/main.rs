@@ -900,12 +900,13 @@ fn parse_early_globals(args: impl IntoIterator<Item = std::ffi::OsString>) -> Ea
     }
 }
 
-fn init_command_log(command_line: &str) {
+fn init_command_log(command_line: &str) -> Option<std::path::PathBuf> {
     // Initialize command log for always-on logging of hooks and LLM commands.
     // Directory and file are created lazily on first log_command() call.
-    if let Ok(repo) = worktrunk::git::Repository::current() {
-        worktrunk::command_log::init(&repo.wt_logs_dir(), command_line);
-    }
+    let repo = worktrunk::git::Repository::current().ok()?;
+    let log_dir = repo.wt_logs_dir();
+    worktrunk::command_log::init(&log_dir, command_line);
+    Some(log_dir)
 }
 
 fn handle_merge_command(args: MergeArgs, yes: bool) -> anyhow::Result<()> {
@@ -952,6 +953,31 @@ fn command_suppresses_warnings(command: Option<&Commands>) -> bool {
                     action: ConfigAliasCommand::Show { .. },
                 },
         }) => true,
+        _ => false,
+    }
+}
+
+/// True when a command should drain and print pending background hook failure
+/// notices to stderr before running.
+///
+/// Covers human-oriented worktree and hook commands in text mode. Skips JSON,
+/// statusline, picker TUIs, `--dry-run`, shell setup, plugin hooks, state
+/// queries, and plumbing steps so automated or piped callers neither get
+/// unexpected stderr noise nor swallow notices meant for the user.
+fn command_surfaces_hook_failures(command: &Commands) -> bool {
+    match command {
+        Commands::List(args) => {
+            args.subcommand.is_none() && matches!(args.format, OutputFormat::Table)
+        }
+        Commands::Switch(args) => args.branch.is_some() && args.format == SwitchFormat::Text,
+        Commands::Merge(args) => args.format == SwitchFormat::Text,
+        Commands::Remove(args) => args.format == SwitchFormat::Text,
+        Commands::Hook {
+            action: HookCommand::Run(args),
+        } => !args
+            .iter()
+            .take_while(|arg| arg.as_os_str() != "--")
+            .any(|arg| matches!(arg.to_str(), Some("--dry-run" | "--help" | "-h"))),
         _ => false,
     }
 }
@@ -1321,15 +1347,21 @@ fn main() {
         handle_command_failure(error, verbose, &command_line);
     }
 
-    {
+    let wt_logs_dir = {
         let _span = worktrunk::trace::Span::new("init_command_log");
-        init_command_log(&command_line);
-    }
+        init_command_log(&command_line)
+    };
 
     let Some(command) = command else {
         print_help_to_stderr();
         return;
     };
+
+    if command_surfaces_hook_failures(&command)
+        && let Some(log_dir) = wt_logs_dir.as_deref()
+    {
+        commands::surface_background_hook_failures(log_dir);
+    }
 
     // Cancellation belongs to this command, including work a parallel worker
     // would admit after wt has received the signal.
