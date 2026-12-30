@@ -19,7 +19,12 @@ docs-install = "npm --prefix docs install --prefer-offline --no-audit --no-fund"
 [[post-start]]
 docs = "ASTRO_DEV_BACKGROUND=1 wt step tether -C docs -- npm run dev -- --host 127.0.0.1 --port {{ branch | default(worktree_path) | hash_port }}"
 
-[post-merge]
+[[post-merge]]
+# Install a newly pinned toolchain before the concurrent cargo hooks start;
+# rustup's auto-install isn't safe for concurrent use (rust-lang/rustup#988).
+toolchain = "cargo --version"
+
+[[post-merge]]
 clippy = "pre-commit run clippy --all-files || true"
 # Warms the cache the pre-merge `insta` gate reuses, so RUSTFLAGS and the
 # feature set must match that line: cargo fingerprints both, and a mismatch in
@@ -29,12 +34,14 @@ install = "cargo install --path ."
 sync = 'if [ "{{ target }}" = "main" ]; then git pull && git push; fi'
 
 [[pre-merge]]
-# Assert Cargo.lock is in sync with Cargo.toml before anything builds. Must be
-# first: a preceding unlocked cargo command (the insta hook's test runner, or a
-# pre-commit hook) would silently regenerate a stale lock and mask this check.
-# `--workspace` reconciles the lock against the manifests only; plain
+# Assert Cargo.lock is in sync with Cargo.toml before anything builds. Must run
+# in its own step ahead of the concurrent block: an unlocked cargo command
+# running alongside it would silently regenerate a stale lock and mask this
+# check. `--workspace` reconciles the lock against the manifests only; plain
 # `cargo update --locked` would also fail on dependencies merely behind latest.
 lockfile = "cargo update --workspace --locked"
+
+[[pre-merge]]
 pre-commit = "pre-commit run --all-files"
 insta = """RUSTFLAGS='-D warnings' cargo insta test --test-runner nextest --dnd --check $([ "$(uname)" = 'Linux' ] && echo '--unreferenced reject') --all-features"""
 doctest = "RUSTDOCFLAGS='-Dwarnings' cargo test --doc"
