@@ -939,7 +939,7 @@ $ wt config shell uninstall --yes
 
 ### Version tolerance
 
-Uninstall recognizes the standalone setup lines written by Worktrunk or shown in `wt config shell init --help`, including older generated forms and custom binary names. Customized initialization lines must be removed manually.
+Uninstall removes only lines written by `wt config shell install` (including older generated forms and custom binary names). Remove manually added or customized initialization lines by hand.
 
 ### Command reference
 

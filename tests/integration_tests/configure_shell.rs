@@ -9,6 +9,7 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use tempfile::TempDir;
+use worktrunk::shell::Shell;
 
 #[rstest]
 fn test_configure_shell_with_yes(repo: TestRepo, temp_home: TempDir) {
@@ -505,12 +506,11 @@ fn test_configure_shell_fish_all_already_configured(repo: TestRepo, temp_home: T
 /// Now it installs to functions/wt.fish. This test ensures we clean up the old location.
 #[rstest]
 fn test_configure_shell_fish_legacy_conf_d_cleanup(repo: TestRepo, temp_home: TempDir) {
-    // Create legacy conf.d file (old location)
+    // Create legacy conf.d file (old pre-#566 install location)
     let conf_d = temp_home.path().join(".config/fish/conf.d");
     fs::create_dir_all(&conf_d).unwrap();
     let legacy_file = conf_d.join("wt.fish");
-    // Use realistic content with worktrunk marker so it's detected as worktrunk-managed
-    fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
+    fs::write(&legacy_file, Shell::Fish.config_line("wt")).unwrap();
 
     let settings = setup_home_snapshot_settings(&temp_home);
     settings.bind(|| {
@@ -545,23 +545,21 @@ fn test_configure_shell_fish_legacy_conf_d_cleanup(repo: TestRepo, temp_home: Te
     );
 }
 
-/// Installing fish integration reclaims `conf.d/{cmd}.fish` whatever it holds.
-///
-/// The path names the command being installed, so it's worktrunk's; the file's
-/// contents don't enter into it. Leaving this one would break the install
-/// besides — `conf.d` is sourced at startup, so a `function wt` defined there
-/// is already loaded when fish would otherwise autoload `functions/wt.fish`.
+/// Installing fish integration preserves an unmanaged `conf.d/{cmd}.fish`
+/// (whether a user-authored function or a manual init line) instead of deleting
+/// files worktrunk did not write.
 #[rstest]
-fn test_configure_shell_fish_reclaims_conf_d_path(repo: TestRepo, temp_home: TempDir) {
+#[case::custom_function("function wt\n    command wt-old $argv\nend\n")]
+#[case::manual_init("wt config shell init fish | source\n")]
+fn test_configure_shell_fish_preserves_unmanaged_conf_d_file(
+    repo: TestRepo,
+    temp_home: TempDir,
+    #[case] user_content: &str,
+) {
     let conf_d = temp_home.path().join(".config/fish/conf.d");
     fs::create_dir_all(&conf_d).unwrap();
-    let stale = conf_d.join("wt.fish");
-    // No worktrunk header, and nothing a content test would recognize.
-    fs::write(&stale, "function wt\n    command wt-old $argv\nend\n").unwrap();
-    // A neighbour under another name is untouched: only `{cmd}.fish` is ours.
-    let neighbour = conf_d.join("aliases.fish");
-    let neighbour_content = "# reminder: wt config shell init fish\nalias ll 'ls -l'\n";
-    fs::write(&neighbour, neighbour_content).unwrap();
+    let user_file = conf_d.join("wt.fish");
+    fs::write(&user_file, user_content).unwrap();
 
     let mut cmd = wt_command();
     repo.configure_wt_cmd(&mut cmd);
@@ -579,20 +577,15 @@ fn test_configure_shell_fish_reclaims_conf_d_path(repo: TestRepo, temp_home: Tem
             .exists(),
         "install should write functions/wt.fish"
     );
-    assert!(
-        !stale.exists(),
-        "install should reclaim conf.d/wt.fish: {stale:?}"
-    );
     assert_eq!(
-        fs::read_to_string(&neighbour).unwrap(),
-        neighbour_content,
-        "a conf.d file under another name is not worktrunk's"
+        fs::read_to_string(&user_file).unwrap(),
+        user_content,
+        "install must preserve unmanaged conf.d/wt.fish"
     );
-    // The removal is reported, not silent.
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("deprecated"),
-        "install should report the conf.d cleanup:\n{stderr}"
+        !stderr.contains("deprecated"),
+        "install should not report removing an unmanaged conf.d/wt.fish:\n{stderr}"
     );
 }
 
@@ -631,8 +624,7 @@ fn test_configure_shell_fish_legacy_cleanup_even_when_already_exists(
     let conf_d = temp_home.path().join(".config/fish/conf.d");
     fs::create_dir_all(&conf_d).unwrap();
     let legacy_file = conf_d.join("wt.fish");
-    // Use realistic content with worktrunk marker so it's detected as worktrunk-managed
-    fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
+    fs::write(&legacy_file, Shell::Fish.config_line("wt")).unwrap();
 
     let settings = setup_home_snapshot_settings(&temp_home);
     settings.bind(|| {
@@ -684,8 +676,8 @@ fn test_uninstall_shell_fish_legacy_conf_d_cleanup(repo: TestRepo, temp_home: Te
     let conf_d = temp_home.path().join(".config/fish/conf.d");
     fs::create_dir_all(&conf_d).unwrap();
     let legacy_file = conf_d.join("wt.fish");
-    // Legacy content from main branch
-    fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
+    // Legacy content written by pre-#566 install
+    fs::write(&legacy_file, Shell::Fish.config_line("wt")).unwrap();
 
     // Also create completions
     let completions_d = temp_home.path().join(".config/fish/completions");
@@ -734,16 +726,25 @@ fn test_uninstall_shell_fish_legacy_conf_d_cleanup(repo: TestRepo, temp_home: Te
 
 /// Test that the legacy cleanup warns (but does not fail) when removal errors.
 ///
-/// Puts a directory at the legacy conf.d path so `fs::remove_file` fails. The
-/// install still succeeds via the new `functions/` location and surfaces a
-/// warning naming the legacy file.
+/// Places a worktrunk-managed legacy `conf.d/wt.fish` inside a read-only
+/// `conf.d` directory so reading succeeds (proving ownership) while
+/// `fs::remove_file` fails. The install still succeeds via `functions/` and
+/// surfaces a warning naming the legacy file.
 #[rstest]
 #[cfg(unix)]
 fn test_configure_shell_fish_legacy_remove_failure_warns(repo: TestRepo, temp_home: TempDir) {
-    // A directory at the legacy path still exists, but removing it as a file
-    // fails, without relying on permission bits, which root ignores.
-    let legacy_path = temp_home.path().join(".config/fish/conf.d/wt.fish");
-    fs::create_dir_all(&legacy_path).unwrap();
+    let conf_d = temp_home.path().join(".config/fish/conf.d");
+    fs::create_dir_all(&conf_d).unwrap();
+    let legacy_path = conf_d.join("wt.fish");
+    fs::write(&legacy_path, Shell::Fish.config_line("wt")).unwrap();
+
+    fs::set_permissions(&conf_d, fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = conf_d.join("__probe");
+    if fs::write(&probe, "").is_ok() {
+        fs::remove_file(&probe).unwrap();
+        fs::set_permissions(&conf_d, fs::Permissions::from_mode(0o700)).unwrap();
+        return; // Elevated privileges bypass directory write restrictions
+    }
 
     let mut cmd = wt_command();
     repo.configure_wt_cmd(&mut cmd);
@@ -757,6 +758,7 @@ fn test_configure_shell_fish_legacy_remove_failure_warns(repo: TestRepo, temp_ho
         .current_dir(repo.root_path());
 
     let output = cmd.output().unwrap();
+    fs::set_permissions(&conf_d, fs::Permissions::from_mode(0o700)).unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -797,7 +799,7 @@ fn test_configure_shell_fish_dry_run_does_not_delete_legacy(repo: TestRepo, temp
     let conf_d = temp_home.path().join(".config/fish/conf.d");
     fs::create_dir_all(&conf_d).unwrap();
     let legacy_file = conf_d.join("wt.fish");
-    fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
+    fs::write(&legacy_file, Shell::Fish.config_line("wt")).unwrap();
 
     let settings = setup_home_snapshot_settings(&temp_home);
     settings.bind(|| {
@@ -854,7 +856,7 @@ fn test_configure_shell_fish_dry_run_previews_legacy_removal(repo: TestRepo, tem
     let conf_d = temp_home.path().join(".config/fish/conf.d");
     fs::create_dir_all(&conf_d).unwrap();
     let legacy_file = conf_d.join("wt.fish");
-    fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
+    fs::write(&legacy_file, Shell::Fish.config_line("wt")).unwrap();
 
     let mut cmd = wt_command();
     repo.configure_wt_cmd(&mut cmd);
@@ -904,7 +906,7 @@ fn test_configure_shell_fish_legacy_removal_declined_when_already_configured(
     let conf_d = temp_home.path().join(".config/fish/conf.d");
     fs::create_dir_all(&conf_d).unwrap();
     let legacy_file = conf_d.join("wt.fish");
-    fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
+    fs::write(&legacy_file, Shell::Fish.config_line("wt")).unwrap();
 
     // Run without --yes and decline the prompt.
     let mut cmd = wt_command();
@@ -955,7 +957,7 @@ fn test_configure_shell_fish_legacy_removal_accepted_when_already_configured(
     let conf_d = temp_home.path().join(".config/fish/conf.d");
     fs::create_dir_all(&conf_d).unwrap();
     let legacy_file = conf_d.join("wt.fish");
-    fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
+    fs::write(&legacy_file, Shell::Fish.config_line("wt")).unwrap();
 
     // Run without --yes and accept the prompt.
     let mut cmd = wt_command();
@@ -1041,7 +1043,7 @@ fn test_configure_shell_bare_install_migrates_fish_legacy_conf_d(
     let conf_d = temp_home.path().join(".config/fish/conf.d");
     fs::create_dir_all(&conf_d).unwrap();
     let legacy_file = conf_d.join("wt.fish");
-    fs::write(&legacy_file, "wt config shell init fish | source").unwrap();
+    fs::write(&legacy_file, Shell::Fish.config_line("wt")).unwrap();
 
     let mut cmd = wt_command();
     repo.configure_wt_cmd(&mut cmd);
@@ -1659,7 +1661,7 @@ fn test_install_uninstall_roundtrip(repo: TestRepo, temp_home: TempDir) {
 }
 
 #[rstest]
-fn test_uninstall_scan_removes_all_worktrunk_zsh_lines(
+fn test_uninstall_scan_removes_installed_zsh_lines(
     repo: TestRepo,
     temp_home: TempDir,
     #[values("git-wt", "git-wt.exe")] command_name: &str,
@@ -1699,12 +1701,14 @@ fn test_uninstall_scan_removes_all_worktrunk_zsh_lines(
     assert!(install_cmd.output().unwrap().status.success());
     assert_eq!(fs::read_to_string(&zshrc_path).unwrap(), installed);
 
-    // A hand-written line in the `git wt` dispatch form, which install never
-    // emits: uninstall recognizes worktrunk's integration by whatever name it
-    // is invoked under, not only the names install writes.
+    // Hand-written manual lines (including `git wt` dispatch): install never
+    // wrote these to `.zshrc`, so uninstall leaves them alone while removing
+    // all installer-written zsh lines.
+    let manual_dispatch = r#"eval "$(git wt config shell init zsh)""#;
+    let manual_plain = r#"eval "$(wt config shell init zsh)""#;
     fs::write(
         &zshrc_path,
-        format!("{installed}eval \"$(git wt config shell init zsh)\"\n"),
+        format!("{installed}{manual_dispatch}\n{manual_plain}\n"),
     )
     .unwrap();
 
@@ -1725,17 +1729,64 @@ fn test_uninstall_scan_removes_all_worktrunk_zsh_lines(
 
     let content = fs::read_to_string(&zshrc_path).unwrap();
     assert!(
-        !content.contains(&format!("{command_name} config shell init zsh")),
-        "Custom command integration should be removed"
+        !content.contains(&format!("command {command_name} config shell init zsh")),
+        "Installer-written custom command integration should be removed:\n{content}"
     );
     assert!(
-        !content.contains("wt config shell init zsh"),
-        "Default command and `git wt` integration should also be removed (scan-all)"
+        !content.contains("command wt config shell init zsh"),
+        "Installer-written default command integration should be removed:\n{content}"
+    );
+    assert!(
+        content.contains(manual_dispatch),
+        "Hand-written `git wt` dispatch line should survive uninstall:\n{content}"
+    );
+    assert!(
+        content.contains(manual_plain),
+        "Hand-written manual init line should survive uninstall:\n{content}"
     );
     assert!(
         content.contains("# Existing config"),
         "Unrelated comment should be preserved"
     );
+}
+
+/// When an rc file holds only a manual init line (from `wt config shell init --help`),
+/// `uninstall` (both `--dry-run` and real runs) leaves the file untouched and
+/// warns naming the kept line instead of claiming no integration was found.
+#[rstest]
+#[case::real(&["config", "shell", "uninstall", "zsh", "--yes"])]
+#[case::dry_run(&["config", "shell", "uninstall", "zsh", "--dry-run"])]
+fn test_uninstall_shell_reports_kept_manual_line(
+    repo: TestRepo,
+    temp_home: TempDir,
+    #[case] args: &[&str],
+) {
+    let zshrc_path = temp_home.path().join(".zshrc");
+    let original = "# Existing config\neval \"$(wt config shell init zsh)\"\n";
+    fs::write(&zshrc_path, original).unwrap();
+
+    let settings = setup_home_snapshot_settings(&temp_home);
+    settings.bind(|| {
+        let mut cmd = wt_command();
+        repo.configure_wt_cmd(&mut cmd);
+        set_temp_home_env(&mut cmd, temp_home.path());
+        cmd.env("SHELL", "/bin/zsh");
+        cmd.args(args).current_dir(repo.root_path());
+        insta::allow_duplicates! {
+            assert_cmd_snapshot!(cmd, @r#"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+
+        ----- stderr -----
+        [33m▲[39m [33mSkipped manual shell extension & completions for [1mzsh[22m @ [1m~/.zshrc[22m (added or edited by hand)[39m
+        [107m [0m [2m[0m[2m[34meval[0m[2m [0m[2m[32m"$([0m[2m[34mwt[0m[2m config shell init zsh)"[0m
+        [2m↳[22m [2mRemove manually added or edited lines by hand[22m
+        "#);
+        }
+    });
+
+    assert_eq!(fs::read_to_string(&zshrc_path).unwrap(), original);
 }
 
 /// Uninstall deletes lines out of a file the user owns, so a line that merely
@@ -1884,9 +1935,11 @@ fn test_uninstall_shell_powershell_removes_integration_line(repo: TestRepo, temp
     let profile_dir = temp_home.path().join(".config/powershell");
     fs::create_dir_all(&profile_dir).unwrap();
     let profile = profile_dir.join("Microsoft.PowerShell_profile.ps1");
+    let old_installed = "if (Get-Command wt -ErrorAction SilentlyContinue) { Invoke-Expression (& wt config shell init powershell) }";
+    let manual_line = "Invoke-Expression (& wt config shell init powershell | Out-String)";
     fs::write(
         &profile,
-        "# my profile\nInvoke-Expression (& wt config shell init powershell)\nSet-Alias ll Get-ChildItem\n",
+        format!("# my profile\n{old_installed}\n{manual_line}\nSet-Alias ll Get-ChildItem\n"),
     )
     .unwrap();
 
@@ -1904,11 +1957,16 @@ fn test_uninstall_shell_powershell_removes_integration_line(repo: TestRepo, temp
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // The old pre-Out-String integration line is removed; everything else stays.
+    // The pre-#888 installer-written line is removed; the manual line and user
+    // profile lines stay.
     let content = fs::read_to_string(&profile).unwrap();
     assert!(
-        !content.contains("config shell init"),
-        "Integration line should be removed:\n{content}"
+        !content.contains(old_installed),
+        "Pre-#888 installer line should be removed:\n{content}"
+    );
+    assert!(
+        content.contains(manual_line),
+        "Manual PowerShell init line should survive uninstall:\n{content}"
     );
     assert!(content.contains("# my profile"));
     assert!(content.contains("Set-Alias ll Get-ChildItem"));
@@ -3457,20 +3515,21 @@ fn test_nushell_install_cleans_stranded_legacy(repo: TestRepo, temp_home: TempDi
     );
 }
 
-/// The stranded-file cleanup is scoped by path, so it reclaims `{cmd}.nu` at a
-/// legacy autoload dir whatever the file holds — and touches nothing else in
-/// that directory (issue #2878).
+/// The stranded-file cleanup checks `is_worktrunk_managed_content`, so a
+/// user-authored `{cmd}.nu` at the legacy autoload dir without worktrunk's
+/// header is preserved alongside neighbouring files (issue #2878).
 #[rstest]
-fn test_nushell_install_reclaims_only_the_command_name(repo: TestRepo, temp_home: TempDir) {
+fn test_nushell_install_preserves_unmanaged_legacy_file(repo: TestRepo, temp_home: TempDir) {
     let home = canonical_temp_home(&temp_home);
     let autoload = home.join(".local/share/nushell/vendor/autoload");
 
     let legacy_dir = home.join(".config/nushell/vendor/autoload");
     fs::create_dir_all(&legacy_dir).unwrap();
-    // No worktrunk header: the path is what makes it worktrunk's.
+    // No worktrunk header: not ours to delete.
     let legacy = legacy_dir.join("wt.nu");
-    fs::write(&legacy, "def wt [] { echo hi }\n").unwrap();
-    // A neighbour under another name stays put.
+    let legacy_content = "def wt [] { echo hi }\n";
+    fs::write(&legacy, legacy_content).unwrap();
+    // A neighbour under another name stays put too.
     let neighbour = legacy_dir.join("helpers.nu");
     let neighbour_content = "def hi [] { echo hi }\n";
     fs::write(&neighbour, neighbour_content).unwrap();
@@ -3491,14 +3550,20 @@ fn test_nushell_install_reclaims_only_the_command_name(repo: TestRepo, temp_home
     );
 
     assert!(autoload.join("wt.nu").exists(), "canonical wrapper missing");
-    assert!(
-        !legacy.exists(),
-        "install should reclaim the legacy wt.nu: {legacy:?}"
+    assert_eq!(
+        fs::read_to_string(&legacy).unwrap(),
+        legacy_content,
+        "install must preserve unmanaged legacy wt.nu"
     );
     assert_eq!(
         fs::read_to_string(&neighbour).unwrap(),
         neighbour_content,
         "a legacy-dir file under another name is not worktrunk's"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("deprecated"),
+        "install should not report removing an unmanaged legacy wt.nu:\n{stderr}"
     );
 }
 
