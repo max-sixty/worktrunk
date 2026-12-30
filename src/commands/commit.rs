@@ -182,10 +182,7 @@ impl<'a> CommitGenerator<'a> {
                 format!("Committing {changes_type} with default message...")
             };
 
-            let mut parts = vec![];
-            if !stats_parts.is_empty() {
-                parts.extend(stats_parts);
-            }
+            let mut parts = stats_parts;
             if show_no_squash_note {
                 parts.push("no squashing needed".to_string());
             }
