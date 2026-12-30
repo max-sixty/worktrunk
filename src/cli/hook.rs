@@ -156,29 +156,18 @@ pub struct HookOptions {
 /// accepted here so scripted invocations using the future canonical names
 /// keep working. They map silently — no warning.
 pub fn parse_hook_type(name: &str) -> anyhow::Result<HookType> {
-    match name {
-        "pre-switch" => Ok(HookType::PreSwitch),
-        "post-switch" => Ok(HookType::PostSwitch),
-        "pre-create" | "pre-start" => Ok(HookType::PreCreate),
-        "post-create" | "post-start" => Ok(HookType::PostCreate),
-        "pre-commit" => Ok(HookType::PreCommit),
-        "post-commit" => Ok(HookType::PostCommit),
-        "pre-merge" => Ok(HookType::PreMerge),
-        "post-merge" => Ok(HookType::PostMerge),
-        "pre-remove" => Ok(HookType::PreRemove),
-        "post-remove" => Ok(HookType::PostRemove),
-        other => {
-            let candidates = HOOK_TYPE_NAMES.iter().map(|s| s.to_string());
-            let suggestions = worktrunk::utils::did_you_mean(other, candidates);
-            if let Some(suggestion) = suggestions.first() {
-                bail!("unknown hook type: `{other}` (did you mean `{suggestion}`?)");
-            }
-            bail!(
-                "unknown hook type: `{other}` (expected one of: {})",
-                HOOK_TYPE_NAMES.join(", ")
-            );
-        }
+    if let Ok(hook_type) = name.parse::<HookType>() {
+        return Ok(hook_type);
     }
+    let candidates = HOOK_TYPE_NAMES.iter().map(|s| s.to_string());
+    let suggestions = worktrunk::utils::did_you_mean(name, candidates);
+    if let Some(suggestion) = suggestions.first() {
+        bail!("unknown hook type: `{name}` (did you mean `{suggestion}`?)");
+    }
+    bail!(
+        "unknown hook type: `{name}` (expected one of: {})",
+        HOOK_TYPE_NAMES.join(", ")
+    );
 }
 
 impl HookOptions {
@@ -317,6 +306,23 @@ mod tests {
     fn parse(args: &[&str]) -> anyhow::Result<HookOptions> {
         let os: Vec<OsString> = args.iter().map(OsString::from).collect();
         HookOptions::parse(&os)
+    }
+
+    /// `HOOK_TYPE_NAMES` restates `HookType`'s canonical names for help and
+    /// completion; a variant added to one must appear in the other.
+    #[test]
+    fn test_hook_type_names_match_hook_type() {
+        use strum::IntoEnumIterator;
+        let from_enum: Vec<String> = HookType::iter().map(|h| h.to_string()).collect();
+        assert_eq!(HOOK_TYPE_NAMES, from_enum.as_slice());
+        for name in HOOK_TYPE_NAMES {
+            assert_eq!(parse_hook_type(name).unwrap().to_string(), *name);
+        }
+        assert_eq!(parse_hook_type("pre-create").unwrap(), HookType::PreCreate);
+        assert_eq!(
+            parse_hook_type("post-create").unwrap(),
+            HookType::PostCreate
+        );
     }
 
     #[test]
