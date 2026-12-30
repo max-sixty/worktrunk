@@ -109,6 +109,7 @@ impl ClaudeCodeContext {
 /// - `/home/user/workspace/project` -> `~/w/project`
 /// - `/home/user` -> `~`
 /// - `/tmp/test` -> `/t/test`
+/// - `/srv/repo/.claude/worktrees/fix` -> `/s/r/.c/w/fix`
 fn format_directory_fish_style(path: &Path) -> String {
     // Replace home directory prefix with ~
     let (suffix, tilde_prefix) = worktrunk::path::home_dir()
@@ -132,7 +133,10 @@ fn format_directory_fish_style(path: &Path) -> String {
             if i == components.len() - 1 {
                 s.to_string() // Keep last component full
             } else {
-                s.chars().next().map(String::from).unwrap_or_default()
+                // Like fish's `prompt_pwd`, a hidden directory keeps its dot
+                // plus one character; the dot alone reads as `./`.
+                let keep = if s.starts_with('.') { 2 } else { 1 };
+                s.chars().take(keep).collect()
             }
         })
         .collect::<Vec<_>>();
@@ -1091,6 +1095,15 @@ mod tests {
             assert_eq!(
                 format_directory_fish_style(Path::new("/var/log/app")),
                 "/v/l/app"
+            );
+            // A hidden directory keeps its dot plus one character
+            assert_eq!(
+                format_directory_fish_style(Path::new("/srv/repo/.claude/worktrees/feature")),
+                "/s/r/.c/w/feature"
+            );
+            assert_eq!(
+                format_directory_fish_style(Path::new("/srv/.config")),
+                "/s/.config"
             );
         }
 
