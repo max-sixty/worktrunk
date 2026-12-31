@@ -249,9 +249,7 @@ fn run_argv(
     stderr().flush().ok();
 
     let mut iter = argv.into_iter();
-    let program = iter
-        .next()
-        .expect("clap enforces at least one argv element");
+    let program = iter.next().context("for-each needs a command to run")?;
 
     Cmd::new(program)
         .args(iter)

@@ -1,4 +1,4 @@
-//! Plugin management commands for AI coding tools.
+//! Claude Code plugin management commands.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

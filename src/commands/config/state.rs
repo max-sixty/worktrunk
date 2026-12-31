@@ -1111,7 +1111,8 @@ pub fn handle_state_clear_all(yes: bool) -> anyhow::Result<()> {
 /// Handle `wt config state cache clear`.
 ///
 /// Drops every regenerable cache — the same categories `clear` removes minus
-/// the authoritative state (markers, vars, default-branch override). No
+/// the authoritative state (markers, vars, default-branch override), logs and
+/// trash. No
 /// confirmation prompt: clearing only forces recomputation. Re-shows one-time
 /// hints and forgets the `wt switch -` target; both repopulate on their own.
 pub fn handle_cache_clear() -> anyhow::Result<()> {
@@ -1136,7 +1137,7 @@ pub fn handle_cache_clear() -> anyhow::Result<()> {
 //
 // Each helper clears one category and prints its success message when it
 // removed anything, returning whether it did. `handle_state_clear_all`
-// composes all ten; `handle_cache_clear` composes the regenerable subset.
+// composes all of them; `handle_cache_clear` composes the regenerable subset.
 // Co-locating the clear call with its message keeps the two entry points
 // reporting identically.
 

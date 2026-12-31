@@ -332,8 +332,6 @@ fn parse_project_config_json(
     }
 }
 
-// ==================== Helper Functions ====================
-
 // ==================== Render Functions ====================
 
 /// Existing state is neutral; an action the reader can take belongs on its own row.

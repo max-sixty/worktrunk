@@ -156,9 +156,9 @@ pub(super) fn detect_azure_pr(
         review_state: None,
         title: pr.title.clone(),
         body: pr.description.clone(),
+        author: None,
         // `az repos pr list` carries no comment/thread count; surfacing one
         // would need a separate per-PR threads call, which this fetch avoids.
-        author: None,
         comment_count: None,
         updated_at: None,
     })
