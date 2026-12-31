@@ -433,7 +433,6 @@ fn exec_in_pty_shell<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsStr>>(
     crate::common::pass_coverage_env_to_pty_cmd(&mut cmd);
 
     let mut child = pair.slave.spawn_command(cmd).unwrap();
-    drop(pair.slave); // Close slave in parent
 
     // Get reader and writer for the PTY master
     let reader = pair.master.try_clone_reader().unwrap();
@@ -448,7 +447,7 @@ fn exec_in_pty_shell<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsStr>>(
     // Read output and wait for exit using platform-aware handling
     // On Windows ConPTY, this handles cursor queries and proper pipe closure
     let (buf, exit_code) =
-        crate::common::pty::read_pty_output(reader, writer, pair.master, &mut child);
+        crate::common::pty::read_pty_output(reader, writer, pair.master, pair.slave, &mut child);
 
     // Normalize CRLF to LF (PTYs use CRLF on some platforms)
     let normalized = buf.replace("\r\n", "\n");
@@ -510,7 +509,6 @@ fn exec_bash_truly_interactive<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsS
     }
 
     let mut child = pair.slave.spawn_command(cmd).unwrap();
-    drop(pair.slave); // Close slave in parent
 
     let reader = pair.master.try_clone_reader().unwrap();
     let mut writer = pair.master.take_writer().unwrap();
@@ -534,6 +532,7 @@ fn exec_bash_truly_interactive<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsS
             }
         }
     });
+    drop(pair.slave); // Close slave in parent after reader starts draining master
 
     let mut accumulated: Vec<u8> = Vec::new();
     let poll = Duration::from_millis(10);
@@ -2991,19 +2990,22 @@ fi
         }
 
         let mut child = pair.slave.spawn_command(cmd).unwrap();
-        drop(pair.slave);
 
-        let mut reader = pair.master.try_clone_reader().unwrap();
+        let reader = pair.master.try_clone_reader().unwrap();
         let mut writer = pair.master.take_writer().unwrap();
 
         // Send "n" to decline and complete the command
         writer.write_all(b"n\n").unwrap();
         writer.flush().unwrap();
-        drop(writer);
 
         // Read all output
-        let buf = crate::common::pty::read_pty_master_to_string(&mut reader);
-        child.wait().unwrap();
+        let (buf, _) = crate::common::pty::read_pty_output(
+            reader,
+            writer,
+            pair.master,
+            pair.slave,
+            &mut child,
+        );
 
         // Normalize: strip ANSI codes and control characters
         let ansi_regex = regex::Regex::new(r"\x1b\[[0-9;]*m").unwrap();
@@ -3144,10 +3146,9 @@ fi
         cmd.cwd(repo.root_path());
 
         let mut child = pair.slave.spawn_command(cmd).unwrap();
-        drop(pair.slave);
 
-        let mut reader = pair.master.try_clone_reader().unwrap();
-        let buf = crate::common::pty::read_pty_master_to_string(&mut reader);
+        let buf =
+            crate::common::pty::read_pty_master_dropping_slave(pair.master.as_ref(), pair.slave);
 
         let status = child.wait().unwrap();
         let output = buf.replace("\r\n", "\n");
@@ -3269,10 +3270,9 @@ fi
         cmd.cwd(repo.root_path());
 
         let mut child = pair.slave.spawn_command(cmd).unwrap();
-        drop(pair.slave);
 
-        let mut reader = pair.master.try_clone_reader().unwrap();
-        let buf = crate::common::pty::read_pty_master_to_string(&mut reader);
+        let buf =
+            crate::common::pty::read_pty_master_dropping_slave(pair.master.as_ref(), pair.slave);
 
         let status = child.wait().unwrap();
         let output = buf.replace("\r\n", "\n");
@@ -3665,10 +3665,9 @@ echo "SCRIPT_COMPLETED"
         cmd.cwd(repo.root_path());
 
         let mut child = pair.slave.spawn_command(cmd).unwrap();
-        drop(pair.slave);
 
-        let mut reader = pair.master.try_clone_reader().unwrap();
-        let buf = crate::common::pty::read_pty_master_to_string(&mut reader);
+        let buf =
+            crate::common::pty::read_pty_master_dropping_slave(pair.master.as_ref(), pair.slave);
 
         let _status = child.wait().unwrap();
         let terminal_output = buf.replace("\r\n", "\n");
@@ -3811,10 +3810,9 @@ echo "SCRIPT_COMPLETED"
         cmd.cwd(repo.root_path());
 
         let mut child = pair.slave.spawn_command(cmd).unwrap();
-        drop(pair.slave);
 
-        let mut reader = pair.master.try_clone_reader().unwrap();
-        let buf = crate::common::pty::read_pty_master_to_string(&mut reader);
+        let buf =
+            crate::common::pty::read_pty_master_dropping_slave(pair.master.as_ref(), pair.slave);
 
         let _status = child.wait().unwrap();
         let terminal_output = buf.replace("\r\n", "\n");
@@ -3985,13 +3983,17 @@ mod windows_tests {
         crate::common::pass_coverage_env_to_pty_cmd(&mut cmd);
 
         let mut child = pair.slave.spawn_command(cmd).unwrap();
-        drop(pair.slave);
 
         let reader = pair.master.try_clone_reader().unwrap();
         let writer = pair.master.take_writer().unwrap();
 
-        let (output, exit_code) =
-            crate::common::pty::read_pty_output(reader, writer, pair.master, &mut child);
+        let (output, exit_code) = crate::common::pty::read_pty_output(
+            reader,
+            writer,
+            pair.master,
+            pair.slave,
+            &mut child,
+        );
 
         let normalized = output.replace("\r\n", "\n");
 

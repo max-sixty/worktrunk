@@ -293,7 +293,6 @@ fn boot_picker_pty(
     }
 
     let child = pair.slave.spawn_command(cmd).unwrap();
-    drop(pair.slave);
 
     let reader = pair.master.try_clone_reader().unwrap();
     let writer: crate::common::pty::SharedPtyWriter =
@@ -302,6 +301,7 @@ fn boot_picker_pty(
     // Drain PTY output into a channel; the reader thread also answers skim's
     // startup cursor-position query (see `spawn_pty_reader_answering_queries`).
     let rx = crate::common::pty::spawn_pty_reader_answering_queries(reader, Arc::clone(&writer));
+    drop(pair.slave);
 
     let mut parser = new_screen_parser();
 

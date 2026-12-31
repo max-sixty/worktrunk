@@ -324,6 +324,10 @@ fn capture_pty_command(
         .slave
         .spawn_command(cmd)
         .unwrap_or_else(|e| panic!("Failed to spawn '{label}' in PTY: {e}"));
+
+    // Start draining before dropping `pair.slave` so macOS doesn't flush unread
+    // output if the child exits before the reader starts (#5329).
+    let (chunks, reader_thread) = spawn_draining_reader(pair.master.try_clone_reader().unwrap());
     drop(pair.slave);
 
     // Create terminal emulator
@@ -332,8 +336,6 @@ fn capture_pty_command(
         NonZeroU16::new(options.terminal_size.1).expect("terminal cols must be nonzero"),
         0, // No scrollback
     );
-
-    let (chunks, reader_thread) = spawn_draining_reader(pair.master.try_clone_reader().unwrap());
 
     let mut snapshots = Vec::new();
     let mut last_snapshot_bytes = 0;

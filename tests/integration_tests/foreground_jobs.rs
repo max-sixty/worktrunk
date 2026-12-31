@@ -38,11 +38,11 @@ impl Shell {
         }
         let pair = open_pty();
         let child = pair.slave.spawn_command(command).unwrap();
-        drop(pair.slave);
         let reader = pair.master.try_clone_reader().unwrap();
         let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
         let chunks =
             crate::common::pty::spawn_pty_reader_answering_queries(reader, Arc::clone(&writer));
+        drop(pair.slave);
         Self {
             master: pair.master,
             writer,

@@ -69,9 +69,31 @@ pub fn read_pty_master_to_string<R: Read + ?Sized>(reader: &mut R) -> String {
     buf
 }
 
+/// Drain a PTY master to end-of-stream while closing the parent's slave handle.
+///
+/// Starts reading `master` on a background thread before dropping `slave`.
+/// On macOS (XNU), closing the last open slave descriptor while unread bytes
+/// sit in the PTY output queue enters `ptsclose() -> ttywait()`, which blocks
+/// ~600ms waiting for a master reader and then calls `ttyflush()`, discarding
+/// all buffered output. When a fast child writes and exits before the parent
+/// reaches `drop(pair.slave)`, dropping `slave` before reading turns into a
+/// self-deadlock that yields empty output with exit code 0 (#5329).
+#[cfg(unix)]
+pub fn read_pty_master_dropping_slave(
+    master: &dyn MasterPty,
+    slave: Box<dyn portable_pty::SlavePty + Send>,
+) -> String {
+    let mut reader = master.try_clone_reader().unwrap();
+    let reader_thread = std::thread::spawn(move || read_pty_master_to_string(&mut reader));
+    drop(slave);
+    reader_thread.join().unwrap()
+}
+
 /// Read output from PTY and wait for child exit.
 ///
-/// On Unix, this simply reads to EOF then waits for child.
+/// Takes ownership of `slave` so the Unix branch can start draining `reader`
+/// before dropping `slave` (see `read_pty_master_dropping_slave`).
+///
 /// On Windows ConPTY, special handling is required because:
 /// - The output pipe doesn't close when child exits (owned by pseudoconsole)
 /// - ConPTY may send cursor position requests (ESC[6n) that must be answered
@@ -82,15 +104,21 @@ pub fn read_pty_output(
     reader: Box<dyn Read + Send>,
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
+    slave: Box<dyn portable_pty::SlavePty + Send>,
     child: &mut Box<dyn portable_pty::Child + Send + Sync>,
 ) -> (String, i32) {
     #[cfg(unix)]
     {
         let _ = master; // Not needed on Unix
-        // Drop writer to signal EOF to child's stdin (important for Unix PTYs)
-        drop(writer);
         let mut reader = reader;
-        let buf = read_pty_master_to_string(&mut reader);
+        // Start draining before dropping `slave` so macOS XNU's `ptsclose()`
+        // never blocks/flushes unread output if the child already exited.
+        let reader_thread = std::thread::spawn(move || read_pty_master_to_string(&mut reader));
+        drop(slave);
+        // Drop writer to signal EOF to child's stdin (important for Unix PTYs).
+        // Dropping after `slave` avoids echoing `\n^D` into an already-exited PTY.
+        drop(writer);
+        let buf = reader_thread.join().unwrap();
         let exit_status = child.wait().unwrap();
         (buf, exit_status.exit_code() as i32)
     }
@@ -100,6 +128,8 @@ pub fn read_pty_output(
         use std::sync::mpsc;
         use std::thread;
         use std::time::Duration;
+
+        drop(slave);
 
         // Channel for the reader to send back output chunks
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
@@ -316,7 +346,6 @@ pub fn exec_cmd_in_pty(cmd: CommandBuilder, input: &str) -> (String, i32) {
     let pair = super::open_pty();
 
     let mut child = pair.slave.spawn_command(cmd).unwrap();
-    drop(pair.slave);
 
     let reader = pair.master.try_clone_reader().unwrap();
     let mut writer = pair.master.take_writer().unwrap();
@@ -326,7 +355,7 @@ pub fn exec_cmd_in_pty(cmd: CommandBuilder, input: &str) -> (String, i32) {
         writer.flush().unwrap();
     }
 
-    let (buf, exit_code) = read_pty_output(reader, writer, pair.master, &mut child);
+    let (buf, exit_code) = read_pty_output(reader, writer, pair.master, pair.slave, &mut child);
     let normalized = buf.replace("\r\n", "\n");
 
     (normalized, exit_code)
@@ -359,7 +388,6 @@ pub fn exec_cmd_in_pty_prompted_with(
     let pair = super::open_pty();
 
     let mut child = pair.slave.spawn_command(cmd).unwrap();
-    drop(pair.slave);
 
     let reader = pair.master.try_clone_reader().unwrap();
     let writer = pair.master.take_writer().unwrap();
@@ -367,6 +395,7 @@ pub fn exec_cmd_in_pty_prompted_with(
     prompted_pty_interaction(
         reader,
         writer,
+        pair.slave,
         &mut child,
         inputs,
         prompt_marker,
@@ -382,6 +411,7 @@ pub fn exec_cmd_in_pty_prompted_with(
 fn prompted_pty_interaction(
     reader: Box<dyn std::io::Read + Send>,
     writer: Box<dyn std::io::Write + Send>,
+    slave: Box<dyn portable_pty::SlavePty + Send>,
     child: &mut Box<dyn portable_pty::Child + Send + Sync>,
     inputs: &[&str],
     prompt_marker: &str,
@@ -408,6 +438,9 @@ fn prompted_pty_interaction(
             }
         }
     });
+    // Drop the parent's slave handle only after the reader thread is draining
+    // the master (see `read_pty_master_dropping_slave`).
+    drop(slave);
 
     let mut accumulated = Vec::new();
     let mut writer = writer;
@@ -508,4 +541,69 @@ fn count_marker_occurrences(haystack: &[u8], needle: &[u8]) -> usize {
         .windows(needle.len())
         .filter(|w| *w == needle)
         .count()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Reproduces #5329 deterministically on macOS: when a fast child writes to
+    /// the PTY and begins exiting before the parent drops its slave handle,
+    /// dropping `slave` without a concurrent master reader hits XNU's ~600ms
+    /// `ptsclose() -> ttywait() -> ttyflush()` path and discards the output.
+    #[test]
+    fn test_read_pty_master_dropping_slave_preserves_output_when_child_finishes_first() {
+        let pair = crate::common::open_pty();
+        let mut cmd = CommandBuilder::new("echo");
+        cmd.arg("pty-drain-sentinel");
+        crate::common::configure_pty_command(&mut cmd);
+        cmd.cwd(std::env::temp_dir());
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+
+        // Give the fast child time to write and enter exit teardown while the
+        // parent still holds `pair.slave` (simulating thread preemption between
+        // spawn and slave drop under concurrent test load). We cannot poll
+        // `child.try_wait()` here because on macOS XNU the session leader stays
+        // in exiting (`?Es`) state until the PTY output queue is drained or
+        // flushed.
+        std::thread::sleep(Duration::from_millis(150));
+
+        let started = Instant::now();
+        let output = read_pty_master_dropping_slave(pair.master.as_ref(), pair.slave);
+        let elapsed = started.elapsed();
+        let status = child.wait().unwrap();
+
+        assert_eq!(status.exit_code(), 0);
+        assert!(
+            output.contains("pty-drain-sentinel"),
+            "expected sentinel output, got {output:?} (drain took {elapsed:?})"
+        );
+    }
+
+    #[test]
+    fn test_read_pty_output_preserves_output_when_child_finishes_first() {
+        let pair = crate::common::open_pty();
+        let mut cmd = CommandBuilder::new("echo");
+        cmd.arg("pty-output-sentinel");
+        crate::common::configure_pty_command(&mut cmd);
+        cmd.cwd(std::env::temp_dir());
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+
+        // Same macOS XNU exit-teardown precondition as above.
+        std::thread::sleep(Duration::from_millis(150));
+
+        let reader = pair.master.try_clone_reader().unwrap();
+        let writer = pair.master.take_writer().unwrap();
+        let started = Instant::now();
+        let (output, exit_code) =
+            read_pty_output(reader, writer, pair.master, pair.slave, &mut child);
+        let elapsed = started.elapsed();
+
+        assert_eq!(exit_code, 0);
+        assert!(
+            output.contains("pty-output-sentinel"),
+            "expected sentinel output, got {output:?} (drain took {elapsed:?})"
+        );
+    }
 }

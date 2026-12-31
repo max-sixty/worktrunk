@@ -22,11 +22,10 @@ fn run_progressive_list_branches_in_pty(repo: &TestRepo, height: u16, width: u16
         None,
     );
     let mut child = pair.slave.spawn_command(cmd).unwrap();
-    drop(pair.slave);
     let reader = pair.master.try_clone_reader().unwrap();
     let writer = pair.master.take_writer().unwrap();
     let (raw, exit_code) =
-        crate::common::pty::read_pty_output(reader, writer, pair.master, &mut child);
+        crate::common::pty::read_pty_output(reader, writer, pair.master, pair.slave, &mut child);
     assert_eq!(exit_code, 0);
     raw
 }
@@ -202,9 +201,7 @@ command = 'cat >/dev/null; while [ -e "$WORKTRUNK_TEST_SUMMARY_GATE" ]; do sleep
         None,
     );
     let mut child = pair.slave.spawn_command(cmd).unwrap();
-    drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader().unwrap();
-    let raw = crate::common::pty::read_pty_master_to_string(&mut reader);
+    let raw = crate::common::pty::read_pty_master_dropping_slave(pair.master.as_ref(), pair.slave);
     let exit_code = child.wait().unwrap().exit_code();
     drop(pair.master);
     // Release the blocked summary child so it exits immediately.
