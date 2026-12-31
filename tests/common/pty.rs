@@ -562,9 +562,9 @@ mod tests {
         let pid_str = pid.to_string();
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            let output = std::process::Command::new("ps")
+            let output = worktrunk::shell_exec::Cmd::new("ps")
                 .args(["-o", "stat=", "-p", &pid_str])
-                .output()
+                .run()
                 .expect("failed to run `ps` to observe PTY child state");
             assert!(
                 output.status.success(),
