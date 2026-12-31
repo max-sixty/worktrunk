@@ -955,28 +955,29 @@ fn configure_wrapper_file(
     // Write the complete wrapper file. A file that was absent must still be
     // absent at the rename, so a wrapper created meanwhile is kept.
     let wrapper = format!("{content}\n");
-    if exists {
+    let written = if exists {
         write_atomically(path, &wrapper)
-            .map_err(|e| format!("Failed to write {}: {e}", format_path_for_display(path)))?;
     } else {
-        write_new_atomically(path, &wrapper).map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists && path.is_symlink() {
-                format!(
-                    "Failed to create {}: path is a dangling symlink; restore its target or remove the link, then rerun",
-                    format_path_for_display(path)
-                )
-            } else if e.kind() == io::ErrorKind::AlreadyExists {
-                format!(
-                    "Shell integration changed after preview @ {}; run the command again",
-                    format_path_for_display(path)
-                )
-            } else {
-                format!("Failed to write {}: {e}", format_path_for_display(path))
-            }
-        })?;
-    }
+        write_new_atomically(path, &wrapper)
+    };
+    written.map_err(|e| format_wrapper_write_error(path, &e))?;
 
     result(ConfigAction::Created, None)
+}
+
+fn format_wrapper_write_error(path: &Path, error: &io::Error) -> String {
+    let display_path = format_path_for_display(path);
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        if path.is_symlink() && !path.exists() {
+            return format!(
+                "Failed to create {display_path}: path is a dangling symlink; restore its target or remove the link, then rerun"
+            );
+        }
+        return format!(
+            "Shell integration changed after preview @ {display_path}; run the command again"
+        );
+    }
+    format!("Failed to write {display_path}: {error}")
 }
 
 /// Format what will be installed (shell extensions and completions) and what
@@ -1903,6 +1904,85 @@ mod tests {
             assert_eq!(applied.unwrap().unwrap().action, ConfigAction::Created);
             assert_eq!(fs::read_to_string(path).unwrap(), "function wt\nend\n");
         }
+    }
+
+    #[test]
+    fn test_wrapper_write_error_messages() {
+        let path = Path::new("/home/user/.config/fish/functions/wt.fish");
+        let display = format_path_for_display(path);
+        assert_eq!(
+            format_wrapper_write_error(path, &io::Error::from(io::ErrorKind::AlreadyExists)),
+            format!("Shell integration changed after preview @ {display}; run the command again")
+        );
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            format_wrapper_write_error(path, &denied),
+            format!("Failed to write {display}: {denied}")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_wrapper_apply_keeps_dangling_symlink() {
+        let dir = worktrunk::testing::tempdir().unwrap();
+        let path = dir.path().join("wt.fish");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &path).unwrap();
+        let wrapper = "function wt\nend";
+        let preview = configure_wrapper_file(Shell::Fish, &path, wrapper, true, true, "", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview.action, ConfigAction::WouldCreate);
+
+        let error =
+            configure_wrapper_file(Shell::Fish, &path, wrapper, false, true, "", Some(&preview))
+                .err()
+                .expect("dangling symlink should be rejected");
+        assert!(error.contains("dangling symlink"), "{error}");
+        assert!(path.is_symlink());
+    }
+
+    #[test]
+    fn test_wrapper_skipped_without_autoload_directory() {
+        let dir = worktrunk::testing::tempdir().unwrap();
+        let path = dir.path().join("functions/wt.fish");
+        let result = configure_wrapper_file(
+            Shell::Fish,
+            &path,
+            "function wt\nend",
+            true,
+            false,
+            "",
+            None,
+        );
+        assert!(result.unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_wrapper_replace_reports_write_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = worktrunk::testing::tempdir().unwrap();
+        let path = dir.path().join("wt.fish");
+        fs::write(&path, "# old wrapper\n").unwrap();
+        if !make_directory_unwritable(dir.path()) {
+            return;
+        }
+        let result = configure_wrapper_file(
+            Shell::Fish,
+            &path,
+            "function wt\nend",
+            false,
+            true,
+            "",
+            None,
+        );
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let error = result
+            .err()
+            .expect("read-only directory should reject the write");
+        assert!(error.starts_with("Failed to write"), "{error}");
+        assert_eq!(fs::read_to_string(path).unwrap(), "# old wrapper\n");
     }
 
     #[test]
