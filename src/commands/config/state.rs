@@ -338,10 +338,11 @@ fn clear_logs(repo: &Repository) -> anyhow::Result<usize> {
             if is_command_log_file(name) || is_diagnostic_file(name) || name.ends_with(".log") {
                 std::fs::remove_file(&path)?;
                 cleared += 1;
-            } else if name == crate::commands::hook_failures::HOOK_FAILURES_FILE {
-                // Pending hook-failure notices are internal bookkeeping (like
-                // `.log.head` sidecars), cleared with logs without inflating
-                // the reported log file count.
+            } else if name.starts_with(crate::commands::hook_failures::HOOK_FAILURES_FILE) {
+                // Pending hook-failure notices (and a batch an interrupted
+                // drain claimed) are internal bookkeeping, like `.log.head`
+                // sidecars, cleared with logs without inflating the reported
+                // log file count.
                 std::fs::remove_file(&path)?;
             }
         }

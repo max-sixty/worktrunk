@@ -13,8 +13,12 @@
 //!   `hook-failures.jsonl` via [`worktrunk::utils::open_log_file`] (`0o600` on
 //!   Unix) and writes each JSON line with a single `write_all`, matching
 //!   `commands.jsonl`.
+//! - **Claim by rename**: the drain renames the file to a per-process name
+//!   before reading it, so a record appended after the claim starts a fresh
+//!   file for the next drain rather than being deleted unread, and concurrent
+//!   drains never print the same batch twice.
 //! - **Fast path**: when no failures are pending (`ENOENT`),
-//!   [`surface_background_hook_failures`] returns after one failed file open.
+//!   [`surface_background_hook_failures`] returns after one failed rename.
 //! - **Pre-dispatch drain**: surfacing runs before command dispatch, so
 //!   warnings from an earlier run appear above the current command's output
 //!   and never race hooks the current command spawns.
@@ -94,11 +98,29 @@ pub(crate) fn surface_background_hook_failures(log_dir: &Path) {
 
 /// Read and remove `<log_dir>/hook-failures.jsonl`, skipping any corrupt lines.
 fn drain_hook_failures(log_dir: &Path) -> Vec<HookFailure> {
-    let path = log_dir.join(HOOK_FAILURES_FILE);
-    let Ok(content) = fs::read_to_string(&path) else {
+    let Some(claimed) = claim_hook_failures(log_dir) else {
         return Vec::new();
     };
-    let _ = fs::remove_file(&path);
+    read_claimed_hook_failures(&claimed)
+}
+
+/// Move the pending file to a name only this process reads.
+///
+/// A record a background hook appends after the rename starts a fresh
+/// `hook-failures.jsonl` for the next drain instead of being deleted unread,
+/// and of two concurrent drains only one claims a given batch.
+fn claim_hook_failures(log_dir: &Path) -> Option<PathBuf> {
+    let claimed = log_dir.join(format!(
+        "{HOOK_FAILURES_FILE}.draining-{}",
+        std::process::id()
+    ));
+    fs::rename(log_dir.join(HOOK_FAILURES_FILE), &claimed).ok()?;
+    Some(claimed)
+}
+
+fn read_claimed_hook_failures(claimed: &Path) -> Vec<HookFailure> {
+    let content = fs::read_to_string(claimed).unwrap_or_default();
+    let _ = fs::remove_file(claimed);
 
     content
         .lines()
@@ -219,6 +241,23 @@ mod tests {
         fs::write(&blocked, "keep").unwrap();
         record_hook_failure(&blocked, &sample_failure("a", "exit code 1", "/a.log"));
         assert_eq!(fs::read_to_string(&blocked).unwrap(), "keep");
+    }
+
+    #[test]
+    fn record_written_during_drain_survives_for_the_next_drain() {
+        let dir = worktrunk::testing::tempdir().unwrap();
+        let earlier = sample_failure("post-merge project:clippy", "exit code 1", "/a.log");
+        let during = sample_failure("post-merge project:build", "exit code 101", "/b.log");
+
+        record_hook_failure(dir.path(), &earlier);
+        let claimed = claim_hook_failures(dir.path()).unwrap();
+        // A background hook failing between the drain's claim and its read.
+        record_hook_failure(dir.path(), &during);
+
+        assert_eq!(read_claimed_hook_failures(&claimed), vec![earlier]);
+        assert!(!claimed.exists());
+        assert_eq!(drain_hook_failures(dir.path()), vec![during]);
+        assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
     }
 
     #[test]
