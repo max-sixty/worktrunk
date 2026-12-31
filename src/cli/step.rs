@@ -409,7 +409,7 @@ Override for a single run with `--config-set`:
 $ wt step copy-ignored --config-set step.copy-ignored.reflink-only=true
 ```
 
-Reflinks are per file (like `cp -Rc`), so copy time scales with file count.
+Copy time scales with file count. On macOS, a directory missing from the destination is cloned in one call, which is several times faster than cloning each file.
 
 Use the `post-start` hook so the copy runs in the background. Use `pre-start` instead if subsequent hooks or `--execute` command need the copied files immediately.
 

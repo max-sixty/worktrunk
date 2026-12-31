@@ -183,7 +183,7 @@ Override for a single run with [2m--config-set[0m:
 
 [107m [0m [2m[0m[2m[34mwt[0m[2m step copy-ignored [0m[2m[36m--config-set[0m[2m step.copy-ignored.reflink-only=true[0m
 
-Reflinks are per file (like [2mcp -Rc[0m), so copy time scales with file count.
+Copy time scales with file count. On macOS, a directory missing from the destination is cloned in one call, which is several times faster than cloning each file.
 
 Use the [2mpost-start[0m hook so the copy runs in the background. Use [2mpre-start[0m instead if subsequent hooks or [2m--execute[0m command need the copied files immediately.
 
