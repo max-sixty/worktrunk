@@ -720,10 +720,19 @@ fn apply_cd_directive_env(cmd: &mut std::process::Command, cd_file: &std::path::
 /// reads `~/.config/git/ignore` and `~/.config/git/attributes` by default. What
 /// each entry is for, and why `-c` precedence keeps this list short:
 /// `tests/AGENTS.md` → Git Config Isolation.
-pub const HERMETIC_TEST_GIT_ENV: [(&str, &str); 11] = [
+///
+/// `maintenance.auto = false` stops `git commit` and friends from leaving a
+/// detached `git maintenance run --auto` behind. Its `worktree-prune` task
+/// deletes any `worktrees/<name>` without a `gitdir` file, which is the state
+/// `git worktree add` passes through between creating that directory and
+/// writing its `locked` file, so a test's next `git worktree add` could fail
+/// with `could not open '.git/worktrees/<name>/locked'`. A push into a repo
+/// starts the same child from `receive-pack`, which drops `GIT_CONFIG_*`; only
+/// that repo's own config reaches it.
+pub const HERMETIC_TEST_GIT_ENV: [(&str, &str); 13] = [
     ("GIT_CONFIG_GLOBAL", "/nonexistent/wt/gitconfig"),
     ("GIT_CONFIG_SYSTEM", "/nonexistent/wt/gitconfig"),
-    ("GIT_CONFIG_COUNT", "4"),
+    ("GIT_CONFIG_COUNT", "5"),
     ("GIT_CONFIG_KEY_0", "user.useConfigOnly"),
     ("GIT_CONFIG_VALUE_0", "true"),
     ("GIT_CONFIG_KEY_1", "rerere.enabled"),
@@ -732,6 +741,8 @@ pub const HERMETIC_TEST_GIT_ENV: [(&str, &str); 11] = [
     ("GIT_CONFIG_VALUE_2", "/nonexistent/wt/gitignore"),
     ("GIT_CONFIG_KEY_3", "core.attributesFile"),
     ("GIT_CONFIG_VALUE_3", "/nonexistent/wt/gitattributes"),
+    ("GIT_CONFIG_KEY_4", "maintenance.auto"),
+    ("GIT_CONFIG_VALUE_4", "false"),
 ];
 
 /// When latched, every child spawned through [`Cmd`] gets
