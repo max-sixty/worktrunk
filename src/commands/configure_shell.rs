@@ -21,6 +21,10 @@ pub struct ConfigureResult {
     pub path: PathBuf,
     pub action: ConfigAction,
     pub config_line: String,
+    /// Fish/nushell wrapper contents the preview saw; `None` means the file
+    /// did not exist (and is unused for rc-file shells, which append under a
+    /// lock). The apply step writes only over this exact state.
+    wrapper_preimage: Option<Vec<u8>>,
 }
 
 pub struct UninstallResult {
@@ -326,7 +330,7 @@ pub fn handle_configure_shell(
     shell::validate_shell_command_name(&cmd)?;
 
     // First, do a dry-run to see what would be changed
-    let mut preview = scan_shell_configs_inner(shell_filter, true, &cmd, true)?;
+    let mut preview = scan_shell_configs_inner(shell_filter, true, &cmd, true, &[])?;
     preview.completion_results = preview_shell_completions(&preview.configured, &cmd)?;
 
     // If nothing to do, return early
@@ -402,7 +406,7 @@ pub(crate) fn apply_confirmed_shell_config(
         return Ok(preview);
     }
 
-    let mut result = scan_shell_configs_inner(shell_filter, false, cmd, true)?;
+    let mut result = scan_shell_configs_inner(shell_filter, false, cmd, true, &preview.configured)?;
     result.completion_results =
         apply_shell_completions(preview.completion_results, &result.configured, cmd)?;
 
@@ -487,19 +491,22 @@ pub fn scan_shell_configs(
     dry_run: bool,
     cmd: &str,
 ) -> Result<ScanResult, String> {
-    scan_shell_configs_inner(shell_filter, dry_run, cmd, false)
+    scan_shell_configs_inner(shell_filter, dry_run, cmd, false, &[])
 }
 
 /// Preview an install while retaining rc-file failures so other shells can be offered.
 pub(crate) fn preview_shell_configs_for_install(cmd: &str) -> Result<ScanResult, String> {
-    scan_shell_configs_inner(None, true, cmd, true)
+    scan_shell_configs_inner(None, true, cmd, true, &[])
 }
 
+/// `previewed` is the confirmed plan an apply-time scan writes against; it is
+/// empty for previews.
 fn scan_shell_configs_inner(
     shell_filter: Option<Shell>,
     dry_run: bool,
     cmd: &str,
     continue_on_error: bool,
+    previewed: &[ConfigureResult],
 ) -> Result<ScanResult, String> {
     shell::validate_shell_command_name(cmd)?;
 
@@ -579,7 +586,10 @@ fn scan_shell_configs_inner(
                 target_path.or_else(|| paths.first())
             };
             if let Some(path) = path {
-                match configure_shell_file(shell, path, dry_run, allow_create, cmd) {
+                let planned = previewed
+                    .iter()
+                    .find(|entry| entry.shell == shell && entry.path == *path);
+                match configure_shell_file(shell, path, dry_run, allow_create, cmd, planned) {
                     Ok(Some(result)) => results.push(result),
                     Ok(None) => {} // No action needed
                     Err(e) => {
@@ -626,6 +636,7 @@ fn configure_shell_file(
     dry_run: bool,
     allow_create: bool,
     cmd: &str,
+    planned: Option<&ConfigureResult>,
 ) -> Result<Option<ConfigureResult>, String> {
     // The line we write to the config file (also used for display)
     let config_line = shell.config_line(cmd);
@@ -642,7 +653,15 @@ fn configure_shell_file(
             init.generate()
                 .map_err(|e| format!("Failed to generate nushell wrapper: {e}"))?
         };
-        return configure_wrapper_file(shell, path, &wrapper, dry_run, allow_create, &config_line);
+        return configure_wrapper_file(
+            shell,
+            path,
+            &wrapper,
+            dry_run,
+            allow_create,
+            &config_line,
+            planned,
+        );
     }
 
     // For other shells, check if file exists
@@ -658,6 +677,7 @@ fn configure_shell_file(
                 path: path.to_path_buf(),
                 action: ConfigAction::AlreadyExists,
                 config_line,
+                wrapper_preimage: None,
             }));
         }
 
@@ -668,6 +688,7 @@ fn configure_shell_file(
                 path: path.to_path_buf(),
                 action: ConfigAction::WouldAdd,
                 config_line,
+                wrapper_preimage: None,
             }));
         }
 
@@ -683,6 +704,7 @@ fn configure_shell_file(
             path: path.to_path_buf(),
             action,
             config_line,
+            wrapper_preimage: None,
         }))
     } else {
         // File doesn't exist
@@ -694,6 +716,7 @@ fn configure_shell_file(
                     path: path.to_path_buf(),
                     action: ConfigAction::WouldCreate,
                     config_line,
+                    wrapper_preimage: None,
                 }));
             }
 
@@ -718,6 +741,7 @@ fn configure_shell_file(
                 path: path.to_path_buf(),
                 action: ConfigAction::Created,
                 config_line,
+                wrapper_preimage: None,
             }))
         } else {
             // Don't create config files for shells the user might not use
@@ -846,6 +870,11 @@ fn fish_code_lines(source: &str) -> Vec<&str> {
 /// worktrunk owns and an existing one there is replaced whole. The read below
 /// only separates "already installed" from "needs writing"; ownership is read
 /// out of a file's contents in one place only, `is_worktrunk_managed_content`.
+///
+/// An apply-time call with a `planned` preview entry writes only what the user
+/// confirmed: a wrapper previewed as already installed is left alone, and any
+/// other write requires the file to still match the previewed contents, so a
+/// wrapper created or edited while the prompt waited survives.
 fn configure_wrapper_file(
     shell: Shell,
     path: &Path,
@@ -853,50 +882,64 @@ fn configure_wrapper_file(
     dry_run: bool,
     allow_create: bool,
     config_line: &str,
+    planned: Option<&ConfigureResult>,
 ) -> Result<Option<ConfigureResult>, String> {
     // For Fish and Nushell, we write the full wrapper to a file that gets autoloaded.
     // - Fish: functions/{cmd}.fish is autoloaded on first invocation
     // - Nushell: vendor/autoload/{cmd}.nu is autoloaded automatically at startup
+    let result = |action, wrapper_preimage| {
+        Ok(Some(ConfigureResult {
+            shell,
+            path: path.to_path_buf(),
+            action,
+            config_line: config_line.to_string(),
+            wrapper_preimage,
+        }))
+    };
 
-    // Check if it already exists and has our integration
-    // Read errors (including not-found) fall through to "not configured"
-    if let Ok(existing_content) = fs::read_to_string(path) {
-        // Compare only non-comment lines so that comment changes (e.g. updated
-        // URLs) don't cause existing installations to appear unconfigured.
-        if fish_code_lines(&existing_content) == fish_code_lines(content) {
-            return Ok(Some(ConfigureResult {
-                shell,
-                path: path.to_path_buf(),
-                action: ConfigAction::AlreadyExists,
-                config_line: config_line.to_string(),
-            }));
+    if !dry_run && let Some(planned) = planned {
+        if matches!(planned.action, ConfigAction::AlreadyExists) {
+            // No write was previewed, so a concurrent change wins.
+            return result(ConfigAction::AlreadyExists, None);
         }
+        verify_preimage(
+            path,
+            planned.wrapper_preimage.as_deref(),
+            "Shell integration",
+        )?;
+    }
+
+    // An unreadable path counts as present with unknown contents: the preview
+    // offers to replace it, and the apply step's verification rejects it.
+    let existing = fs::read(path).ok();
+    let exists = existing.is_some() || path.exists();
+
+    // Compare only non-comment lines so that comment changes (e.g. updated
+    // URLs) don't cause existing installations to appear unconfigured.
+    if let Some(existing_content) = existing
+        .as_deref()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        && fish_code_lines(existing_content) == fish_code_lines(content)
+    {
+        return result(ConfigAction::AlreadyExists, existing);
     }
 
     // File doesn't exist or doesn't have our integration
     // For Fish/Nushell, create if parent directory exists or if explicitly allowed
     // This is different from other shells because these use autoload directories
     // which may exist even if the specific wrapper file doesn't
-    if !allow_create && !path.exists() {
-        // Check if parent directory exists
-        if !path.parent().is_some_and(|p| p.exists()) {
-            return Ok(None);
-        }
+    if !allow_create && !exists && !path.parent().is_some_and(|p| p.exists()) {
+        return Ok(None);
     }
 
     if dry_run {
         // Fish/Nushell write the complete file - use WouldAdd if file exists, WouldCreate if new
-        let action = if path.exists() {
+        let action = if exists {
             ConfigAction::WouldAdd
         } else {
             ConfigAction::WouldCreate
         };
-        return Ok(Some(ConfigureResult {
-            shell,
-            path: path.to_path_buf(),
-            action,
-            config_line: config_line.to_string(),
-        }));
+        return result(action, existing);
     }
 
     // Create parent directories if they don't exist
@@ -909,16 +952,31 @@ fn configure_wrapper_file(
         })?;
     }
 
-    // Write the complete wrapper file
-    write_atomically(path, &format!("{}\n", content))
-        .map_err(|e| format!("Failed to write {}: {e}", format_path_for_display(path)))?;
+    // Write the complete wrapper file. A file that was absent must still be
+    // absent at the rename, so a wrapper created meanwhile is kept.
+    let wrapper = format!("{content}\n");
+    if exists {
+        write_atomically(path, &wrapper)
+            .map_err(|e| format!("Failed to write {}: {e}", format_path_for_display(path)))?;
+    } else {
+        write_new_atomically(path, &wrapper).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists && path.is_symlink() {
+                format!(
+                    "Failed to create {}: path is a dangling symlink; restore its target or remove the link, then rerun",
+                    format_path_for_display(path)
+                )
+            } else if e.kind() == io::ErrorKind::AlreadyExists {
+                format!(
+                    "Shell integration changed after preview @ {}; run the command again",
+                    format_path_for_display(path)
+                )
+            } else {
+                format!("Failed to write {}: {e}", format_path_for_display(path))
+            }
+        })?;
+    }
 
-    Ok(Some(ConfigureResult {
-        shell,
-        path: path.to_path_buf(),
-        action: ConfigAction::Created,
-        config_line: config_line.to_string(),
-    }))
+    result(ConfigAction::Created, None)
 }
 
 /// Format what will be installed (shell extensions and completions) and what
@@ -1209,12 +1267,18 @@ fn apply_shell_completions(
 }
 
 fn verify_completion_preimage(path: &Path, expected: Option<&[u8]>) -> Result<(), String> {
+    verify_preimage(path, expected, "Shell completions")
+}
+
+/// Fail unless `path` still holds `expected` (`None`: still absent).
+fn verify_preimage(path: &Path, expected: Option<&[u8]>, what: &str) -> Result<(), String> {
     let current = match fs::read(path) {
         Ok(content) => Some(content),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => {
             return Err(format!(
-                "Failed to verify shell completions @ {}: {error}",
+                "Failed to verify {} @ {}: {error}",
+                what.to_lowercase(),
                 format_path_for_display(path)
             ));
         }
@@ -1223,7 +1287,7 @@ fn verify_completion_preimage(path: &Path, expected: Option<&[u8]>) -> Result<()
         Ok(())
     } else {
         Err(format!(
-            "Shell completions changed after preview @ {}; run the command again",
+            "{what} changed after preview @ {}; run the command again",
             format_path_for_display(path)
         ))
     }
@@ -1770,12 +1834,75 @@ mod tests {
             path: dir.path().join("functions/wt.fish"),
             action: ConfigAction::Created,
             config_line: String::new(),
+            wrapper_preimage: None,
         };
 
         let result = apply_shell_completions(vec![preview], &[configured], "wt");
 
         assert!(result.is_err(), "missing preimage should be rejected");
         assert!(!completion.parent().unwrap().exists());
+    }
+
+    /// Preview a wrapper, run `change` while the "prompt" waits, then apply.
+    fn apply_wrapper_after(
+        initial: Option<&str>,
+        change: impl FnOnce(&Path),
+    ) -> (
+        PathBuf,
+        Result<Option<ConfigureResult>, String>,
+        tempfile::TempDir,
+    ) {
+        let dir = worktrunk::testing::tempdir().unwrap();
+        let path = dir.path().join("wt.fish");
+        if let Some(initial) = initial {
+            fs::write(&path, initial).unwrap();
+        }
+        let wrapper = "function wt\nend";
+        let preview = configure_wrapper_file(Shell::Fish, &path, wrapper, true, true, "", None)
+            .unwrap()
+            .unwrap();
+        change(&path);
+        let applied =
+            configure_wrapper_file(Shell::Fish, &path, wrapper, false, true, "", Some(&preview));
+        (path, applied, dir)
+    }
+
+    #[test]
+    fn test_wrapper_apply_keeps_file_created_during_prompt() {
+        let (path, applied, _dir) =
+            apply_wrapper_after(None, |path| fs::write(path, "# mine\n").unwrap());
+        let error = applied.err().expect("created wrapper should be rejected");
+        assert!(error.contains("changed after preview"), "{error}");
+        assert_eq!(fs::read_to_string(path).unwrap(), "# mine\n");
+    }
+
+    #[test]
+    fn test_wrapper_apply_keeps_file_edited_during_prompt() {
+        let (path, applied, _dir) = apply_wrapper_after(Some("# old wrapper\n"), |path| {
+            fs::write(path, "# edited\n").unwrap()
+        });
+        let error = applied.err().expect("edited wrapper should be rejected");
+        assert!(error.contains("changed after preview"), "{error}");
+        assert_eq!(fs::read_to_string(path).unwrap(), "# edited\n");
+    }
+
+    #[test]
+    fn test_wrapper_apply_leaves_installed_wrapper_edited_during_prompt() {
+        let (path, applied, _dir) = apply_wrapper_after(Some("function wt\nend\n"), |path| {
+            fs::write(path, "# edited\n").unwrap()
+        });
+        let applied = applied.unwrap().unwrap();
+        assert_eq!(applied.action, ConfigAction::AlreadyExists);
+        assert_eq!(fs::read_to_string(path).unwrap(), "# edited\n");
+    }
+
+    #[test]
+    fn test_wrapper_apply_writes_unchanged_preview() {
+        for initial in [None, Some("# old wrapper\n")] {
+            let (path, applied, _dir) = apply_wrapper_after(initial, |_| {});
+            assert_eq!(applied.unwrap().unwrap().action, ConfigAction::Created);
+            assert_eq!(fs::read_to_string(path).unwrap(), "function wt\nend\n");
+        }
     }
 
     #[test]
@@ -1921,7 +2048,7 @@ mod tests {
         let content = b"# non-UTF-8: \xff\n";
         fs::write(&rc, content).unwrap();
 
-        let error = configure_shell_file(Shell::Zsh, &rc, false, false, "wt")
+        let error = configure_shell_file(Shell::Zsh, &rc, false, false, "wt", None)
             .err()
             .expect("invalid UTF-8 should be rejected");
 
@@ -1936,7 +2063,7 @@ mod tests {
         let content = b"eval \"$(wt config shell init zsh)\"\n# non-UTF-8: \xff\n";
         fs::write(&rc, content).unwrap();
 
-        let result = configure_shell_file(Shell::Zsh, &rc, false, false, "wt").unwrap();
+        let result = configure_shell_file(Shell::Zsh, &rc, false, false, "wt", None).unwrap();
 
         assert_eq!(result.unwrap().action, ConfigAction::AlreadyExists);
         assert_eq!(fs::read(&rc).unwrap(), content);
@@ -1952,7 +2079,7 @@ mod tests {
         let target = dir.path().join("missing-target");
         symlink(&target, &rc).unwrap();
 
-        let error = configure_shell_file(Shell::Zsh, &rc, false, true, "wt")
+        let error = configure_shell_file(Shell::Zsh, &rc, false, true, "wt", None)
             .err()
             .expect("dangling symlink should be rejected");
 
@@ -1972,7 +2099,7 @@ mod tests {
         let dir = worktrunk::testing::tempdir().unwrap();
         let rc = dir.path().join("x".repeat(300));
 
-        let error = configure_shell_file(Shell::Zsh, &rc, false, true, "wt")
+        let error = configure_shell_file(Shell::Zsh, &rc, false, true, "wt", None)
             .err()
             .expect("overlong filename should be rejected");
 
@@ -2029,7 +2156,7 @@ mod tests {
         fs::write(&rc, "export EDITOR=hx\n").unwrap();
         fs::hard_link(&rc, &hard_link).unwrap();
 
-        let result = configure_shell_file(Shell::Zsh, &rc, false, false, "wt").unwrap();
+        let result = configure_shell_file(Shell::Zsh, &rc, false, false, "wt", None).unwrap();
 
         assert_eq!(result.unwrap().action, ConfigAction::Added);
         let expected = concat!(
@@ -2304,6 +2431,7 @@ mod tests {
                 path: dir.path().join("functions/wt.fish"),
                 action: ConfigAction::Created,
                 config_line: String::new(),
+                wrapper_preimage: None,
             }],
             "wt",
         );
