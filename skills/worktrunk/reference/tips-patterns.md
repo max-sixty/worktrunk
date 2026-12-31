@@ -133,7 +133,12 @@ test = "cargo test --features {{ vars.features | default('default') }}"
 
 # Switch via the interactive picker, print the chosen branch
 pick = "wt switch --format=json | jq -r '.branch'"
+
+# Merge one at a time when several worktrees finish together (macOS)
+land = 'lockf -k "$(git rev-parse --git-common-dir)/wt-land.lock" wt merge {{ args }}'
 ```
+
+Without `land`, concurrent `wt merge` runs each rebase and run `pre-merge`, then all but the first are refused because the target has moved. The lock goes around the whole merge because the rebase comes before `pre-merge`, so a lock inside the hook is too late. On Linux, use `flock --close` in place of `lockf -k`; without `--close`, background `post-merge` hooks keep holding the lock.
 
 See [Aliases](https://worktrunk.dev/extending/#aliases) for scoping, approval, and reference.
 
