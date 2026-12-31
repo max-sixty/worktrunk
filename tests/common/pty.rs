@@ -548,6 +548,46 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// Wait until the PTY child has finished writing and entered exit teardown
+    /// while the parent still holds `pair.slave` and has not started reading
+    /// `pair.master`.
+    ///
+    /// On macOS (XNU), the exiting session leader parks with the `E` (trying to
+    /// exit, e.g. `?Es`) state flag until the PTY output queue is drained or
+    /// flushed, so `child.try_wait()` never becomes ready. On Linux, the exited
+    /// child becomes a zombie (`Z`) until `child.wait()` reaps it. Polling
+    /// `ps -o stat=` observes both states without consuming any queued PTY
+    /// bytes.
+    fn wait_for_pty_child_exiting(pid: u32) {
+        let pid_str = pid.to_string();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let output = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid_str])
+                .output()
+                .expect("failed to run `ps` to observe PTY child state");
+            assert!(
+                output.status.success(),
+                "`ps -o stat= -p {pid_str}` exited with {} (stderr: {})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            let stat = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            assert!(
+                !stat.contains('\n'),
+                "unexpected multiline `ps -o stat= -p {pid_str}` output: {stat:?}"
+            );
+            if stat.contains('E') || stat.contains('Z') {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for PTY child {pid_str} to enter exiting/zombie state (last ps stat: {stat:?})"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Reproduces #5329 deterministically on macOS: when a fast child writes to
     /// the PTY and begins exiting before the parent drops its slave handle,
     /// dropping `slave` without a concurrent master reader hits XNU's ~600ms
@@ -560,14 +600,12 @@ mod tests {
         crate::common::configure_pty_command(&mut cmd);
         cmd.cwd(std::env::temp_dir());
         let mut child = pair.slave.spawn_command(cmd).unwrap();
+        let pid = child.process_id().expect("Unix PTY child must have a PID");
 
-        // Give the fast child time to write and enter exit teardown while the
-        // parent still holds `pair.slave` (simulating thread preemption between
-        // spawn and slave drop under concurrent test load). We cannot poll
-        // `child.try_wait()` here because on macOS XNU the session leader stays
-        // in exiting (`?Es`) state until the PTY output queue is drained or
-        // flushed.
-        std::thread::sleep(Duration::from_millis(150));
+        // Wait until the fast child has written and entered exit teardown while
+        // the parent still holds `pair.slave` (simulating thread preemption
+        // between spawn and slave drop under concurrent test load).
+        wait_for_pty_child_exiting(pid);
 
         let started = Instant::now();
         let output = read_pty_master_dropping_slave(pair.master.as_ref(), pair.slave);
@@ -589,9 +627,10 @@ mod tests {
         crate::common::configure_pty_command(&mut cmd);
         cmd.cwd(std::env::temp_dir());
         let mut child = pair.slave.spawn_command(cmd).unwrap();
+        let pid = child.process_id().expect("Unix PTY child must have a PID");
 
         // Same macOS XNU exit-teardown precondition as above.
-        std::thread::sleep(Duration::from_millis(150));
+        wait_for_pty_child_exiting(pid);
 
         let reader = pair.master.try_clone_reader().unwrap();
         let writer = pair.master.take_writer().unwrap();
