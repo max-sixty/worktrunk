@@ -744,6 +744,106 @@ fn test_pr_lookup_skips_branches_on_no_remote(mut repo: TestRepo) {
 
 /// Test that single MR without project ID works (unambiguous case).
 ///
+/// A branch that pushes to a fork resolves its GitLab project from that push
+/// remote, not from the project `glab` infers for the clone. Non-interactive
+/// `glab` picks the first remote by name (`upstream`, `gitlab`, `origin`,
+/// then the rest), so here it would answer with the upstream project and the
+/// fork's MR, whose `source_project_id` is the fork's, would be filtered out.
+/// A branch with no MR asks for the fork's pipelines, where GitLab runs them.
+#[rstest]
+fn test_list_full_with_gitlab_fork_pushremote(mut repo: TestRepo) {
+    repo.run_git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://gitlab.com/upstream-group/test-project.git",
+    ]);
+    repo.run_git(&[
+        "remote",
+        "add",
+        "fork",
+        "https://gitlab.com/fork-group/test-project.git",
+    ]);
+    repo.add_worktree("feature");
+    setup_tracking_for_all_branches(&repo, "origin");
+    repo.run_git(&["config", "branch.feature.pushremote", "fork"]);
+    repo.run_git(&["update-ref", "refs/remotes/fork/feature", "feature"]);
+    let head_sha = branch_sha(&repo, "feature");
+
+    let mr_json = format!(
+        r#"[{{
+        "iid": 7,
+        "sha": "{head_sha}",
+        "has_conflicts": false,
+        "detailed_merge_status": "mergeable",
+        "source_project_id": 200,
+        "web_url": "https://gitlab.com/upstream-group/test-project/-/merge_requests/7"
+    }}]"#
+    );
+    let mr_view_json =
+        format!(r#"{{"iid": 7, "sha": "{head_sha}", "head_pipeline": {{"status": "success"}}}}"#);
+    let mock_bin = repo.root_path().join("mock-bin");
+    std::fs::create_dir_all(&mock_bin).unwrap();
+    let run = |mr_list: &str| {
+        MockConfig::new("glab")
+            .version("glab version 1.0.0 (mock)")
+            .command("config get token", MockResponse::output("glpat-mock"))
+            .command("mr list", MockResponse::output(mr_list))
+            .command("mr view 7", MockResponse::output(&mr_view_json))
+            // The project `glab` infers from the clone's remotes.
+            .command("repo view", MockResponse::output(r#"{"id": 100}"#))
+            .command(
+                "repo view https://gitlab.com/fork-group/test-project",
+                MockResponse::output(r#"{"id": 200}"#),
+            )
+            .command("ci", MockResponse::output("[]"))
+            .write(&mock_bin);
+        MockConfig::new("gh")
+            .command("_default", MockResponse::exit(1))
+            .write(&mock_bin);
+
+        let call_log = worktrunk::testing::tempdir().unwrap();
+        let mut cmd = repo.wt_command();
+        cmd.args(["list", "--full", "--format=json"]);
+        configure_mock_ci_env(&mut cmd, &mock_bin);
+        cmd.env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path());
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "wt list --full should succeed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let rows: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let feature = rows["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["branch"] == "feature")
+            .unwrap()
+            .clone();
+        (feature, mock_calls(call_log.path(), "glab"))
+    };
+
+    let (feature, _) = run(&mr_json);
+    assert_eq!(
+        feature["pr"]["url"], "https://gitlab.com/upstream-group/test-project/-/merge_requests/7",
+        "the fork's MR should be matched by the fork's project ID. row: {feature:#}"
+    );
+
+    // Drop the cached MR so the second run has to look again.
+    let mut clear = repo.wt_command();
+    clear.args(["config", "state", "cache", "clear"]);
+    assert!(clear.output().unwrap().status.success());
+    let (_, calls) = run("[]");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("ci list --ref feature ")
+                && call.contains("-R https://gitlab.com/fork-group/test-project")),
+        "a fork branch's pipelines should be read from the fork project. calls: {calls:#?}"
+    );
+}
+
 /// When `glab repo view` fails to return a project ID but there's only one MR,
 /// we can safely use it since there's no ambiguity.
 #[rstest]
