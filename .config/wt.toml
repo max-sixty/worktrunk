@@ -8,17 +8,6 @@ assets = "task fetch-assets"
 [[post-start]]
 docs-install = "npm --prefix docs install --prefer-offline --no-audit --no-fund"
 
-# Astro's dev server runs forever; tether kills its whole process tree when the
-# worktree is removed (any path — `wt remove`, `git worktree remove`, `rm -rf`),
-# so no `pre-remove`/`post-remove` cleanup is needed. The worktree root is still
-# what teardown watches even though the server runs from `docs/`.
-# When `astro dev` detects an AI agent (`CLAUDECODE`, `CODEX_THREAD_ID`, …), it
-# respawns itself as a detached process, which tether can't reach and which
-# drops `--force`. `ASTRO_DEV_BACKGROUND=1`, the variable Astro sets on that
-# respawned child, keeps the server in the foreground.
-[[post-start]]
-docs = "ASTRO_DEV_BACKGROUND=1 wt step tether -C docs -- npm run dev -- --host 127.0.0.1 --port {{ branch | default(worktree_path) | hash_port }}"
-
 [[post-merge]]
 # Install a newly pinned toolchain before the concurrent cargo hooks start;
 # rustup's auto-install isn't safe for concurrent use (rust-lang/rustup#988).
@@ -46,6 +35,18 @@ pre-commit = "pre-commit run --all-files"
 insta = """RUSTFLAGS='-D warnings' cargo insta test --test-runner nextest --dnd --check $([ "$(uname)" = 'Linux' ] && echo '--unreferenced reject') --all-features"""
 doctest = "RUSTDOCFLAGS='-Dwarnings' cargo test --doc"
 doc = "RUSTDOCFLAGS='-Dwarnings' cargo doc --no-deps --document-private-items"
+
+[aliases]
+# The docs site's dev server, at the URL `wt list` shows. Few worktrees touch the
+# docs and each server holds memory until its worktree goes, so it starts on request.
+# It runs until stopped; tether kills its whole process tree when the worktree is
+# removed (any path — `wt remove`, `git worktree remove`, `rm -rf`). The worktree
+# root is still what teardown watches even though the server runs from `docs/`.
+# When `astro dev` detects an AI agent (`CLAUDECODE`, `CODEX_THREAD_ID`, …), it
+# respawns itself as a detached process, which tether can't reach and which
+# drops `--force`. `ASTRO_DEV_BACKGROUND=1`, the variable Astro sets on that
+# respawned child, keeps the server in the foreground.
+docs = "ASTRO_DEV_BACKGROUND=1 wt step tether -C docs -- npm run dev -- --host 127.0.0.1 --port {{ branch | default(worktree_path) | hash_port }}"
 
 [list]
 url = "http://127.0.0.1:{{ branch | hash_port }}"
