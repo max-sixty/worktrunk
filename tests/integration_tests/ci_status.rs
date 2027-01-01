@@ -542,6 +542,48 @@ fn test_list_full_with_gitlab_mr_conflicts(mut repo: TestRepo) {
     run_gitlab_ci_status_test(&mut repo, "gitlab_mr_conflicts", &mr_json, Some(12345));
 }
 
+/// A conflicted MR shows conflicts from its `glab mr list` entry alone, so it
+/// costs no `glab mr view` for a pipeline status nobody reads.
+#[rstest]
+fn test_gitlab_mr_conflicts_skip_mr_view(mut repo: TestRepo) {
+    let head_sha = setup_gitlab_repo_with_feature(&mut repo);
+
+    let mr_json = format!(
+        r#"[{{
+        "iid": 1,
+        "sha": "{head_sha}",
+        "has_conflicts": true,
+        "detailed_merge_status": null,
+        "head_pipeline": {{"status": "success"}},
+        "source_project_id": 12345,
+        "web_url": "https://gitlab.com/test-group/test-project/-/merge_requests/1"
+    }}]"#
+    );
+    repo.setup_mock_glab_with_ci_data(&mr_json, Some(12345));
+
+    let call_log = worktrunk::testing::tempdir().unwrap();
+    let mut cmd = repo.wt_command();
+    cmd.args(["list", "--full"]);
+    repo.configure_mock_commands(&mut cmd);
+    cmd.env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path());
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "wt list --full should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let calls = mock_calls(call_log.path(), "glab");
+    assert!(
+        calls.iter().any(|call| call.starts_with("mr list")),
+        "the MR must be found, else the check below proves nothing. calls: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.starts_with("mr view")),
+        "calls: {calls:#?}"
+    );
+}
+
 #[rstest]
 fn test_list_full_with_gitlab_stale_mr(mut repo: TestRepo) {
     setup_gitlab_repo_with_feature(&mut repo);
@@ -1000,6 +1042,38 @@ fn test_list_full_commit_checks_pass_enterprise_hostname(
         .filter(|call| call.starts_with("auth token"))
         .count();
     assert_eq!(logins, 1, "gh calls: {calls:#?}");
+}
+
+/// GitHub pages check runs at 30 by default, and a commit can carry more (a
+/// matrix workflow), so the lookup asks for a full page of 100. A run beyond
+/// the first 30 would otherwise go unseen, and the branch would read as passed
+/// while that run was still going or had failed.
+#[rstest]
+fn test_list_full_commit_checks_request_full_page(mut repo: TestRepo) {
+    let head_sha = setup_github_repo_with_feature(&mut repo);
+    let check_runs = format!("api repos/test-owner/test-repo/commits/{head_sha}/check-runs");
+    let mock_bin = setup_mock_gh_with_api_data(&repo, "[]", &[(&check_runs, "[]")]);
+
+    let call_log = worktrunk::testing::tempdir().unwrap();
+    let mut cmd = make_snapshot_cmd(&repo, "list", &["--full"], None);
+    configure_mock_ci_env(&mut cmd, &mock_bin);
+    cmd.env("WORKTRUNK_TEST_MOCK_CALL_LOG_DIR", call_log.path());
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "wt list --full should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let calls = mock_calls(call_log.path(), "gh");
+    let call = calls
+        .iter()
+        .find(|call| call.starts_with(&check_runs))
+        .unwrap_or_else(|| panic!("feature's check runs are looked up. calls: {calls:#?}"));
+    assert!(
+        call.contains("--method GET -f per_page=100"),
+        "check-runs call: {call}"
+    );
 }
 
 /// A branch whose head is on no remote gets no lookup by commit SHA: the

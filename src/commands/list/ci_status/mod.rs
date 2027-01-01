@@ -203,8 +203,7 @@ fn branch_remote_url(repo: &Repository, branch: &CiBranchName) -> Option<String>
     }
 }
 
-/// CI status from GitHub/GitLab checks
-/// Matches the statusline.sh color scheme:
+/// CI status from a forge's checks, with the color each renders in:
 /// - Passed: Green (all checks passed)
 /// - Running: Blue (checks in progress)
 /// - Failed: Red (checks failed)
