@@ -75,7 +75,7 @@ fn branch_project(repo: &Repository, branch: &CiBranchName) -> Option<BranchProj
     let repo_root = repo.current_worktree().root().ok()?;
     let url = branch_remote_url(repo, branch)
         .and_then(|url| GitRemoteUrl::parse(&url))
-        .map(|url| format!("https://{}/{}/{}", url.host(), url.owner(), url.repo()));
+        .and_then(|url| url.web_url());
     if let Some(url) = url
         && let Some(id) = project_id(GitLabProject::Url(url.clone()), &repo_root)
     {
