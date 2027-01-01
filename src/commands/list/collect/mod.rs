@@ -2168,8 +2168,6 @@ pub fn collect(
         item.refresh_status_symbols(primary_target);
     }
 
-    let timed_out_count = errors.iter().filter(|e| e.is_timeout()).count();
-
     let table_render = render_table.then(|| {
         let cache_path = (width.is_some()
             && layout
@@ -2186,7 +2184,6 @@ pub fn collect(
             &all_items,
             show_branches || show_remotes,
             &layout.hidden_columns,
-            timed_out_count,
             cache_path.as_ref().map(|_| &mut shown),
             width,
         );
@@ -2216,15 +2213,12 @@ pub fn collect(
     // mode's `finalize()` doesn't erase them or break cursor-up positioning,
     // and buffered mode prints them below the table).
     handle_drain_timeout(drain_outcome, collect_deadline, &emit_warning);
-    // Filter out timeout errors - they're shown in the summary footer
-    let non_timeout_errors: Vec<_> = errors.iter().filter(|e| !e.is_timeout()).collect();
-
-    if !non_timeout_errors.is_empty() || progress_overflow {
+    if !errors.is_empty() || progress_overflow {
         let mut warning_parts = Vec::new();
 
-        if !non_timeout_errors.is_empty() {
+        if !errors.is_empty() {
             // Sort for deterministic output (tasks complete in arbitrary order)
-            let mut sorted_errors = non_timeout_errors;
+            let mut sorted_errors: Vec<_> = errors.iter().collect();
             sorted_errors.sort_by_key(|e| (e.item_idx, e.kind));
             let error_lines: Vec<String> = sorted_errors
                 .iter()

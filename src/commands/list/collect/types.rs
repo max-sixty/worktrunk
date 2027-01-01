@@ -2,7 +2,7 @@
 //!
 //! Contains all the type definitions used by the collection system:
 //! - `TaskResult` and `TaskKind` - result variants from task computations
-//! - `TaskError` and `ErrorCause` - error handling for failed tasks
+//! - `TaskError` - error handling for failed tasks
 //! - `DrainOutcome` and `MissingResult` - timeout diagnostic info
 
 use worktrunk::git::{InProgressOperation, LineDiff};
@@ -202,15 +202,6 @@ pub(super) struct MissingResult {
     pub missing_kinds: Vec<TaskKind>,
 }
 
-/// Cause of a task error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ErrorCause {
-    /// Command exceeded the configured timeout.
-    Timeout,
-    /// Any other error (permission denied, git error, etc.).
-    Other,
-}
-
 /// Error during task execution.
 ///
 /// Tasks return this instead of swallowing errors. The drain layer
@@ -222,46 +213,21 @@ pub struct TaskError {
     pub item_idx: usize,
     pub kind: TaskKind,
     pub message: String,
-    /// What caused this error. Use `is_timeout()` to check.
-    cause: ErrorCause,
 }
 
 impl TaskError {
-    pub fn new(
-        item_idx: usize,
-        kind: TaskKind,
-        message: impl Into<String>,
-        cause: ErrorCause,
-    ) -> Self {
+    pub fn new(item_idx: usize, kind: TaskKind, message: impl Into<String>) -> Self {
         Self {
             item_idx,
             kind,
             message: message.into(),
-            cause,
         }
-    }
-
-    /// Whether this error was caused by a timeout.
-    pub fn is_timeout(&self) -> bool {
-        self.cause == ErrorCause::Timeout
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_task_error_other_is_not_timeout() {
-        let error = TaskError::new(0, TaskKind::AheadBehind, "test error", ErrorCause::Other);
-        assert!(!error.is_timeout());
-    }
-
-    #[test]
-    fn test_task_error_timeout_is_timeout() {
-        let error = TaskError::new(0, TaskKind::AheadBehind, "timed out", ErrorCause::Timeout);
-        assert!(error.is_timeout());
-    }
 
     /// Duplicate display names would make two different task failures
     /// indistinguishable in the `wt list` failure warning.

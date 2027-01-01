@@ -400,11 +400,8 @@ fn status_legend(
 
 /// Format the summary line that closes the table.
 ///
-/// The footer is the only home a timed-out task has: it leaves an empty cell
-/// and no message to print, so the count here is all that reports it. Tasks
-/// that failed instead get a named entry in the warning that follows the
-/// table, and that warning carries its own count — repeating it here would
-/// print the same number twice on adjacent lines.
+/// Failed tasks get a named entry in the warning that follows the table, and
+/// that warning carries its own count, so the footer doesn't repeat it.
 ///
 /// `max_width` bounds the line, following [`format_with_gutter`]'s
 /// convention. An undetectable width wraps nothing and omits the legend.
@@ -416,7 +413,6 @@ pub(crate) fn format_summary_message(
     items: &[ListItem],
     show_branches: bool,
     hidden_columns: &[String],
-    timed_out_count: usize,
     shown: Option<&mut ShownExplanations>,
     max_width: Option<usize>,
 ) -> String {
@@ -428,12 +424,7 @@ pub(crate) fn format_summary_message(
         .summary_parts(show_branches, hidden_columns)
         .join(", ");
 
-    let body = if timed_out_count > 0 {
-        let plural = if timed_out_count == 1 { "" } else { "s" };
-        format!("Showing {summary}; {timed_out_count} task{plural} timed out")
-    } else {
-        format!("Showing {summary}")
-    };
+    let body = format!("Showing {summary}");
 
     let mut body = wrap_styled_text(
         &body,
@@ -638,14 +629,13 @@ mod tests {
                 &items,
                 true,
                 &["Path".into()],
-                1,
                 visible.then_some(&mut shown),
                 width,
             )
             .ansi_strip()
             .into_owned()
         };
-        let summary = "○ Showing 0 worktrees, 2 branches, hidden: Path; 1 task timed out";
+        let summary = "○ Showing 0 worktrees, 2 branches, hidden: Path";
         let one = format!("{summary}  (✗ would conflict)");
         let both = format!("{summary}  (✗ would conflict  ⇡ ahead of remote)");
         assert_eq!(render(None, true), summary);
@@ -674,7 +664,6 @@ mod tests {
                 &[item],
                 false,
                 &[],
-                0,
                 Some(&mut ShownExplanations::new()),
                 Some(visual_width(expected))
             )
@@ -713,15 +702,11 @@ mod tests {
     }
 
     #[test]
-    fn test_format_summary_message_timeout_variants() {
+    fn test_format_summary_message_plain() {
         use insta::assert_snapshot;
 
-        // Nothing timed out. Failures alone leave the footer untouched — the
-        // warning after the table names them and carries their count.
-        assert_snapshot!(format_summary_message(&[], false, &[], 0, None, None), @"[2m○[22m [2mShowing 0 worktrees[0m");
-        // Single timeout
-        assert_snapshot!(format_summary_message(&[], false, &[], 1, None, None), @"[2m○[22m [2mShowing 0 worktrees; 1 task timed out[0m");
-        // Several timeouts
-        assert_snapshot!(format_summary_message(&[], false, &[], 3, None, None), @"[2m○[22m [2mShowing 0 worktrees; 3 tasks timed out[0m");
+        // Failures leave the footer untouched — the warning after the table
+        // names them and carries their count.
+        assert_snapshot!(format_summary_message(&[], false, &[], None, None), @"[2m○[22m [2mShowing 0 worktrees[0m");
     }
 }
