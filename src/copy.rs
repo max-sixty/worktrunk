@@ -9,6 +9,12 @@
 //! the CPU on a background operation. Directory trees are walked iteratively
 //! (no recursion) then copied in a single parallel pass.
 //!
+//! macOS gets the same walk, although one `clonefile(2)` call there clones a whole
+//! directory several times faster. APFS blocks every rename on the volume until
+//! that call returns, which takes seconds for a large `target/`. Git, editors and
+//! shells save a file by renaming a new copy over it, so they would hang until the
+//! copy finished. #640 went back to this walk after shells froze.
+//!
 //! Callers that want low-priority I/O (e.g. `step_copy_ignored`) should call
 //! [`crate::priority::lower_current_process`] before starting work.
 //!
