@@ -12,10 +12,10 @@
 //! `diff-stats`, `ahead-behind`, `merge-base`, or `commit-patch-id`.
 //! Symmetric kinds sort the SHA pair so `(A, B)` and `(B, A)` hit the same
 //! entry; asymmetric kinds preserve ordering. `commit-patch-id` stores a
-//! single bounded map (`entries.json`) of target commit SHA → patch-id so the
-//! squash-merge fallback reads all target patch-ids in one I/O. See
-//! [`crate::cache`] for read/write/clear mechanics, torn-write semantics, and
-//! the user-initiated clear error policy.
+//! single bounded map (`entries.json`) of commit SHA → patch-id so the
+//! patch-id fallback reads all of them in one I/O. See [`crate::cache`] for
+//! read/write/clear mechanics, torn-write semantics, and the user-initiated
+//! clear error policy.
 
 use std::path::{Path, PathBuf};
 
@@ -140,15 +140,15 @@ pub(super) fn put_integration_probe(
     );
 }
 
-// commit-patch-id (single-file map keyed by target commit SHA)
+// commit-patch-id (single-file map keyed by commit SHA)
 
 /// Load the cached `commit_sha -> Option<patch_id>` map.
 ///
 /// Each entry is a single commit's `git diff-tree --ignore-submodules=none
 /// --stdin --patch --full-index | git patch-id --verbatim` hash (`None` for
-/// merge, root, or empty commits that emit no diff). Keeping target commits in
-/// one file avoids hundreds of per-commit file reads when checking target
-/// history across conflicting branches.
+/// merge, root, or empty commits that emit no diff). Holds target commits and
+/// the commits of conflicting branches. One file avoids hundreds of per-commit
+/// file reads when checking target history across conflicting branches.
 pub(super) fn commit_patch_ids(repo: &Repository) -> IndexMap<String, Option<String>> {
     cache::read(repo, KIND_COMMIT_PATCH_ID, COMMIT_PATCH_IDS_FILE).unwrap_or_default()
 }

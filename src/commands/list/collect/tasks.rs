@@ -340,9 +340,10 @@ fn compute_has_file_changes(ctx: &TaskContext) -> anyhow::Result<TaskResult> {
 ///    result tree equals target's tree, and still does without merge drivers,
 ///    the branch is integrated (`MergeAddsNothing`).
 /// 2. `patch-id` fallback — only when either merge conflicts (returns `None`).
-///    Computes the branch's entire diff as a single patch-id and checks if any
-///    target commit matches (`PatchIdMatch`). Detects squash merges where target
-///    later modified the same files.
+///    Matches either the branch's combined diff against a single target commit
+///    (squash merge) or every branch commit against a distinct target commit
+///    (rebase merge / cherry-picks), reporting `PatchIdMatch`. Detects squash
+///    and rebase merges where target later modified the same files.
 ///
 /// These are bundled in one task because patch-id only runs when merge-tree
 /// conflicts — it needs the merge-tree result first. Splitting them into separate

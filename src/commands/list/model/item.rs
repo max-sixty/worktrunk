@@ -277,8 +277,9 @@ pub struct ListItem {
     /// False when `git merge-tree --write-tree <integration-target> branch` produces the same tree
     /// as the integration target. Catches squash-merged branches where the integration target advanced.
     pub would_merge_add: Option<bool>,
-    /// Whether the branch's squashed patch-id matches a commit on the integration target.
-    /// Detects squash merges when merge-tree conflicts (both sides modified the same files).
+    /// Whether patch-id matching found the branch's changes on the integration target
+    /// (as a single squash commit or commit by commit). Detects squash and rebase
+    /// merges when merge-tree conflicts (both sides modified the same files).
     pub is_patch_id_match: Option<bool>,
     /// Whether branch HEAD is an ancestor of the integration target (or same commit).
     /// True means branch is already part of the integration target's history.
