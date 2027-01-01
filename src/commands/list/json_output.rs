@@ -52,8 +52,7 @@ pub struct JsonItem {
     pub main_state: Option<&'static str>,
 
     /// Why branch is integrated (only present when main_state == "integrated")
-    /// Values: same-commit, ancestor, no-added-changes, trees-match, merge-adds-nothing,
-    /// patch-id-match
+    /// Values: ancestor, no-added-changes, trees-match, merge-adds-nothing, patch-id-match
     #[serde(skip_serializing_if = "Option::is_none")]
     pub integration_reason: Option<&'static str>,
 
