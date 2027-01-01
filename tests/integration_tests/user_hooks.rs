@@ -5877,6 +5877,7 @@ exit "$result"
     }
     let pair = open_pty();
     let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().unwrap();
     let (tx, rx) = mpsc::channel();
     let reading = std::thread::spawn(move || {
@@ -5884,7 +5885,6 @@ exit "$result"
         let _ = reader.read_to_end(&mut output);
         let _ = tx.send(String::from_utf8_lossy(&output).into_owned());
     });
-    drop(pair.slave);
     let deadline = Instant::now() + Duration::from_secs(20);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {

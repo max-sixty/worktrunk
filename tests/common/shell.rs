@@ -16,7 +16,6 @@ pub fn shell_binary(shell: &str) -> &str {
 /// real terminal behavior for shell wrapper tests (combined stdout/stderr, ANSI codes).
 ///
 /// Supports bash, zsh and fish; callers are the unix-only `e2e_shell*` tests.
-#[cfg(unix)]
 pub fn execute_shell_script(repo: &TestRepo, shell: &str, script: &str) -> String {
     use portable_pty::CommandBuilder;
 
@@ -48,10 +47,13 @@ pub fn execute_shell_script(repo: &TestRepo, shell: &str, script: &str) -> Strin
     cmd.cwd(repo.root_path());
 
     let mut child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave); // Close slave in parent
 
-    // Read everything the "terminal" would display, draining the master before
-    // dropping `pair.slave` so macOS doesn't flush unread output in `ptsclose()`.
-    let buf = super::pty::read_pty_master_dropping_slave(pair.master.as_ref(), pair.slave);
+    // Read everything the "terminal" would display. Blocks until child exits &
+    // PTY closes; treats Linux's EIO-on-slave-close as a clean EOF (see
+    // read_pty_master_to_string).
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let buf = super::pty::read_pty_master_to_string(&mut reader);
 
     let status = child.wait().unwrap();
 
