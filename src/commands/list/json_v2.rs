@@ -256,8 +256,7 @@ pub struct JsonWorktreeV2 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prunable: Option<JsonReason>,
 
-    /// The checked-out branch doesn't match the branch this worktree was
-    /// created for.
+    /// The worktree isn't at the path its branch implies.
     pub branch_mismatch: bool,
 
     /// Another worktree has the same branch checked out.

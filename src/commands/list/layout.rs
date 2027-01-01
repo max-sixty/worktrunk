@@ -105,7 +105,7 @@
 //! - `path`: true only if some worktree's path carries information the branch
 //!   column doesn't — `branch_worktree_mismatch` or `duplicate_branch` (computed
 //!   from items)
-//! - `branch_diff`/`ci_status`/`url`: false if their required task is skipped
+//! - `branch_diff`/`ci_status`: false if their required task is skipped
 //! - `upstream`: false when the repo has no remote ([`RepoFacts::has_remote`]),
 //!   because then no branch can track one
 //!
@@ -800,7 +800,7 @@ fn build_estimated_widths(
     //
     // Exceptions we can settle before any task reports:
     // - path: true only if a worktree is off-template or shares its branch
-    // - branch_diff/ci_status/url: false if their task isn't in the run plan
+    // - branch_diff/ci_status: false if their task isn't in the run plan
     // - upstream: false when the repo has no remote, so no branch can track one
     let data_flags = ColumnDataFlags {
         status: true,

@@ -333,7 +333,7 @@
 //! ## Caching
 //!
 //! Sibling caches live under `.git/wt/cache/`. Each uses a different key scheme because
-//! the underlying operations differ in what their output depends on. All three share
+//! the underlying operations differ in what their output depends on. They all share
 //! [`worktrunk::cache`] for the filesystem mechanics (read, write, clear, count) so
 //! there's one implementation of the torn-write semantics and error policy across
 //! every kind.

@@ -113,8 +113,8 @@ fn pick_pending_hint<'a>(
 /// Drain task results from the channel and apply them to items.
 ///
 /// This is the shared logic between progressive and buffered collection modes.
-/// The `on_result` callback fires after each result so progressive mode can
-/// refresh the live table; buffered mode passes a no-op.
+/// The `on_event` callback fires after each result so progressive mode can
+/// refresh the live table; buffered mode's callback returns without drawing.
 ///
 /// Uses an optional caller-provided `deadline` to cap total wall-clock time
 /// (`[list] timeout-ms`). When `deadline` is `None`, bounds the drain by an
