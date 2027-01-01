@@ -509,3 +509,24 @@ fn count_marker_occurrences(haystack: &[u8], needle: &[u8]) -> usize {
         .filter(|w| *w == needle)
         .count()
 }
+
+/// Output survives a child that exits before the test drops its slave handle
+/// (`SlaveClosedInBackground`).
+#[cfg(unix)]
+#[test]
+fn test_pty_output_survives_child_exiting_first() {
+    let mut cmd = CommandBuilder::new("echo");
+    super::configure_pty_command(&mut cmd);
+    cmd.arg("sentinel");
+    // As the terminal's session leader, the child couldn't finish exiting on
+    // macOS until its output was read, so there would be no exit to wait for.
+    cmd.set_controlling_tty(false);
+
+    let pair = super::open_pty();
+    let mut child = pair.slave.spawn_command(cmd).unwrap();
+    assert!(child.wait().unwrap().success());
+    drop(pair.slave);
+
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    assert_eq!(read_pty_master_to_string(&mut reader), "sentinel\r\n");
+}

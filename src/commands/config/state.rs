@@ -338,10 +338,11 @@ fn clear_logs(repo: &Repository) -> anyhow::Result<usize> {
             if is_command_log_file(name) || is_diagnostic_file(name) || name.ends_with(".log") {
                 std::fs::remove_file(&path)?;
                 cleared += 1;
-            } else if name == crate::commands::hook_failures::HOOK_FAILURES_FILE {
-                // Pending hook-failure notices are internal bookkeeping (like
-                // `.log.head` sidecars), cleared with logs without inflating
-                // the reported log file count.
+            } else if name.starts_with(crate::commands::hook_failures::HOOK_FAILURES_FILE) {
+                // Pending hook-failure notices (and a batch an interrupted
+                // drain claimed) are internal bookkeeping, like `.log.head`
+                // sidecars, cleared with logs without inflating the reported
+                // log file count.
                 std::fs::remove_file(&path)?;
             }
         }
@@ -1111,7 +1112,8 @@ pub fn handle_state_clear_all(yes: bool) -> anyhow::Result<()> {
 /// Handle `wt config state cache clear`.
 ///
 /// Drops every regenerable cache — the same categories `clear` removes minus
-/// the authoritative state (markers, vars, default-branch override). No
+/// the authoritative state (markers, vars, default-branch override), logs and
+/// trash. No
 /// confirmation prompt: clearing only forces recomputation. Re-shows one-time
 /// hints and forgets the `wt switch -` target; both repopulate on their own.
 pub fn handle_cache_clear() -> anyhow::Result<()> {
@@ -1136,7 +1138,7 @@ pub fn handle_cache_clear() -> anyhow::Result<()> {
 //
 // Each helper clears one category and prints its success message when it
 // removed anything, returning whether it did. `handle_state_clear_all`
-// composes all ten; `handle_cache_clear` composes the regenerable subset.
+// composes all of them; `handle_cache_clear` composes the regenerable subset.
 // Co-locating the clear call with its message keeps the two entry points
 // reporting identically.
 

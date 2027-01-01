@@ -4001,6 +4001,7 @@ mod tests {
         rerere.enabled=false
         core.excludesfile=/nonexistent/wt/gitignore
         core.attributesfile=/nonexistent/wt/gitattributes
+        maintenance.auto=false
         ");
 
         // Nothing outside the fixture contributes. The only scopes a resolved
