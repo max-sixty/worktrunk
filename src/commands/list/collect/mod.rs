@@ -343,7 +343,7 @@
 //! | `merge-tree/` | `git::repository::sha_cache` | `{target_sha}-{branch_sha}.json` | Never — content-addressed |
 //! | `integration-probe/` | `git::repository::sha_cache` | `{branch_sha}-{target_sha}.json` | Never — content-addressed |
 //! | `branch-patch-id/` | `git::repository::sha_cache` | `{merge_base}-{branch_sha}.json` | Never — content-addressed |
-//! | `commit-patch-id/` | `git::repository::sha_cache` | `entries.json` (map keyed by target `{commit_sha}`) | Never — content-addressed |
+//! | `commit-patch-id/` | `git::repository::sha_cache` | `entries.json` (map keyed by `{commit_sha}`) | Never — content-addressed |
 //! | `has-added-changes/` | `git::repository::sha_cache` | `{branch_sha}-{merge_base}.json` | Never — content-addressed |
 //! | `diff-stats/` | `git::repository::sha_cache` | `{merge_base}-{head_sha}.json` | Never — content-addressed |
 //! | `ahead-behind/` | `git::repository::sha_cache` | `{base_sha}-{head_sha}.json` | Never — content-addressed |
