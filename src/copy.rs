@@ -1,14 +1,19 @@
 //! Directory copying with reflink (COW) and rayon parallelism.
 //!
-//! On macOS, a directory the destination lacks is cloned whole, with one
-//! `clonefile(2)` call (see `clone_dir`). Everything else is copied file by
-//! file using `reflink_or_copy`, which uses copy-on-write clones where the
-//! filesystem supports them (APFS, btrfs, XFS) and regular copies otherwise.
+//! Copies directory trees file-by-file using `reflink_or_copy` which uses
+//! copy-on-write clones where the filesystem supports them (APFS, btrfs, XFS),
+//! falling back to regular copies otherwise.
 //!
 //! All copy I/O runs on a dedicated 4-thread pool rather than the global rayon
 //! pool (which is sized at 2× CPU cores for network I/O) to avoid saturating
 //! the CPU on a background operation. Directory trees are walked iteratively
 //! (no recursion) then copied in a single parallel pass.
+//!
+//! macOS gets the same walk, although one `clonefile(2)` call there clones a whole
+//! directory several times faster. APFS blocks every rename on the volume until
+//! that call returns, which takes seconds for a large `target/`. Git, editors and
+//! shells save a file by renaming a new copy over it, so `git commit`, and a shell
+//! that saves a setting as it starts, would hang until the copy finished (#640).
 //!
 //! Callers that want low-priority I/O (e.g. `step_copy_ignored`) should call
 //! [`crate::priority::lower_current_process`] before starting work.
@@ -36,8 +41,8 @@
 //! newer than its sources as up to date. Source times keep both comparisons as
 //! they were in the source tree, and they leave copied outputs older than sources
 //! that `git worktree add` just checked out, so those rebuild rather than reuse
-//! an artifact built from other sources. Symlinks and directories copied one by
-//! one keep the time of the copy.
+//! an artifact built from other sources. Symlinks and directories keep the time
+//! of the copy.
 
 use std::fs;
 use std::io::{self, ErrorKind, Write};
@@ -603,53 +608,7 @@ struct CopyLeaf {
     dest: PathBuf,
 }
 
-/// Clone the directory `src` to `dest` with one `clonefile(2)` call, recording
-/// each file it holds on `progress`. Returns whether it did.
-///
-/// The kernel clones a tree several times faster than one call per file, and
-/// creates all of it or nothing. Any refusal leaves the caller to copy this
-/// directory's entries itself, which tries again on each subdirectory: `dest`
-/// exists, a build removed a file mid-clone, or the filesystem can't clone.
-///
-/// `clonefile(2)` discourages cloning directories, and an earlier version that
-/// did so stalled shells while a large `target/` copied (#640). Measured again
-/// on macOS 26.5 with 230,000 entries, writes and shell startups beside the
-/// clone took as long as they do beside a per-file copy.
-#[cfg(target_os = "macos")]
-fn clone_dir(src: &Path, dest: &Path, progress: &Progress) -> bool {
-    if *FORCED_DATA_COPY == Some(DataCopy::Written) || reflink_copy::reflink(src, dest).is_err() {
-        return false;
-    }
-    COPY_POOL.install(|| record_cloned(dest, progress));
-    true
-}
-
-/// Record every file under a directory [`clone_dir`] made, and remove the
-/// sockets and FIFOs a clone brings along, which a copy leaves out.
-///
-/// The clone is complete by now, so an entry that can't be read, such as one a
-/// build in the destination has already replaced, only goes uncounted.
-#[cfg(target_os = "macos")]
-fn record_cloned(dir: &Path, progress: &Progress) {
-    let Ok(entries) =
-        retry_interrupted(|| fs::read_dir(dir)?.collect::<Result<Vec<fs::DirEntry>, _>>())
-    else {
-        return;
-    };
-    entries
-        .into_par_iter()
-        .for_each(|entry| match entry.metadata() {
-            Ok(meta) if meta.is_dir() => record_cloned(&entry.path(), progress),
-            Ok(meta) if meta.is_file() || meta.is_symlink() => {
-                progress.record(meta.len(), DataCopy::Reflinked);
-            }
-            Ok(_) => _ = fs::remove_file(entry.path()),
-            Err(_) => {}
-        });
-}
-
-/// Copy a directory tree using reflink (COW), whole directories at a time where
-/// `clone_dir` can and per file elsewhere.
+/// Copy a directory tree using reflink (COW) per file.
 ///
 /// Walks the tree iteratively (no recursion), then copies all files and
 /// symlinks in parallel on a dedicated 4-thread pool. Non-regular files
@@ -728,11 +687,6 @@ pub fn copy_dir_recursive_with_mode(
             Some(root) => ensure_path_within_root(&dest_dir, root)?,
             None => dest_dir,
         };
-
-        #[cfg(target_os = "macos")]
-        if clone_dir(&src_dir, &dest_dir, progress) {
-            continue;
-        }
 
         // Read the source before creating the destination directory, so a
         // subtree that vanished leaves no empty directory behind.
