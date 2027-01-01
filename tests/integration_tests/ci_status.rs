@@ -742,8 +742,6 @@ fn test_pr_lookup_skips_branches_on_no_remote(mut repo: TestRepo) {
 // GitLab project ID edge cases (PR #846 panic prevention)
 // =============================================================================
 
-/// Test that single MR without project ID works (unambiguous case).
-///
 /// A branch that pushes to a fork resolves its GitLab project from that push
 /// remote, not from the project `glab` infers for the clone. Non-interactive
 /// `glab` picks the first remote by name (`upstream`, `gitlab`, `origin`,
@@ -844,6 +842,8 @@ fn test_list_full_with_gitlab_fork_pushremote(mut repo: TestRepo) {
     );
 }
 
+/// Test that single MR without project ID works (unambiguous case).
+///
 /// When `glab repo view` fails to return a project ID but there's only one MR,
 /// we can safely use it since there's no ambiguity.
 #[rstest]

@@ -284,23 +284,29 @@ pub(super) fn detect_gitlab_pipeline(
     // GitLab pipelines use the bare branch name (not "origin/feature").
     let branch = ci_branch.name.as_str();
 
-    // Get most recent pipeline for the branch using JSON output. Without a
-    // resolved push-remote project, `glab` infers one from the repo root's
-    // `.git/config`, as `detect_gitlab` and `fetch_mr_details` do.
-    let mut cmd = non_interactive_cmd("glab").args([
-        "ci",
-        "list",
-        "--ref",
-        branch,
-        "--per-page",
-        "1",
-        "--output",
-        "json",
-    ]);
-    if let Some(repo_arg) = branch_project(repo, ci_branch).and_then(|p| p.repo_arg) {
-        cmd = cmd.args(["-R", &repo_arg]);
-    }
-    let output = match cmd.current_dir(&repo_root).run() {
+    // Without a resolved push-remote project, `glab` infers one from the repo
+    // root's `.git/config`, as `detect_gitlab` and `fetch_mr_details` do.
+    let repo_args = branch_project(repo, ci_branch)
+        .and_then(|p| p.repo_arg)
+        .map(|url| vec!["-R".to_string(), url])
+        .unwrap_or_default();
+
+    // Get most recent pipeline for the branch using JSON output.
+    let output = match non_interactive_cmd("glab")
+        .args([
+            "ci",
+            "list",
+            "--ref",
+            branch,
+            "--per-page",
+            "1",
+            "--output",
+            "json",
+        ])
+        .args(repo_args)
+        .current_dir(&repo_root)
+        .run()
+    {
         Ok(output) => output,
         Err(e) => {
             tracing::warn!(
