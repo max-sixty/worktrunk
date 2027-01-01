@@ -554,14 +554,47 @@ pub fn open_pty() -> portable_pty::PtyPair {
 
 /// Open a PTY pair with specified size.
 pub fn open_pty_with_size(rows: u16, cols: u16) -> portable_pty::PtyPair {
-    native_pty_system()
+    let pair = native_pty_system()
         .openpty(portable_pty::PtySize {
             rows,
             cols,
             pixel_width: 0,
             pixel_height: 0,
         })
-        .unwrap()
+        .unwrap();
+    #[cfg(target_os = "macos")]
+    let pair = portable_pty::PtyPair {
+        slave: Box::new(SlaveClosedInBackground(Some(pair.slave))),
+        master: pair.master,
+    };
+    pair
+}
+
+/// A PTY slave handle that closes on its own thread when dropped.
+///
+/// On macOS, closing the last slave handle while output is unread blocks for
+/// 600ms waiting for a reader, then discards the output. When the child exits
+/// before the test drops its handle, the test's close is the last one, and a
+/// test blocked in it can't start reading (#5329).
+#[cfg(target_os = "macos")]
+struct SlaveClosedInBackground(Option<Box<dyn portable_pty::SlavePty + Send>>);
+
+#[cfg(target_os = "macos")]
+impl portable_pty::SlavePty for SlaveClosedInBackground {
+    fn spawn_command(
+        &self,
+        cmd: portable_pty::CommandBuilder,
+    ) -> anyhow::Result<Box<dyn portable_pty::Child + Send + Sync>> {
+        self.0.as_ref().unwrap().spawn_command(cmd)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for SlaveClosedInBackground {
+    fn drop(&mut self) {
+        let slave = self.0.take();
+        std::thread::spawn(move || drop(slave));
+    }
 }
 
 /// Configure a PTY CommandBuilder with isolated environment for testing.
