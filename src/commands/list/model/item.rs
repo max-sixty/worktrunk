@@ -267,7 +267,7 @@ pub struct ListItem {
     pub branch_diff: Option<BranchDiffTotals>,
     /// Whether HEAD's tree SHA matches the integration target's tree SHA.
     /// True when committed content is identical regardless of commit history.
-    /// Internal field used to compute `BranchState::Integrated(TreesMatch)`.
+    /// Internal field used to compute `MainState::Integrated(TreesMatch)`.
     pub committed_trees_match: Option<bool>,
     /// Whether branch has file changes beyond the merge-base with the integration target.
     /// False when three-dot diff (`<integration-target>...branch`) is empty.

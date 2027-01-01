@@ -9,8 +9,8 @@
 //!
 //! Fields are organized by concept, matching the status display subcolumns:
 //! - `working_tree`: staged/modified/untracked changes
-//! - `main_state`: relationship to the default branch (would_conflict, same_commit, integrated, diverged, ahead, behind)
-//! - `operation_state`: git operations in progress (conflicts, rebase, merge)
+//! - `main_state`: relationship to the default branch (is_main, orphan, integrated, would_conflict, empty, same_commit, diverged, ahead, behind)
+//! - `operation_state`: git operations in progress (conflicts, rebase, merge, cherry_pick, revert, bisect)
 //! - `main`: relationship to the default branch (ahead/behind/diff counts)
 //! - `remote`: relationship to tracking branch
 //! - `worktree`: worktree-specific state (locked, prunable, etc.)
@@ -46,17 +46,18 @@ pub struct JsonItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub working_tree: Option<JsonWorkingTree>,
 
-    /// Default branch relationship: would_conflict, same_commit, integrated, diverged, ahead, behind
-    /// (null for default branch itself)
+    /// Default branch relationship: is_main, orphan, integrated, would_conflict, empty,
+    /// same_commit, diverged, ahead, behind
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_state: Option<&'static str>,
 
     /// Why branch is integrated (only present when main_state == "integrated")
-    /// Values: ancestor, trees_match, no_added_changes, merge_adds_nothing
+    /// Values: ancestor, no-added-changes, trees-match, merge-adds-nothing, patch-id-match
     #[serde(skip_serializing_if = "Option::is_none")]
     pub integration_reason: Option<&'static str>,
 
-    /// Git operation in progress: conflicts, rebase, merge (null when none)
+    /// Git operation in progress: conflicts, rebase, merge, cherry_pick, revert, bisect
+    /// (null when none)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_state: Option<&'static str>,
 
