@@ -15,7 +15,7 @@ use worktrunk::git::{
 
 use super::super::ci_status::{CiBranchName, PrStatus};
 use super::super::model::{AheadBehind, BranchDiffTotals, UpstreamStatus, WorkingTreeStatus};
-use super::types::{ErrorCause, TaskError, TaskKind, TaskResult};
+use super::types::{TaskError, TaskKind, TaskResult};
 
 // ============================================================================
 // Task Context
@@ -97,28 +97,12 @@ pub struct TaskContext {
 
 impl TaskContext {
     fn error(&self, kind: TaskKind, err: &anyhow::Error) -> TaskError {
-        // Check if any error in the chain is a timeout
-        let is_timeout = err.chain().any(|e| {
-            e.downcast_ref::<std::io::Error>()
-                .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::TimedOut)
-        });
-
-        let cause = if is_timeout {
-            let kind_str: &'static str = kind.into();
-            let sha = &self.branch_ref.commit_sha;
-            let short_sha = &sha[..sha.len().min(8)];
-            let branch = self.branch_ref.short_name().unwrap_or(short_sha);
-            tracing::debug!(kind = %kind_str, branch = %branch, "Task {} timed out for {}", kind_str, branch);
-            ErrorCause::Timeout
-        } else {
-            ErrorCause::Other
-        };
         // Prefer the typed leaf's captured stderr/stdout when present so the
         // user sees git's actual error message (e.g., "fatal: bad object
         // HEAD") rather than our single-line `CommandError` summary
         // ("git status --porcelain failed (exit 128)").
         let message = err.display_message();
-        TaskError::new(self.item_idx, kind, message, cause)
+        TaskError::new(self.item_idx, kind, message)
     }
 
     /// Get the default branch resolved for this list invocation: the local

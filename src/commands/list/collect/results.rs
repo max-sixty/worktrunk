@@ -402,7 +402,6 @@ mod tests {
         AheadBehind, MainState, UpstreamStatus, WorkingTreeStatus, WorktreeState,
     };
     use super::super::execution::seed_skipped_task_defaults;
-    use super::super::types::ErrorCause;
     use super::*;
     use worktrunk::git::LineDiff;
 
@@ -642,13 +641,8 @@ mod tests {
         let expected = ExpectedResults::default();
         expected.expect(0, TaskKind::AheadBehind);
 
-        tx.send(Err(TaskError::new(
-            0,
-            TaskKind::AheadBehind,
-            "boom",
-            ErrorCause::Other,
-        )))
-        .unwrap();
+        tx.send(Err(TaskError::new(0, TaskKind::AheadBehind, "boom")))
+            .unwrap();
         drop(tx);
 
         let mut errors = Vec::new();
