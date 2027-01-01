@@ -106,8 +106,7 @@ fn detect_branch(
 ) -> Option<PrStatus> {
     match platform {
         ForgeKind::GitHub => github::detect_github_commit_checks(repo, branch, local_head),
-        // GitLab pipelines use the bare branch name (not "origin/feature").
-        ForgeKind::GitLab => gitlab::detect_gitlab_pipeline(repo, &branch.name, local_head),
+        ForgeKind::GitLab => gitlab::detect_gitlab_pipeline(repo, branch, local_head),
         // Gitea queries the combined commit status by SHA, but owner/repo come
         // from the branch's own remote (so remote-only rows hit the right repo).
         ForgeKind::Gitea => gitea::detect_gitea_commit_status(repo, branch, local_head),

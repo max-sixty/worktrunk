@@ -18,53 +18,100 @@ use dashmap::DashMap;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use worktrunk::git::Repository;
+use worktrunk::git::{GitRemoteUrl, Repository};
 
 use super::{
     CiBranchName, CiSource, CiStatus, MAX_PRS_TO_FETCH, PrRef, PrStatus, ReviewState,
-    non_interactive_cmd, parse_json,
+    branch_remote_url, non_interactive_cmd, parse_json,
 };
 
-/// Project IDs already resolved in this process, keyed by the worktree root
-/// `glab` was run from.
-///
-/// Keyed by path rather than held in a bare static, matching the path-keyed
-/// process-wide caches in `git::repository`: two `Repository` instances
-/// pointed at the same path see the same answer, and a second repository
-/// resolved in the same process can't inherit the first's. A failed lookup
-/// caches as `None` too — retrying it per row is the cost this exists to
-/// remove — so a transient failure degrades MR detection for the rest of the
-/// process.
-static GITLAB_PROJECT_IDS: LazyLock<DashMap<PathBuf, Option<u64>>> = LazyLock::new(DashMap::new);
+/// Which GitLab project a `glab` call addresses.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum GitLabProject {
+    /// The project at this URL, passed to `glab` explicitly.
+    Url(String),
+    /// The project `glab` infers from the remotes of the worktree at this path.
+    Inferred(PathBuf),
+}
 
-/// Get the GitLab project ID for a repository.
+/// Project IDs already resolved in this process.
 ///
-/// Used for client-side filtering of MRs by source project. The GitHub
-/// equivalent is [`branch_owner_repo`](super::branch_owner_repo), which reads
-/// local git config; this one has to ask the GitLab API, so it is memoized for
-/// the process. [`detect_gitlab`] runs once per branch and the project ID is a
-/// repo-level constant, so without that a `wt list --full` over N worktrees
-/// would spend N round trips resolving the same value — and `wt list` cannot
-/// finish until every row's task returns.
+/// Keyed by the project asked about rather than held in a bare static,
+/// matching the path-keyed process-wide caches in `git::repository`: two
+/// `Repository` instances pointed at the same path see the same answer, and a
+/// second repository resolved in the same process can't inherit the first's. A
+/// failed lookup caches as `None` too — retrying it per row is the cost this
+/// exists to remove — so a transient failure degrades MR detection for the
+/// rest of the process.
+static GITLAB_PROJECT_IDS: LazyLock<DashMap<GitLabProject, Option<u64>>> =
+    LazyLock::new(DashMap::new);
+
+/// The GitLab project a branch pushes to, resolved for `glab`.
+struct BranchProject {
+    /// Numeric project ID, for filtering MRs by source project.
+    id: Option<u64>,
+    /// `-R` argument naming the project, or `None` to let `glab` infer it.
+    repo_arg: Option<String>,
+}
+
+/// Resolve the GitLab project of a branch's push remote.
+///
+/// The GitHub equivalent is [`branch_owner_repo`](super::branch_owner_repo),
+/// which follows the same push-remote chain. A branch that pushes to a fork
+/// belongs to the fork's project, while `glab` run without `-R` and without a
+/// prompt picks the clone's first remote by name (`upstream`, `gitlab`,
+/// `origin`, then the rest), which there is usually the upstream project.
+///
+/// The project is named by an `https://<host>/<namespace>/<project>` URL built
+/// from the remote. When `glab` can't resolve that URL — an SSH host alias it
+/// only translates for remotes it reads itself, say — this falls back to the
+/// project `glab` infers, as before.
+///
+/// Each project's ID is memoized for the process: [`detect_gitlab`] runs once
+/// per branch and branches mostly share a push remote, so without that a
+/// `wt list --full` over N worktrees would spend N round trips resolving the
+/// same value — and `wt list` cannot finish until every row's task returns.
+fn branch_project(repo: &Repository, branch: &CiBranchName) -> Option<BranchProject> {
+    let repo_root = repo.current_worktree().root().ok()?;
+    let url = branch_remote_url(repo, branch)
+        .and_then(|url| GitRemoteUrl::parse(&url))
+        .and_then(|url| url.web_url());
+    if let Some(url) = url
+        && let Some(id) = project_id(GitLabProject::Url(url.clone()), &repo_root)
+    {
+        return Some(BranchProject {
+            id: Some(id),
+            repo_arg: Some(url),
+        });
+    }
+    Some(BranchProject {
+        id: project_id(GitLabProject::Inferred(repo_root.clone()), &repo_root),
+        repo_arg: None,
+    })
+}
+
+/// A project's ID, memoized in [`GITLAB_PROJECT_IDS`].
 ///
 /// The `entry` API holds the shard lock across the fetch, so concurrent rows
 /// sharing the key wait on the first call rather than each spawning their own.
-///
-/// Returns None if glab is not configured for this repo (e.g., non-GitLab
-/// remote, auth issues).
-fn gitlab_project_id(repo: &Repository) -> Option<u64> {
-    let repo_root = repo.current_worktree().root().ok()?;
+fn project_id(project: GitLabProject, repo_root: &Path) -> Option<u64> {
     *GITLAB_PROJECT_IDS
-        .entry(repo_root.clone())
-        .or_insert_with(|| fetch_gitlab_project_id(&repo_root))
+        .entry(project.clone())
+        .or_insert_with(|| fetch_gitlab_project_id(&project, repo_root))
 }
 
-/// Ask `glab` for this repository's project ID.
-fn fetch_gitlab_project_id(repo_root: &Path) -> Option<u64> {
-    // Use glab repo view to get the project info as JSON
+/// Ask `glab` for a project's ID.
+///
+/// Returns None if glab can't resolve the project (e.g., non-GitLab remote,
+/// auth issues).
+fn fetch_gitlab_project_id(project: &GitLabProject, repo_root: &Path) -> Option<u64> {
+    let mut cmd = non_interactive_cmd("glab").args(["repo", "view"]);
+    if let GitLabProject::Url(url) = project {
+        cmd = cmd.arg(url);
+    }
     // Disable color/pager to avoid ANSI noise in JSON output
-    let output = non_interactive_cmd("glab")
-        .args(["repo", "view", "--output", "json"])
+    let output = cmd
+        .args(["--output", "json"])
         .current_dir(repo_root)
         .env("PAGER", "cat")
         .run()
@@ -93,9 +140,11 @@ fn fetch_gitlab_project_id(repo_root: &Path) -> Option<u64> {
 /// source branch comes from *our* project, not just MRs we authored.
 ///
 /// Since `glab mr list` doesn't support filtering by source project, we:
-/// 1. Get the current project ID via `glab repo view`
-/// 2. Fetch all open MRs with matching branch name (up to 20)
-/// 3. Filter client-side by comparing `source_project_id` to our project ID
+/// 1. Get the ID of the branch's push-remote project via [`branch_project`]
+/// 2. Fetch all open MRs with matching branch name (up to 20) from the project
+///    `glab` infers, where a fork's MR lives: an MR belongs to its target
+///    project, not its source
+/// 3. Filter client-side by comparing `source_project_id` to that project ID
 pub(super) fn detect_gitlab(
     repo: &Repository,
     branch: &CiBranchName,
@@ -103,8 +152,8 @@ pub(super) fn detect_gitlab(
 ) -> Option<PrStatus> {
     let repo_root = repo.current_worktree().root().ok()?;
 
-    // Get current project ID for filtering
-    let project_id = gitlab_project_id(repo);
+    // Get the push-remote project's ID for filtering
+    let project_id = branch_project(repo, branch).and_then(|project| project.id);
     if project_id.is_none() {
         tracing::debug!("Could not determine GitLab project ID");
     }
@@ -220,16 +269,26 @@ pub(super) fn detect_gitlab(
 }
 
 /// Detect GitLab pipeline status for a branch (when no MR exists).
+///
+/// Pipelines run in the project the branch is pushed to, so this reads the
+/// branch's push-remote project (see [`branch_project`]).
 pub(super) fn detect_gitlab_pipeline(
     repo: &Repository,
-    branch: &str,
+    ci_branch: &CiBranchName,
     local_head: &str,
 ) -> Option<PrStatus> {
     let repo_root = repo.current_worktree().root().ok()?;
+    // GitLab pipelines use the bare branch name (not "origin/feature").
+    let branch = ci_branch.name.as_str();
+
+    // Without a resolved push-remote project, `glab` infers one from the repo
+    // root's `.git/config`, as `detect_gitlab` and `fetch_mr_details` do.
+    let repo_args = branch_project(repo, ci_branch)
+        .and_then(|p| p.repo_arg)
+        .map(|url| vec!["-R".to_string(), url])
+        .unwrap_or_default();
 
     // Get most recent pipeline for the branch using JSON output.
-    // Set cwd to the repo root so `glab` resolves the correct project from
-    // `.git/config` — matches `detect_gitlab` and `fetch_mr_details`.
     let output = match non_interactive_cmd("glab")
         .args([
             "ci",
@@ -241,6 +300,7 @@ pub(super) fn detect_gitlab_pipeline(
             "--output",
             "json",
         ])
+        .args(repo_args)
         .current_dir(&repo_root)
         .run()
     {
