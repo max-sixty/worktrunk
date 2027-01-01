@@ -185,15 +185,12 @@ pub(super) fn detect_gitlab(
         None
     }?;
 
-    // Step 2: Fetch full MR details to get pipeline status.
-    // This requires a second glab call because mr list doesn't include head_pipeline.
-    let mr_info = fetch_mr_details(mr_entry.iid, &repo_root);
-
     // Conflicts and a still-running merge pipeline are settled by the list
-    // entry; otherwise the pipeline status from `glab mr view` decides.
+    // entry; otherwise the pipeline status decides. That needs a second glab
+    // call (`glab mr view`), because `mr list` doesn't include head_pipeline.
     let ci_status = if let Some(status) = mr_entry.coarse_ci_status() {
         status
-    } else if let Some(ref info) = mr_info {
+    } else if let Some(info) = fetch_mr_details(mr_entry.iid, &repo_root) {
         info.ci_status()
     } else {
         // Found MR but couldn't fetch details - treat as error so it surfaces

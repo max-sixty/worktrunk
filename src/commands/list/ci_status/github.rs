@@ -211,9 +211,10 @@ fn gh_failure(output: &std::process::Output) -> Option<PrStatus> {
 
 /// Detect CI status for a commit using GitHub's check-runs API.
 ///
-/// This queries all check runs for the commit SHA, giving us the same data
-/// that `statusCheckRollup` provides for PRs. This correctly aggregates
-/// status across multiple workflows (e.g., `ci` and `publish-docs`).
+/// This queries the commit's check runs (up to one page of 100), aggregating
+/// status across multiple workflows (e.g., `ci` and `publish-docs`). Unlike a
+/// PR's `statusCheckRollup`, it excludes commit statuses posted through the
+/// statuses API.
 pub(super) fn detect_github_commit_checks(
     repo: &Repository,
     branch: &CiBranchName,
@@ -239,9 +240,18 @@ pub(super) fn detect_github_commit_checks(
             .clone()
     });
 
-    // Use GitHub's check-runs API to get all checks for this commit
+    // The endpoint pages at 30 by default, which a matrix workflow can exceed;
+    // a running or failed run on a later page would otherwise read as passed.
+    // A field makes `gh api` default to POST, so the method is pinned to GET.
     let api_path = format!("repos/{owner}/{repo_name}/commits/{local_head}/check-runs");
-    let mut args = vec!["api", api_path.as_str()];
+    let mut args = vec![
+        "api",
+        api_path.as_str(),
+        "--method",
+        "GET",
+        "-f",
+        "per_page=100",
+    ];
     if let Some(h) = &hostname {
         args.extend(["--hostname", h.as_str()]);
     }
