@@ -59,7 +59,7 @@
 //!
 //! - **Comments** self-invalidates on the CI path: a corrected PR number drops
 //!   the stale thread, and a fetch for the superseded number drops its result
-//!   (see [`super::progressive_handler`] and [`PreviewOrchestrator::spawn_compute_while`]).
+//!   (see [`super::progressive_handler`] and `prs::spawn_comments_fetch`).
 //!   **Pr** has nothing to invalidate.
 //! - **UnifiedDiff / WorkingTree / Log / BranchDiff / UpstreamDiff / Summary**
 //!   have *no* per-event in-memory invalidation. Within a session they are
@@ -511,22 +511,6 @@ impl PreviewOrchestrator {
         key: PreviewCacheKey,
         value: String,
     ) {
-        Self::fill_if(cache, notifier, spawn_gen, key, value, || true);
-    }
-
-    /// [`Self::fill`], additionally dropped when `still_wanted` reports false.
-    /// `still_wanted` runs under the same shard lock as the generation check,
-    /// so a caller that invalidates the predicate and then evicts the key
-    /// (which must wait for that lock) can never have this write land after
-    /// its eviction.
-    fn fill_if(
-        cache: &PreviewCache,
-        notifier: &PreviewNotifier,
-        spawn_gen: &SpawnGeneration,
-        key: PreviewCacheKey,
-        value: String,
-        still_wanted: impl Fn() -> bool,
-    ) {
         {
             // The generation check and the insert hold the key's shard write
             // lock together (`entry` acquires it), making them atomic against
@@ -539,7 +523,7 @@ impl PreviewOrchestrator {
             // now, so the lock spans only the check and the insert — never a
             // subprocess — keeping skim's UI-thread reads unblocked.
             let entry = cache.entry(key.clone());
-            if !spawn_gen.is_current() || !still_wanted() {
+            if !spawn_gen.is_current() {
                 return;
             }
             entry.insert(value);
@@ -699,37 +683,18 @@ impl PreviewOrchestrator {
     ) where
         F: FnOnce(&Repository) -> Option<String> + Send + 'static,
     {
-        self.spawn_compute_while(spawn_gen, key, || true, compute);
-    }
-
-    /// [`Self::spawn_compute`] for a key whose inputs can change under one
-    /// cache key: the task skips, and its result drops, once `still_wanted`
-    /// reports false (see [`Self::fill_if`]). A worktree row's `comments` key
-    /// carries no PR number, so a fetch for a number the live CI fetch has
-    /// since corrected must not fill it — neither before the corrected fetch
-    /// checks the key (which would then skip) nor after it (overwriting it).
-    pub(super) fn spawn_compute_while<F, W>(
-        &self,
-        spawn_gen: &SpawnGeneration,
-        key: PreviewCacheKey,
-        still_wanted: W,
-        compute: F,
-    ) where
-        F: FnOnce(&Repository) -> Option<String> + Send + 'static,
-        W: Fn() -> bool + Send + 'static,
-    {
         let cache = Arc::clone(&self.cache);
         let notifier = Arc::clone(&self.notifier);
         let repo = self.repo();
         let spawn_gen = spawn_gen.clone();
         self.spawn_task(move || {
-            if !spawn_gen.is_current() || !still_wanted() || cache.contains_key(&key) {
+            if !spawn_gen.is_current() || cache.contains_key(&key) {
                 return;
             }
             if let Some(value) = compute(&repo)
                 && !value.is_empty()
             {
-                Self::fill_if(&cache, &notifier, &spawn_gen, key, value, still_wanted);
+                Self::fill(&cache, &notifier, &spawn_gen, key, value);
             }
         });
     }
@@ -781,7 +746,7 @@ impl PreviewOrchestrator {
     /// after `collect::collect`'s drain ends. `COLLECT_POOL` serves
     /// both the row pipeline and the preview pipeline. Deferring this
     /// tier keeps these submissions out of that pool's injector while
-    /// row tasks are still landing on workers' local deques. The
+    /// row tasks are still landing on workers' local deques.
     /// Each LLM call can take seconds. Called from outside any rayon worker
     /// (the picker-collect bg thread), so submissions land on rayon's FIFO
     /// injector. Local-git subsidiary modes are served by the demand worker
@@ -819,9 +784,8 @@ impl PreviewOrchestrator {
         self.pending.fetch_add(1, Ordering::SeqCst);
         let guard = PendingGuard(Arc::clone(&self.pending));
         let wrapped = move || {
-            // Guard decrements on drop, so a panic inside `task` still
-            // releases the counter — otherwise `wait_for_idle` hangs
-            // forever on any panicking preview task.
+            // Guard decrements on drop, keeping the counter balanced on
+            // every exit path of `task`.
             let _g = guard;
             task();
         };
@@ -1676,7 +1640,7 @@ mod tests {
 
         assert!(
             orch.cache.is_empty(),
-            "a request parked across a refresh computes but its fill drops"
+            "a request parked across a refresh is dropped before compute"
         );
     }
 

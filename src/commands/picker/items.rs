@@ -285,7 +285,7 @@ pub(super) const WORKTREE_OUTPUT_PREFIX: &str = "worktree-path:";
 /// built — `progressive_handler::on_skeleton` for worktree/branch rows,
 /// `prs::stream_open_prs` for `--prs` rows — and read by the keybinding
 /// callbacks in `picker::install_shortcut_keybindings` and the `alt-x` removal
-/// in `picker::PickerCollector`.
+/// in `picker::AltXRemover`.
 pub(super) struct RowShortcutData {
     /// The row's branch name — what `alt-y` copies. `None` for a detached
     /// worktree (no branch), which makes `alt-y` a no-op rather than copying
@@ -302,15 +302,15 @@ pub(super) struct RowShortcutData {
 
 /// Shared handles that let `alt-x` morph a worktree row into a `/ branch` row
 /// in place — no reload, no cursor move — when a removal keeps the (unmerged)
-/// branch. The collector rewrites the row's display through these slots and
+/// branch. The `alt-x` remover rewrites the row's display through these slots and
 /// flips [`morphed`](Self::morphed); the same `Arc`s back the live
 /// [`PickerRow`], so skim repaints the one row on the next `Event::Render`.
 ///
-/// Reached by the collector through the shared [`RowShortcutData`] table (the
+/// Reached by the remover through the shared [`RowShortcutData`] table (the
 /// `downcast_ref` route is unreliable cross-thread), so every field is an `Arc`
 /// the handler already built for the row in `on_skeleton`.
 pub(super) struct MorphHandle {
-    /// Worktree snapshot — the source the collector clones (flipping `kind` to
+    /// Worktree snapshot — the source the remover clones (flipping `kind` to
     /// `Branch`) to render the `/ branch` line on the live layout.
     pub item: Arc<ListItem>,
     /// skim's display source for this row. The morph swaps the worktree line
@@ -360,7 +360,8 @@ pub(super) type ShortcutTable = Arc<Mutex<std::collections::HashMap<String, RowS
 /// `/ branch` row on the same grid as the worktree rows (the in-place morph).
 /// `LayoutConfig` is `!Sync`, so it rides behind a lock; `None` until the first
 /// skeleton lands, overwritten on each refresh. Shared (like [`ShortcutTable`])
-/// between the per-spawn handler that fills it and the collector that reads it.
+/// between the per-spawn handler that fills it and the `alt-x` remover that
+/// reads it.
 pub(super) type LayoutSlot = Arc<Mutex<Option<crate::commands::list::layout::LayoutConfig>>>;
 
 /// The `output()` token for a worktree/branch row: the unique worktree path
@@ -522,7 +523,7 @@ pub(super) fn push_pr_search_tokens(
 /// Wrapper to implement SkimItem for ListItem.
 ///
 /// Progressive updates live inside `rendered` — the picker handler rewrites
-/// the ANSI-colored display string in place as task results arrive. skim 4.x
+/// the ANSI-colored display string in place as task results arrive. skim
 /// renders on demand, so the handler pokes an `Event::Render` after each
 /// mutation (see `progressive_handler`); skim then re-reads `display()` and the
 /// new value surfaces — no re-send through the item channel.
@@ -599,7 +600,8 @@ impl PickerRowSubject {
 }
 
 /// The local-git-backed half of a [`PickerRow`]: present for local worktree and
-/// branch-only rows. A listed `--prs` row carries `None` and renders its local
+/// branch-only rows. A listed `--prs` row is a
+/// [`PickerRowSubject::ChangeRequest`] instead and renders its local
 /// diff/summary tabs as placeholders.
 pub(super) struct LocalCheckout {
     /// The row's snapshot `ListItem`, for the demand worker: a `preview()`
@@ -630,7 +632,7 @@ pub(super) struct LocalCheckout {
     /// Set when an `alt-x` removal kept this row's branch and morphed the row to
     /// `/ branch` in place: [`PickerRow::output`] then yields the bare branch
     /// name (a branch-only row) instead of the worktree path. Shared with the
-    /// row's [`MorphHandle`], which the collector flips when the worktree is
+    /// row's [`MorphHandle`], which the `alt-x` remover flips when the worktree is
     /// removed but its branch kept.
     pub morphed: Arc<AtomicBool>,
 }
@@ -733,7 +735,7 @@ impl SkimItem for PickerRow {
                 local.spawn_gen.clone(),
             );
         }
-        let preview = self.render_preview(mode, width, context.height);
+        let preview = self.render_preview(mode, width);
         ItemPreview::AnsiText(if PreviewStateData::is_colorless() {
             strip_sgr_colors(&preview)
         } else {
@@ -786,11 +788,7 @@ pub(super) fn pr_presence(pr_status: &Option<Option<PrStatus>>) -> PrPresence {
 /// Whether the PR-backed tabs have content for the current live status. They
 /// stay available while loading and dim together once the fetch reports no PR.
 fn pr_tab_available(pr_status: &PrStatusSlot) -> bool {
-    match &*pr_status.lock().unwrap() {
-        None => true,
-        Some(None) => false,
-        Some(Some(status)) => status.number.is_some(),
-    }
+    pr_presence(&pr_status.lock().unwrap()) != PrPresence::NoPr
 }
 
 /// Whether two live `pr_status` slot values render the *same* `pr` pane, so a
@@ -1251,7 +1249,7 @@ impl PickerRow {
     /// `mode`. Split out of [`SkimItem::preview`] so the dispatch — including
     /// the `pr` tab's `render_pr_pane` call — is testable with a given mode
     /// rather than the process-wide picker mode.
-    fn render_preview(&self, mode: PreviewMode, width: usize, height: usize) -> String {
+    fn render_preview(&self, mode: PreviewMode, width: usize) -> String {
         let avail = self.tab_availability();
         let body = match mode {
             // The PR-backed tabs read the same `pr_status` slot for both row
@@ -1264,7 +1262,7 @@ impl PickerRow {
             // checkout, so its `log` loads from the forge and the rest point at
             // the `pr` tab (see `render_listed_pr_mode`).
             _ => match self.subject.local() {
-                Some(_) => self.preview_for_mode(mode, width, height),
+                Some(_) => self.preview_for_mode(mode, width),
                 None => self.render_listed_pr_mode(mode, width),
             },
         };
@@ -1390,7 +1388,7 @@ impl PickerRow {
     /// tasks populate the cache out-of-band; a miss returns a placeholder, and
     /// the orchestrator pokes a repaint for the awaited key once the fill lands
     /// (see [`PreviewNotifier`]).
-    fn preview_for_mode(&self, mode: PreviewMode, width: usize, _height: usize) -> String {
+    fn preview_for_mode(&self, mode: PreviewMode, width: usize) -> String {
         // Reached only for a worktree row (the `Some(_)` arm in `render_preview`),
         // so the key is the canonical local identity the orchestrator
         // precomputes under.
@@ -2220,7 +2218,7 @@ mod tests {
             "abc12345  Fix it\n".to_string(),
         );
 
-        let pane = row.render_preview(PreviewMode::Log, 99, 24);
+        let pane = row.render_preview(PreviewMode::Log, 99);
         assert!(pane.ends_with("abc12345  Fix it\n"), "pane: {pane:?}");
     }
 
@@ -2740,11 +2738,11 @@ mod tests {
 
         assert_snapshot!(
             "cache_hit",
-            cache_hit.preview_for_mode(PreviewMode::Summary, 80, 40)
+            cache_hit.preview_for_mode(PreviewMode::Summary, 80)
         );
         assert_snapshot!(
             "cache_miss",
-            cache_miss.preview_for_mode(PreviewMode::Summary, 80, 40)
+            cache_miss.preview_for_mode(PreviewMode::Summary, 80)
         );
     }
 
@@ -3061,7 +3059,7 @@ mod tests {
         // In Pr mode, `render_preview` assembles the tab bar plus the worktree PR
         // pane — the dispatch arm `SkimItem::preview` reaches once the picker-state
         // state selects mode 7. The pane shows the title and the markdown body.
-        let pr_pane = row.render_preview(PreviewMode::Pr, WIDE, 24);
+        let pr_pane = row.render_preview(PreviewMode::Pr, WIDE);
         // Strip ANSI before checking the tab labels: the active `pr` tab is
         // styled, so `7: pr` carries SGR escapes in the raw string (the bar's own
         // test, `test_render_preview_tabs`, snapshots the styled form).
@@ -3121,7 +3119,7 @@ mod tests {
             "+ a line of diff\n".repeat(70_000),
         );
 
-        let pane = row.render_preview(PreviewMode::BranchDiff, WIDE, 24);
+        let pane = row.render_preview(PreviewMode::BranchDiff, WIDE);
         let lines = pane.lines().count();
         // The pane opens with the tab bar, so the notice is a few lines in; the
         // head is what an assertion failure needs to show (the body is a
@@ -3141,7 +3139,7 @@ mod tests {
             preview_cache_key(row.preview_key(), PreviewMode::BranchDiff, WIDE),
             "+ a line of diff\n".repeat(10),
         );
-        let short = row.render_preview(PreviewMode::BranchDiff, WIDE, 24);
+        let short = row.render_preview(PreviewMode::BranchDiff, WIDE);
         assert!(
             !short.contains("Preview truncated"),
             "no notice under the cap: {short:?}"
@@ -3153,7 +3151,7 @@ mod tests {
             preview_cache_key(row.preview_key(), PreviewMode::BranchDiff, WIDE),
             "+ a line of diff\n".repeat(MAX_PREVIEW_LINES),
         );
-        let exact = row.render_preview(PreviewMode::BranchDiff, WIDE, 24);
+        let exact = row.render_preview(PreviewMode::BranchDiff, WIDE);
         let exact_head = exact.lines().take(6).collect::<Vec<_>>().join("\n");
         assert!(
             !exact_head.contains("Preview truncated"),
@@ -3200,7 +3198,7 @@ mod tests {
         };
 
         assert!(
-            row.render_preview(PreviewMode::Pr, 80, 24)
+            row.render_preview(PreviewMode::Pr, 80)
                 .contains("First title")
         );
 
@@ -3208,7 +3206,7 @@ mod tests {
         // a memoized pane could be re-inserted by a render that read the slot
         // just before the write, and then served the old status.
         *slot.lock().unwrap() = status("Second title");
-        let refreshed = row.render_preview(PreviewMode::Pr, 80, 24);
+        let refreshed = row.render_preview(PreviewMode::Pr, 80);
         assert!(
             refreshed.contains("Second title"),
             "renders the current slot: {refreshed:?}"
@@ -3555,8 +3553,8 @@ mod tests {
     #[test]
     fn branch_diff_cache_hit_renders_own_branch_name() {
         // Regression: the cache key is (base_sha, head_sha, width) — no
-        // branch name — so branches parked at the same commit (common after
-        // `wt landed` resets merged branches to main's tip) share one entry.
+        // branch name — so branches parked at the same commit (common when
+        // merged branches are reset to main's tip) share one entry.
         // The empty-diff headline names the row's branch, so it must render
         // on read; caching the finished pane served the first writer's name
         // ("alpha has no file changes vs main") under every same-SHA row.

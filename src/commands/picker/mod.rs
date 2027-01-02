@@ -25,7 +25,8 @@
 //!    Right-vs-Down layout detected from it. Every later sizing step (the
 //!    estimate cap, preview dimensions, half-page scroll) reuses that snapshot.
 //! 3. Allocates the `PreviewOrchestrator` and kicks off a *speculative*
-//!    `git diff HEAD` for the current worktree on `COLLECT_POOL`.
+//!    `UnifiedDiff` preview (comparison base through the worktree, including
+//!    untracked files) for the current worktree on `COLLECT_POOL`.
 //!    That bg work overlaps with everything below.
 //! 4. Computes `num_items_estimate` — `list_worktrees` plus (conditionally)
 //!    `local_branches` / `remote_branches`, capped at the Down layout's
@@ -33,7 +34,7 @@
 //! 5. Builds `SkimOptions` (immutable after this — which is why steps 1-4 have
 //!    to run first).
 //! 6. Spawns the `picker-collect` bg thread, which calls `collect::collect`.
-//! 7. Calls `run_skim(rx)` (a thin wrapper over skim's `init`/`run` that also
+//! 7. Calls `run_skim(options, rx, &render_tx)` (a thin wrapper over skim's `init`/`run` that also
 //!    hands the collect handler skim's event sender for progressive repaints);
 //!    skim paints the empty frame and then ingests skeleton rows from the
 //!    channel as the bg thread streams them via `on_skeleton`.
@@ -1159,8 +1160,9 @@ fn removal_targets_current_worktree(result: &RemovalPlan) -> bool {
 /// Mirrors [`delete_branch_if_safe`](worktrunk::git::delete_branch_if_safe)
 /// exactly so the prediction can't drift from
 /// the deletion the background `do_removal` performs: force always deletes; a
-/// `Keep` flag always retains; otherwise the branch is kept precisely when it is
-/// **not** integrated into the same `target_branch.unwrap_or("HEAD")` the actual
+/// `Keep` flag always retains, though a shared or unborn branch has no branch
+/// row to morph into and yields `None`; otherwise the branch is kept precisely
+/// when it is **not** integrated into the same `target_branch.unwrap_or("HEAD")` the actual
 /// delete checks (`Repository::integration_reason` → `None`). A `capture_refs`
 /// or integration error yields `None` (fall back to the drop path) — never a
 /// morph the removal won't back up. Runs a couple of git commands on skim's
@@ -1170,6 +1172,7 @@ fn worktree_removal_keeps_branch(repo: &Repository, result: &RemovalPlan) -> Opt
         branch_name: Some(branch),
         deletion_mode,
         target_branch,
+        branch_checked_out_at,
         ..
     } = result
     else {
@@ -1179,7 +1182,13 @@ fn worktree_removal_keeps_branch(repo: &Repository, result: &RemovalPlan) -> Opt
         return None; // `-D` deletes regardless of integration.
     }
     if deletion_mode.should_keep() {
-        return Some(branch.clone()); // `Keep` retains regardless of integration.
+        // `Keep` retains regardless of integration, but only a branch with a ref
+        // and no other checkout gets a branch row: a shared branch is already
+        // shown by its sibling's worktree row, and an unborn one has no ref.
+        // Those drop, as `stale_entry_keeps_branch` does for a stale entry.
+        let shows_branch_row = branch_checked_out_at.is_none()
+            && repo.branch(branch).exists_locally().unwrap_or(false);
+        return shows_branch_row.then(|| branch.clone());
     }
     // SafeDelete: kept iff unmerged — the exact check `delete_branch_if_safe` runs.
     let snapshot = repo.capture_refs().ok()?;
@@ -1301,8 +1310,9 @@ struct DroppedRow {
 /// Put a row back after its background removal didn't happen, closing the alt-x
 /// loop so the list never shows a removal that didn't occur.
 ///
-/// `invoke` drops a row optimistically once alt-x's validation passes, then
-/// removes the target on a background thread. When the target unexpectedly
+/// [`AltXRemover::drop_and_remove_in_background`] drops a row optimistically
+/// once alt-x's validation passes, then removes the target on a background
+/// thread. When the target unexpectedly
 /// survives (data safety: a clean-check race against `ensure_clean`, a locked
 /// directory, a failing `pre-remove` hook, or a `BranchOnly` delete that became
 /// unmerged or gained a checkout after planning — see
@@ -1399,8 +1409,8 @@ impl CommandCollector for PickerCollector {
             }
         }
 
-        // Stream the current items through a channel for skim to consume. skim
-        // 4.x's item channel carries Vec batches, so send the whole list as a
+        // Stream the current items through a channel for skim to consume.
+        // skim's item channel carries Vec batches, so send the whole list as a
         // single batch; unbounded means the send never blocks.
         let items = self.items.lock().unwrap();
         let (tx, rx) = unbounded();
@@ -1469,9 +1479,10 @@ struct PipelineFactory {
     preview_cache: PreviewCache,
     orchestrator: Arc<PreviewOrchestrator>,
     stashed_warnings: Arc<Mutex<Vec<String>>>,
-    /// Handoff of the collect layout to the collector, for rendering a
+    /// Handoff of the collect layout to the [`AltXRemover`], for rendering a
     /// `/ branch` row on the same grid at `alt-x` time. Filled by the handler's
-    /// `provide_layout`, read by [`PickerCollector`]. See [`items::LayoutSlot`].
+    /// `provide_layout`, read by `AltXRemover::layout_slot`. See
+    /// [`items::LayoutSlot`].
     layout_slot: items::LayoutSlot,
     /// Shared picker-lifetime with the header item and [`AltXRemover`]: a declined
     /// `alt-x` flashes a transient "couldn't remove this row" line in the header
@@ -1837,7 +1848,7 @@ pub fn handle_picker(
     // tasks share one resolution instead of each capturing refs. Read-only for
     // the picker session — see `branch_diff_spec` for the staleness contract.
     //
-    // skim 4.x repaints on demand, so the orchestrator needs a handle to skim's
+    // skim repaints on demand, so the orchestrator needs a handle to skim's
     // event loop to surface a preview compute that lands after the keystroke that
     // requested it. The picker fills this `OnceLock` once `Skim::init_tui` has run
     // (inside `run_skim`); until then a fill simply doesn't poke (harmless — skim
@@ -2008,7 +2019,7 @@ pub fn handle_picker(
         orchestrator: Arc::clone(&orchestrator),
         stashed_warnings: Arc::clone(&stashed_warnings),
         // Full-layout handoff: the handler fills it in `provide_layout`, the
-        // collector reads it to render the `alt-x` `/ branch` row on this grid.
+        // `AltXRemover` reads it to render the `alt-x` `/ branch` row on this grid.
         layout_slot: Arc::new(Mutex::new(None)),
         header_flash: Arc::new(items::HeaderFlash::default()),
         preview_dims,
@@ -2078,7 +2089,7 @@ pub fn handle_picker(
             RankCriteria::End,
         ])
         // Fill the whole selected row with the `current` background (set via
-        // `current_bg` in `.color(...)` below). skim 4.x applies the current-row
+        // `current_bg` in `.color(...)` below). skim applies the current-row
         // style at the line level only when this is on; without it the selection
         // shows just the `>` pointer (the row's own `display()` ANSI spans carry
         // no background). skim 0.20's tuikit backend highlighted the row for free.
@@ -2097,7 +2108,12 @@ pub fn handle_picker(
         // Disabling hscroll leaves worktrunk as the sole row-layout
         // authority: overflow truncates on the right (gutter kept) instead of
         // scrolling left. The picker doesn't reveal matches by scrolling anyway —
-        // `display()` ignores the match context and renders its own ANSI.
+        // `display()` ignores the match context and renders its own ANSI. The
+        // table is also laid out at full terminal width (see `skim_list_width`
+        // above), so while the preview is shown the rows overflow skim's
+        // half-width list pane; with hscroll off, a fuzzy match deep in the
+        // search key can never shift the leading columns out of view — the row
+        // always clips left-anchored at the pane boundary.
         .no_hscroll(true)
         // Draw a scrollbar thumb on the item list when it overflows the view.
         // skim's `▐` default is the clap `default_value`, gated on skim's `cli`
@@ -2110,16 +2126,11 @@ pub fn handle_picker(
         // First line (header) non-selectable; `PICKER_HEADER_ROWS` names the count.
         .header_lines(PICKER_HEADER_ROWS)
         .multi(false)
-        // The table is laid out at full terminal width (see `skim_list_width`
-        // above), so while the preview is shown the rows overflow skim's
-        // half-width list pane. Disable horizontal scroll so a fuzzy match deep
-        // in the search key can never shift the leading columns out of view — the
-        // row always clips left-anchored at the pane boundary. An empty ellipsis
-        // makes that a clean cut with no "..": it is the library default under
-        // `default-features = false` (the `..` default is gated on skim's `cli`
-        // feature, off here), pinned explicitly because the clean clip is
-        // load-bearing for the overflow.
-        .no_hscroll(true)
+        // An empty ellipsis makes the left-anchored clip at the pane boundary
+        // (see `no_hscroll` above) a clean cut with no "..": it is the library
+        // default under `default-features = false` (the `..` default is gated on
+        // skim's `cli` feature, off here), pinned explicitly because the clean
+        // clip is load-bearing for the overflow.
         .ellipsis(String::new())
         .no_info(true) // Hide info line (matched/total counter)
         .preview("") // Enable preview (empty string means use SkimItem::preview())
@@ -2591,7 +2602,7 @@ where
 /// Run skim to completion, exposing its event sender for progressive repaints.
 ///
 /// This inlines what `Skim::run_with` does, plus one addition: after the TUI is
-/// initialized we publish `Skim::event_sender()` into `render_tx`. skim 4.x
+/// initialized we publish `Skim::event_sender()` into `render_tx`. skim
 /// renders on demand, so the background collect thread's in-place row mutations
 /// stay invisible until something wakes the event loop — the handler pushes
 /// `Event::Render` through that sender (see `progressive_handler`), and the
@@ -4726,7 +4737,7 @@ pub mod tests {
         repo.run_command(&["commit", "-m", "work"]).unwrap();
         repo.run_command(&["checkout", "main"]).unwrap();
 
-        let result = |branch: &str, mode| RemovalPlan::Worktree {
+        let plan = |branch: &str, mode, branch_checked_out_at| RemovalPlan::Worktree {
             main_path: test.path().to_path_buf(),
             worktree_path: test.path().join("gone"),
             changed_directory: false,
@@ -4737,8 +4748,9 @@ pub mod tests {
             missing_default_branch: None,
             force_worktree: false,
             removed_commit: None,
-            branch_checked_out_at: None,
+            branch_checked_out_at,
         };
+        let result = |branch: &str, mode| plan(branch, mode, None);
 
         assert_eq!(
             super::worktree_removal_keeps_branch(
@@ -4764,6 +4776,40 @@ pub mod tests {
             ),
             None,
             "force-delete removes even an unmerged branch, so the row drops"
+        );
+        assert_eq!(
+            super::worktree_removal_keeps_branch(
+                &repo,
+                &result("integrated", BranchDeletionMode::Keep)
+            )
+            .as_deref(),
+            Some("integrated"),
+            "a kept branch with no other checkout morphs, integrated or not"
+        );
+
+        // A shared branch keeps its ref for the sibling, whose worktree row
+        // already shows it, so no branch row should appear: the row drops.
+        let shared = plan(
+            "unmerged",
+            BranchDeletionMode::Keep,
+            Some(crate::commands::worktree::SharedBranchCheckout::new(
+                &test.path().join("sibling"),
+                &BranchDeletionMode::SafeDelete,
+            )),
+        );
+        assert_eq!(
+            super::worktree_removal_keeps_branch(&repo, &shared),
+            None,
+            "a branch another worktree still has checked out drops the row"
+        );
+        // An unborn branch has no ref to list as a branch row.
+        assert_eq!(
+            super::worktree_removal_keeps_branch(
+                &repo,
+                &result("unborn", BranchDeletionMode::Keep)
+            ),
+            None,
+            "an unborn branch drops the row"
         );
     }
 

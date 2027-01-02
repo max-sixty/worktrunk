@@ -656,7 +656,7 @@ pub trait PickerProgressHandler: Send + Sync {
 
     /// Fired after a single task result updates row `idx`. `rendered` is the
     /// new line — write it through the item's shared state and wake the picker
-    /// to repaint (skim 4.x renders on demand, not on a timer). `item` is the
+    /// to repaint (skim renders on demand, not on a timer). `item` is the
     /// row's current model carrying the just-updated fields; the picker reads
     /// `pr_status` from it to feed the live `pr` preview tab, which cannot see
     /// the frozen skeleton snapshot.
@@ -680,11 +680,11 @@ pub trait PickerProgressHandler: Send + Sync {
     fn stash_warning(&self, line: String);
 
     /// Fired once before `collect` returns `Ok(Some(_))`. Lets the picker
-    /// kick off the deferred tier of background work — secondary preview
-    /// modes for items 1..N, and LLM summaries for items 1..N.
-    /// `COLLECT_POOL` serves both pipelines. Deferring this tier
-    /// until drain-end keeps low-priority preview submissions out of
-    /// the injector while row tasks dominate worker deques.
+    /// kick off the deferred tier of background work: LLM summaries for
+    /// items 1..N. `COLLECT_POOL` serves both the row tasks and the
+    /// summaries. Deferring this tier until drain-end keeps low-priority
+    /// summary submissions out of the injector while row tasks dominate
+    /// worker deques.
     ///
     /// Not fired on the `WORKTRUNK_SKELETON_ONLY` / `WORKTRUNK_FIRST_OUTPUT`
     /// benchmark early-exit, nor on the empty-listing return, which carries an
@@ -692,8 +692,8 @@ pub trait PickerProgressHandler: Send + Sync {
     fn on_collect_complete(&self) {}
 
     /// Hand the picker a clone of the collect layout, right after `on_skeleton`.
-    /// `LayoutConfig` is `!Sync`, so the handler stows it behind a lock for the
-    /// collector to read at `alt-x` time, where it renders a `/ branch` row on
+    /// `LayoutConfig` is `!Sync`, so the handler stows it behind a lock for
+    /// `AltXRemover` to read at `alt-x` time, where it renders a `/ branch` row on
     /// the same grid as the worktree rows (the in-place morph). Default: no-op —
     /// only the picker needs it. Column geometry is stable after skeleton (the
     /// `--prs` rows already rely on that via `grid`), so one clone here suffices.
@@ -2266,7 +2266,7 @@ pub fn collect(
     worktrunk::trace::instant("List collect complete");
 
     // Fire `on_collect_complete` after the row pipeline has fully torn
-    // down. The picker handler uses this to spawn bulk preview pre-compute
+    // down. The picker handler uses this to spawn LLM summaries
     // for items 1..N without contending with row tasks. No-op for
     // non-picker callers (default trait impl).
     if let Some(handler) = progressive_handler.as_ref() {

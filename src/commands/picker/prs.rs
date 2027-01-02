@@ -53,7 +53,7 @@ use worktrunk::styling::{
 };
 
 use super::super::list::ci_status::{
-    GitHubComment, GitHubPrInfo, GitLabMrListEntry, PrRef, PrStatus, ReviewState,
+    GitHubComment, GitHubPrInfo, GitLabMrAuthor, GitLabMrListEntry, PrRef, PrStatus, ReviewState,
     non_interactive_cmd, tool_available,
 };
 use super::super::list::columns::ColumnKind;
@@ -296,6 +296,18 @@ fn additional_prs(entries: Vec<PrEntry>, shown_branches: Option<&HashSet<String>
     }
 }
 
+/// Stash `message` as a warning for display after skim exits, unless an
+/// earlier fetch already stashed it. Every `alt-r` reruns [`fetch_and_stream`]
+/// against the same stash, so an unchanged outcome would otherwise print once
+/// per refresh.
+fn stash_warning_once(stashed_warnings: &Mutex<Vec<String>>, message: String) {
+    let warning = warning_message(message).to_string();
+    let mut warnings = stashed_warnings.lock().unwrap();
+    if !warnings.contains(&warning) {
+        warnings.push(warning);
+    }
+}
+
 /// Fetch open PRs/MRs, build picker rows, and stream them into skim.
 ///
 /// On failure (forge unsupported, CLI missing/unauthenticated, network error)
@@ -312,21 +324,14 @@ fn fetch_and_stream(
     let entries = match fetch_open_prs(repo) {
         Ok(entries) => entries,
         Err(e) => {
-            let warning = warning_message(format!("{e:#}")).to_string();
-            let mut warnings = stashed_warnings.lock().unwrap();
-            if !warnings.contains(&warning) {
-                warnings.push(warning);
-            }
+            stash_warning_once(stashed_warnings, format!("{e:#}"));
             return;
         }
     };
 
     if entries.is_empty() {
         let noun = forge_noun(repo);
-        stashed_warnings
-            .lock()
-            .unwrap()
-            .push(warning_message(format!("No open {noun} found")).to_string());
+        stash_warning_once(stashed_warnings, format!("No open {noun} found"));
         return;
     }
 
@@ -361,7 +366,7 @@ fn fetch_and_stream(
         return;
     }
 
-    // skim 4.x takes a batch per send; the forge call already returned every
+    // skim takes a batch per send; the forge call already returned every
     // row, so stream them in one shot. As each row is built, kick off its
     // deferred preview fetches (commit log) on `COLLECT_POOL` — the row-list
     // call carries only the cheap description, so the heavier per-PR panes load
@@ -473,8 +478,8 @@ fn listed_pr_row(
 /// and the picker's lifetime is user-bounded, so a slow forge call never blocks
 /// the command (see the "Network Access" notes in AGENTS.md).
 ///
-/// The comments fetch is built by [`comments_compute`], the same compute
-/// a worktree row spawns once its CI fetch surfaces a PR — so the two row types
+/// The comments fetch goes through [`spawn_comments_fetch`], the same entry point
+/// a worktree row uses once its CI fetch surfaces a PR — so the two row types
 /// fetch and cache comments identically. Only the `log` fetch is `--prs`-specific
 /// (a worktree row renders its `log` tab from the local object store instead).
 fn spawn_pr_previews(
@@ -503,21 +508,20 @@ fn spawn_pr_previews(
             .unwrap_or_else(|| pr_unavailable_pane("commit log")),
         )
     });
-    orchestrator.spawn_compute(
+    spawn_comments_fetch(
+        orchestrator,
         spawn_gen,
-        preview_cache_key(row_id, PreviewMode::Comments, width),
-        comments_compute(
-            move |_| Some(kind),
-            entry.number,
-            entry.updated_at.clone(),
-            width,
-        ),
+        row_id,
+        move |_| Some(kind),
+        entry.number,
+        entry.updated_at.clone(),
+        width,
+        || true,
     );
 }
 
-/// The background `comments` fetch, spawned under the row's canonical
-/// `(row, Comments)` key, fetching through the forge kind `resolve_kind`
-/// returns inside the spawned job.
+/// Spawn the background `comments` fetch keyed by canonical row identity, fetching through
+/// the forge kind `resolve_kind` returns inside the spawned job.
 ///
 /// The single comments-fetch path for both row types: a `--prs` row returns its
 /// `entry.kind` (already resolved from the forge in the listing call); a worktree
@@ -534,21 +538,31 @@ fn spawn_pr_previews(
 /// a later `wt switch` skips this fetch when it's unchanged. `None` for GitLab
 /// (or any forge whose timestamp can't key the cache) means the fetch always
 /// runs and nothing is written to disk — see [`compute_pr_comments`].
-fn comments_compute(
+///
+/// `still_wanted` is checked once the pane is ready; `false` drops it. The
+/// cache key carries no PR number, so this is what keeps a worktree row's fetch
+/// for a since-corrected number from filling the tab. A `--prs` row's number is
+/// part of its row identity, so its fetch is always wanted.
+#[allow(clippy::too_many_arguments)]
+fn spawn_comments_fetch(
+    orchestrator: &PreviewOrchestrator,
+    spawn_gen: &SpawnGeneration,
+    row_id: PickerRowId,
     resolve_kind: impl FnOnce(&Repository) -> Option<RefType> + Send + 'static,
     number: u32,
     updated_at: Option<String>,
     width: usize,
-) -> impl FnOnce(&Repository) -> Option<String> + Send + 'static {
-    move |repo| {
-        let Some(kind) = resolve_kind(repo) else {
-            return Some(comments_unsupported_forge_pane());
-        };
-        Some(
-            compute_pr_comments(repo, kind, number, updated_at.as_deref(), width)
+    still_wanted: impl FnOnce() -> bool + Send + 'static,
+) {
+    let key = preview_cache_key(row_id, PreviewMode::Comments, width);
+    orchestrator.spawn_compute(spawn_gen, key, move |repo| {
+        let pane = match resolve_kind(repo) {
+            Some(kind) => compute_pr_comments(repo, kind, number, updated_at.as_deref(), width)
                 .unwrap_or_else(|| pr_unavailable_pane("comments")),
-        )
-    }
+            None => comments_unsupported_forge_pane(),
+        };
+        still_wanted().then_some(pane)
+    });
 }
 
 /// Spawn the `comments` fetch for a worktree row whose branch has an open PR,
@@ -565,10 +579,11 @@ fn comments_compute(
 /// collect thread (`on_skeleton`, `on_update`), and the task pool waits on it.
 ///
 /// `fetched` is the row's dedup slot, holding the PR number its `comments` tab
-/// currently wants. The cache key carries no number, so once the live CI fetch
-/// corrects it (and the caller swaps the slot before evicting and re-spawning),
-/// this fetch skips or drops its result rather than filling the tab with the
-/// superseded PR's thread.
+/// currently wants. When the live CI fetch corrects the number, the caller
+/// swaps the slot and then evicts the key: a fetch that checks the slot after
+/// the swap drops its result, and one that filled before the eviction is
+/// evicted. A swap landing between the check and the fill can still leave the
+/// superseded thread in the tab until the next refresh or reopen.
 pub(super) fn spawn_worktree_comments_fetch(
     orchestrator: &PreviewOrchestrator,
     spawn_gen: &SpawnGeneration,
@@ -578,19 +593,18 @@ pub(super) fn spawn_worktree_comments_fetch(
     updated_at: Option<String>,
     width: usize,
 ) {
-    orchestrator.spawn_compute_while(
+    spawn_comments_fetch(
+        orchestrator,
         spawn_gen,
-        preview_cache_key(row_id, PreviewMode::Comments, width),
+        row_id,
+        |repo| match repo.ci_platform(None) {
+            Some(forge @ (ForgeKind::GitHub | ForgeKind::GitLab)) => Some(forge.ref_type()),
+            _ => None,
+        },
+        number,
+        updated_at,
+        width,
         move || fetched.load(Ordering::Relaxed) == u64::from(number),
-        comments_compute(
-            |repo| match repo.ci_platform(None) {
-                Some(forge @ (ForgeKind::GitHub | ForgeKind::GitLab)) => Some(forge.ref_type()),
-                _ => None,
-            },
-            number,
-            updated_at,
-            width,
-        ),
     );
 }
 
@@ -637,11 +651,9 @@ fn fetch_open_prs(repo: &Repository) -> anyhow::Result<Vec<PrEntry>> {
 struct GhPr {
     #[serde(rename = "headRefName")]
     head_ref_name: String,
-    /// Head commit SHA; lets the `log` tab use a local `git log` when present.
-    #[serde(rename = "headRefOid", default)]
-    head_ref_oid: String,
     /// CI/review and display fields reused via the shared `gh pr list` mapping:
-    /// number, `title`, `body`, `author`, `isDraft`, `url`, `statusCheckRollup`,
+    /// number, `title`, `body`, `headRefOid` (lets the `log` tab use a local
+    /// `git log` when present), `author`, `isDraft`, `url`, `statusCheckRollup`,
     /// `reviewDecision`, `mergeStateStatus`, `updatedAt`. Flattened so one parse
     /// feeds the row display, the `pr` preview pane, the CI-column status, and the
     /// comments-cache key. `title`/`body`/`author` live on [`GitHubPrInfo`] (not
@@ -691,7 +703,7 @@ fn parse_github_prs(stdout: &[u8]) -> anyhow::Result<Vec<PrEntry>> {
             number: pr.info.number.unwrap_or(0) as u32,
             title: pr.info.title.clone().unwrap_or_default(),
             head_branch: pr.head_ref_name,
-            head_oid: Some(pr.head_ref_oid).filter(|s| !s.is_empty()),
+            head_oid: pr.info.head_ref_oid.clone().filter(|s| !s.is_empty()),
             author: pr
                 .info
                 .author
@@ -721,12 +733,6 @@ struct GlabMr {
     /// which `--prs` avoids), so CI stays coarse.
     #[serde(flatten)]
     info: GitLabMrListEntry,
-}
-
-#[derive(Deserialize, Default)]
-struct GlabAuthor {
-    #[serde(default)]
-    username: String,
 }
 
 fn fetch_gitlab(repo_root: &Path) -> anyhow::Result<Vec<PrEntry>> {
@@ -1095,7 +1101,7 @@ struct GlabNote {
     #[serde(default)]
     body: String,
     #[serde(default)]
-    author: GlabAuthor,
+    author: GitLabMrAuthor,
     #[serde(default)]
     created_at: String,
     /// GitLab tags activity events (label changes, "changed the description") as
@@ -1881,6 +1887,21 @@ mod tests {
                 .contains_key(&preview_cache_key(row_id, PreviewMode::Comments, 80)),
             "the superseded #41 fetch left the key for #42's fetch"
         );
+    }
+
+    #[test]
+    fn stash_warning_once_keeps_one_copy_across_refreshes() {
+        // Each `alt-r` reruns `fetch_and_stream` against the same stash; an
+        // unchanged "No open PRs found" must print once at exit, not per refresh.
+        let warnings = Mutex::new(Vec::new());
+        for _ in 0..3 {
+            stash_warning_once(&warnings, "No open PRs found".into());
+        }
+        stash_warning_once(&warnings, "gh: not authenticated".into());
+        let warnings = warnings.into_inner().unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("No open PRs found"));
+        assert!(warnings[1].contains("gh: not authenticated"));
     }
 
     #[test]

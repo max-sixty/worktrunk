@@ -84,49 +84,20 @@ impl StatuslineSegment {
     ///
     /// If even the highest-priority segment doesn't fit, returns it anyway
     /// (caller should use `truncate_visible` for final truncation).
-    pub fn fit_to_width(segments: Vec<Self>, max_width: usize) -> Vec<Self> {
-        if segments.is_empty() {
-            return segments;
-        }
-
-        if Self::total_width(&segments) <= max_width {
-            return segments;
-        }
-
-        // Track original indices to restore order after dropping
-        let mut indexed: Vec<_> = segments.into_iter().enumerate().collect();
-
-        // Repeatedly drop the lowest-priority (highest priority number) segment
-        // until it fits or only one segment remains
-        while indexed.len() > 1 && Self::total_width_indexed(&indexed) > max_width {
-            // Find the index of the lowest-priority segment (highest priority number)
-            // When tied, prefer dropping later segments to preserve order
-            let drop_idx = indexed
+    pub fn fit_to_width(mut segments: Vec<Self>, max_width: usize) -> Vec<Self> {
+        // `Vec::remove` preserves the order of the survivors.
+        while segments.len() > 1 && Self::total_width(&segments) > max_width {
+            // Drop the lowest-priority (highest priority number) segment; among
+            // ties, the later one.
+            let drop_idx = segments
                 .iter()
                 .enumerate()
-                .max_by(|(i, (_, a)), (j, (_, b))| {
-                    // Primary: higher priority number = lower priority = drop first
-                    // Secondary: later position = drop first (stable)
-                    a.priority.cmp(&b.priority).then_with(|| i.cmp(j))
-                })
+                .max_by_key(|(i, seg)| (seg.priority, *i))
                 .map(|(i, _)| i)
                 .unwrap();
-            indexed.remove(drop_idx);
+            segments.remove(drop_idx);
         }
-
-        // Restore original order
-        indexed.sort_by_key(|(idx, _)| *idx);
-        indexed.into_iter().map(|(_, seg)| seg).collect()
-    }
-
-    /// Calculate total width of indexed segments when joined with 2-space separators.
-    fn total_width_indexed(segments: &[(usize, Self)]) -> usize {
-        if segments.is_empty() {
-            return 0;
-        }
-        let content_width: usize = segments.iter().map(|(_, s)| s.width()).sum();
-        let separator_width = (segments.len() - 1) * 2;
-        content_width + separator_width
+        segments
     }
 }
 
@@ -200,14 +171,15 @@ mod tests {
     #[test]
     fn test_statusline_segment_fit_to_width_preserves_order() {
         let segments = vec![
-            StatuslineSegment::new("A".to_string(), 5), // low priority, but first
-            StatuslineSegment::new("B".to_string(), 1), // high priority, second
-            StatuslineSegment::new("C".to_string(), 3), // medium priority, third
+            StatuslineSegment::new("A".to_string(), 1), // highest priority, first
+            StatuslineSegment::new("B".to_string(), 5), // lowest priority, dropped
+            StatuslineSegment::new("C".to_string(), 3), // lower priority than D
+            StatuslineSegment::new("D".to_string(), 2),
         ];
-        // Budget: A(1) + sep(2) + B(1) + sep(2) + C(1) = 7
-        // If we can fit all 3: should be "A  B  C"
-        let result = StatuslineSegment::fit_to_width(segments, 10);
-        assert_eq!(StatuslineSegment::join(&result), "A  B  C");
+        // All four: 4 chars + 3 separators (6) = 10. Budget 7 drops only B; the
+        // survivors keep their original order, not priority order.
+        let result = StatuslineSegment::fit_to_width(segments, 7);
+        assert_eq!(StatuslineSegment::join(&result), "A  C  D");
     }
 
     #[test]
