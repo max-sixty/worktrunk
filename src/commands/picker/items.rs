@@ -1315,7 +1315,7 @@ impl PickerRow {
     /// instead because its inputs aren't known at skeleton time — they stream in
     /// on the `CiStatus` task. The entry is invalidated so a cache hit always
     /// matches the current PR data: for a worktree row, `on_update` removes it
-    /// whenever the live `pr_status` slot changes (fetch lands, manual refresh);
+    /// whenever a field the pane draws changes (fetch lands, manual refresh);
     /// for a `--prs` row, whose slot is static, `prs::listed_pr_row` removes it
     /// when the row is (re)built on an `alt-r` reload.
     pub(super) fn render_pr_pane_cached(&self, width: usize) -> String {
