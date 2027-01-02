@@ -4734,7 +4734,7 @@ pub mod tests {
         repo.run_command(&["commit", "-m", "work"]).unwrap();
         repo.run_command(&["checkout", "main"]).unwrap();
 
-        let result = |branch: &str, mode| RemovalPlan::Worktree {
+        let plan = |branch: &str, mode, branch_checked_out_at| RemovalPlan::Worktree {
             main_path: test.path().to_path_buf(),
             worktree_path: test.path().join("gone"),
             changed_directory: false,
@@ -4745,8 +4745,9 @@ pub mod tests {
             missing_default_branch: None,
             force_worktree: false,
             removed_commit: None,
-            branch_checked_out_at: None,
+            branch_checked_out_at,
         };
+        let result = |branch: &str, mode| plan(branch, mode, None);
 
         assert_eq!(
             super::worktree_removal_keeps_branch(
@@ -4785,17 +4786,14 @@ pub mod tests {
 
         // A shared branch keeps its ref for the sibling, whose worktree row
         // already shows it, so no branch row should appear: the row drops.
-        let mut shared = result("unmerged", BranchDeletionMode::Keep);
-        if let RemovalPlan::Worktree {
-            branch_checked_out_at,
-            ..
-        } = &mut shared
-        {
-            *branch_checked_out_at = Some(crate::commands::worktree::SharedBranchCheckout::new(
+        let shared = plan(
+            "unmerged",
+            BranchDeletionMode::Keep,
+            Some(crate::commands::worktree::SharedBranchCheckout::new(
                 &test.path().join("sibling"),
                 &BranchDeletionMode::SafeDelete,
-            ));
-        }
+            )),
+        );
         assert_eq!(
             super::worktree_removal_keeps_branch(&repo, &shared),
             None,
