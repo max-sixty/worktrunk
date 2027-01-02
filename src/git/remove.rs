@@ -819,11 +819,29 @@ pub fn delete_branch_if_safe(
 /// continues to retain the branch conservatively.
 fn fresh_branch_checkout(repo: &Repository, branch_name: &str) -> anyhow::Result<Option<PathBuf>> {
     let fresh_repo = Repository::at(repo.discovery_path())?;
-    Ok(fresh_repo
-        .list_worktrees()?
+    let worktrees = fresh_repo.list_worktrees()?;
+    if let Some(worktree) = worktrees
         .iter()
         .find(|worktree| branch_checkout_requires_retention(worktree, branch_name))
-        .map(|worktree| worktree.path.clone()))
+    {
+        return Ok(Some(worktree.path.clone()));
+    }
+    // A worktree bisecting from the branch has HEAD detached, but
+    // `git bisect reset` returns to the branch, so Git counts it as in use.
+    // A locked worktree whose directory is missing is read through its
+    // registration.
+    for worktree in worktrees.iter().filter(|worktree| {
+        worktree.detached && (!worktree.is_prunable() || worktree.locked.is_some())
+    }) {
+        let git_dir = match fresh_repo.worktree_at(&worktree.path).git_dir() {
+            Ok(git_dir) => git_dir,
+            Err(_) => fresh_repo.registration_at(&worktree.path)?.0,
+        };
+        if crate::git::bisect_branch(&git_dir).as_deref() == Some(branch_name) {
+            return Ok(Some(worktree.path.clone()));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether deleting `branch` would risk orphaning this worktree record.
@@ -1388,6 +1406,66 @@ mod tests {
                 .is_ok(),
             "Git's refusal must preserve the branch"
         );
+    }
+
+    /// A bisect detaches HEAD but still holds the branch it started from:
+    /// `git bisect reset` checks that branch back out, and `git branch -d`
+    /// refuses to delete it meanwhile. The `update-ref` deletion must retain
+    /// it too.
+    #[test]
+    fn safe_delete_retains_branch_being_bisected() {
+        let test = TestRepo::with_initial_commit();
+        for i in 1..=4 {
+            test.commit(&format!("c{i}"));
+        }
+        test.create_branch("feature");
+        let checkout = test.home_path().join("repo.feature-bisect");
+        test.run_git(&["worktree", "add", checkout.to_str().unwrap(), "feature"]);
+        test.run_git_in(&checkout, &["bisect", "start", "HEAD", "HEAD~4"]);
+
+        let repo = Repository::at(test.root_path()).unwrap();
+        let snapshot = repo.capture_refs().unwrap();
+        let result = delete_branch_if_safe(&repo, &snapshot, "feature", "main", false).unwrap();
+        assert!(
+            matches!(
+                &result.outcome,
+                BranchDeletionOutcome::RetainedCheckedOut { path }
+                    if crate::path::paths_match(path, &checkout)
+            ),
+            "a branch under bisect must be retained, naming the bisecting worktree"
+        );
+        test.run_git_in(&checkout, &["bisect", "reset"]);
+    }
+
+    /// A locked detached worktree whose directory is missing has no git dir to
+    /// ask; its bisect state is read from the registration, and it must not
+    /// block deleting an unrelated branch.
+    #[test]
+    fn safe_delete_reads_bisect_of_missing_locked_worktree() {
+        let test = TestRepo::with_initial_commit();
+        for i in 1..=4 {
+            test.commit(&format!("c{i}"));
+        }
+        test.create_branch("feature");
+        test.create_branch("other");
+        let checkout = test.home_path().join("repo.feature-away");
+        test.run_git(&["worktree", "add", checkout.to_str().unwrap(), "feature"]);
+        test.run_git_in(&checkout, &["bisect", "start", "HEAD", "HEAD~4"]);
+        test.run_git(&["worktree", "lock", checkout.to_str().unwrap()]);
+        fs::remove_dir_all(&checkout).unwrap();
+
+        let repo = Repository::at(test.root_path()).unwrap();
+        let snapshot = repo.capture_refs().unwrap();
+        let result = delete_branch_if_safe(&repo, &snapshot, "feature", "main", false).unwrap();
+        assert!(matches!(
+            result.outcome,
+            BranchDeletionOutcome::RetainedCheckedOut { .. }
+        ));
+        let result = delete_branch_if_safe(&repo, &snapshot, "other", "main", false).unwrap();
+        assert!(matches!(
+            result.outcome,
+            BranchDeletionOutcome::Integrated(_)
+        ));
     }
 
     /// A lock is the user's explicit protection for a temporarily absent
