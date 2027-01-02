@@ -540,6 +540,73 @@ fn test_merge_squash_single_commit(mut repo: TestRepo) {
     ));
 }
 
+/// A target names the branch, not a tag that shares its name, which is how git
+/// reads the bare name. Measured from the tag, the squash takes in the target's
+/// own commit and the fast-forward then fails on every retry.
+#[rstest]
+fn test_merge_ignores_tag_named_like_target(repo: TestRepo) {
+    repo.run_git(&["branch", "release"]);
+    repo.run_git(&["tag", "release"]);
+    let release = repo.root_path().parent().unwrap().join("release");
+    repo.run_git(&["worktree", "add", release.to_str().unwrap(), "release"]);
+    repo.commit_in_worktree(&release, "before.txt", "before", "Before the fork");
+
+    let switch = repo
+        .wt_command()
+        .args(["switch", "--create", "feature", "--base", "release"])
+        .output()
+        .unwrap();
+    assert!(
+        switch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&switch.stderr)
+    );
+    let feature = repo.root_path().parent().unwrap().join("repo.feature");
+    repo.commit_in_worktree(&feature, "one.txt", "one", "First");
+    repo.commit_in_worktree(&feature, "two.txt", "two", "Second");
+    repo.commit_in_worktree(&release, "after.txt", "after", "After the fork");
+
+    let diff = repo
+        .wt_command()
+        .args(["step", "diff", "release", "--", "--name-only"])
+        .current_dir(&feature)
+        .output()
+        .unwrap();
+    assert_snapshot!(String::from_utf8_lossy(&diff.stdout), @"
+    one.txt
+    two.txt
+    ");
+
+    let merge = repo
+        .wt_command()
+        .args(["merge", "release", "--yes"])
+        .current_dir(&feature)
+        .output()
+        .unwrap();
+    assert!(
+        merge.status.success(),
+        "{}",
+        String::from_utf8_lossy(&merge.stderr)
+    );
+    // One squashed commit holding only the feature's files, on top of both of
+    // the branch's own.
+    assert_snapshot!(
+        repo.git_output(&["log", "--format=%s", "--name-only", "-3", "refs/heads/release"]),
+        @"
+    Squash commits from feature
+
+    one.txt
+    two.txt
+    After the fork
+
+    after.txt
+    Before the fork
+
+    before.txt
+    "
+    );
+}
+
 #[rstest]
 fn test_merge_no_squash(repo_with_multi_commit_feature: TestRepo) {
     let repo = &repo_with_multi_commit_feature;

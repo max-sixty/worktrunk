@@ -33,16 +33,17 @@ pub fn handle_rebase(repo: &Repository, target: Option<&str>) -> anyhow::Result<
     let integration_target = repo
         .span_upstream(&integration_target)?
         .unwrap_or(integration_target);
+    let target_ref = repo.target_ref(&integration_target)?;
 
     // Check if already up-to-date (linear extension of target, no merge commits)
-    if repo.is_rebased_onto(&integration_target)? {
+    if repo.is_rebased_onto(&target_ref)? {
         return Ok(RebaseResult::UpToDate(integration_target));
     }
 
     // Check if this is a fast-forward or true rebase
     let head_sha = wt.run_command(&["rev-parse", "HEAD"])?.trim().to_string();
     let merge_base = repo
-        .merge_base(&head_sha, &integration_target)?
+        .merge_base(&head_sha, &target_ref)?
         .context("Cannot rebase: no common ancestor with target branch")?;
     let is_fast_forward = merge_base == head_sha;
 
@@ -61,7 +62,7 @@ pub fn handle_rebase(repo: &Repository, target: Option<&str>) -> anyhow::Result<
         "rebase",
         "--no-update-refs",
         "--end-of-options",
-        &integration_target,
+        &target_ref,
     ]);
 
     // If rebase failed, classify the failure (stopped partway vs other).

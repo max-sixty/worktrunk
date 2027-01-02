@@ -187,7 +187,7 @@ pub fn handle_squash_in(
 
     // Get merge base with target branch (required for squash)
     let merge_base = repo
-        .merge_base(&head_sha, &span_target)?
+        .merge_base(&head_sha, &repo.target_ref(&span_target)?)?
         .context("Cannot squash: no common ancestor with target branch")?;
 
     // Count commits since merge base
@@ -505,7 +505,7 @@ fn preview_squash(
     let current_branch = wt.branch()?.unwrap_or_else(|| "HEAD".to_string());
 
     let merge_base = repo
-        .merge_base("HEAD", &span_target)?
+        .merge_base("HEAD", &repo.target_ref(&span_target)?)?
         .context("Cannot generate squash message: no common ancestor with target branch")?;
 
     let range = format!("{}..HEAD", merge_base);

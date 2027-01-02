@@ -65,5 +65,5 @@ exit_code: 5
 ----- stderr -----
 [36m◎[39m [36mRebasing onto [1mmain[22m...[39m
 [31m✗[39m [31mFailed to rebase onto [1mmain[22m[39m
-[107m [0m git rebase --no-update-refs --end-of-options main failed (killed by signal 9)
+[107m [0m git rebase --no-update-refs --end-of-options refs/heads/main failed (killed by signal 9)
 [2m↳[22m [2mRebase left in progress; to abort, run [4mgit rebase --abort[24m[22m

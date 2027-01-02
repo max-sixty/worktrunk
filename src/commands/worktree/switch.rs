@@ -1526,11 +1526,16 @@ fn execute_switch(
                     // fetch refspecs (bare repos, single-branch clones). Explicitly
                     // create from the tracking ref in that case.
                     let tracking_ref;
+                    let base_ref;
 
                     let trailing_ref: Option<&str> = if *create_branch {
                         args.push("-b");
                         args.push(&branch);
-                        base_branch.as_deref()
+                        base_ref = base_branch
+                            .as_deref()
+                            .map(|base| repo.target_ref(base))
+                            .transpose()?;
+                        base_ref.as_deref()
                     } else if !local_branch_existed {
                         // Prefer the already-resolved remote for same-repo PR/MR
                         // switches, avoiding ambiguous multi-remote DWIM. Otherwise
