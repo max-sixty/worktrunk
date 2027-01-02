@@ -25,7 +25,8 @@
 //!    Right-vs-Down layout detected from it. Every later sizing step (the
 //!    estimate cap, preview dimensions, half-page scroll) reuses that snapshot.
 //! 3. Allocates the `PreviewOrchestrator` and kicks off a *speculative*
-//!    `git diff HEAD` for the current worktree on `COLLECT_POOL`.
+//!    `UnifiedDiff` preview (comparison base through the worktree, including
+//!    untracked files) for the current worktree on `COLLECT_POOL`.
 //!    That bg work overlaps with everything below.
 //! 4. Computes `num_items_estimate` — `list_worktrees` plus (conditionally)
 //!    `local_branches` / `remote_branches`, capped at the Down layout's
@@ -33,7 +34,7 @@
 //! 5. Builds `SkimOptions` (immutable after this — which is why steps 1-4 have
 //!    to run first).
 //! 6. Spawns the `picker-collect` bg thread, which calls `collect::collect`.
-//! 7. Calls `run_skim(rx)` (a thin wrapper over skim's `init`/`run` that also
+//! 7. Calls `run_skim(options, rx, &render_tx)` (a thin wrapper over skim's `init`/`run` that also
 //!    hands the collect handler skim's event sender for progressive repaints);
 //!    skim paints the empty frame and then ingests skeleton rows from the
 //!    channel as the bg thread streams them via `on_skeleton`.
@@ -1301,8 +1302,9 @@ struct DroppedRow {
 /// Put a row back after its background removal didn't happen, closing the alt-x
 /// loop so the list never shows a removal that didn't occur.
 ///
-/// `invoke` drops a row optimistically once alt-x's validation passes, then
-/// removes the target on a background thread. When the target unexpectedly
+/// [`AltXRemover::drop_and_remove_in_background`] drops a row optimistically
+/// once alt-x's validation passes, then removes the target on a background
+/// thread. When the target unexpectedly
 /// survives (data safety: a clean-check race against `ensure_clean`, a locked
 /// directory, a failing `pre-remove` hook, or a `BranchOnly` delete that became
 /// unmerged or gained a checkout after planning — see
@@ -1469,9 +1471,10 @@ struct PipelineFactory {
     preview_cache: PreviewCache,
     orchestrator: Arc<PreviewOrchestrator>,
     stashed_warnings: Arc<Mutex<Vec<String>>>,
-    /// Handoff of the collect layout to the collector, for rendering a
+    /// Handoff of the collect layout to the [`AltXRemover`], for rendering a
     /// `/ branch` row on the same grid at `alt-x` time. Filled by the handler's
-    /// `provide_layout`, read by [`PickerCollector`]. See [`items::LayoutSlot`].
+    /// `provide_layout`, read by `AltXRemover::layout_slot`. See
+    /// [`items::LayoutSlot`].
     layout_slot: items::LayoutSlot,
     /// Shared picker-lifetime with the header item and [`AltXRemover`]: a declined
     /// `alt-x` flashes a transient "couldn't remove this row" line in the header
@@ -1837,7 +1840,7 @@ pub fn handle_picker(
     // tasks share one resolution instead of each capturing refs. Read-only for
     // the picker session — see `branch_diff_spec` for the staleness contract.
     //
-    // skim 4.x repaints on demand, so the orchestrator needs a handle to skim's
+    // skim repaints on demand, so the orchestrator needs a handle to skim's
     // event loop to surface a preview compute that lands after the keystroke that
     // requested it. The picker fills this `OnceLock` once `Skim::init_tui` has run
     // (inside `run_skim`); until then a fill simply doesn't poke (harmless — skim
@@ -2008,7 +2011,7 @@ pub fn handle_picker(
         orchestrator: Arc::clone(&orchestrator),
         stashed_warnings: Arc::clone(&stashed_warnings),
         // Full-layout handoff: the handler fills it in `provide_layout`, the
-        // collector reads it to render the `alt-x` `/ branch` row on this grid.
+        // `AltXRemover` reads it to render the `alt-x` `/ branch` row on this grid.
         layout_slot: Arc::new(Mutex::new(None)),
         header_flash: Arc::new(items::HeaderFlash::default()),
         preview_dims,
@@ -2078,7 +2081,7 @@ pub fn handle_picker(
             RankCriteria::End,
         ])
         // Fill the whole selected row with the `current` background (set via
-        // `current_bg` in `.color(...)` below). skim 4.x applies the current-row
+        // `current_bg` in `.color(...)` below). skim applies the current-row
         // style at the line level only when this is on; without it the selection
         // shows just the `>` pointer (the row's own `display()` ANSI spans carry
         // no background). skim 0.20's tuikit backend highlighted the row for free.
@@ -2591,7 +2594,7 @@ where
 /// Run skim to completion, exposing its event sender for progressive repaints.
 ///
 /// This inlines what `Skim::run_with` does, plus one addition: after the TUI is
-/// initialized we publish `Skim::event_sender()` into `render_tx`. skim 4.x
+/// initialized we publish `Skim::event_sender()` into `render_tx`. skim
 /// renders on demand, so the background collect thread's in-place row mutations
 /// stay invisible until something wakes the event loop — the handler pushes
 /// `Event::Render` through that sender (see `progressive_handler`), and the

@@ -361,7 +361,7 @@ fn fetch_and_stream(
         return;
     }
 
-    // skim 4.x takes a batch per send; the forge call already returned every
+    // skim takes a batch per send; the forge call already returned every
     // row, so stream them in one shot. As each row is built, kick off its
     // deferred preview fetches (commit log) on `COLLECT_POOL` — the row-list
     // call carries only the cheap description, so the heavier per-PR panes load

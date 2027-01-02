@@ -4,12 +4,12 @@
 //! batch — the handler's only send) and each item's shared `rendered` mutex
 //! (in-place redraws). The skeleton also publishes session-shared state that
 //! outlives this spawn — `shared_items`, the shortcut table, and the layout
-//! `PickerCollector` uses for alt-x — and only the live spawn writes it, so a
+//! `AltXRemover` uses for alt-x — and only the live spawn writes it, so a
 //! superseded skeleton landing after a rapid second alt-r leaves it alone.
 //!
 //! # Why updates poke a render
 //!
-//! skim 4.x's ratatui backend renders **on demand** — it repaints on a key
+//! skim's ratatui backend renders **on demand** — it repaints on a key
 //! press, when new items land on the channel, or when its matcher flags
 //! `needs_render`. It does *not* unconditionally repaint on a timer (the
 //! periodic `Heartbeat` only renders when `needs_render` is already set).
@@ -142,7 +142,7 @@ pub(super) struct PickerHandler {
     /// `Skim::run_with` returns. Distinct lines are kept in arrival order.
     pub(super) stashed_warnings: Arc<Mutex<Vec<String>>>,
     /// Items captured at `on_skeleton` and consumed at `on_collect_complete`
-    /// to fan out the bulk preview pre-compute for items 1..N. Set once
+    /// to fan out configured summaries for items 1..N. Set once
     /// (`OnceLock`) because skeletons fire exactly once per collect.
     pub(super) deferred_items: OnceLock<Vec<Arc<ListItem>>>,
     /// Handoff to the `--prs` thread: the layout's column geometry (PR rows
@@ -150,7 +150,7 @@ pub(super) struct PickerHandler {
     /// skips PRs already represented). Filled in `on_skeleton`. See
     /// [`super::prs::Skeleton`].
     pub(super) grid_slot: Arc<super::prs::GridSlot>,
-    /// Handoff of the full collect layout to `PickerCollector`, filled in
+    /// Handoff of the full collect layout to `AltXRemover`, filled in
     /// `provide_layout` and read at `alt-x` time to render a `/ branch` row on
     /// the same grid (the in-place morph). See [`LayoutSlot`].
     pub(super) layout_slot: LayoutSlot,
@@ -425,7 +425,7 @@ impl PickerProgressHandler for PickerHandler {
             // `/ branch` in place. The primary worktree (can't be removed),
             // detached worktrees (no branch), and branch-only rows (nothing to
             // morph from) carry no handle. Shares the row's live `Arc`s so the
-            // collector's mutation surfaces on the same item skim renders.
+            // remover's mutation surfaces on the same item skim renders.
             let morphed = Arc::new(AtomicBool::new(false));
             let morph = (item_arc.worktree_data().is_some()
                 && item_arc.branch().is_some()
@@ -501,7 +501,7 @@ impl PickerProgressHandler for PickerHandler {
             }
         }
 
-        // skim 4.x's item channel carries Vec batches; the skeleton is a single
+        // skim's item channel carries Vec batches; the skeleton is a single
         // batch. This append wakes skim's reader (`items_available`) and drives
         // the first paint. Later field updates happen in place through each
         // item's shared `rendered` mutex and are *not* resent — they surface via
@@ -638,7 +638,7 @@ impl PickerProgressHandler for PickerHandler {
     }
 
     fn provide_layout(&self, layout: &crate::commands::list::layout::LayoutConfig) {
-        // Stow a clone for `PickerCollector` to render the `alt-x` `/ branch`
+        // Stow a clone for `AltXRemover` to render the `alt-x` `/ branch`
         // row on this grid. Overwritten each skeleton (a refresh re-collects),
         // but only by the live spawn — a superseded skeleton's grid would
         // misalign the morph row, as in `on_skeleton`'s shared-list guard.

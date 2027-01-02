@@ -89,11 +89,14 @@ pub struct MergeOptions<'a> {
 /// Every hook selects its commands from the source worktree's
 /// `.config/wt.toml` — `repo`'s cwd, including when selected with `--branch`.
 /// The *anchor* — the executor's plan lookup key — is the worktree each hook
-/// runs in:
+/// concerns:
 ///
 /// - `pre-commit` / `post-commit` / `pre-merge` / `pre-remove` / `post-remove`
 ///   → the feature worktree.
 /// - `post-merge` / `post-switch` → the merge destination.
+///
+/// Each hook runs in its anchor, except `post-remove`: the feature worktree is
+/// gone by then, so it runs in the destination.
 ///
 /// `pre-commit`/`post-commit` execute via the unchanged commit/squash path
 /// (no gate→exec state mutation precedes the commit), but are included here so

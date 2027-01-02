@@ -1,6 +1,6 @@
 //! Surfacing a background preview fill without a keystroke.
 //!
-//! skim 4.x renders a row's preview only when it *runs* a preview
+//! skim renders a row's preview only when it *runs* a preview
 //! (`Event::RunPreview`), which it produces on a selection change or a
 //! preview-tab switch. The picker's preview panes are served from a shared
 //! [`PreviewCache`](super::items::PreviewCache) that background workers fill

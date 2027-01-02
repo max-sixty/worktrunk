@@ -173,7 +173,8 @@ pub(crate) fn force_serial_concurrent() -> bool {
 /// Show detailed diffstat from `base` to `head`.
 ///
 /// Displays the diff statistics (file changes, insertions, deletions) in a gutter format.
-/// Used after commit/squash to show what was included in the commit.
+/// Used by the merge/push summary to show the changes in the commits moving onto
+/// the target.
 pub(crate) fn show_diffstat(
     repo: &worktrunk::git::Repository,
     base: &str,

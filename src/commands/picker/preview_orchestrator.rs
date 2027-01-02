@@ -745,7 +745,7 @@ impl PreviewOrchestrator {
     /// after `collect::collect`'s drain ends. `COLLECT_POOL` serves
     /// both the row pipeline and the preview pipeline. Deferring this
     /// tier keeps these submissions out of that pool's injector while
-    /// row tasks are still landing on workers' local deques. The
+    /// row tasks are still landing on workers' local deques.
     /// Each LLM call can take seconds. Called from outside any rayon worker
     /// (the picker-collect bg thread), so submissions land on rayon's FIFO
     /// injector. Local-git subsidiary modes are served by the demand worker
@@ -783,9 +783,8 @@ impl PreviewOrchestrator {
         self.pending.fetch_add(1, Ordering::SeqCst);
         let guard = PendingGuard(Arc::clone(&self.pending));
         let wrapped = move || {
-            // Guard decrements on drop, so a panic inside `task` still
-            // releases the counter — otherwise `wait_for_idle` hangs
-            // forever on any panicking preview task.
+            // Guard decrements on drop, keeping the counter balanced on
+            // every exit path of `task`.
             let _g = guard;
             task();
         };
@@ -1640,7 +1639,7 @@ mod tests {
 
         assert!(
             orch.cache.is_empty(),
-            "a request parked across a refresh computes but its fill drops"
+            "a request parked across a refresh is dropped before compute"
         );
     }
 

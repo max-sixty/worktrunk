@@ -285,7 +285,7 @@ pub(super) const WORKTREE_OUTPUT_PREFIX: &str = "worktree-path:";
 /// built — `progressive_handler::on_skeleton` for worktree/branch rows,
 /// `prs::stream_open_prs` for `--prs` rows — and read by the keybinding
 /// callbacks in `picker::install_shortcut_keybindings` and the `alt-x` removal
-/// in `picker::PickerCollector`.
+/// in `picker::AltXRemover`.
 pub(super) struct RowShortcutData {
     /// The row's branch name — what `alt-y` copies. `None` for a detached
     /// worktree (no branch), which makes `alt-y` a no-op rather than copying
@@ -302,15 +302,15 @@ pub(super) struct RowShortcutData {
 
 /// Shared handles that let `alt-x` morph a worktree row into a `/ branch` row
 /// in place — no reload, no cursor move — when a removal keeps the (unmerged)
-/// branch. The collector rewrites the row's display through these slots and
+/// branch. The `alt-x` remover rewrites the row's display through these slots and
 /// flips [`morphed`](Self::morphed); the same `Arc`s back the live
 /// [`PickerRow`], so skim repaints the one row on the next `Event::Render`.
 ///
-/// Reached by the collector through the shared [`RowShortcutData`] table (the
+/// Reached by the remover through the shared [`RowShortcutData`] table (the
 /// `downcast_ref` route is unreliable cross-thread), so every field is an `Arc`
 /// the handler already built for the row in `on_skeleton`.
 pub(super) struct MorphHandle {
-    /// Worktree snapshot — the source the collector clones (flipping `kind` to
+    /// Worktree snapshot — the source the remover clones (flipping `kind` to
     /// `Branch`) to render the `/ branch` line on the live layout.
     pub item: Arc<ListItem>,
     /// skim's display source for this row. The morph swaps the worktree line
@@ -360,7 +360,8 @@ pub(super) type ShortcutTable = Arc<Mutex<std::collections::HashMap<String, RowS
 /// `/ branch` row on the same grid as the worktree rows (the in-place morph).
 /// `LayoutConfig` is `!Sync`, so it rides behind a lock; `None` until the first
 /// skeleton lands, overwritten on each refresh. Shared (like [`ShortcutTable`])
-/// between the per-spawn handler that fills it and the collector that reads it.
+/// between the per-spawn handler that fills it and the `alt-x` remover that
+/// reads it.
 pub(super) type LayoutSlot = Arc<Mutex<Option<crate::commands::list::layout::LayoutConfig>>>;
 
 /// The `output()` token for a worktree/branch row: the unique worktree path
@@ -522,7 +523,7 @@ pub(super) fn push_pr_search_tokens(
 /// Wrapper to implement SkimItem for ListItem.
 ///
 /// Progressive updates live inside `rendered` — the picker handler rewrites
-/// the ANSI-colored display string in place as task results arrive. skim 4.x
+/// the ANSI-colored display string in place as task results arrive. skim
 /// renders on demand, so the handler pokes an `Event::Render` after each
 /// mutation (see `progressive_handler`); skim then re-reads `display()` and the
 /// new value surfaces — no re-send through the item channel.
@@ -599,7 +600,8 @@ impl PickerRowSubject {
 }
 
 /// The local-git-backed half of a [`PickerRow`]: present for local worktree and
-/// branch-only rows. A listed `--prs` row carries `None` and renders its local
+/// branch-only rows. A listed `--prs` row is a
+/// [`PickerRowSubject::ChangeRequest`] instead and renders its local
 /// diff/summary tabs as placeholders.
 pub(super) struct LocalCheckout {
     /// The row's snapshot `ListItem`, for the demand worker: a `preview()`
@@ -630,7 +632,7 @@ pub(super) struct LocalCheckout {
     /// Set when an `alt-x` removal kept this row's branch and morphed the row to
     /// `/ branch` in place: [`PickerRow::output`] then yields the bare branch
     /// name (a branch-only row) instead of the worktree path. Shared with the
-    /// row's [`MorphHandle`], which the collector flips when the worktree is
+    /// row's [`MorphHandle`], which the `alt-x` remover flips when the worktree is
     /// removed but its branch kept.
     pub morphed: Arc<AtomicBool>,
 }
@@ -3574,8 +3576,8 @@ mod tests {
     #[test]
     fn branch_diff_cache_hit_renders_own_branch_name() {
         // Regression: the cache key is (base_sha, head_sha, width) — no
-        // branch name — so branches parked at the same commit (common after
-        // `wt landed` resets merged branches to main's tip) share one entry.
+        // branch name — so branches parked at the same commit (common when
+        // merged branches are reset to main's tip) share one entry.
         // The empty-diff headline names the row's branch, so it must render
         // on read; caching the finished pane served the first writer's name
         // ("alpha has no file changes vs main") under every same-SHA row.

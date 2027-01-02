@@ -23,7 +23,7 @@
 //! | 1 | `MODIFIED`          | `!`                  | Are there unstaged modifications?     |
 //! | 2 | `UNTRACKED`         | `?`                  | Are there untracked files?            |
 //! | 3 | `WORKTREE_STATE`    | `✘ ↻ ⊟ ⊞ ⊘ ⚐ /`    | Operation / worktree attribute        |
-//! | 4 | `MAIN_STATE`        | `^ _ ⊂ ✗ – ↕ ↑ ↓`    | Relationship to the default branch    |
+//! | 4 | `MAIN_STATE`        | `^ ∅ _ ⊂ ✗ – ↕ ↑ ↓`  | Relationship to the default branch    |
 //! | 5 | `UPSTREAM_DIVERGENCE` | \| ⇅ ⇡ ⇣           | Relationship to the tracked remote    |
 //! | 6 | `USER_MARKER`       | emoji / text         | User-defined annotation               |
 //!
@@ -39,7 +39,7 @@
 //! / deleted when used).
 //!
 //! **Inputs:** `data.working_tree_status` — produced by the `WorkingTreeDiff`
-//! task, or seeded at spawn time for items whose tasks will not run.
+//! task. Branches have no working tree data; the gate resolves them directly.
 //!
 //! **Rule:**
 //! - `Some(_)` → render the flags it contains. A clean tree leaves all three
@@ -49,9 +49,10 @@
 //!   one `·` represents it — matching the visual weight of the
 //!   single-position gates 2–5.
 //!
-//! Branches and prunable worktrees seed `working_tree_status` to a "no
-//! working tree" sentinel at spawn time, so their positions render blank,
-//! not `·`.
+//! Branches resolve the gate to a clean status directly (the
+//! `ItemKind::Branch` arm of `try_gate_working_tree`), and prunable worktrees
+//! get fully resolved status symbols from `seed_prunable_item`, so their
+//! positions render blank, not `·`.
 //!
 //! # Gate 2: Worktree state (position 3)
 //!
@@ -81,14 +82,15 @@
 //! out `✘/↻`, so the position renders `·` even if metadata would otherwise
 //! produce `⊟` or `⊞`.
 //!
-//! **Exception — items with no working tree:** branches and prunable
-//! worktrees have seeded sentinels (`has_conflicts = Some(false)`,
-//! `git_operation = Some(None)`) at spawn time, so the operation family is
-//! ruled out immediately and metadata wins.
+//! **Exception — items with no working tree:** branches resolve the
+//! operation family to none directly (the `ItemKind::Branch` arm of
+//! `try_gate_operation_state`), and prunable worktrees get
+//! `operation_state = Some(OperationState::None)` from `seed_prunable_item`,
+//! so the operation family is ruled out immediately and metadata wins.
 //!
 //! # Gate 3: Main state (position 4)
 //!
-//! **Renders:** at most one of `^ _ ⊂ ✗ – ↕ ↑ ↓`. Priority:
+//! **Renders:** at most one of `^ ∅ _ ⊂ ✗ – ↕ ↑ ↓`. Priority:
 //! `IsMain > Orphan > Empty(_) > Integrated(⊂) > WouldConflict(✗) >
 //! SameCommitDirty(–) > Diverged(↕) > Ahead(↑) > Behind(↓) > None`.
 //!
@@ -142,8 +144,10 @@
 //! **Inputs:** `upstream` (from `Upstream`).
 //!
 //! **Rule:**
-//! - `Some(UpstreamStatus::None)` → nothing (no upstream configured).
-//! - `Some(active)` → render the divergence glyph from `active.ahead/behind`.
+//! - `Some(status)` with `status.active()` returning `None` → nothing (no
+//!   upstream configured).
+//! - `Some(status)` with `status.active()` returning `Some(active)` → render
+//!   the divergence glyph from `active.ahead/behind`.
 //! - `None` → `·`.
 //!
 //! **Exception — unborn:** `Upstream` is a `COMMIT_TASK` and is skipped for
@@ -223,8 +227,8 @@
 //! }
 //! ```
 //!
-//! `item.status_symbols` is always `Some(StatusSymbols::default())` after the
-//! skeleton render — every gate starts as `None` → `·`. Per-gate resolution
+//! `item.status_symbols` starts as `StatusSymbols::default()` — every gate
+//! starts as `None` → `·`. Per-gate resolution
 //! populates individual fields as task results arrive.
 //!
 //! `refresh_status_symbols` is called after every drain tick: it tries each
@@ -234,7 +238,7 @@
 //! # Non-goals
 //!
 //! - **Animated `·`.** Out of scope.
-//! - **Partial rendering within a gate.** Gate 3 does not render `⊟` just
+//! - **Partial rendering within a gate.** Gate 2 does not render `⊟` just
 //!   because prunable metadata says so — it waits until the operation family
 //!   can be ruled out. Atomicity *within* a gate is preserved; only *between*
 //!   gates are decisions independent.
@@ -270,7 +274,7 @@ impl PositionMask {
     pub(crate) const MODIFIED: usize = 1; // ! (modified files)
     pub(crate) const UNTRACKED: usize = 2; // ? (untracked files)
     pub(crate) const WORKTREE_STATE: usize = 3; // Worktree: ✘↻/⚐⊘⊟⊞
-    pub(crate) const MAIN_STATE: usize = 4; // Main relationship: ^_⊂✗↕↑↓
+    pub(crate) const MAIN_STATE: usize = 4; // Main relationship: ^∅_⊂✗–↕↑↓
     pub(crate) const UPSTREAM_DIVERGENCE: usize = 5; // Remote: |⇅⇡⇣
     pub(crate) const USER_MARKER: usize = 6;
 
@@ -282,7 +286,7 @@ impl PositionMask {
             1, // MODIFIED: ! (1 char)
             1, // UNTRACKED: ? (1 char)
             1, // WORKTREE_STATE: ✘↻/⊟⊞⊘⚐ (1 char, priority: conflicts > in-progress operation > prunable > locked > detached > duplicate_branch > branch_worktree_mismatch > branch)
-            1, // MAIN_STATE: ^_⊂✗–↕↑↓ (1 char, priority: is_main > orphan > empty > integrated > would_conflict > same_commit > diverged > ahead > behind)
+            1, // MAIN_STATE: ^∅_⊂✗–↕↑↓ (1 char, priority: is_main > orphan > empty > integrated > would_conflict > same_commit > diverged > ahead > behind)
             1, // UPSTREAM_DIVERGENCE: |⇡⇣⇅ (1 char)
             2, // USER_MARKER: single emoji or two chars (allocate 2)
         ],
@@ -387,8 +391,9 @@ impl WorkingTreeStatus {
 /// - /: Branch without worktree
 ///
 /// **Main state (single position with priority):**
-/// Priority: ^ > _ > ⊂ > ✗ > – > ↕ > ↑ > ↓
+/// Priority: ^ > ∅ > _ > ⊂ > ✗ > – > ↕ > ↑ > ↓
 /// - ^: This IS the main worktree
+/// - ∅: Orphan — no common ancestor with the default branch
 /// - _: Same commit as default branch, clean working tree (removable)
 /// - ⊂: Content integrated (removable)
 /// - ✗: Would conflict if merged to default branch, and NOT already integrated
