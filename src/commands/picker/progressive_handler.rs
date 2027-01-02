@@ -241,6 +241,7 @@ impl PickerHandler {
             &self.orchestrator,
             &self.spawn_gen,
             row_id,
+            Arc::clone(slot),
             number as u32,
             status.updated_at.clone(),
             self.preview_dims.0,
@@ -563,8 +564,8 @@ impl PickerProgressHandler for PickerHandler {
         // Mirror the row's current CI status into its live slot so the `pr` /
         // `comments` tabs reflect the fetch as it lands. Track change at the
         // granularity each tab's body reads (see `PrStatusDelta`): `pane_changed`
-        // (a field the `pr` pane draws) gates the `pr` cache eviction and the
-        // `pr` tab re-render; `presence_changed` (Loading/NoPr/HasPr) gates only
+        // (a field the `pr` pane draws) gates the `pr` tab re-render;
+        // `presence_changed` (Loading/NoPr/HasPr) gates only
         // the `comments` re-render. An update that changes only fields the pane
         // doesn't draw, such as the CI state, still refreshes the slot but
         // re-renders nothing — a re-render would just reset the preview scroll.
@@ -581,12 +582,6 @@ impl PickerProgressHandler for PickerHandler {
             if *slot != item.pr_status {
                 *slot = item.pr_status.clone();
             }
-        }
-        if delta.pane_changed {
-            // Drop the memoized `pr` pane for this row so the next `preview()`
-            // re-renders from the status just mirrored — see
-            // `PickerRow::render_pr_pane_cached`.
-            evict_preview(&self.preview_cache, &row_id, PreviewMode::Pr);
         }
         // Mirror the row's live diff-content signals so the `working_tree` /
         // `branch_diff` / `upstream` tabs dim once their diff is known empty.

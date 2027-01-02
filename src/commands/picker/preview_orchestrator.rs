@@ -13,7 +13,8 @@
 //! The only *cache tier* `SkimItem::preview` reads (a lock-free `get`; it never
 //! touches disk) — a miss renders a loading placeholder. (`preview()` also reads
 //! the row's live `pr_status` / `local_content` slots for tab availability and
-//! the Pr/Comments panes, but those aren't cache reads.) Session-scoped, and
+//! the Pr/Comments panes, but those aren't cache reads; the Pr pane is never
+//! cached at all, rendering from its slot on every call.) Session-scoped, and
 //! **shared across every
 //! `alt-r` spawn** (the one `Arc` is reused). The key is `(row-key, mode,
 //! width)`, where row-key is a canonical Git item identity for a local row or a
@@ -28,7 +29,7 @@
 //! commit that moves a branch does *not* invalidate the entry — the key is
 //! unchanged, so a warm entry can outlive the content it was computed from.
 //! That staleness is reconciled two ways, both below: per-event invalidation
-//! for the PR tabs, and a wholesale clear on refresh.
+//! for the Comments tab, and a wholesale clear on refresh.
 //! Worktrees key by canonical path, while branch-only rows key by full ref.
 //!
 //! **On-disk** — content-addressed, cross-session, consulted only on an
@@ -51,15 +52,15 @@
 //! | WorkingTree | none (a dirty tree has no stable hash) | live `git diff HEAD` |
 //! | Log / BranchDiff / UpstreamDiff | [`super::preview_cache`], SHA-keyed | `git`, then write disk |
 //! | Summary | [`crate::summary`], diff-hash-keyed | LLM, then write disk |
-//! | Pr | none | render from the already-fetched CI/PR data |
+//! | Pr | none (never cached in memory either) | render from the already-fetched CI/PR data on every preview |
 //! | Comments | [`super::preview_cache`], `updatedAt`-keyed (GitHub PRs only) | forge fetch, then write disk |
 //!
 //! # Invalidation
 //!
-//! - **Pr / Comments** self-invalidate on the CI path: `on_update` drops the
-//!   row's `Pr` entries (at every width) when its live status changes, `--prs` rows drop
-//!   theirs on rebuild, and a corrected PR number drops the stale `Comments`
-//!   thread (see [`super::progressive_handler`]).
+//! - **Comments** self-invalidates on the CI path: a corrected PR number drops
+//!   the stale thread, and a fetch for the superseded number drops its result
+//!   (see [`super::progressive_handler`] and `prs::spawn_comments_fetch`).
+//!   **Pr** has nothing to invalidate.
 //! - **UnifiedDiff / WorkingTree / Log / BranchDiff / UpstreamDiff / Summary**
 //!   have *no* per-event in-memory invalidation. Within a session they are
 //!   reconciled with moved content only by a refresh.

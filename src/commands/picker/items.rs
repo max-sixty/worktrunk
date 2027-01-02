@@ -1255,7 +1255,7 @@ impl PickerRow {
             // The PR-backed tabs read the same `pr_status` slot for both row
             // kinds: `pr` renders from it, `comments` reads the background-fetched
             // thread when the row has a PR (always, for a `--prs` row).
-            PreviewMode::Pr => self.render_pr_pane_cached(width),
+            PreviewMode::Pr => self.render_pr_tab(width),
             PreviewMode::Comments => self.render_comments_pane(width),
             // The local-checkout tabs (complete diff/working-tree/log/
             // branch-diff/upstream/summary) compute locally for a local row; a `--prs` row has no
@@ -1306,24 +1306,12 @@ impl PickerRow {
         }
     }
 
-    /// Render the `pr` pane, memoized in the shared `preview_cache` so repeated
-    /// `preview()` calls (every keystroke while the tab is active) don't re-run
-    /// the markdown render of the body. The other modes are pre-computed into
-    /// this same cache by the orchestrator; the `pr` pane is filled lazily here
-    /// instead because its inputs aren't known at skeleton time — they stream in
-    /// on the `CiStatus` task. The entry is invalidated so a cache hit always
-    /// matches the current PR data: for a worktree row, `on_update` removes it
-    /// whenever a field the pane draws changes (fetch lands, manual refresh);
-    /// for a `--prs` row, whose slot is static, `prs::listed_pr_row` removes it
-    /// when the row is (re)built on an `alt-r` reload.
-    pub(super) fn render_pr_pane_cached(&self, width: usize) -> String {
-        let key = preview_cache_key(self.preview_key(), PreviewMode::Pr, width);
-        if let Some(cached) = self.preview_cache.get(&key) {
-            return cached.value().clone();
-        }
-        let rendered = self.render_pr_pane(self.pr_preview(), width);
-        self.preview_cache.insert(key, rendered.clone());
-        rendered
+    /// Render the `pr` tab from the row's current PR slot. Unlike the other
+    /// modes it isn't cached: it is built from in-memory data, and even a
+    /// maximum-size (64 KB) description renders in about 20 ms, so each
+    /// `preview()` reads the slot afresh and can't show an older status.
+    pub(super) fn render_pr_tab(&self, width: usize) -> String {
+        self.render_pr_pane(self.pr_preview(), width)
     }
 
     /// Render the `pr` tab's pane from the derived [`PrPreview`] state. `width`
@@ -3172,7 +3160,7 @@ mod tests {
     }
 
     #[test]
-    fn pr_pane_is_memoized_until_the_slot_is_invalidated() {
+    fn pr_pane_reads_the_live_slot_on_every_render() {
         use crate::commands::list::ci_status::{CiSource, CiStatus, PrRef, ReviewState};
 
         let status = |title: &str| {
@@ -3191,8 +3179,8 @@ mod tests {
                 updated_at: None,
             }))
         };
-        // Share the cache and slot Arcs so the test can mutate the slot and
-        // invalidate the entry the way the collect handler's `on_update` does.
+        // The slot is shared with the collect handler, whose `on_update`
+        // writes it as the live CI fetch lands.
         let cache: PreviewCache = Arc::new(DashMap::new());
         let slot: PrStatusSlot = Arc::new(Mutex::new(status("First title")));
         let local = test_local_checkout("feature");
@@ -3209,33 +3197,23 @@ mod tests {
             notifier: PreviewNotifier::detached(),
         };
 
-        // First render populates the shared cache.
         assert!(
             row.render_preview(PreviewMode::Pr, 80)
                 .contains("First title")
         );
-        assert!(cache.contains_key(&key), "render populates the cache");
 
-        // The slot changes but the entry is NOT invalidated → the cached render
-        // is reused, proving the markdown render didn't re-run.
+        // A slot write shows on the very next render, with nothing to evict:
+        // a memoized pane could be re-inserted by a render that read the slot
+        // just before the write, and then served the old status.
         *slot.lock().unwrap() = status("Second title");
-        let served = row.render_preview(PreviewMode::Pr, 80);
-        assert!(
-            served.contains("First title"),
-            "served from cache: {served:?}"
-        );
-        assert!(
-            !served.contains("Second title"),
-            "not re-rendered: {served:?}"
-        );
-
-        // Invalidating the entry (what `on_update` does on a slot change) makes
-        // the next render reflect the new slot.
-        cache.remove(&key);
         let refreshed = row.render_preview(PreviewMode::Pr, 80);
         assert!(
             refreshed.contains("Second title"),
-            "re-rendered after invalidation: {refreshed:?}"
+            "renders the current slot: {refreshed:?}"
+        );
+        assert!(
+            !cache.contains_key(&key),
+            "the pr pane is not cached: {refreshed:?}"
         );
     }
 

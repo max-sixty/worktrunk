@@ -37,7 +37,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -60,7 +60,7 @@ use super::super::list::columns::ColumnKind;
 use super::super::list::layout::ColumnGrid;
 use super::items::{
     PickerRow, PickerRowId, PickerRowSubject, PreviewCache, RowShortcutData, RowUrl, ShortcutTable,
-    evict_preview, preview_cache_key,
+    preview_cache_key,
 };
 use super::pr_pane;
 use super::preview::PreviewMode;
@@ -184,7 +184,7 @@ impl PrEntry {
     /// `text()` and `pr` pane read every field from the slot exactly as a
     /// worktree row does. Unlike the worktree slot (which `on_update`
     /// overwrites as the live CI fetch lands), this one is built once and never
-    /// mutated, so its `(pr:N, Pr)` preview memo stays valid for the row's life.
+    /// mutated.
     fn display_status(&self) -> PrStatus {
         let mut status = self.status.clone();
         status.number = status.number.or_else(|| Some(self.pr_ref()));
@@ -433,14 +433,6 @@ fn fetch_and_stream(
 /// `PR_GUTTER_SIGIL` (`#`), kept last in `text()` so typing `#` filters to
 /// PR/MR rows. Both the `--prs` fetch thread and the row tests build rows here,
 /// so the two constructions can't drift.
-///
-/// The `pr` pane renders lazily from that static metadata and is memoized in
-/// the shared `preview_cache` under `(pr:N, Pr)`. That cache outlives any one
-/// row, so a fresh build — an `alt-r` reload re-running `fetch_and_stream` —
-/// drops the prior entry for this `pr:N`; otherwise the rebuilt row would serve
-/// the pre-reload pane after the PR changed upstream. A worktree row gets the
-/// equivalent invalidation from `progressive_handler::on_update` when its live
-/// slot changes; a `--prs` row has no live slot, so construction is the analog.
 fn listed_pr_row(
     entry: &PrEntry,
     grid: Option<&ColumnGrid>,
@@ -449,8 +441,6 @@ fn listed_pr_row(
     notifier: Arc<PreviewNotifier>,
 ) -> PickerRow {
     let output_token = entry.output_token();
-    let row_id = PickerRowId::change_request(entry.pr_ref());
-    evict_preview(&preview_cache, &row_id, PreviewMode::Pr);
     // The display line is built once and never mutated (a `--prs` row has no
     // live list pipeline behind it).
     let rendered = match grid {
@@ -526,6 +516,7 @@ fn spawn_pr_previews(
         entry.number,
         entry.updated_at.clone(),
         width,
+        || true,
     );
 }
 
@@ -547,6 +538,12 @@ fn spawn_pr_previews(
 /// a later `wt switch` skips this fetch when it's unchanged. `None` for GitLab
 /// (or any forge whose timestamp can't key the cache) means the fetch always
 /// runs and nothing is written to disk — see [`compute_pr_comments`].
+///
+/// `still_wanted` is checked once the pane is ready; `false` drops it. The
+/// cache key carries no PR number, so this is what keeps a worktree row's fetch
+/// for a since-corrected number from filling the tab. A `--prs` row's number is
+/// part of its row identity, so its fetch is always wanted.
+#[allow(clippy::too_many_arguments)]
 fn spawn_comments_fetch(
     orchestrator: &PreviewOrchestrator,
     spawn_gen: &SpawnGeneration,
@@ -555,16 +552,16 @@ fn spawn_comments_fetch(
     number: u32,
     updated_at: Option<String>,
     width: usize,
+    still_wanted: impl FnOnce() -> bool + Send + 'static,
 ) {
     let key = preview_cache_key(row_id, PreviewMode::Comments, width);
     orchestrator.spawn_compute(spawn_gen, key, move |repo| {
-        let Some(kind) = resolve_kind(repo) else {
-            return Some(comments_unsupported_forge_pane());
-        };
-        Some(
-            compute_pr_comments(repo, kind, number, updated_at.as_deref(), width)
+        let pane = match resolve_kind(repo) {
+            Some(kind) => compute_pr_comments(repo, kind, number, updated_at.as_deref(), width)
                 .unwrap_or_else(|| pr_unavailable_pane("comments")),
-        )
+            None => comments_unsupported_forge_pane(),
+        };
+        still_wanted().then_some(pane)
     });
 }
 
@@ -580,10 +577,18 @@ fn spawn_comments_fetch(
 /// forever. `ci_platform` makes no network call, but its first call forks
 /// `git remote get-url`, so it runs in the spawned job: the caller is the
 /// collect thread (`on_skeleton`, `on_update`), and the task pool waits on it.
+///
+/// `fetched` is the row's dedup slot, holding the PR number its `comments` tab
+/// currently wants. When the live CI fetch corrects the number, the caller
+/// swaps the slot and then evicts the key: a fetch that checks the slot after
+/// the swap drops its result, and one that filled before the eviction is
+/// evicted. A swap landing between the check and the fill can still leave the
+/// superseded thread in the tab until the next refresh or reopen.
 pub(super) fn spawn_worktree_comments_fetch(
     orchestrator: &PreviewOrchestrator,
     spawn_gen: &SpawnGeneration,
     row_id: PickerRowId,
+    fetched: Arc<AtomicU64>,
     number: u32,
     updated_at: Option<String>,
     width: usize,
@@ -599,6 +604,7 @@ pub(super) fn spawn_worktree_comments_fetch(
         number,
         updated_at,
         width,
+        move || fetched.load(Ordering::Relaxed) == u64::from(number),
     );
 }
 
@@ -1451,33 +1457,30 @@ mod tests {
         let mut e = entry(RefType::Pr, 9, "WIP refactor");
         e.is_draft = true;
         let pr = pr_item(e, 120, None);
-        assert!(pr.render_pr_pane_cached(120).contains("draft"));
+        assert!(pr.render_pr_tab(120).contains("draft"));
     }
 
     /// An `alt-r` reload rebuilds a `--prs` row for the same `pr:N` against the
     /// session-long preview cache. The rebuilt row must render the freshly
-    /// fetched metadata, not the `pr` pane the previous build memoized: a
-    /// worktree row gets this invalidation from `on_update` when its live slot
-    /// changes, a `--prs` row from its construction in `listed_pr_row`.
+    /// fetched metadata, not the pane the previous build rendered.
     #[test]
     fn rebuilt_listed_pr_row_drops_the_stale_pr_pane() {
         let cache: PreviewCache = Arc::new(DashMap::new());
 
-        // First build: PR #42 is a draft; rendering its `pr` tab memoizes the
-        // draft pane under (pr:42, Pr).
+        // First build: PR #42 is a draft.
         let mut draft = entry(RefType::Pr, 42, "WIP refactor");
         draft.is_draft = true;
         let row = pr_item_with_cache(draft, 120, None, Arc::clone(&cache));
         assert!(
-            row.render_pr_pane_cached(120).contains("draft"),
-            "first build caches the draft pane"
+            row.render_pr_tab(120).contains("draft"),
+            "first build renders the draft pane"
         );
 
         // Reload: #42 is now marked ready. The rebuilt row shares the cache.
         let ready = entry(RefType::Pr, 42, "WIP refactor");
         let row = pr_item_with_cache(ready, 120, None, Arc::clone(&cache));
         assert!(
-            !row.render_pr_pane_cached(120).contains("draft"),
+            !row.render_pr_tab(120).contains("draft"),
             "the rebuilt row must re-render, not serve the stale draft pane"
         );
     }
@@ -1571,7 +1574,7 @@ mod tests {
             "grid row must not use # for MRs: {row:?}"
         );
         assert!(
-            mr.render_pr_pane_cached(120).contains("!42"),
+            mr.render_pr_tab(120).contains("!42"),
             "preview uses ! for MRs"
         );
 
@@ -1825,6 +1828,7 @@ mod tests {
             &orchestrator,
             &generation,
             row_id.clone(),
+            Arc::new(AtomicU64::new(42)),
             42,
             Some(updated_at.into()),
             80,
@@ -1836,6 +1840,53 @@ mod tests {
             .get(&preview_cache_key(row_id, PreviewMode::Comments, 80))
             .expect("supported forge fills the row-keyed comments cache");
         assert!(pane.contains("Canonical identity"));
+    }
+
+    /// A fetch whose PR number the row's dedup slot no longer holds — the live
+    /// CI fetch corrected #41 to #42 while #41's fetch was in flight — must not
+    /// fill the number-less `comments` key: filling first would make #42's
+    /// fetch skip the key, filling later would overwrite #42's thread.
+    #[test]
+    fn worktree_comments_fetch_for_a_superseded_number_fills_nothing() {
+        let test = worktrunk::testing::TestRepo::with_initial_commit();
+        test.run_git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ]);
+        let updated_at = "2026-08-26T00:00:00Z";
+        crate::commands::picker::preview_cache::write_comments(
+            &test.repo,
+            41,
+            updated_at,
+            &[CommentEntry {
+                author: "alice".into(),
+                body: "Thread for the superseded PR".into(),
+                created_at: updated_at.into(),
+            }],
+        );
+
+        let orchestrator = PreviewOrchestrator::new(test.repo.clone(), Arc::new(OnceLock::new()));
+        let generation = orchestrator.generation();
+        let row_id = PickerRowId::local(&ListItem::new_branch("abc".into(), "feature".into()));
+        spawn_worktree_comments_fetch(
+            &orchestrator,
+            &generation,
+            row_id.clone(),
+            Arc::new(AtomicU64::new(42)),
+            41,
+            Some(updated_at.into()),
+            80,
+        );
+        orchestrator.wait_for_idle();
+
+        assert!(
+            !orchestrator
+                .cache
+                .contains_key(&preview_cache_key(row_id, PreviewMode::Comments, 80)),
+            "the superseded #41 fetch left the key for #42's fetch"
+        );
     }
 
     #[test]
@@ -1935,7 +1986,7 @@ mod tests {
         let mut with_body = entry(RefType::Pr, 1, "t");
         with_body.body = "A short summary of the change.".to_string();
         let pr = pr_item(with_body, 120, Some(&grid()));
-        let pane = pr.render_pr_pane_cached(120);
+        let pane = pr.render_pr_tab(120);
         assert!(pane.contains("A short summary of the change."));
         // The body renders flush, not quoted in a gutter bar; `description`
         // prefixes its block with a blank line + full reset.
@@ -1950,7 +2001,7 @@ mod tests {
         // The base fixture has an empty body — the description block is skipped,
         // label and all.
         let plain_pr = pr_item(entry(RefType::Pr, 2, "t"), 120, Some(&grid()));
-        let plain_pane = plain_pr.render_pr_pane_cached(120);
+        let plain_pane = plain_pr.render_pr_tab(120);
         assert!(
             !plain_pane.contains("\n\n\x1b[0m"),
             "no description block when empty"
