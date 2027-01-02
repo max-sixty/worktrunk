@@ -349,7 +349,8 @@ pub(super) fn detect_gitlab_pipeline(
     })
 }
 
-/// The `author` object nested in a `glab mr list` entry.
+/// The `author` object nested in a `glab mr list` entry, and in each MR note
+/// the `--prs` picker reads for its comments pane.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct GitLabMrAuthor {
     #[serde(default)]

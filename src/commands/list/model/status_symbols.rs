@@ -220,7 +220,8 @@
 //! ```text
 //! pub struct StatusSymbols {
 //!     working_tree: Option<WorkingTreeStatus>,          // positions 0–2 (one decision)
-//!     worktree_state: Option<ResolvedWorktreeState>,    // position 3
+//!     operation_state: Option<OperationState>,          // position 3 (operation family)
+//!     worktree_state: Option<WorktreeState>,            // position 3 (metadata family)
 //!     main_state: Option<MainState>,                    // position 4
 //!     upstream_divergence: Option<Divergence>,          // position 5
 //!     user_marker: Option<Option<String>>,              // position 6

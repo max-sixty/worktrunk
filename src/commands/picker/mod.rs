@@ -1401,8 +1401,8 @@ impl CommandCollector for PickerCollector {
             }
         }
 
-        // Stream the current items through a channel for skim to consume. skim
-        // 4.x's item channel carries Vec batches, so send the whole list as a
+        // Stream the current items through a channel for skim to consume.
+        // skim's item channel carries Vec batches, so send the whole list as a
         // single batch; unbounded means the send never blocks.
         let items = self.items.lock().unwrap();
         let (tx, rx) = unbounded();

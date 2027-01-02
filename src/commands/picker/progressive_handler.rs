@@ -472,9 +472,9 @@ impl PickerProgressHandler for PickerHandler {
             }) as Arc<dyn SkimItem>);
         }
 
-        // Publish slots + skim items before sending to skim so alt-x reload
-        // (which reads `shared_items`) sees a populated list the moment
-        // skim calls `CommandCollector::invoke`.
+        // Publish slots + skim items before sending to skim: `AltXRemover`
+        // edits `shared_items` and rebuilds skim's pool from it, so the list
+        // must be populated before any row is there for alt-x to act on.
         let _ = self.rendered_slots.set(slots.into_boxed_slice());
         let _ = self.pr_status_slots.set(pr_slots.into_boxed_slice());
         let _ = self.comments_fetched.set(comments_slots.into_boxed_slice());
