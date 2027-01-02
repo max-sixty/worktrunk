@@ -66,7 +66,7 @@ use anyhow::Context;
 use super::{GitRemoteUrl, GitRepoInfo, Repository};
 use crate::config::ProjectId;
 use crate::git::error::RefType;
-use crate::git::{legacy_project_identifier, url_path_segments_eq};
+use crate::git::{RemoteBranch, legacy_project_identifier, url_path_segments_eq};
 
 /// The URL git fetches from, given every value of a `remote.<name>.url` key
 /// in config order: the first value, or `None` when there is none.
@@ -456,19 +456,16 @@ impl Repository {
         split_remote_branch_name(ref_name, &self.all_remote_urls())
     }
 
-    /// Strip the remote prefix from a remote-tracking branch name.
+    /// The remote-tracking branch a name like `origin/username/feature-1` refers to.
     ///
-    /// Given a name like `origin/username/feature-1`, returns `Some("username/feature-1")`
-    /// if it's a valid remote-tracking ref. Returns `None` if the name isn't a remote ref
-    /// or the remote can't be identified.
+    /// Returns `None` if the name isn't a remote ref or the remote can't be identified.
     ///
     /// Resolved from the remote-branch inventory — no subprocess calls once it's populated.
-    pub fn strip_remote_prefix(&self, ref_name: &str) -> Option<String> {
+    pub fn remote_branch(&self, ref_name: &str) -> Option<&RemoteBranch> {
         self.remote_branches()
             .ok()?
             .iter()
             .find(|r| r.short_name == ref_name)
-            .map(|r| r.local_name.clone())
     }
 }
 
