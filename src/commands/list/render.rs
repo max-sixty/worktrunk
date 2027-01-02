@@ -349,29 +349,19 @@ impl LayoutConfig {
                         .unwrap_or("");
                     return col.render_text_cell(text, None);
                 }
-                ColumnKind::CiStatus if item.pr_status.is_some() => {
-                    // Set before the skeleton only by the picker's cache prime —
-                    // render it now for an instant first paint; the live CiStatus
-                    // task repaints the cell as it lands. `wt list` never sets
-                    // pr_status this early and keeps the placeholder arm below.
-                    return match &item.pr_status {
-                        Some(Some(pr_status)) => {
-                            let mut ci = StyledLine::new();
-                            ci.push_raw(pr_status.format_cell(col.width, self.link_style));
-                            ci
-                        }
-                        _ => StyledLine::new(),
-                    };
-                }
                 // Url is expanded pre-skeleton (and dimmed until UrlStatus
                 // probes its port), while Age (Time) and Message come from the
-                // pre-skeleton commit batch rather than a per-row task. Render
-                // all three through the canonical cell renderer so the skeleton
-                // and post-skeleton commit paint show them immediately instead
-                // of waiting on another task to redraw the row. Before the
-                // commit batch lands, `item.commit` is `None`, and `render_cell`
-                // returns the same placeholder the `_` arm below would.
-                ColumnKind::Url | ColumnKind::Time | ColumnKind::Message => {
+                // pre-skeleton commit batch rather than a per-row task. CI status
+                // is set before the skeleton only by the picker's cache prime
+                // (`wt list` never sets `pr_status` this early); the live
+                // CiStatus task repaints the cell as it lands. Render all four
+                // through the canonical cell renderer so the skeleton and
+                // post-skeleton commit paint show them immediately instead of
+                // waiting on another task to redraw the row. Before their data
+                // lands (`item.commit` / `item.pr_status` is `None`),
+                // `render_cell` returns the same placeholder the `_` arm below
+                // would.
+                ColumnKind::Url | ColumnKind::Time | ColumnKind::Message | ColumnKind::CiStatus => {
                     return col.render_cell(item, self, spinner);
                 }
                 _ => {

@@ -107,9 +107,10 @@ pub(crate) use cache::{CachedCiStatus, MaxPrNumber};
 // Only the `--prs` picker consumes these re-exports: `GitHubPrInfo` and
 // `GitLabMrListEntry` to parse the `gh pr list` / `glab mr list` payloads,
 // `GitHubComment` to parse `gh pr view --json comments` into the shared comment
-// shape (the worktree CI call reuses the same type).
+// shape (the worktree CI call reuses the same type), and `GitLabMrAuthor` for
+// the author object on GitLab MR notes.
 pub(crate) use github::{GitHubComment, GitHubPrInfo};
-pub(crate) use gitlab::GitLabMrListEntry;
+pub(crate) use gitlab::{GitLabMrAuthor, GitLabMrListEntry};
 
 /// Maximum number of PRs/MRs to fetch when filtering by source repository.
 ///

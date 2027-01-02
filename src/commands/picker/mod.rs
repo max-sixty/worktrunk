@@ -2100,7 +2100,12 @@ pub fn handle_picker(
         // Disabling hscroll leaves worktrunk as the sole row-layout
         // authority: overflow truncates on the right (gutter kept) instead of
         // scrolling left. The picker doesn't reveal matches by scrolling anyway —
-        // `display()` ignores the match context and renders its own ANSI.
+        // `display()` ignores the match context and renders its own ANSI. The
+        // table is also laid out at full terminal width (see `skim_list_width`
+        // above), so while the preview is shown the rows overflow skim's
+        // half-width list pane; with hscroll off, a fuzzy match deep in the
+        // search key can never shift the leading columns out of view — the row
+        // always clips left-anchored at the pane boundary.
         .no_hscroll(true)
         // Draw a scrollbar thumb on the item list when it overflows the view.
         // skim's `▐` default is the clap `default_value`, gated on skim's `cli`
@@ -2113,16 +2118,11 @@ pub fn handle_picker(
         // First line (header) non-selectable; `PICKER_HEADER_ROWS` names the count.
         .header_lines(PICKER_HEADER_ROWS)
         .multi(false)
-        // The table is laid out at full terminal width (see `skim_list_width`
-        // above), so while the preview is shown the rows overflow skim's
-        // half-width list pane. Disable horizontal scroll so a fuzzy match deep
-        // in the search key can never shift the leading columns out of view — the
-        // row always clips left-anchored at the pane boundary. An empty ellipsis
-        // makes that a clean cut with no "..": it is the library default under
-        // `default-features = false` (the `..` default is gated on skim's `cli`
-        // feature, off here), pinned explicitly because the clean clip is
-        // load-bearing for the overflow.
-        .no_hscroll(true)
+        // An empty ellipsis makes the left-anchored clip at the pane boundary
+        // (see `no_hscroll` above) a clean cut with no "..": it is the library
+        // default under `default-features = false` (the `..` default is gated on
+        // skim's `cli` feature, off here), pinned explicitly because the clean
+        // clip is load-bearing for the overflow.
         .ellipsis(String::new())
         .no_info(true) // Hide info line (matched/total counter)
         .preview("") // Enable preview (empty string means use SkimItem::preview())
