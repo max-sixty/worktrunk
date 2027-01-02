@@ -1159,8 +1159,9 @@ fn removal_targets_current_worktree(result: &RemovalPlan) -> bool {
 /// Mirrors [`delete_branch_if_safe`](worktrunk::git::delete_branch_if_safe)
 /// exactly so the prediction can't drift from
 /// the deletion the background `do_removal` performs: force always deletes; a
-/// `Keep` flag always retains; otherwise the branch is kept precisely when it is
-/// **not** integrated into the same `target_branch.unwrap_or("HEAD")` the actual
+/// `Keep` flag always retains, though a shared or unborn branch has no branch
+/// row to morph into and yields `None`; otherwise the branch is kept precisely
+/// when it is **not** integrated into the same `target_branch.unwrap_or("HEAD")` the actual
 /// delete checks (`Repository::integration_reason` → `None`). A `capture_refs`
 /// or integration error yields `None` (fall back to the drop path) — never a
 /// morph the removal won't back up. Runs a couple of git commands on skim's
@@ -1170,6 +1171,7 @@ fn worktree_removal_keeps_branch(repo: &Repository, result: &RemovalPlan) -> Opt
         branch_name: Some(branch),
         deletion_mode,
         target_branch,
+        branch_checked_out_at,
         ..
     } = result
     else {
@@ -1179,7 +1181,13 @@ fn worktree_removal_keeps_branch(repo: &Repository, result: &RemovalPlan) -> Opt
         return None; // `-D` deletes regardless of integration.
     }
     if deletion_mode.should_keep() {
-        return Some(branch.clone()); // `Keep` retains regardless of integration.
+        // `Keep` retains regardless of integration, but only a branch with a ref
+        // and no other checkout gets a branch row: a shared branch is already
+        // shown by its sibling's worktree row, and an unborn one has no ref.
+        // Those drop, as `stale_entry_keeps_branch` does for a stale entry.
+        let shows_branch_row = branch_checked_out_at.is_none()
+            && repo.branch(branch).exists_locally().unwrap_or(false);
+        return shows_branch_row.then(|| branch.clone());
     }
     // SafeDelete: kept iff unmerged — the exact check `delete_branch_if_safe` runs.
     let snapshot = repo.capture_refs().ok()?;
@@ -4726,7 +4734,7 @@ pub mod tests {
         repo.run_command(&["commit", "-m", "work"]).unwrap();
         repo.run_command(&["checkout", "main"]).unwrap();
 
-        let result = |branch: &str, mode| RemovalPlan::Worktree {
+        let plan = |branch: &str, mode, branch_checked_out_at| RemovalPlan::Worktree {
             main_path: test.path().to_path_buf(),
             worktree_path: test.path().join("gone"),
             changed_directory: false,
@@ -4737,8 +4745,9 @@ pub mod tests {
             missing_default_branch: None,
             force_worktree: false,
             removed_commit: None,
-            branch_checked_out_at: None,
+            branch_checked_out_at,
         };
+        let result = |branch: &str, mode| plan(branch, mode, None);
 
         assert_eq!(
             super::worktree_removal_keeps_branch(
@@ -4764,6 +4773,40 @@ pub mod tests {
             ),
             None,
             "force-delete removes even an unmerged branch, so the row drops"
+        );
+        assert_eq!(
+            super::worktree_removal_keeps_branch(
+                &repo,
+                &result("integrated", BranchDeletionMode::Keep)
+            )
+            .as_deref(),
+            Some("integrated"),
+            "a kept branch with no other checkout morphs, integrated or not"
+        );
+
+        // A shared branch keeps its ref for the sibling, whose worktree row
+        // already shows it, so no branch row should appear: the row drops.
+        let shared = plan(
+            "unmerged",
+            BranchDeletionMode::Keep,
+            Some(crate::commands::worktree::SharedBranchCheckout::new(
+                &test.path().join("sibling"),
+                &BranchDeletionMode::SafeDelete,
+            )),
+        );
+        assert_eq!(
+            super::worktree_removal_keeps_branch(&repo, &shared),
+            None,
+            "a branch another worktree still has checked out drops the row"
+        );
+        // An unborn branch has no ref to list as a branch row.
+        assert_eq!(
+            super::worktree_removal_keeps_branch(
+                &repo,
+                &result("unborn", BranchDeletionMode::Keep)
+            ),
+            None,
+            "an unborn branch drops the row"
         );
     }
 
