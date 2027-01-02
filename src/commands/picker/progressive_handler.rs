@@ -563,11 +563,11 @@ impl PickerProgressHandler for PickerHandler {
         // Mirror the row's current CI status into its live slot so the `pr` /
         // `comments` tabs reflect the fetch as it lands. Track change at the
         // granularity each tab's body reads (see `PrStatusDelta`): `pane_changed`
-        // (any field the `pr` pane draws, ignoring the `is_priming` dim hint it
-        // doesn't) gates the slot write, the `pr` cache eviction, and the `pr`
-        // tab re-render; `presence_changed` (Loading/NoPr/HasPr) gates only the
-        // `comments` re-render. An unchanged-pane update touches nothing — a
-        // re-render would just reset the preview scroll.
+        // (a field the `pr` pane draws) gates the `pr` cache eviction and the
+        // `pr` tab re-render; `presence_changed` (Loading/NoPr/HasPr) gates only
+        // the `comments` re-render. An update that changes only fields the pane
+        // doesn't draw, such as the CI state, still refreshes the slot but
+        // re-renders nothing — a re-render would just reset the preview scroll.
         let mut delta = PrStatusDelta {
             pane_changed: false,
             presence_changed: false,
@@ -578,7 +578,7 @@ impl PickerProgressHandler for PickerHandler {
             let mut slot = slot.lock().unwrap();
             delta.pane_changed = !pr_status_pane_eq(&slot, &item.pr_status);
             delta.presence_changed = pr_presence(&slot) != pr_presence(&item.pr_status);
-            if delta.pane_changed {
+            if *slot != item.pr_status {
                 *slot = item.pr_status.clone();
             }
         }
@@ -939,8 +939,9 @@ mod tests {
     /// can't ride `PreviewOrchestrator::fill`'s notify; the poke is wired
     /// separately here. It re-runs only when the *visible* tab's body would
     /// differ: an update for a row the cursor isn't on, while a diff tab shows,
-    /// for an unchanged status, or for an `is_priming`-only flip (which the
-    /// `pr` / `comments` panes don't draw) repaints the list (`Event::Render`)
+    /// for an unchanged status, or for a change only to fields the `pr` /
+    /// `comments` panes don't draw (`is_priming`, the CI state) repaints the
+    /// list (`Event::Render`)
     /// but must not re-run the preview — a re-run resets its scroll.
     #[test]
     fn on_update_pokes_run_preview_only_when_the_visible_pane_changes() {
@@ -961,9 +962,9 @@ mod tests {
         );
         let _ = rx.recv(); // drain the skeleton batch
 
-        // A worktree row carrying PR #7, with `is_priming` and `ci_status`
-        // controllable so the test can vary just one field at a time.
-        let row = |is_priming: bool, ci_status: CiStatus| {
+        // A worktree row carrying PR #7, with `is_priming`, `ci_status` and the
+        // title controllable so the test can vary just one field at a time.
+        let row = |is_priming: bool, ci_status: CiStatus, title: Option<&str>| {
             let mut item = ListItem::new_branch("aaa".into(), "feature".into());
             item.pr_status = Some(Some(PrStatus {
                 ci_status,
@@ -973,7 +974,7 @@ mod tests {
                 url: None,
                 number: Some(PrRef::pr(7)),
                 review_state: None,
-                title: None,
+                title: title.map(str::to_string),
                 body: None,
                 author: None,
                 comment_count: None,
@@ -1019,7 +1020,7 @@ mod tests {
         // Cursor on `feature`'s `pr` tab (still loading). The CI fetch lands as a
         // cache-prime placeholder → the pane resolves, so it re-runs.
         await_tab(PreviewMode::Pr);
-        handler.on_update(0, "r".into(), &row(true, CiStatus::Passed));
+        handler.on_update(0, "r".into(), &row(true, CiStatus::Passed, None));
         assert!(
             run_previews(&mut render_rx) >= 1,
             "the selected row's first CI report re-runs its pr tab"
@@ -1029,27 +1030,37 @@ mod tests {
         // pr pane never draws that hint, so the body is byte-identical — it must
         // NOT re-run and reset the scroll of the PR body the user is reading.
         await_tab(PreviewMode::Pr);
-        handler.on_update(0, "r".into(), &row(false, CiStatus::Passed));
+        handler.on_update(0, "r".into(), &row(false, CiStatus::Passed, None));
         assert_eq!(
             run_previews(&mut render_rx),
             0,
             "an is_priming-only flip leaves the pr pane unchanged — no scroll reset"
         );
 
-        // A real field the pane shows (the CI badge) changes → re-run.
+        // The pane doesn't draw the CI state either, so a check flipping to
+        // failed leaves its body unchanged and must not re-run it.
         await_tab(PreviewMode::Pr);
-        handler.on_update(0, "r".into(), &row(false, CiStatus::Failed));
+        handler.on_update(0, "r".into(), &row(false, CiStatus::Failed, None));
+        assert_eq!(
+            run_previews(&mut render_rx),
+            0,
+            "a CI-only change leaves the pr pane unchanged — no scroll reset"
+        );
+
+        // A field the pane shows (the title) changes → re-run.
+        await_tab(PreviewMode::Pr);
+        handler.on_update(0, "r".into(), &row(false, CiStatus::Failed, Some("Fix")));
         assert_eq!(
             run_previews(&mut render_rx),
             1,
-            "a changed CI badge re-runs the pr tab"
+            "a changed title re-runs the pr tab"
         );
 
         // Cursor on the `comments` tab: a pr-field change that keeps the PR
-        // present (#7, badge flips back) leaves the row-keyed thread
+        // present (#7, title cleared) leaves the row-keyed thread
         // unchanged, so it must NOT re-run a scrolled thread.
         await_tab(PreviewMode::Comments);
-        handler.on_update(0, "r".into(), &row(false, CiStatus::Passed));
+        handler.on_update(0, "r".into(), &row(false, CiStatus::Failed, None));
         assert_eq!(
             run_previews(&mut render_rx),
             0,
@@ -1068,7 +1079,7 @@ mod tests {
         // Cursor on a diff tab: a real status change (a PR surfaces again) feeds
         // the tab bar's dim but not the diff body, so it must NOT re-run.
         await_tab(PreviewMode::WorkingTree);
-        handler.on_update(0, "r".into(), &row(false, CiStatus::Passed));
+        handler.on_update(0, "r".into(), &row(false, CiStatus::Passed, None));
         assert_eq!(
             run_previews(&mut render_rx),
             0,
