@@ -275,29 +275,33 @@ merits.
 
 ### Suggesting Aliases for Niche Feature Requests
 
-worktrunk deliberately limits flag and config growth, so a `wt` alias is the
-standing answer to a narrow feature request rather than a new native flag.
-Suggest one when the request serves a single reporter's workflow or a small
-subset of users (idempotent create-or-switch, auto-push after merge) and
-composes from existing `wt` commands.
+Worktrunk keeps its flags and config keys few and lets users add their own
+commands as aliases, so the standing answer to a narrow request is an alias the
+reporter can paste into their config today. A request is narrow when it serves
+one reporter's workflow or a small share of users, such as an idempotent
+create-or-switch or a push after every merge.
 
-Answer with a `wt` `[aliases]` entry. Defined in user config, it resolves
-`wt <name>` to the alias whenever no built-in matches, so the same alias works
-across every repo. It's the project's preferred extension point.
+Reading the built-in command's source tends to suggest that an alias can't do
+the job, because the source shows only the path the built-in takes. An alias
+runs any shell command, so it can replace one part of a built-in command with
+plain `git` and keep the rest through `wt step` and `wt hook`. Write one and run
+it before saying there is no way.
 
-**How to respond:**
-1. Search open and closed issues for the same request and link the prior
-   thread; these asks recur, and the link lets the deflection read as a
-   considered position rather than a brush-off.
-2. Draft the alias.
-3. Test it in a scratch worktree against the happy path and edge cases (branch
-   already exists, dirty worktree). When a surprising behavior turns up, note
-   it in the reply instead of building the alias around it. For example, a
-   create-or-switch wrapper inherits `wt switch <name>`'s habit of
-   materializing a *remote* branch of the same name.
-4. Post the tested alias with usage examples.
-5. Link to the [aliases docs](https://worktrunk.dev/extending/#aliases) and
-   [tips & patterns](https://worktrunk.dev/tips-patterns/).
+In user config, an `[aliases]` entry runs as `wt <name>` in every repository,
+unless a built-in command already has that name.
+
+The reporter will run the alias on branches they care about. Try it in a scratch
+repository first, including where it could surprise them, such as a branch that
+already exists or a dirty worktree, and say in the reply where it behaves
+differently from what they asked for. For example, a create-or-switch alias
+inherits `wt switch <name>`'s habit of creating a local branch from a *remote*
+one of the same name.
+
+These requests recur. Linking the earlier threads, open or closed, shows the
+reporter that an alias is how the project usually answers, and the
+[aliases docs](https://worktrunk.dev/extending/#aliases) and
+[tips & patterns](https://worktrunk.dev/tips-patterns/) show what else one can
+do.
 
 ## Weekly Maintenance: MSRV & Toolchain
 
