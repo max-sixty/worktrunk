@@ -492,6 +492,31 @@ fn test_switch_dwim_ambiguous_remotes(#[from(repo_with_remote)] mut repo: TestRe
     });
 }
 
+/// `wt switch upstream/feature` checks out that remote's branch when `origin`
+/// has one of the same name too, whichever `checkout.defaultRemote` prefers.
+#[rstest]
+fn test_switch_remote_prefix_picks_that_remote(#[from(repo_with_remote)] mut repo: TestRepo) {
+    repo.setup_custom_remote("upstream", "main");
+    repo.run_git(&["config", "checkout.defaultRemote", "origin"]);
+    repo.run_git(&["push", "origin", "main:shared-feature"]);
+    repo.run_git(&["checkout", "-b", "shared-feature"]);
+    repo.commit("Only on upstream");
+    repo.run_git(&["push", "upstream", "shared-feature"]);
+    repo.run_git(&["checkout", "main"]);
+    repo.run_git(&["branch", "-D", "shared-feature"]);
+
+    snapshot_switch(
+        "switch_remote_prefix_picks_that_remote",
+        &repo,
+        &["upstream/shared-feature"],
+    );
+
+    assert_eq!(
+        repo.git_output(&["log", "-1", "--format=%s", "shared-feature"]),
+        "Only on upstream"
+    );
+}
+
 /// `--base <branch>` should accept a branch that exists only as a remote-tracking ref
 /// (e.g., `origin/releases/4.x.x`) when the user passes the bare name. Without this,
 /// `wt switch -c new --base releases/4.x.x` fails the pre-validation in
