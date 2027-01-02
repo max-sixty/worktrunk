@@ -1028,6 +1028,19 @@ impl Repository {
         self.rev_parse_commit(r)
     }
 
+    /// How to name `target` to git: a local branch by its full ref, and
+    /// anything else (a tag, a remote-tracking branch, a SHA) as it was given.
+    ///
+    /// Git reads a bare name as a tag before a branch, so a branch that shares
+    /// its name with a tag needs its full ref.
+    pub fn target_ref(&self, target: &str) -> anyhow::Result<String> {
+        Ok(if self.local_branch(target)?.is_some() {
+            format!("refs/heads/{target}")
+        } else {
+            target.to_string()
+        })
+    }
+
     /// The target's upstream, when the current branch's history extends past
     /// the local `target_branch` ref into it — the #3519 stale-local-target
     /// topology.
@@ -1061,7 +1074,7 @@ impl Repository {
         let Some(upstream) = self.branch(target_branch).upstream()? else {
             return Ok(None);
         };
-        let target_sha = self.resolve_to_commit_sha(target_branch)?;
+        let target_sha = self.rev_parse_commit(&format!("refs/heads/{target_branch}"))?;
         let head = self
             .current_worktree()
             .run_command(&["rev-parse", "HEAD"])?;

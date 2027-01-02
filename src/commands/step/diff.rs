@@ -35,7 +35,7 @@ pub fn step_diff(
         .span_upstream(&integration_target)?
         .unwrap_or(integration_target);
     let merge_base = repo
-        .merge_base("HEAD", &span_target)?
+        .merge_base("HEAD", &repo.target_ref(&span_target)?)?
         .context("No common ancestor with target branch")?;
 
     // Stream diff to stdout — git handles pager and coloring.
