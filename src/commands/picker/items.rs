@@ -793,28 +793,31 @@ fn pr_tab_available(pr_status: &PrStatusSlot) -> bool {
     }
 }
 
-/// Whether two live `pr_status` slot values render the *same* `pr` pane. Equal
-/// under the `PrStatus` derive means identical; the pane ignores two fields —
-/// `is_priming` (a list-cell dim hint [`render_pr_pane_body`] never reads) and
-/// `updated_at` (the comments-cache key, also never shown in the pane) — so a
-/// cache-prime→live flip that only changes those is not a pane change and must
-/// not re-run the preview (which would reset its scroll). Every other field
-/// (CI badge, title, body, review, comment count, …) shows in the pane, so any
-/// of them differing is a real change. The lone change-path clone keeps the
-/// no-change case (the common repeated `on_update`) allocation-free.
+/// Whether two live `pr_status` slot values render the *same* `pr` pane, so a
+/// live update that changes neither re-runs nothing (a re-run resets the
+/// preview scroll). Two statuses render the same pane when every field
+/// [`render_pr_pane_body`] draws matches; keep the projection here in step with
+/// it. Fields the pane never reads — `ci_status`, `source`, `is_stale`, the
+/// `is_priming` dim hint, the `updated_at` comments-cache key, and any review
+/// state but draft — can change without touching it, as they do when the live
+/// CI fetch replaces a cache-primed status.
 pub(super) fn pr_status_pane_eq(
     a: &Option<Option<PrStatus>>,
     b: &Option<Option<PrStatus>>,
 ) -> bool {
+    fn drawn(s: &PrStatus) -> impl PartialEq + '_ {
+        (
+            s.number,
+            s.title.as_deref(),
+            s.author.as_deref(),
+            s.review_state == Some(ReviewState::Draft),
+            s.url.as_deref(),
+            s.comment_count,
+            s.body.as_deref(),
+        )
+    }
     match (a, b) {
-        (Some(Some(x)), Some(Some(y))) => {
-            x == y
-                || PrStatus {
-                    is_priming: y.is_priming,
-                    updated_at: y.updated_at.clone(),
-                    ..x.clone()
-                } == *y
-        }
+        (Some(Some(x)), Some(Some(y))) => drawn(x) == drawn(y),
         _ => a == b,
     }
 }
@@ -1312,7 +1315,7 @@ impl PickerRow {
     /// instead because its inputs aren't known at skeleton time — they stream in
     /// on the `CiStatus` task. The entry is invalidated so a cache hit always
     /// matches the current PR data: for a worktree row, `on_update` removes it
-    /// whenever the live `pr_status` slot changes (fetch lands, manual refresh);
+    /// whenever a field the pane draws changes (fetch lands, manual refresh);
     /// for a `--prs` row, whose slot is static, `prs::listed_pr_row` removes it
     /// when the row is (re)built on an `alt-r` reload.
     pub(super) fn render_pr_pane_cached(&self, width: usize) -> String {
