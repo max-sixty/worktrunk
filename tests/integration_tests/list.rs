@@ -3672,6 +3672,31 @@ fn test_list_maximum_working_tree_symbols(mut repo: TestRepo) {
     assert_cmd_snapshot!(list_snapshots::command(&repo, repo.root_path()));
 }
 
+/// A worktree at the default commit is `same_commit` while it holds any change,
+/// including a rename, which adds and deletes no lines. `empty` says it is safe
+/// to delete, which `wt remove` would refuse.
+#[rstest]
+fn test_list_renamed_file_is_not_empty(mut repo: TestRepo) {
+    repo.commit("Add file.txt");
+    let renamed = repo.add_worktree("renamed");
+    repo.run_git_in(&renamed, &["mv", "file.txt", "moved.txt"]);
+    repo.add_worktree("clean");
+
+    let output = repo
+        .wt_command()
+        .args(["list", "--format=json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let state = |branch: &str| {
+        let items = json["items"].as_array().unwrap();
+        let item = items.iter().find(|item| item["branch"] == branch).unwrap();
+        item["display"]["state"].clone()
+    };
+    assert_eq!(state("renamed"), "same_commit");
+    assert_eq!(state("clean"), "empty");
+}
+
 #[rstest]
 fn test_list_maximum_status_with_git_operation(mut repo: TestRepo) {
     // Test maximum status symbols with a conflicted rebase in progress. The

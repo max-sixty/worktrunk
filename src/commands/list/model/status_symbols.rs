@@ -102,7 +102,7 @@
 //! - `has_merge_tree_conflicts` (from `MergeTreeConflicts`)
 //! - `has_working_tree_conflicts` (from `WorkingTreeConflicts`)
 //! - `counts` (from `AheadBehind`)
-//! - `working_tree_diff` + `working_tree_status` (used for `is_clean`, which
+//! - `working_tree_status` + `has_conflicts` (used for `is_clean`, which
 //!   distinguishes `Empty(_)` from `SameCommitDirty(–)` and gates `✗`)
 //!
 //! **Rule — short-circuit on priority (same pattern as gate 2):** render as

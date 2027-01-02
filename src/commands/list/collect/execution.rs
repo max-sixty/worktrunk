@@ -199,7 +199,7 @@ pub(super) fn seed_skipped_task_defaults(item: &mut ListItem, kind: TaskKind) {
             item.user_marker = Some(None);
         }
         TaskKind::WorkingTreeDiff => {
-            // Do not seed. `working_tree_diff` feeds gate 3's `is_clean`
+            // Do not seed. `working_tree_status` feeds gate 3's `is_clean`
             // check and flows into JSON output. Seeding `Some(default())`
             // would misreport dirty worktrees as clean+removable and
             // fabricate an empty diff in `--format=json`. Same rule as

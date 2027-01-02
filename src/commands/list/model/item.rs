@@ -821,9 +821,7 @@ impl ListItem {
         // the merge-tree probes, so requiring it here rarely delays a cell.
         let is_clean = match &self.kind {
             ItemKind::Worktree(data) => {
-                let diff = data.working_tree_diff.as_ref()?;
-                let status = data.working_tree_status?;
-                diff.is_empty() && !status.untracked
+                !data.working_tree_status?.is_dirty() && !data.has_conflicts?
             }
             // Branches have no working tree; trivially clean.
             ItemKind::Branch(_) => true,
@@ -1427,6 +1425,7 @@ mod tests {
         if let Some(data) = item.worktree_data_mut() {
             data.working_tree_diff = Some(LineDiff::default());
             data.working_tree_status = Some(WorkingTreeStatus::default());
+            data.has_conflicts = Some(false);
             data.has_working_tree_conflicts = Some(None); // clean: defer to HEAD probe
         }
     }
