@@ -4,7 +4,8 @@
 //!
 //! Both run on a background thread off skim's event loop, and neither can write
 //! to the picker frame (skim owns the terminal), so the caller logs a failure
-//! rather than surfacing it — see `PickerCollector`'s copy/open verbs.
+//! rather than surfacing it — see `install_shortcut_keybindings` and
+//! `spawn_shortcut` in the picker module.
 
 use anyhow::Context;
 use std::io;

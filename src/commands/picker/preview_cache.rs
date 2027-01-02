@@ -6,8 +6,10 @@
 //!
 //! Three of the picker's preview modes are deterministic functions of git
 //! object SHAs at a given terminal width: Log on `(branch_head_sha)`,
-//! BranchDiff on `(default_head_sha, branch_head_sha)`, and UpstreamDiff on
-//! `(branch_head_sha, upstream_head_sha)`. Identical inputs produce identical
+//! BranchDiff on `(base_sha, branch_head_sha)` — `base_sha` being
+//! `BranchDiffSpec::cache_sha` from `Repository::branch_diff_spec` (the
+//! comparison base's commit, or the empty tree for an orphan) — and
+//! UpstreamDiff on `(branch_head_sha, upstream_head_sha)`. Identical inputs produce identical
 //! output, so a disk cache hit short-circuits the git subprocess on
 //! subsequent `wt switch` invocations. WorkingTree is intentionally not
 //! cached — its inputs include the mutable working tree, which has no cheap
@@ -123,8 +125,8 @@ fn upstream_diff_key(branch_sha: &str, upstream_sha: &str, w: usize) -> String {
 /// Cached payload for the BranchDiff preview.
 ///
 /// The key is `(base_sha, branch_sha, width)` — deliberately no branch
-/// *name* — so branches parked at the same commit (common after `wt landed`
-/// resets merged branches to main's tip) share one entry. That sharing is
+/// *name* — so branches parked at the same commit (common when merged
+/// branches are reset to main's tip) share one entry. That sharing is
 /// only sound if the value is name-free: the rendered diff body is a pure
 /// function of the SHAs, but the empty-diff headline names the row's branch,
 /// so the compute path stores `body: None` and the read path re-renders the

@@ -53,7 +53,7 @@ use worktrunk::styling::{
 };
 
 use super::super::list::ci_status::{
-    GitHubComment, GitHubPrInfo, GitLabMrListEntry, PrRef, PrStatus, ReviewState,
+    GitHubComment, GitHubPrInfo, GitLabMrAuthor, GitLabMrListEntry, PrRef, PrStatus, ReviewState,
     non_interactive_cmd, tool_available,
 };
 use super::super::list::columns::ColumnKind;
@@ -366,7 +366,7 @@ fn fetch_and_stream(
         return;
     }
 
-    // skim 4.x takes a batch per send; the forge call already returned every
+    // skim takes a batch per send; the forge call already returned every
     // row, so stream them in one shot. As each row is built, kick off its
     // deferred preview fetches (commit log) on `COLLECT_POOL` — the row-list
     // call carries only the cheap description, so the heavier per-PR panes load
@@ -645,11 +645,9 @@ fn fetch_open_prs(repo: &Repository) -> anyhow::Result<Vec<PrEntry>> {
 struct GhPr {
     #[serde(rename = "headRefName")]
     head_ref_name: String,
-    /// Head commit SHA; lets the `log` tab use a local `git log` when present.
-    #[serde(rename = "headRefOid", default)]
-    head_ref_oid: String,
     /// CI/review and display fields reused via the shared `gh pr list` mapping:
-    /// number, `title`, `body`, `author`, `isDraft`, `url`, `statusCheckRollup`,
+    /// number, `title`, `body`, `headRefOid` (lets the `log` tab use a local
+    /// `git log` when present), `author`, `isDraft`, `url`, `statusCheckRollup`,
     /// `reviewDecision`, `mergeStateStatus`, `updatedAt`. Flattened so one parse
     /// feeds the row display, the `pr` preview pane, the CI-column status, and the
     /// comments-cache key. `title`/`body`/`author` live on [`GitHubPrInfo`] (not
@@ -699,7 +697,7 @@ fn parse_github_prs(stdout: &[u8]) -> anyhow::Result<Vec<PrEntry>> {
             number: pr.info.number.unwrap_or(0) as u32,
             title: pr.info.title.clone().unwrap_or_default(),
             head_branch: pr.head_ref_name,
-            head_oid: Some(pr.head_ref_oid).filter(|s| !s.is_empty()),
+            head_oid: pr.info.head_ref_oid.clone().filter(|s| !s.is_empty()),
             author: pr
                 .info
                 .author
@@ -729,12 +727,6 @@ struct GlabMr {
     /// which `--prs` avoids), so CI stays coarse.
     #[serde(flatten)]
     info: GitLabMrListEntry,
-}
-
-#[derive(Deserialize, Default)]
-struct GlabAuthor {
-    #[serde(default)]
-    username: String,
 }
 
 fn fetch_gitlab(repo_root: &Path) -> anyhow::Result<Vec<PrEntry>> {
@@ -1103,7 +1095,7 @@ struct GlabNote {
     #[serde(default)]
     body: String,
     #[serde(default)]
-    author: GlabAuthor,
+    author: GitLabMrAuthor,
     #[serde(default)]
     created_at: String,
     /// GitLab tags activity events (label changes, "changed the description") as
