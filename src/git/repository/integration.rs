@@ -1034,9 +1034,8 @@ impl Repository {
     /// Git reads a bare name as a tag before a branch, so a branch that shares
     /// its name with a tag needs its full ref.
     pub fn target_ref(&self, target: &str) -> anyhow::Result<String> {
-        let branch_ref = format!("refs/heads/{target}");
-        Ok(if self.ref_exists(&branch_ref)? {
-            branch_ref
+        Ok(if self.local_branch(target)?.is_some() {
+            format!("refs/heads/{target}")
         } else {
             target.to_string()
         })

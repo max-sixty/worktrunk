@@ -1531,10 +1531,8 @@ fn execute_switch(
                     let trailing_ref: Option<&str> = if *create_branch {
                         args.push("-b");
                         args.push(&branch);
-                        base_ref = base_branch
-                            .as_deref()
-                            .map(|base| repo.target_ref(base))
-                            .transpose()?;
+                        let base = base_branch.as_deref();
+                        base_ref = base.map(|base| repo.target_ref(base)).transpose()?;
                         base_ref.as_deref()
                     } else if !local_branch_existed {
                         // Prefer the already-resolved remote for same-repo PR/MR
