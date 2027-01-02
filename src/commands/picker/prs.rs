@@ -296,6 +296,18 @@ fn additional_prs(entries: Vec<PrEntry>, shown_branches: Option<&HashSet<String>
     }
 }
 
+/// Stash `message` as a warning for display after skim exits, unless an
+/// earlier fetch already stashed it. Every `alt-r` reruns [`fetch_and_stream`]
+/// against the same stash, so an unchanged outcome would otherwise print once
+/// per refresh.
+fn stash_warning_once(stashed_warnings: &Mutex<Vec<String>>, message: String) {
+    let warning = warning_message(message).to_string();
+    let mut warnings = stashed_warnings.lock().unwrap();
+    if !warnings.contains(&warning) {
+        warnings.push(warning);
+    }
+}
+
 /// Fetch open PRs/MRs, build picker rows, and stream them into skim.
 ///
 /// On failure (forge unsupported, CLI missing/unauthenticated, network error)
@@ -312,21 +324,14 @@ fn fetch_and_stream(
     let entries = match fetch_open_prs(repo) {
         Ok(entries) => entries,
         Err(e) => {
-            let warning = warning_message(format!("{e:#}")).to_string();
-            let mut warnings = stashed_warnings.lock().unwrap();
-            if !warnings.contains(&warning) {
-                warnings.push(warning);
-            }
+            stash_warning_once(stashed_warnings, format!("{e:#}"));
             return;
         }
     };
 
     if entries.is_empty() {
         let noun = forge_noun(repo);
-        stashed_warnings
-            .lock()
-            .unwrap()
-            .push(warning_message(format!("No open {noun} found")).to_string());
+        stash_warning_once(stashed_warnings, format!("No open {noun} found"));
         return;
     }
 
@@ -1839,6 +1844,21 @@ mod tests {
             .get(&preview_cache_key(row_id, PreviewMode::Comments, 80))
             .expect("supported forge fills the row-keyed comments cache");
         assert!(pane.contains("Canonical identity"));
+    }
+
+    #[test]
+    fn stash_warning_once_keeps_one_copy_across_refreshes() {
+        // Each `alt-r` reruns `fetch_and_stream` against the same stash; an
+        // unchanged "No open PRs found" must print once at exit, not per refresh.
+        let warnings = Mutex::new(Vec::new());
+        for _ in 0..3 {
+            stash_warning_once(&warnings, "No open PRs found".into());
+        }
+        stash_warning_once(&warnings, "gh: not authenticated".into());
+        let warnings = warnings.into_inner().unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("No open PRs found"));
+        assert!(warnings[1].contains("gh: not authenticated"));
     }
 
     #[test]
